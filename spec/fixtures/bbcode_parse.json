@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "parseCases": [
+    {
+      "name": "nested_styles_link_mask_and_emojis",
+      "input": "[b]粗体[i]斜体[/i][/b] [url=https://bgm.tv/subject/1]链接[/url] [mask]剧透[/mask] (bgm38) (musume_04)",
+      "imageBaseUrl": "https://lain.bgm.tv",
+      "expectedHasSpoiler": true,
+      "expectedEmojis": ["bgm38", "musume_04"],
+      "expectedLinks": ["https://bgm.tv/subject/1"],
+      "expectedImageUrls": []
+    },
+    {
+      "name": "unknown_and_unclosed_tags_fallback_to_text",
+      "input": "[foo]内容[/foo][/b][b]未闭合",
+      "imageBaseUrl": "https://lain.bgm.tv",
+      "expectedHasSpoiler": false,
+      "expectedEmojis": [],
+      "expectedLinks": [],
+      "expectedPlainContains": ["[foo]内容[/foo]", "[/b]", "[b]未闭合"]
+    },
+    {
+      "name": "unsafe_schemes_rejected_remote_images_only_placeholder",
+      "input": "[url=javascript:alert(1)]危险[/url][img]https://example.com/a.png[/img][img]file:///tmp/a.png[/img]",
+      "imageBaseUrl": "https://lain.bgm.tv",
+      "expectedHasSpoiler": false,
+      "expectedLinks": [],
+      "expectedImageUrls": ["https://example.com/a.png", null]
+    },
+    {
+      "name": "photo_tag_safe_and_traversal_rejected",
+      "input": "[photo=162794]89/20/905741_IhKxi.jpg[/photo][photo]../../etc/passwd[/photo][photo]/abs/path.jpg[/photo]",
+      "imageBaseUrl": "https://lain.bgm.tv",
+      "expectedHasSpoiler": false,
+      "expectedLinks": [],
+      "expectedImageUrls": ["https://lain.bgm.tv/pic/photo/l/89/20/905741_IhKxi.jpg", null, null]
+    },
+    {
+      "name": "classic_text_stickers_with_special_chars",
+      "input": "哈哈哈 (=w=) (= =') (T_T) (bgm1) (blake_03)",
+      "imageBaseUrl": "https://lain.bgm.tv",
+      "expectedHasSpoiler": false,
+      "expectedEmojis": ["=w=", "= ='", "T_T", "bgm1", "blake_03"],
+      "expectedLinks": [],
+      "expectedImageUrls": []
+    }
+  ]
+}

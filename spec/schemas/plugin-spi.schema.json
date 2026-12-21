@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uvu-player.local/spec/schemas/plugin-spi.schema.json",
+  "title": "UvU Player Anime Plugin SPI Contract",
+  "description": "Cross-platform contract shared by Android PlayerExtensionHost (:player-core <-> :plugin-anime) and desktop vanilla mpv plugin (uvu_plugin.lua <-> uvu-mpv-daemon).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mediaContext",
+    "matchResult",
+    "attribution",
+    "renderStyle",
+    "playerExtension",
+    "playerSession"
+  ],
+  "properties": {
+    "mediaContext": {
+      "$ref": "#/$defs/MediaPlaybackContext"
+    },
+    "matchResult": {
+      "$ref": "#/$defs/DanmakuMatchResult"
+    },
+    "attribution": {
+      "$ref": "#/$defs/BangumiAttributionResult"
+    },
+    "renderStyle": {
+      "$ref": "#/$defs/DanmakuRenderStyle"
+    },
+    "playerExtension": {
+      "$ref": "#/$defs/PlayerExtension"
+    },
+    "playerSession": {
+      "$ref": "#/$defs/ExtensionPlayerSession"
+    }
+  },
+  "$defs": {
+    "SourceKind": {
+      "type": "string",
+      "enum": ["LOCAL", "CONTENT_URI", "WEBDAV", "SMB", "EXTERNAL_INTENT"]
+    },
+    "DanmakuMatchMethod": {
+      "type": "string",
+      "enum": [
+        "BANGUMI_DATABASE",
+        "DANDANPLAY_DATABASE",
+        "TMDB_DATABASE",
+        "TMDB_PATH",
+        "TMDB_QUICK",
+        "HASH",
+        "FILENAME_SEARCH",
+        "MANUAL",
+        "NONE",
+        "BILI_XML"
+      ]
+    },
+    "DanmakuTrackMode": {
+      "type": "string",
+      "enum": ["ANDROID_ATLAS", "MPV_SUB_ADD", "MPV_OSD_POS"]
+    },
+    "PlaybackMetadataBag": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional structured metadata supplied by catalog/scraper host or source plugins without cross-plugin compile-time dependencies.",
+      "properties": {
+        "tmdbId": { "type": ["integer", "null"], "minimum": 1 },
+        "bangumiSubjectId": { "type": ["integer", "null"], "minimum": 1 },
+        "seriesTitle": { "type": ["string", "null"] },
+        "episodeNumber": { "type": ["integer", "null"], "minimum": 1 },
+        "episodeOffset": { "type": ["integer", "null"] },
+        "sourceProviderId": { "type": ["string", "null"] }
+      }
+    },
+    "MediaPlaybackContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Normalized media context delivered to plugins; httpHeaders only contains allowlisted non-credential headers and toString() redacts urlOrPath/contentUri/httpHeaders.",
+      "required": ["mediaKey", "fileName", "sourceKind"],
+      "properties": {
+        "mediaKey": { "type": "string", "minLength": 1 },
+        "fileName": { "type": "string", "minLength": 1 },
+        "urlOrPath": { "type": "string" },
+        "stableRemoteKey": { "type": ["string", "null"] },
+        "sourceKind": { "$ref": "#/$defs/SourceKind" },
+        "sourceProviderId": { "type": ["string", "null"] },
+        "fileSizeBytes": { "type": ["integer", "null"], "minimum": 0 },
+        "contentUri": { "type": ["string", "null"] },
+        "httpHeaders": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Sanitized non-credential HTTP headers only (Authorization, Proxy-Authorization, Cookie, X-API-Key, media tokens stripped)."
+        },
+        "metadataBag": { "$ref": "#/$defs/PlaybackMetadataBag" },
+        "logicalPath": {
+          "type": "string",
+          "description": "Desensitized decoded relative/logical directory path without host IP, credentials, or query parameters."
+        },
+        "siblingFileNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 250,
+          "description": "Sibling video file names in the same folder (up to 250 entries, zero extra network I/O)."
+        },
+        "prefixMd5Hex": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
+        "prefixMd5MaxBytes": { "type": "integer", "const": 16777216 }
+      }
+    },
+    "PlaybackStatusSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Low-frequency playback status excluding high-frequency positionMs (positionMs is emitted via its own high-frequency StateFlow/event channel).",
+      "required": ["isPlaying", "isPaused", "durationMs", "speed"],
+      "properties": {
+        "isPlaying": { "type": "boolean" },
+        "isPaused": { "type": "boolean" },
+        "isBuffering": { "type": "boolean" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "speed": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "PlayerExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Application-scoped plugin SPI contract implemented by :plugin-anime (discoverable via ServiceLoader).",
+      "required": ["id", "displayName", "lifecycleHooks"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
+        "lifecycleHooks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "initialize",
+              "onTlsPolicyChanged",
+              "onMediaHistoryRemoved",
+              "onMediaHistoryCleared",
+              "onTrimMemory",
+              "createSession",
+              "SettingsSectionContent"
+            ]
+          },
+          "contains": { "const": "onMediaHistoryRemoved" }
+        }
+      }
+    },
+    "ExtensionPlayerSession": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-playback session host contract passed to PlayerExtension.createSession.",
+      "required": ["media", "isTvDevice", "channels"],
+      "properties": {
+        "media": { "$ref": "#/$defs/MediaPlaybackContext" },
+        "isTvDevice": { "type": "boolean" },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["positionMs", "playbackState", "seekEvents"]
+          }
+        }
+      }
+    },
+    "DanmakuMatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["episodeId", "animeId", "animeTitle", "episodeTitle", "shift", "matchMethod"],
+      "properties": {
+        "episodeId": { "type": "integer", "minimum": 1 },
+        "animeId": { "type": "integer", "minimum": 1 },
+        "animeTitle": { "type": "string" },
+        "episodeTitle": { "type": "string" },
+        "shift": { "type": "integer" },
+        "matchMethod": { "$ref": "#/$defs/DanmakuMatchMethod" }
+      }
+    },
+    "BangumiAttributionSource": {
+      "type": "string",
+      "enum": [
+        "MANUAL_OVERRIDE",
+        "EXTERNAL_METADATA",
+        "LOCAL_CACHE",
+        "DANDAN_BRIDGE",
+        "BANGUMI_SEARCH",
+        "FILENAME_SEARCH",
+        "NONE"
+      ]
+    },
+    "BangumiAttributionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subjectId", "source", "candidates", "conflict"],
+      "properties": {
+        "subjectId": { "type": ["integer", "null"], "minimum": 1 },
+        "episodeId": { "type": ["integer", "null"], "minimum": 1 },
+        "episodeSort": { "type": ["number", "null"] },
+        "episodeTitle": { "type": ["string", "null"] },
+        "animeTitle": { "type": ["string", "null"] },
+        "source": { "$ref": "#/$defs/BangumiAttributionSource" },
+        "conflict": { "type": "boolean" },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["subjectId", "title"],
+            "properties": {
+              "subjectId": { "type": "integer", "minimum": 1 },
+              "title": { "type": "string" },
+              "originalTitle": { "type": ["string", "null"] },
+              "date": { "type": ["string", "null"] },
+              "type": { "type": ["integer", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "DanmakuCommentItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeSec", "mode", "colorRgb", "text"],
+      "properties": {
+        "cid": { "type": "integer" },
+        "timeSec": { "type": "number", "minimum": 0 },
+        "mode": { "type": "integer", "enum": [1, 4, 5], "description": "1=scroll, 4=bottom, 5=top" },
+        "colorRgb": { "type": "integer", "minimum": 0, "maximum": 16777215 },
+        "text": { "type": "string" }
+      }
+    },
+    "DanmakuRenderStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "opacity", "fontSize", "displayArea", "speedMultiplier", "maxOnScreen", "strokeWidth", "timeOffsetSec"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
+        "fontSize": { "type": "number", "minimum": 0.0, "description": "0=auto responsive sizing on Android; Desktop mpv uses pixel baseline", "default": 0.0 },
+        "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0, "default": 1.0 },
+        "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
+        "maxOnScreen": { "type": "integer", "minimum": 0, "description": "0=unlimited", "default": 0 },
+        "strokeWidth": { "type": "number", "minimum": 0.0, "maximum": 6.0, "default": 2.0 },
+        "timeOffsetSec": { "type": "number", "minimum": -5.0, "maximum": 5.0, "default": 0.0 }
+      }
+    }
+  }
+}

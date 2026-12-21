@@ -1,0 +1,492 @@
+package io.github.beingnoability.uvuplayer.webdav
+
+import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
+import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
+import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
+import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
+import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
+import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
+import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
+import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
+import io.github.beingnoability.uvuplayer.ui.browser.AddWebDavConnectionDialog
+import io.github.beingnoability.uvuplayer.ui.browser.WebDavBrowserScreen
+import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
+import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
+import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+class WebDavMediaSourceProvider(
+    private val repositoryProvider: (Context) -> WebDavConnectionRepository = WebDavConnectionRepositoryProvider::get,
+    private val settingsStoreProvider: (Context) -> WebDavSettingsStore = WebDavSettingsStoreProvider::get,
+    private val okHttpClientProvider: () -> OkHttpClient = { AppHttpTlsRuntime.rawOkHttpClient },
+) : MediaSourceProvider {
+
+    override val providerId: String = "WEBDAV"
+    override val displayName: String = "WebDAV"
+    override val addChoices: List<AddSourceChoice> = listOf(
+        AddSourceChoice(CHOICE_ADD_WEBDAV, "WebDAV 服务器"),
+    )
+    override val settingsCategoryTitle: String = "WebDAV 浏览与搜索"
+    override val settingsCategorySubtitle: String = "自动进季目录、顶部路径与目录搜索"
+    override val settingsIcon: ImageVector get() = Icons.Rounded.Cloud
+    override val defaultSourceKind: MediaSourceKind = MediaSourceKind.WEBDAV
+
+    override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
+        mediaKey?.startsWith("webdav:") == true
+
+    override fun resolveRecordKey(target: PreparedPlaybackTarget): String =
+        target.mediaKey ?: target.recordUrl.ifBlank { target.url }
+
+    override fun resolveExtensionSourceKind(target: PreparedPlaybackTarget): ExtensionSourceKind =
+        ExtensionSourceKind.WEBDAV
+
+    override fun resolveLogicalPath(target: PreparedPlaybackTarget): String {
+        val rawPath = parseWebDavRecordPath(target.mediaKey.orEmpty())
+            ?: runCatching { java.net.URI(target.recordUrl.ifBlank { target.url }).rawPath }.getOrNull()
+            ?: return ""
+        return decodeUrlComponentPreservingPlus(rawPath)
+            .replace('\\', '/')
+            .replace(Regex("/+"), "/")
+            .trim('/')
+    }
+
+    override fun formatPlaybackError(rawError: String): Pair<String, String?>? {
+        val e = rawError.lowercase()
+        return when {
+            "webdav 凭据" in e -> "WebDAV 凭据已失效" to "请返回媒体源编辑连接并重新输入密码"
+            "webdav 连接不存在" in e -> "WebDAV 连接不可用" to "该连接可能已被删除或地址已变更，请返回媒体源重新选择"
+            else -> null
+        }
+    }
+
+    override fun isValidLaunchLocator(request: PlaybackPrepareRequest): Boolean =
+        request.url.isNotBlank() && request.mediaKey?.startsWith("webdav:") == true
+
+    override suspend fun validateRecentLaunch(
+        context: Context,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val repo = repositoryProvider(context.applicationContext)
+        return validateRecentLaunchWithRepository(repo, request)
+    }
+
+    internal suspend fun validateRecentLaunchWithRepository(
+        repo: WebDavConnectionRepository,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val (_, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request)
+        return PreparedPlaybackTarget(
+            url = canonicalUrl,
+            recordUrl = canonicalUrl,
+            headers = emptyMap(),
+            httpRedirectPolicy = HttpRedirectPolicy.DENY,
+            contentUri = request.contentUri,
+            mediaKey = request.mediaKey,
+            providerId = providerId,
+            sourceKind = MediaSourceKind.WEBDAV,
+            fileSizeBytes = request.fileSizeBytes,
+            metadataBag = request.metadataBag,
+        )
+    }
+
+    override suspend fun preparePlayback(
+        context: Context,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val repo = repositoryProvider(context.applicationContext)
+        return preparePlaybackWithRepository(repo, request)
+    }
+
+    internal suspend fun preparePlaybackWithRepository(
+        repo: WebDavConnectionRepository,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val (conn, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request)
+        val req = withContext(Dispatchers.IO) { repo.preparePlayback(conn.id, canonicalUrl) }
+        return PreparedPlaybackTarget(
+            url = req.url,
+            recordUrl = canonicalUrl,
+            headers = req.headers,
+            httpRedirectPolicy = req.redirectPolicy,
+            contentUri = request.contentUri,
+            mediaKey = request.mediaKey,
+            providerId = providerId,
+            sourceKind = MediaSourceKind.WEBDAV,
+            fileSizeBytes = request.fileSizeBytes,
+            metadataBag = request.metadataBag,
+        )
+    }
+
+    private suspend fun resolveValidatedConnectionAndCanonicalUrl(
+        repo: WebDavConnectionRepository,
+        request: PlaybackPrepareRequest,
+    ): Pair<WebDavConnection, String> {
+        val conns = withContext(Dispatchers.IO) { repo.loadAll() }
+        // 强制先过同源校验，严禁对跨源记录做地址自愈
+        val conn = selectWebDavConnectionForRecord(conns, request.mediaKey.orEmpty(), request.url)
+            ?: error("WebDAV 连接不存在或播放地址与连接不同源")
+        check(!conn.credentialUnavailable) { "WebDAV 凭据已失效，请重新输入密码" }
+        val canonicalUrl = healSameOriginWebDavRecordUrl(conn, request.mediaKey, request.url)
+        return conn to canonicalUrl
+    }
+
+    private fun healSameOriginWebDavRecordUrl(
+        conn: WebDavConnection,
+        mediaKey: String?,
+        rawUrl: String,
+    ): String {
+        val canonicalPath = parseWebDavRecordPath(mediaKey.orEmpty())
+        val healedFromKey = canonicalPath?.let { path ->
+            runCatching { resolveWebDavUrl(conn.baseUrl, path) }
+                .getOrNull()
+                ?.takeIf { webDavUrlsHaveSameOrigin(conn.baseUrl, it) }
+        }
+        val hasDirtySuffix = '?' in rawUrl || '#' in rawUrl
+        if (healedFromKey != null &&
+            (hasDirtySuffix || canonicalWebDavResourceUrl(healedFromKey) != canonicalWebDavResourceUrl(rawUrl))
+        ) {
+            return healedFromKey
+        }
+        return rawUrl
+    }
+
+    override suspend fun computePrefixMd5AndSize(
+        context: Context?,
+        media: PlayableMedia,
+        maxBytes: Long,
+    ): MediaPrefixHash? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L) return@withContext null
+        val repo = context?.let { repositoryProvider(it.applicationContext) }
+        val connId = parseWebDavRecordConnectionId(media.mediaKey.orEmpty())
+        val headers = if (media.headers.isNotEmpty()) {
+            media.headers
+        } else if (connId != null && repo != null) {
+            repo.playbackHeaders(connId, media.url)
+        } else {
+            emptyMap()
+        }
+
+        val requestBuilder = Request.Builder()
+            .url(media.url)
+            .header("Range", "bytes=0-${maxBytes - 1}")
+        for ((k, v) in headers) {
+            requestBuilder.header(k, v)
+        }
+        val request = requestBuilder.build()
+
+        val client = okHttpClientProvider().newBuilder()
+            .followRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                val origHostUrl = media.url
+                if (!webDavUrlsHaveSameOrigin(origHostUrl, req.url.toString())) {
+                    chain.proceed(req.newBuilder().removeHeader("Authorization").build())
+                } else {
+                    chain.proceed(req)
+                }
+            }
+            .build()
+
+        val call = client.newCall(request)
+        try {
+            val response = call.execute()
+            response.use { resp ->
+                if (resp.code !in 200..299) return@withContext null
+                val totalFromRange = StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))
+                val totalFromLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                val totalSize = totalFromRange
+                    ?: media.fileSizeBytes?.takeIf { it > 0L }
+                    ?: (if (resp.code == 200) totalFromLen else null)
+                    ?: return@withContext null
+                val body = resp.body
+                val (hashed, hex) = StreamingPrefixHasher.hashStreamPrefix(body.byteStream(), maxBytes)
+                call.cancel()
+                if (hashed <= 0L) null else MediaPrefixHash(sizeBytes = totalSize, prefixMd5Hex = hex)
+            }
+        } catch (cancelled: CancellationException) {
+            call.cancel()
+            throw cancelled
+        } catch (_: Throwable) {
+            call.cancel()
+            null
+        }
+    }
+
+    override suspend fun listSiblingSubtitles(
+        context: Context?,
+        mediaKey: String?,
+        contentUri: String?,
+        videoTitle: String,
+        preference: String,
+    ): List<SiblingSubtitleCandidate> {
+        val repo = context?.let { repositoryProvider(it.applicationContext) } ?: return emptyList()
+        return listSiblingSubtitlesWithRepo(repo, mediaKey, videoTitle, preference)
+    }
+
+    override suspend fun listAllSiblingSubtitles(
+        context: Context?,
+        mediaKey: String?,
+        contentUri: String?,
+    ): List<SiblingSubtitleCandidate> {
+        val repo = context?.let { repositoryProvider(it.applicationContext) } ?: return emptyList()
+        return listAllSiblingSubtitlesWithRepo(repo, mediaKey)
+    }
+
+    internal suspend fun listSiblingSubtitlesWithRepo(
+        repo: WebDavConnectionRepository,
+        mediaKey: String?,
+        videoTitle: String,
+        preference: String,
+        clientFactory: (WebDavConnection) -> WebDavClient = { conn ->
+            WebDavClient(createHttpClient(), conn.baseUrl, conn.username, conn.password)
+        },
+    ): List<SiblingSubtitleCandidate> {
+        val resolved = resolveConnectionAndDir(repo, mediaKey) ?: return emptyList()
+        val (conn, dirPath) = resolved
+        val client = clientFactory(conn)
+        val entries = runSuspendCatching { client.listDirectoryAll(dirPath) }.getOrDefault(emptyList())
+        return SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
+            .map { entry ->
+                SiblingSubtitleCandidate(entry.name) { dest ->
+                    client.downloadTo(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+                }
+            }
+    }
+
+    internal suspend fun listAllSiblingSubtitlesWithRepo(
+        repo: WebDavConnectionRepository,
+        mediaKey: String?,
+        clientFactory: (WebDavConnection) -> WebDavClient = { conn ->
+            WebDavClient(createHttpClient(), conn.baseUrl, conn.username, conn.password)
+        },
+    ): List<SiblingSubtitleCandidate> {
+        val resolved = resolveConnectionAndDir(repo, mediaKey) ?: return emptyList()
+        val (conn, dirPath) = resolved
+        val client = clientFactory(conn)
+        val entries = runSuspendCatching { client.listDirectoryAll(dirPath) }.getOrDefault(emptyList())
+        return SiblingSubtitleMatcher.allSubtitles(entries)
+            .map { entry ->
+                SiblingSubtitleCandidate(entry.name) { dest ->
+                    client.downloadTo(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+                }
+            }
+    }
+
+    private suspend fun resolveConnectionAndDir(
+        repo: WebDavConnectionRepository,
+        mediaKey: String?,
+    ): Pair<WebDavConnection, String>? {
+        val rawKey = mediaKey ?: return null
+        if (!rawKey.startsWith("webdav:")) return null
+        val rest = rawKey.removePrefix("webdav:")
+        val connId = rest.substringBefore(':')
+        val filePath = rest.substringAfter(':', missingDelimiterValue = "")
+        if (connId.isEmpty() || filePath.isEmpty()) return null
+        val conn = runSuspendCatching { repo.loadAll() }.getOrDefault(emptyList())
+            .firstOrNull { it.id == connId } ?: return null
+        if (conn.credentialUnavailable) return null
+        val dirPath = filePath.substringBeforeLast('/').ifEmpty { "/" }
+        return conn to dirPath
+    }
+
+    override suspend fun loadItems(context: Context): List<MediaSourceEntryItem> {
+        val repo = repositoryProvider(context.applicationContext)
+        return repo.loadAll().map { conn ->
+            MediaSourceEntryItem(
+                providerId = providerId,
+                id = conn.id,
+                name = conn.name,
+                subtitle = conn.baseUrl,
+                credentialUnavailable = conn.credentialUnavailable,
+            )
+        }
+    }
+
+    override fun supportsEdit(itemId: String): Boolean = true
+
+    override suspend fun removeItem(context: Context, itemId: String) {
+        repositoryProvider(context.applicationContext).remove(itemId)
+    }
+
+    @Composable
+    override fun AddChoiceFlow(
+        choiceId: String,
+        onItemsUpdated: () -> Unit,
+        onDismiss: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (choiceId != CHOICE_ADD_WEBDAV) return
+        val context = LocalContext.current.applicationContext
+        val repo = remember(context) { repositoryProvider(context) }
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+
+        AddWebDavConnectionDialog(
+            busy = busy,
+            onConfirm = { conn, allowCleartext ->
+                if (busy) return@AddWebDavConnectionDialog
+                busy = true
+                scope.launch {
+                    try {
+                        runSuspendCatching { repo.add(conn, allowCleartext = allowCleartext) }.fold(
+                            onSuccess = {
+                                onItemsUpdated()
+                                onDismiss()
+                            },
+                            onFailure = {
+                                onError("WebDAV 添加失败")
+                                onDismiss()
+                            },
+                        )
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            onDismiss = onDismiss,
+        )
+    }
+
+    @Composable
+    override fun EditItemFlow(
+        itemId: String,
+        onItemsUpdated: () -> Unit,
+        onDismiss: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val context = LocalContext.current.applicationContext
+        val repo = remember(context) { repositoryProvider(context) }
+        val scope = rememberCoroutineScope()
+        var initial by remember(itemId) { mutableStateOf<WebDavConnection?>(null) }
+        var loaded by remember(itemId) { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+
+        LaunchedEffect(repo, itemId) {
+            initial = runSuspendCatching { repo.loadAll().firstOrNull { it.id == itemId } }.getOrNull()
+            loaded = true
+            if (initial == null) onDismiss()
+        }
+
+        val target = initial ?: return
+        if (!loaded) return
+        AddWebDavConnectionDialog(
+            initialConnection = target,
+            busy = busy,
+            onConfirm = { conn, allowCleartext ->
+                if (busy) return@AddWebDavConnectionDialog
+                busy = true
+                scope.launch {
+                    try {
+                        runSuspendCatching { repo.update(conn, allowCleartext = allowCleartext) }.fold(
+                            onSuccess = {
+                                onItemsUpdated()
+                                onDismiss()
+                            },
+                            onFailure = {
+                                onError("WebDAV 编辑失败")
+                                onDismiss()
+                            },
+                        )
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            onDismiss = onDismiss,
+        )
+    }
+
+    @Composable
+    override fun BrowserContent(
+        itemId: String,
+        onPlay: (PlayableMedia) -> Unit,
+        onExit: () -> Unit,
+    ) {
+        val context = LocalContext.current.applicationContext
+        val repo = remember(context) { repositoryProvider(context) }
+        val store = remember(context) { settingsStoreProvider(context) }
+        val playbackRepo = remember(context) { PlaybackRecordRepositoryImpl.get(context) }
+        WebDavBrowserScreen(
+            onPlay = onPlay,
+            repository = repo,
+            settingsStore = store,
+            playbackRepository = playbackRepo,
+            initialConnectionId = itemId,
+            onExit = onExit,
+        )
+    }
+
+    @Composable
+    override fun SettingsSectionContent(
+        isTv: Boolean,
+        showMessage: (String) -> Unit,
+    ) {
+        val context = LocalContext.current.applicationContext
+        val store = remember(context) { settingsStoreProvider(context) }
+        val state by store.state.collectAsStateWithLifecycle()
+        val scope = rememberCoroutineScope()
+
+        LaunchedEffect(store) {
+            store.awaitLoaded()
+        }
+
+        val firstRequester = LocalTvSettingsFirstFocusRequester.current
+        // 排序前移至 WebDAV 浏览器顶栏原地重排；设置页仅保留 3 个常用浏览偏好开关
+        UvUSwitchRow(
+            title = "自动进入季度子目录",
+            subtitle = "识别 Season / 第X季 目录并自动深入",
+            checked = state.webdavAutoEnterSeasonFolder,
+            onCheckedChange = { v -> scope.launch { store.update { it.copy(webdavAutoEnterSeasonFolder = v) } } },
+            modifier = if (firstRequester != null) Modifier.focusRequester(firstRequester) else Modifier,
+        )
+        UvUSettingDivider()
+        UvUSwitchRow(
+            title = "显示顶部路径导航",
+            subtitle = "在浏览器顶部展示当前目录面包屑",
+            checked = state.webdavShowBreadcrumb,
+            onCheckedChange = { v -> scope.launch { store.update { it.copy(webdavShowBreadcrumb = v) } } },
+        )
+        UvUSettingDivider()
+        UvUSwitchRow(
+            title = "启用 WebDAV 目录搜索",
+            subtitle = "在 WebDAV 浏览器顶栏提供递归搜索入口",
+            checked = state.webdavEnableSearch,
+            onCheckedChange = { v -> scope.launch { store.update { it.copy(webdavEnableSearch = v) } } },
+        )
+    }
+
+    companion object {
+        const val CHOICE_ADD_WEBDAV = "add_webdav"
+    }
+}

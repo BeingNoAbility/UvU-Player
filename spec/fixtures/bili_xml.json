@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "filters_blank_text_and_unescapes_entities_sorted_by_time",
+      "xml": "<i><d p=\"12.5,5,25,16711680\">Top &amp; &lt;Tag&gt;</d><d p=\"5.0,1,25,16777215\">   </d><d p=\"6.0,1,25,16777215\">\n\t </d><d p=\"3.2,1,25,16777215\">First &quot;Hello&quot;</d><d p=\"bad,1,25,0\">skip</d></i>",
+      "expected": [
+        { "timeSec": 3.2, "mode": 1, "color": 16777215, "text": "First \"Hello\"" },
+        { "timeSec": 12.5, "mode": 5, "color": 16711680, "text": "Top & <Tag>" }
+      ]
+    }
+  ]
+}

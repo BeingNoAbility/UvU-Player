@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "demon_slayer_s3_youguo_cumulative_siblings",
+      "fileName": "34.mkv",
+      "logicalPath": "openlist/dav/动画/鬼灭之刃/4.第三季 游郭篇/34.mkv",
+      "siblingFileNames": ["27.mkv", "28.mkv", "34.mkv", "37.mkv", "NCOP.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "鬼灭之刃",
+        "arcSubtitle": "游郭篇",
+        "seasonHint": 3,
+        "isFinalSeason": false,
+        "episodeHint": 34,
+        "regularSiblingCount": 4,
+        "siblingMinEpisode": 27,
+        "siblingMaxEpisode": 37,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "鬼灭之刃 游郭篇"
+      }
+    },
+    {
+      "name": "frieren_s2_cumulative_ep29",
+      "fileName": "29.mkv",
+      "logicalPath": "openlist/dav/动画/葬送的芙莉莲/2.第二季/29.mkv",
+      "siblingFileNames": ["29.mkv", "30.mkv", "31.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "葬送的芙莉莲",
+        "arcSubtitle": null,
+        "seasonHint": 2,
+        "isFinalSeason": false,
+        "episodeHint": 29,
+        "regularSiblingCount": 3,
+        "siblingMinEpisode": 29,
+        "siblingMaxEpisode": 31,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "葬送的芙莉莲 第2季"
+      }
+    },
+    {
+      "name": "oshi_no_ko_protected_fullwidth_brackets_s3",
+      "fileName": "[LoliHouse] 【我推的孩子】 [25] [WebRip 1080p HEVC-10bit].mkv",
+      "logicalPath": "openlist/dav/动画/【我推的孩子】/3.第三季/[LoliHouse] 【我推的孩子】 [25] [WebRip 1080p HEVC-10bit].mkv",
+      "siblingFileNames": ["[LoliHouse] 【我推的孩子】 [25] [WebRip 1080p HEVC-10bit].mkv", "[LoliHouse] 【我推的孩子】 [26] [WebRip 1080p HEVC-10bit].mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "【我推的孩子】",
+        "arcSubtitle": null,
+        "seasonHint": 3,
+        "isFinalSeason": false,
+        "episodeHint": 25,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 25,
+        "siblingMaxEpisode": 26,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "【我推的孩子】 第3季"
+      }
+    },
+    {
+      "name": "suzume_all_bracket_movie_rescue",
+      "fileName": "[DBD-Raws][4K_HDR][铃芽之旅][2160P][HEVC][FLAC].mkv",
+      "logicalPath": "openlist/dav/电影/[DBD-Raws][4K_HDR][铃芽之旅][2160P][HEVC][FLAC].mkv",
+      "siblingFileNames": [],
+      "expected": {
+        "categoryHint": "MOVIE",
+        "mediaFormHint": "MOVIE",
+        "seriesRoot": "铃芽之旅",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 0,
+        "siblingMinEpisode": null,
+        "siblingMaxEpisode": null,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": true,
+        "firstQuery": "铃芽之旅"
+      }
+    },
+    {
+      "name": "gintama_all_bracket_season_and_ep",
+      "fileName": "[DBD-Raws][银魂'][第二季][202][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+      "logicalPath": "openlist/dav/动画/银魂/[DBD-Raws][银魂'][第二季][202][1080P][BDRip][HEVC-10bit][FLAC].mkv",
+      "siblingFileNames": [],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "银魂",
+        "arcSubtitle": null,
+        "seasonHint": 2,
+        "isFinalSeason": false,
+        "episodeHint": 202,
+        "regularSiblingCount": 0,
+        "siblingMinEpisode": null,
+        "siblingMaxEpisode": null,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "银魂 第2季"
+      }
+    },
+    {
+      "name": "eva_old_tv_plus_movie_keeps_plus_and_no_forced_movie",
+      "fileName": "01.mkv",
+      "logicalPath": "openlist/dav/动画/EVA/1.旧TV+剧场版/01.mkv",
+      "siblingFileNames": ["01.mkv", "02.mkv", "03.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "EVA",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": 1,
+        "regularSiblingCount": 3,
+        "siblingMinEpisode": 1,
+        "siblingMaxEpisode": 3,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "EVA"
+      }
+    },
+    {
+      "name": "eva_rebuild_heterogeneous_movie_folder_with_alias",
+      "fileName": "EVA新世纪福音战士新剧场版1.11：序.mkv",
+      "logicalPath": "openlist/dav/动画/EVA/2.新剧场版/EVA新世纪福音战士新剧场版1.11：序.mkv",
+      "siblingFileNames": [
+        "EVA新世纪福音战士新剧场版1.11：序.mkv",
+        "EVA新世纪福音战士新剧场版2.22：破.mkv",
+        "EVA新世纪福音战士新剧场版3.33：Q.mkv"
+      ],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "MOVIE",
+        "seriesRoot": "EVA",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 3,
+        "siblingMinEpisode": null,
+        "siblingMaxEpisode": null,
+        "isHeterogeneousFolder": true,
+        "isGenericFolder": true,
+        "firstQuery": "EVA新世纪福音战士新剧场版1.11：序",
+        "queryContains": "新世纪福音战士新剧场版：序"
+      }
+    },
+    {
+      "name": "decimal_title_2_5_dimensional_not_stripped",
+      "fileName": "01.mkv",
+      "logicalPath": "openlist/dav/动画/2.5次元的诱惑/01.mkv",
+      "siblingFileNames": ["01.mkv", "02.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "2.5次元的诱惑",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": 1,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 1,
+        "siblingMaxEpisode": 2,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "2.5次元的诱惑"
+      }
+    },
+    {
+      "name": "zero_no_tsukaima_s2_arc_subtitle",
+      "fileName": "01.mkv",
+      "logicalPath": "openlist/dav/动画/零之使魔/2.第二季 双月骑士/01.mkv",
+      "siblingFileNames": ["01.mkv", "02.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "零之使魔",
+        "arcSubtitle": "双月骑士",
+        "seasonHint": 2,
+        "isFinalSeason": false,
+        "episodeHint": 1,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 1,
+        "siblingMaxEpisode": 2,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "零之使魔 双月骑士"
+      }
+    },
+    {
+      "name": "hanzawa_naoki_real_drama_category",
+      "fileName": "S01E01.mkv",
+      "logicalPath": "openlist/dav/电视剧/半泽直树/S01E01.mkv",
+      "siblingFileNames": ["S01E01.mkv", "S01E02.mkv"],
+      "expected": {
+        "categoryHint": "REAL",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "半泽直树",
+        "arcSubtitle": null,
+        "seasonHint": 1,
+        "isFinalSeason": false,
+        "episodeHint": 1,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 1,
+        "siblingMaxEpisode": 2,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "半泽直树"
+      }
+    },
+    {
+      "name": "violet_evergarden_all_bracket_english_movie",
+      "fileName": "[Airota][Violet Evergarden the Movie][BDRip 1080p HEVC-10bit FLAC].mkv",
+      "logicalPath": "openlist/dav/动画/紫罗兰永恒花园/[Airota][Violet Evergarden the Movie][BDRip 1080p HEVC-10bit FLAC].mkv",
+      "siblingFileNames": [],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "MOVIE",
+        "seriesRoot": "紫罗兰永恒花园",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 0,
+        "siblingMinEpisode": null,
+        "siblingMaxEpisode": null,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "Violet Evergarden the Movie"
+      }
+    },
+    {
+      "name": "suzume_category_boundary_and_bilingual_bracket_split",
+      "fileName": "[DBD-Raws][4K_HDR][铃芽之旅][Suzume no Tojimari][2022][BDRip].mkv",
+      "logicalPath": "volume1/myshare/media/动画/[DBD-Raws][4K_HDR][铃芽之旅][Suzume no Tojimari][2022][BDRip].mkv",
+      "siblingFileNames": [],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "铃芽之旅",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 0,
+        "siblingMinEpisode": null,
+        "siblingMaxEpisode": null,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": true,
+        "firstQuery": "铃芽之旅",
+        "queryContains": "Suzume no Tojimari"
+      }
+    }
+  ]
+}

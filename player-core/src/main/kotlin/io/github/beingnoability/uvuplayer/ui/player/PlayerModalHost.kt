@@ -1,0 +1,749 @@
+package io.github.beingnoability.uvuplayer.ui.player
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.os.Build
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import io.github.beingnoability.uvuplayer.core.player.HdrMode
+import io.github.beingnoability.uvuplayer.core.player.MediaInfo
+import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlayerState
+import io.github.beingnoability.uvuplayer.core.player.TrackList
+import io.github.beingnoability.uvuplayer.core.player.shouldKeepScreenOn
+import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
+import io.github.beingnoability.uvuplayer.extension.PlayerExtension
+import io.github.beingnoability.uvuplayer.ui.debug.PerfMonitorOverlay
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import io.github.beingnoability.uvuplayer.ui.theme.UvUMotion
+import io.github.beingnoability.uvuplayer.ui.theme.UvUPlayerOverlayTheme
+import io.github.beingnoability.uvuplayer.util.formatTimeMs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+internal data class PlayerExtensionUiState(
+    val portraitCompanionExtIds: List<String>,
+    val activePortraitCompanionExtId: String?,
+    val anyPortraitCompanion: Boolean,
+    val anyExtensionModal: Boolean,
+    val declarativeExtensionActions: List<ControlBarActionSlotItem>,
+)
+
+@Composable
+internal fun rememberPlayerExtensionUiState(
+    extensions: List<PlayerExtension>,
+    controllers: Map<String, ExtensionSessionController>,
+    selectedPortraitCompanionExtId: String?,
+): PlayerExtensionUiState {
+    var portraitCompanionMap by remember(controllers) {
+        mutableStateOf(controllers.mapValues { it.value.hasPortraitCompanion.value })
+    }
+    var extensionModalMap by remember(controllers) {
+        mutableStateOf(controllers.mapValues { it.value.hasActiveModal.value })
+    }
+    var extensionActionsMap by remember(controllers) {
+        mutableStateOf(controllers.mapValues { it.value.controlActions.value })
+    }
+    LaunchedEffect(controllers) {
+        portraitCompanionMap = controllers.mapValues { it.value.hasPortraitCompanion.value }
+        extensionModalMap = controllers.mapValues { it.value.hasActiveModal.value }
+        extensionActionsMap = controllers.mapValues { it.value.controlActions.value }
+        controllers.forEach { (extId, ctrl) ->
+            launch {
+                ctrl.hasPortraitCompanion.collect { enabled ->
+                    portraitCompanionMap = portraitCompanionMap + (extId to enabled)
+                }
+            }
+            launch {
+                ctrl.hasActiveModal.collect { activeModal ->
+                    extensionModalMap = extensionModalMap + (extId to activeModal)
+                }
+            }
+            launch {
+                ctrl.controlActions.collect { actions ->
+                    extensionActionsMap = extensionActionsMap + (extId to actions)
+                }
+            }
+        }
+    }
+
+    val portraitCompanionExtIds = remember(extensions, portraitCompanionMap) {
+        extensions.map { it.id }.filter { portraitCompanionMap[it] == true }
+    }
+    val activePortraitCompanionExtId = remember(selectedPortraitCompanionExtId, portraitCompanionExtIds) {
+        resolveSelectedPortraitCompanionExtId(selectedPortraitCompanionExtId, portraitCompanionExtIds)
+    }
+    val declarativeExtensionActions = remember(extensions, extensionActionsMap) {
+        extensions.flatMap { ext ->
+            extensionActionsMap[ext.id].orEmpty().map { action ->
+                ControlBarActionSlotItem(extensionId = ext.id, action = action)
+            }
+        }
+    }
+    return PlayerExtensionUiState(
+        portraitCompanionExtIds = portraitCompanionExtIds,
+        activePortraitCompanionExtId = activePortraitCompanionExtId,
+        anyPortraitCompanion = portraitCompanionExtIds.isNotEmpty(),
+        anyExtensionModal = extensionModalMap.values.any { it },
+        declarativeExtensionActions = declarativeExtensionActions,
+    )
+}
+
+/** 竖屏伴生内容槽（如评论/番剧详情区），承载底部导航栏 inset。 */
+@Composable
+internal fun ColumnScope.PlayerPortraitCompanionPane(
+    extensions: List<PlayerExtension>,
+    controllers: Map<String, ExtensionSessionController>,
+    portraitCompanionExtIds: List<String>,
+    activeCompanionId: String?,
+    onSelectCompanionExtId: (String) -> Unit,
+) {
+    val companionCtrl = activeCompanionId?.let { controllers[it] } ?: return
+    HorizontalDivider()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .navigationBarsPadding(),
+    ) {
+        if (portraitCompanionExtIds.size > 1) {
+            val selectedTabIdx = portraitCompanionExtIds.indexOf(activeCompanionId).coerceAtLeast(0)
+            SecondaryTabRow(selectedTabIndex = selectedTabIdx) {
+                portraitCompanionExtIds.forEach { extId ->
+                    val title = extensions.firstOrNull { it.id == extId }?.displayName ?: extId
+                    Tab(
+                        selected = extId == activeCompanionId,
+                        onClick = { onSelectCompanionExtId(extId) },
+                        text = { Text(title, maxLines = 1) },
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            companionCtrl.PortraitCompanionContent(Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** 顶层全屏全局覆盖层（单层暗色主题隔离，竖屏模式下也拥有完整全屏空间，不被 16:9 视频容器裁剪）。 */
+@Composable
+internal fun BoxScope.PlayerGlobalOverlays(
+    sessionState: PlayerSessionUiState,
+    state: PlayerState,
+    mediaInfo: MediaInfo?,
+    engine: MpvPlayerEngine,
+    controllers: Map<String, ExtensionSessionController>,
+    effectiveError: String?,
+    showInfoPanel: Boolean,
+    systemVolumePct: Int,
+    perfMonitorOverlay: Boolean,
+    isTv: Boolean,
+    onCloseSideDrawer: () -> Unit,
+    onCloseInfoPanel: () -> Unit,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    UvUPlayerOverlayTheme(isTv = isTv) {
+        val spacing = UvUDesignTokens.spacing
+        // 仅外层做 scrim 淡入淡出，右侧抽屉本体通过 animateEnterExit 独立滑入滑出，避免暗幕在视频中间切出竖缝
+        val sideDrawerCtrl = sessionState.activeSideDrawerExtId?.let { controllers[it] }
+        AnimatedVisibility(
+            visible = sideDrawerCtrl != null,
+            enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (sideDrawerCtrl != null) {
+                TvExtensionSideDrawerHost(
+                    isTv = isTv,
+                    onClose = onCloseSideDrawer,
+                    modifier = Modifier.fillMaxSize(),
+                    drawerPanelModifier = Modifier.animateEnterExit(
+                        enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                        exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                    ),
+                ) {
+                    sideDrawerCtrl.SideDrawerContent(
+                        isTv = isTv,
+                        onClose = onCloseSideDrawer,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showInfoPanel && mediaInfo != null,
+            enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (mediaInfo != null) {
+                TechInfoPanel(
+                    mediaInfo = mediaInfo,
+                    state = state,
+                    systemVolumePct = systemVolumePct,
+                    engine = engine,
+                    onClose = onCloseInfoPanel,
+                    isTv = isTv,
+                    modifier = Modifier.fillMaxSize(),
+                    drawerPanelModifier = Modifier.animateEnterExit(
+                        enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                        exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                    ),
+                )
+            }
+        }
+
+        sessionState.toastMessage?.let { msg ->
+            GestureHint(
+                text = msg,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top),
+                    )
+                    .padding(top = spacing.md)
+                    .widthIn(max = 380.dp),
+            )
+        }
+
+        if (perfMonitorOverlay) {
+            PerfMonitorOverlay(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Start),
+                    )
+                    .padding(top = spacing.sm, start = spacing.sm),
+            )
+        }
+
+        effectiveError?.let { err ->
+            PlaybackErrorOverlay(
+                error = err,
+                onRetry = onRetry,
+                onBack = onBack,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** 播放器模态层托管：设置抽屉、选集列表、同目录字幕选择器与全部扩展弹窗。 */
+@Composable
+internal fun PlayerModalHost(
+    viewModel: PlayerSessionViewModel,
+    sessionState: PlayerSessionUiState,
+    state: PlayerState,
+    tracks: TrackList,
+    playTitle: String,
+    speedPresets: List<Float>,
+    playbackEndBehavior: PlaybackEndBehavior,
+    onPlaybackEndBehaviorChange: (PlaybackEndBehavior) -> Unit,
+    showSettingsSheet: Boolean,
+    settingsInitialPane: PlayerSettingsPane = PlayerSettingsPane.SUBTITLE,
+    onDismissSettingsSheet: () -> Unit,
+    showMoreActionsDrawer: Boolean = false,
+    onDismissMoreActionsDrawer: () -> Unit = {},
+    controlsUiModel: PlayerControlsUiModel? = null,
+    controlCallbacks: PlayerControlCallbacks? = null,
+    onPickExternalSubtitle: () -> Unit,
+    isTv: Boolean,
+) {
+    UvUPlayerOverlayTheme(isTv = isTv) {
+        val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val useRightDrawer = isTv || isLandscape
+
+        if (useRightDrawer) {
+            AnimatedVisibility(
+                visible = showSettingsSheet,
+                enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                PlayerSettingsSheet(
+                    tracks = tracks,
+                    currentSpeed = state.rate,
+                    speedPresets = speedPresets,
+                    hwdec = sessionState.currentHwdec,
+                    hdrMode = sessionState.currentHdrMode,
+                    audioOutput = sessionState.currentAudioOutput,
+                    onPickSubtitle = onPickExternalSubtitle,
+                    onPickSiblingSubtitle = {
+                        viewModel.openSiblingSubtitlePicker(onDismissSettingsSheet)
+                    },
+                    onSelectSubtitle = viewModel::selectSubtitleTrack,
+                    onSelectAudio = viewModel::selectAudioTrack,
+                    onSelectSpeed = viewModel::selectSpeed,
+                    onSelectHwdec = viewModel::selectHwdec,
+                    onSelectHdrMode = viewModel::selectHdrMode,
+                    onSelectAudioOutput = viewModel::selectAudioOutput,
+                    onDismiss = onDismissSettingsSheet,
+                    scale = sessionState.subScale,
+                    borderSize = sessionState.subBorder,
+                    bold = sessionState.subBold,
+                    subStyleOverride = sessionState.subStyleOverride,
+                    onScaleChange = viewModel::updateSubScale,
+                    onBorderChange = viewModel::updateSubBorder,
+                    onBoldChange = viewModel::updateSubBold,
+                    onSubStyleOverrideChange = viewModel::updateSubStyleOverride,
+                    subDelaySec = sessionState.subDelaySec,
+                    onAdjustSubDelay = viewModel::adjustSubDelay,
+                    onResetSubDelay = viewModel::resetSubDelay,
+                    videoAspectMode = sessionState.videoAspectMode,
+                    onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                    isTv = isTv,
+                    initialPane = settingsInitialPane,
+                    modifier = Modifier.animateEnterExit(
+                        enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                        exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                    ),
+                )
+            }
+        } else if (showSettingsSheet) {
+            // 竖屏手机使用原生 ModalBottomSheet 纵向动效，不套外层水平 AnimatedVisibility 防 160ms 退场滞留
+            PlayerSettingsSheet(
+                tracks = tracks,
+                currentSpeed = state.rate,
+                speedPresets = speedPresets,
+                hwdec = sessionState.currentHwdec,
+                hdrMode = sessionState.currentHdrMode,
+                audioOutput = sessionState.currentAudioOutput,
+                onPickSubtitle = onPickExternalSubtitle,
+                onPickSiblingSubtitle = {
+                    viewModel.openSiblingSubtitlePicker(onDismissSettingsSheet)
+                },
+                onSelectSubtitle = viewModel::selectSubtitleTrack,
+                onSelectAudio = viewModel::selectAudioTrack,
+                onSelectSpeed = viewModel::selectSpeed,
+                onSelectHwdec = viewModel::selectHwdec,
+                onSelectHdrMode = viewModel::selectHdrMode,
+                onSelectAudioOutput = viewModel::selectAudioOutput,
+                onDismiss = onDismissSettingsSheet,
+                scale = sessionState.subScale,
+                borderSize = sessionState.subBorder,
+                bold = sessionState.subBold,
+                subStyleOverride = sessionState.subStyleOverride,
+                onScaleChange = viewModel::updateSubScale,
+                onBorderChange = viewModel::updateSubBorder,
+                onBoldChange = viewModel::updateSubBold,
+                onSubStyleOverrideChange = viewModel::updateSubStyleOverride,
+                subDelaySec = sessionState.subDelaySec,
+                onAdjustSubDelay = viewModel::adjustSubDelay,
+                onResetSubDelay = viewModel::resetSubDelay,
+                videoAspectMode = sessionState.videoAspectMode,
+                onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                isTv = false,
+                initialPane = settingsInitialPane,
+            )
+        }
+
+        val playbackQueue = sessionState.queue
+        if (useRightDrawer) {
+            AnimatedVisibility(
+                visible = sessionState.showEpisodeSheet && playbackQueue != null,
+                enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (playbackQueue != null) {
+                    PlaybackQueueSheet(
+                        queue = playbackQueue,
+                        endBehavior = playbackEndBehavior,
+                        onEndBehaviorChange = onPlaybackEndBehaviorChange,
+                        onSelect = { index ->
+                            viewModel.setShowEpisodeSheet(false)
+                            if (index != playbackQueue.currentIndex) viewModel.selectQueueIndex(index)
+                        },
+                        onDismiss = { viewModel.setShowEpisodeSheet(false) },
+                        isTv = isTv,
+                        modifier = Modifier.animateEnterExit(
+                            enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                            exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                        ),
+                    )
+                }
+            }
+        } else if (sessionState.showEpisodeSheet && playbackQueue != null) {
+            PlaybackQueueSheet(
+                queue = playbackQueue,
+                endBehavior = playbackEndBehavior,
+                onEndBehaviorChange = onPlaybackEndBehaviorChange,
+                onSelect = { index ->
+                    viewModel.setShowEpisodeSheet(false)
+                    if (index != playbackQueue.currentIndex) viewModel.selectQueueIndex(index)
+                },
+                onDismiss = { viewModel.setShowEpisodeSheet(false) },
+                isTv = false,
+            )
+        }
+
+        if (controlsUiModel != null && controlCallbacks != null) {
+            val density = LocalDensity.current
+            val containerWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp().value }
+            val overflowExt = if (isTv) {
+                val directCount = computeTvDirectExtensionCapsuleCount(
+                    containerWidthDp = containerWidthDp,
+                    hasQueue = controlCallbacks.onOpenEpisodeQueue != null,
+                )
+                controlsUiModel.visibleExtensionActions.drop(directCount)
+            } else {
+                emptyList()
+            }
+            AnimatedVisibility(
+                visible = showMoreActionsDrawer,
+                enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                PlayerMoreActionsDrawer(
+                    uiModel = controlsUiModel,
+                    overflowExtensionActions = overflowExt,
+                    onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
+                    onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
+                    onSeekToChapter = controlCallbacks.onSeekToChapter,
+                    onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
+                    onToggleInfo = controlCallbacks.onToggleInfo,
+                    onDismiss = onDismissMoreActionsDrawer,
+                    isTv = isTv,
+                    modifier = Modifier.animateEnterExit(
+                        enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                        exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                    ),
+                )
+            }
+        }
+
+        if (sessionState.showSiblingSubDialog) {
+            SiblingSubtitleDialog(
+                candidates = sessionState.siblingSubs,
+                playTitle = playTitle,
+                onSelect = viewModel::selectSiblingSubtitle,
+                onDismiss = { viewModel.setShowSiblingSubDialog(false) },
+            )
+        }
+
+        sessionState.controllers.values.forEach { ctrl ->
+            ctrl.OverlayDialogsContent()
+        }
+    }
+}
+
+@Stable
+internal class PortraitOrientationController(
+    private val activity: Activity?,
+) {
+    var fullscreenRequested by mutableStateOf(false)
+        private set
+    var awaitingPortraitRelease by mutableStateOf(false)
+        private set
+
+    fun enterFullscreen() {
+        fullscreenRequested = true
+        awaitingPortraitRelease = false
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    fun exitFullscreen() {
+        fullscreenRequested = false
+        awaitingPortraitRelease = true
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    }
+
+    fun releaseOrientationLock() {
+        awaitingPortraitRelease = false
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+}
+
+@Composable
+internal fun rememberPortraitOrientationController(
+    activity: Activity?,
+    orientation: Int,
+): PortraitOrientationController {
+    val controller = remember(activity) { PortraitOrientationController(activity) }
+    LaunchedEffect(orientation, controller.awaitingPortraitRelease) {
+        if (controller.awaitingPortraitRelease && orientation == Configuration.ORIENTATION_PORTRAIT) {
+            delay(350)
+            controller.releaseOrientationLock()
+        }
+    }
+    DisposableEffect(activity) {
+        onDispose { controller.releaseOrientationLock() }
+    }
+    return controller
+}
+
+@Composable
+internal fun PlayerWindowSideEffects(
+    activity: Activity?,
+    lifecycleOwner: LifecycleOwner,
+    viewModel: PlayerSessionViewModel,
+    state: PlayerState,
+    mediaInfo: MediaInfo?,
+    hdrMode: HdrMode,
+) {
+    DisposableEffect(state.paused, state.status) {
+        activity?.window?.let { window ->
+            if (state.shouldKeepScreenOn()) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        onDispose {}
+    }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onLifecycleStop()
+                Lifecycle.Event.ON_START -> viewModel.onLifecycleStart()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hdrEnabled = hdrMode == HdrMode.HDR_PASSTHROUGH ||
+        (hdrMode == HdrMode.AUTO && viewModel.platformInfo.supportsHdr)
+    val gamma = mediaInfo?.hdrInfo?.gamma
+    val isDolbyVision = mediaInfo?.hdrInfo?.isDolbyVision == true
+    val gpuApi = mediaInfo?.gpuApi
+    DisposableEffect(gamma, isDolbyVision, hdrEnabled, gpuApi) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            activity?.window?.let { w ->
+                val wantHdr = hdrEnabled &&
+                    gpuApi == "vulkan" &&
+                    (gamma == "pq" || gamma == "hlg" || isDolbyVision)
+                w.colorMode = if (wantHdr) ActivityInfo.COLOR_MODE_HDR else ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= 33) {
+                activity?.window?.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.PlayerControlsLayer(
+    uiModel: PlayerControlsUiModel,
+    callbacks: PlayerControlCallbacks,
+    positionFlow: StateFlow<Long>,
+    gestureState: PlayerGestureState,
+    rootFocusRequester: FocusRequester,
+    onRegisterTvScrubCanceler: (((() -> Boolean)?)) -> Unit = {},
+) {
+    UvUPlayerOverlayTheme(isTv = uiModel.isTv) {
+        if (uiModel.isTv) {
+            // TV HUD 常驻组合（不在外层包 AnimatedVisibility），视觉层在 TvPlayerOverlay 内部淡入淡出
+            TvPlayerOverlay(
+                uiModel = uiModel,
+                callbacks = callbacks,
+                positionFlow = positionFlow,
+                rootFocusRequester = rootFocusRequester,
+                modifier = Modifier.fillMaxSize(),
+                onRegisterScrubCanceler = onRegisterTvScrubCanceler,
+            )
+        } else {
+            AnimatedVisibility(
+                visible = uiModel.showControls,
+                enter = fadeIn(tween(UvUMotion.HUD_ENTER_MS, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(UvUMotion.HUD_EXIT_MS, easing = FastOutSlowInEasing)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                PlayerControls(
+                    uiModel = uiModel,
+                    callbacks = callbacks,
+                    positionFlow = positionFlow,
+                    interactive = uiModel.showControls,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        PlayerGestureHints(
+            gestureState = gestureState,
+            longPressSpeed = uiModel.longPressSpeed,
+            isPortraitCompanion = uiModel.isPortraitCompanion,
+        )
+    }
+}
+
+internal fun executeTopOverlayClose(
+    overlayState: PlayerOverlayState,
+    controllers: Map<String, ExtensionSessionController>,
+    onCloseSideDrawer: () -> Unit,
+    onCloseInfoPanel: () -> Unit,
+    onCloseSettings: () -> Unit,
+    onCloseEpisodeQueue: () -> Unit,
+    onCloseSiblingSubs: () -> Unit,
+    onCloseMoreActions: () -> Unit = {},
+    onClosePlaybackError: () -> Unit,
+): Boolean = when (resolveTopOverlayCloseAction(overlayState)) {
+    TopOverlayCloseAction.CLOSE_EXTENSION_MODAL -> controllers.values.any { it.requestCloseModal() }
+    TopOverlayCloseAction.CLOSE_SIDE_DRAWER -> {
+        onCloseSideDrawer()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_INFO_PANEL -> {
+        onCloseInfoPanel()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_SETTINGS -> {
+        onCloseSettings()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_EPISODE_QUEUE -> {
+        onCloseEpisodeQueue()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_SIBLING_SUBS -> {
+        onCloseSiblingSubs()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_MORE_ACTIONS -> {
+        onCloseMoreActions()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_PLAYBACK_ERROR -> {
+        onClosePlaybackError()
+        true
+    }
+    TopOverlayCloseAction.NONE -> false
+}
+
+internal fun dispatchPlayerHardwareKeyDown(
+    keyEvent: KeyEvent,
+    viewModel: PlayerSessionViewModel,
+    sessionState: PlayerSessionUiState,
+    state: PlayerState,
+    showControls: Boolean,
+    overlayState: PlayerOverlayState,
+    onSetShowControls: (Boolean) -> Unit,
+    onSetShowInfoPanel: (Boolean) -> Unit,
+    onCloseTopOverlay: () -> Boolean,
+    onCancelActiveScrub: () -> Boolean = { false },
+    onRenewControlsDeadline: (Boolean) -> Unit,
+): Boolean {
+    if (keyEvent.action != KeyEvent.ACTION_DOWN) return false
+    val action = resolveTvRemoteKeyDown(
+        keyCode = keyEvent.keyCode,
+        repeatCount = keyEvent.repeatCount,
+        hudVisible = showControls,
+        hasModalOrDrawer = overlayState.hasAnyModal,
+        infoPanelOnlyOpen = overlayState.infoPanelOnlyOpen,
+    )
+    return when (action.command) {
+        TvRemoteKeyCommand.PLAY_PAUSE -> {
+            if (state.paused) viewModel.requestPlay() else viewModel.requestPause()
+            onRenewControlsDeadline(true)
+            true
+        }
+        TvRemoteKeyCommand.PLAY -> {
+            viewModel.requestPlay()
+            onRenewControlsDeadline(true)
+            true
+        }
+        TvRemoteKeyCommand.PAUSE -> {
+            viewModel.requestPause()
+            onRenewControlsDeadline(true)
+            true
+        }
+        TvRemoteKeyCommand.SEEK_DELTA -> {
+            val base = viewModel.engine.position.value
+            val target = (base + action.seekDeltaMs).coerceIn(0L, state.durationMs.coerceAtLeast(0L))
+            viewModel.performSeekTo(target)
+            viewModel.showToast("跳转至 ${formatTimeMs(target)}")
+            onRenewControlsDeadline(false)
+            true
+        }
+        TvRemoteKeyCommand.TOGGLE_HUD -> {
+            val next = !showControls
+            onSetShowControls(next)
+            if (next) onRenewControlsDeadline(true)
+            true
+        }
+        TvRemoteKeyCommand.SHOW_HUD -> {
+            onRenewControlsDeadline(true)
+            true
+        }
+        TvRemoteKeyCommand.TOGGLE_INFO -> {
+            onSetShowInfoPanel(!overlayState.showInfoPanel)
+            true
+        }
+        TvRemoteKeyCommand.CLOSE_TOP_OVERLAY -> {
+            when {
+                onCloseTopOverlay() -> Unit
+                onCancelActiveScrub() -> Unit
+                showControls -> onSetShowControls(false)
+            }
+            true
+        }
+        TvRemoteKeyCommand.FORWARD_TO_EXTENSION -> {
+            sessionState.controllers.values.any { ctrl -> ctrl.onKeyEvent(keyEvent.keyCode) }
+        }
+        TvRemoteKeyCommand.NONE -> {
+            if (showControls && !overlayState.hasAnyModal) {
+                onRenewControlsDeadline(false)
+            }
+            false
+        }
+    }
+}

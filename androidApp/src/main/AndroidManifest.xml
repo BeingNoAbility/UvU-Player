@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 网络(WebDAV/SMB/外部 http/https 拉起) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- TV/无 DocumentsUI 设备本地直读目录权限兜底 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+
+    <!-- Android TV Leanback 与无触摸屏兼容声明 -->
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <!-- OpenGL ES 2.0(libmpv gpu 渲染) -->
+    <uses-feature
+        android:glEsVersion="0x00020000"
+        android:required="true" />
+
+    <!-- Android 11+ 包可见性：保证 SAF 文件/目录选择器 resolveActivity() 探测有效 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".UvUApplication"
+        android:allowBackup="false"
+        android:banner="@drawable/tv_banner"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:usesCleartextTraffic="true"
+        android:label="UvU Player"
+        android:supportsRtl="true"
+        android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!--
+            MainActivity: 托管 Compose, 处理外部拉起。
+            launchMode=singleTop: 已有实例时走 onNewIntent 而非重建。
+            intent-filter(P1-6, 见 DESIGN.md §11.6):
+              1. 通用 video/* (content/file/http/https, 覆盖最广)
+              2. SEND 分享
+              3. 扩展名 pathPattern 兜底(兼容不报 mimeType 的管理器)
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|locale|layoutDirection|uiMode|density"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+
+            <!-- 启动器入口（手机 + Android TV Leanback） -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+
+            <!-- 1. 通用 video/* (覆盖 content/file/http/https) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="video/*" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
+            <!-- 2. SEND 分享 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+
+            <!-- 3. 扩展名 pathPattern 兜底 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.mp4" />
+                <data android:pathPattern=".*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\.mkv" />
+                <data android:pathPattern=".*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\.avi" />
+                <data android:pathPattern=".*\..*\.avi" />
+                <data android:pathPattern=".*\..*\..*\.avi" />
+                <data android:pathPattern=".*\.mov" />
+                <data android:pathPattern=".*\..*\.mov" />
+                <data android:pathPattern=".*\..*\..*\.mov" />
+                <data android:pathPattern=".*\.webm" />
+                <data android:pathPattern=".*\..*\.webm" />
+                <data android:pathPattern=".*\..*\..*\.webm" />
+                <data android:pathPattern=".*\.flv" />
+                <data android:pathPattern=".*\..*\.flv" />
+                <data android:pathPattern=".*\..*\..*\.flv" />
+                <data android:pathPattern=".*\.m4v" />
+                <data android:pathPattern=".*\..*\.m4v" />
+                <data android:pathPattern=".*\..*\..*\.m4v" />
+                <data android:pathPattern=".*\.ts" />
+                <data android:pathPattern=".*\..*\.ts" />
+                <data android:pathPattern=".*\..*\..*\.ts" />
+                <data android:pathPattern=".*\.m2ts" />
+                <data android:pathPattern=".*\..*\.m2ts" />
+                <data android:pathPattern=".*\..*\..*\.m2ts" />
+                <data android:pathPattern=".*\.wmv" />
+                <data android:pathPattern=".*\..*\.wmv" />
+                <data android:pathPattern=".*\..*\..*\.wmv" />
+                <data android:pathPattern=".*\.rm" />
+                <data android:pathPattern=".*\..*\.rm" />
+                <data android:pathPattern=".*\.rmvb" />
+                <data android:pathPattern=".*\..*\.rmvb" />
+            </intent-filter>
+        </activity>
+
+        <!-- 播放器独立 Activity: 与首页分离, 退出走系统级跨 Activity 预测返回(首页始终竖屏, 无旋转闪烁/黑屏)。
+             方向由 PlayerScreen 按视频尺寸动态锁定, 不在 manifest 固定。
+             B-04: uiMode|smallestScreenSize|screenLayout|density 防深色模式自动切换/折叠屏开合/分屏密度变化
+             触发整 Activity 重建(mpv 全量销毁重建, 中断数秒); 播放器 UI 自绘黑底不依赖重建换肤。
+             singleTop 配合 CLEAR_TOP 启动标志和 onNewIntent 重载协议：外部/应用内新媒体请求替换当前播放器，
+             不在任务栈叠加 Main/Player。 -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:enableOnBackInvokedCallback="true"
+            android:theme="@style/Theme.UvU.Player"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|locale|layoutDirection|uiMode|density"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
+    </application>
+
+</manifest>

@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "explicitSeasonCases": [
+    { "title": "葬送的芙莉莲", "expectedSeason": null },
+    { "title": "碧蓝之海 第三季", "expectedSeason": 3 },
+    { "title": "Re:Zero Season 2", "expectedSeason": 2 },
+    { "title": "Attack on Titan 3rd Season", "expectedSeason": 3 },
+    { "title": "Kaguya-sama S04", "expectedSeason": 4 },
+    { "title": "第十二期", "expectedSeason": 12 },
+    { "title": "転生史S2", "expectedSeason": 2 },
+    { "title": "Steins;Gate 第2期", "expectedSeason": 2 }
+  ],
+  "selectAnimeForSeasonCases": [
+    {
+      "name": "exact_season_3_selected",
+      "animes": [
+        { "animeId": 100, "animeTitle": "碧蓝之海" },
+        { "animeId": 200, "animeTitle": "碧蓝之海 第二季" },
+        { "animeId": 300, "animeTitle": "碧蓝之海 第三季" }
+      ],
+      "season": 3,
+      "expectedAnimeId": 300
+    },
+    {
+      "name": "season_1_prefers_sole_unmarked_when_others_gt_1",
+      "animes": [
+        { "animeId": 100, "animeTitle": "碧蓝之海" },
+        { "animeId": 200, "animeTitle": "碧蓝之海 第二季" }
+      ],
+      "season": 1,
+      "expectedAnimeId": 100
+    },
+    {
+      "name": "ambiguous_season_3_returns_null",
+      "animes": [
+        { "animeId": 300, "animeTitle": "某番 第三季" },
+        { "animeId": 301, "animeTitle": "某番 Season 3" }
+      ],
+      "season": 3,
+      "expectedAnimeId": null
+    },
+    {
+      "name": "single_unmarked_valid_for_season_1_rejected_for_season_2",
+      "animes": [
+        { "animeId": 100, "animeTitle": "葬送的芙莉莲" }
+      ],
+      "season": 2,
+      "expectedAnimeId": null
+    }
+  ],
+  "locateEpisodeCases": [
+    {
+      "name": "direct_episode_hint_match",
+      "episodes": [
+        { "episodeId": 3006, "episodeNumber": "6", "episodeTitle": "第6话" },
+        { "episodeId": 3007, "episodeNumber": "7", "episodeTitle": "第7话" }
+      ],
+      "fileName": "碧蓝之海 S03E07.mkv",
+      "episodeHint": 7,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "expectedEpisodeId": 3007
+    },
+    {
+      "name": "continuous_series_ordinal_fallback",
+      "episodes": [
+        { "episodeId": 3012, "episodeNumber": "12", "episodeTitle": "第12话" },
+        { "episodeId": 3013, "episodeNumber": "13", "episodeTitle": "第13话" },
+        { "episodeId": 3014, "episodeNumber": "14", "episodeTitle": "第14话" }
+      ],
+      "fileName": "我推的孩子 S02E02.mkv",
+      "episodeHint": 2,
+      "episodeOrdinalHint": 2,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": false,
+      "expectedEpisodeId": 3013
+    },
+    {
+      "name": "negative_offset_continuous_shift",
+      "episodes": [
+        { "episodeId": 14, "episodeNumber": "14", "episodeTitle": "第14话" },
+        { "episodeId": 15, "episodeNumber": "15", "episodeTitle": "第15话" }
+      ],
+      "fileName": "S02E04.mkv",
+      "episodeHint": 4,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": -11,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": false,
+      "expectedEpisodeId": 15
+    },
+    {
+      "name": "gapped_series_ordinal_rejects_guessing",
+      "episodes": [
+        { "episodeId": 101, "episodeNumber": "1", "episodeTitle": "第1话" },
+        { "episodeId": 103, "episodeNumber": "3", "episodeTitle": "第3话" }
+      ],
+      "fileName": "S01E02.mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": 2,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": false,
+      "expectedEpisodeId": null
+    },
+    {
+      "name": "single_episode_movie_fallback_when_no_episode_hint",
+      "episodes": [
+        { "episodeId": 7001, "episodeNumber": "1", "episodeTitle": "剧场版正片" }
+      ],
+      "fileName": "[DBD-Raws][4K_HDR][铃芽之旅][2160P].mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "expectedEpisodeId": 7001
+    },
+    {
+      "name": "movie_with_bd_specials_selects_sole_numbered_feature",
+      "episodes": [
+        { "episodeId": 170410001, "episodeNumber": "1", "episodeTitle": "剧场版" },
+        { "episodeId": 170419001, "episodeNumber": "S1", "episodeTitle": "S1 12 Minute Preview" },
+        { "episodeId": 170419002, "episodeNumber": "S2", "episodeTitle": "S2 Making Documentary" }
+      ],
+      "fileName": "[DBD-Raws][4K_HDR][铃芽之旅][Suzume no Tojimari][2022][BDRip].mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "expectedEpisodeId": 170410001
+    },
+    {
+      "name": "sibling_min_episode_relative_mapping",
+      "episodes": [
+        { "episodeId": 8001, "episodeNumber": "1", "episodeTitle": "第1话" },
+        { "episodeId": 8008, "episodeNumber": "8", "episodeTitle": "第8话" }
+      ],
+      "fileName": "34.mkv",
+      "episodeHint": 34,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "siblingMinEpisode": 27,
+      "expectedEpisodeId": 8008
+    }
+  ],
+  "selectAnimeForFileNameSearchCases": [
+    {
+      "name": "filename_search_prefers_season_2_over_first_result",
+      "fileName": "碧蓝之海 S02E03.mkv",
+      "seasonHint": 2,
+      "animes": [
+        { "animeId": 100, "animeTitle": "碧蓝之海" },
+        { "animeId": 200, "animeTitle": "碧蓝之海 第二季" }
+      ],
+      "expectedAnimeId": 200
+    },
+    {
+      "name": "filename_search_falls_back_to_first_when_season_unmatched",
+      "fileName": "某番剧 特别篇.mkv",
+      "seasonHint": null,
+      "animes": [
+        { "animeId": 301, "animeTitle": "某番剧 TV" },
+        { "animeId": 302, "animeTitle": "某番剧 剧场版" }
+      ],
+      "expectedAnimeId": 301
+    }
+  ]
+}

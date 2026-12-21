@@ -1,0 +1,429 @@
+package io.github.beingnoability.uvuplayer.local
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.documentfile.provider.DocumentFile
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
+import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.media.MediaKeys
+import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
+import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
+import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
+import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
+import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
+import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
+import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
+import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
+import io.github.beingnoability.uvuplayer.ui.local.DirectLocalPathDialog
+import io.github.beingnoability.uvuplayer.ui.local.LocalBrowserScreen
+import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.net.URI
+
+internal object LocalMediaSourceSupport {
+    suspend fun computePrefixMd5AndSize(
+        context: Context?,
+        rawUriOrPath: String,
+        hintSize: Long?,
+        maxBytes: Long,
+    ): MediaPrefixHash? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L) return@withContext null
+        if (rawUriOrPath.startsWith("/")) {
+            return@withContext hashFile(File(rawUriOrPath), maxBytes)
+        }
+        if (rawUriOrPath.startsWith("file://", ignoreCase = true)) {
+            val filePath = runCatching { URI(rawUriOrPath).path }.getOrNull()
+                ?: Uri.parse(rawUriOrPath)?.path
+                ?: rawUriOrPath.removePrefix("file://")
+            return@withContext hashFile(File(filePath), maxBytes)
+        }
+        val resolver = context?.contentResolver ?: return@withContext null
+        val uri = runCatching { Uri.parse(rawUriOrPath) }.getOrNull() ?: return@withContext null
+        val totalSize = hintSize?.takeIf { it > 0L }
+            ?: runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L }
+                }
+            }.getOrNull()
+            ?: runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                        cursor.getLong(idx).takeIf { it > 0L }
+                    } else null
+                }
+            }.getOrNull()
+
+        resolver.openInputStream(uri)?.use { input ->
+            val (hashedBytes, digestHex) = StreamingPrefixHasher.hashStreamPrefix(input, maxBytes)
+            if (hashedBytes <= 0L) return@withContext null
+            val resolvedSize = totalSize ?: StreamingPrefixHasher.countRemainingAndTotal(input, hashedBytes)
+            return@withContext MediaPrefixHash(sizeBytes = resolvedSize, prefixMd5Hex = digestHex)
+        }
+        null
+    }
+
+    private suspend fun hashFile(file: File, maxBytes: Long): MediaPrefixHash? {
+        if (!file.isFile || !file.canRead()) return null
+        val totalSize = file.length()
+        if (totalSize <= 0L) return null
+        FileInputStream(file).use { input ->
+            val (hashedBytes, digestHex) = StreamingPrefixHasher.hashStreamPrefix(input, maxBytes)
+            if (hashedBytes <= 0L) return null
+            return MediaPrefixHash(sizeBytes = totalSize, prefixMd5Hex = digestHex)
+        }
+    }
+
+    suspend fun listSiblingSubtitles(
+        context: Context?,
+        contentUri: String,
+        videoTitle: String,
+        preference: String,
+    ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
+        if (isDirectFileUri(contentUri)) {
+            val entries = listDirectSiblingEntries(contentUri)
+            return@withContext SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
+                .map { entry -> directFileCandidate(entry) }
+        }
+        val appContext = context ?: return@withContext emptyList()
+        val entries = listSafSiblingEntries(appContext, contentUri)
+        SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
+            .map { entry -> safCandidate(appContext, entry) }
+    }
+
+    suspend fun listAllSiblingSubtitles(
+        context: Context?,
+        contentUri: String,
+    ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
+        if (isDirectFileUri(contentUri)) {
+            val entries = listDirectSiblingEntries(contentUri)
+            return@withContext SiblingSubtitleMatcher.allSubtitles(entries)
+                .map { entry -> directFileCandidate(entry) }
+        }
+        val appContext = context ?: return@withContext emptyList()
+        val entries = listSafSiblingEntries(appContext, contentUri)
+        SiblingSubtitleMatcher.allSubtitles(entries)
+            .map { entry -> safCandidate(appContext, entry) }
+    }
+
+    private fun isDirectFileUri(raw: String): Boolean =
+        raw.startsWith("file://", ignoreCase = true) || raw.startsWith("/")
+
+    private fun listDirectSiblingEntries(contentUri: String): List<MediaEntry> {
+        val filePath = if (contentUri.startsWith("file://", ignoreCase = true)) {
+            runCatching { URI(contentUri).path }.getOrNull()
+                ?: Uri.parse(contentUri).path
+                ?: contentUri.removePrefix("file://")
+        } else {
+            contentUri
+        }
+        val parent = File(filePath).parentFile ?: return emptyList()
+        val children = parent.listFiles() ?: return emptyList()
+        return children.asSequence()
+            .filter { it.isFile && it.canRead() }
+            .map { MediaEntry(name = it.name, path = it.absolutePath, isDirectory = false, size = it.length()) }
+            .toList()
+    }
+
+    private fun listSafSiblingEntries(context: Context, contentUri: String): List<MediaEntry> {
+        val doc = DocumentFile.fromSingleUri(context, Uri.parse(contentUri)) ?: return emptyList()
+        val parent = doc.parentFile ?: return emptyList()
+        return parent.listFiles()
+            .filter { it.isFile && !it.name.isNullOrBlank() }
+            .map { MediaEntry(name = it.name!!, path = it.uri.toString(), isDirectory = false) }
+    }
+
+    private fun directFileCandidate(entry: MediaEntry): SiblingSubtitleCandidate =
+        SiblingSubtitleCandidate(entry.name) { dest ->
+            val maxBytes = maxExternalSubtitleBytesFor(entry.name)
+            runSuspendCatching {
+                File(entry.path).inputStream().use { input ->
+                    dest.outputStream().use { output -> input.copyExternalSubtitleTo(output, maxBytes) }
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+    private fun safCandidate(context: Context, entry: MediaEntry): SiblingSubtitleCandidate =
+        SiblingSubtitleCandidate(entry.name) { dest ->
+            val maxBytes = maxExternalSubtitleBytesFor(entry.name)
+            runSuspendCatching {
+                context.contentResolver.openInputStream(Uri.parse(entry.path))?.use { input ->
+                    dest.outputStream().use { output -> input.copyExternalSubtitleTo(output, maxBytes) }
+                } != null
+            }.getOrDefault(false)
+        }
+}
+
+class LocalMediaSourceProvider(
+    private val repositoryProvider: (Context) -> LocalDirectoryRepository = LocalDirectoryRepositoryProvider::get,
+) : MediaSourceProvider {
+
+    override val providerId: String = "LOCAL"
+    override val displayName: String = "本地"
+    override val remoteFdScheme: String = "content"
+    override val defaultSourceKind: MediaSourceKind = MediaSourceKind.LOCAL
+    override val supportedProviderIds: Set<String> = setOf("LOCAL", "CONTENT_URI")
+    override val addChoices: List<AddSourceChoice> = listOf(
+        AddSourceChoice(CHOICE_ADD_SAF, "本地目录 (系统文件选择器)"),
+        AddSourceChoice(CHOICE_ADD_DIRECT, "本地/USB 目录路径 (无系统文件管理器适用)"),
+    )
+
+    override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
+        mediaKey?.startsWith("local:") == true || contentUri != null
+
+    override fun resolveRecordKey(target: PreparedPlaybackTarget): String =
+        target.mediaKey ?: MediaKeys.local(target.contentUri ?: target.recordUrl.ifBlank { target.url })
+
+    override fun stableRemoteKey(target: PreparedPlaybackTarget, recordKey: String): String? = null
+
+    override fun resolveExtensionSourceKind(target: PreparedPlaybackTarget): ExtensionSourceKind =
+        if (!target.contentUri.isNullOrBlank()) ExtensionSourceKind.CONTENT_URI else ExtensionSourceKind.LOCAL
+
+    override fun resolveLogicalPath(target: PreparedPlaybackTarget): String {
+        val rawContentUri = target.contentUri?.takeIf { it.isNotBlank() }
+        if (rawContentUri != null && rawContentUri.startsWith("content://", ignoreCase = true)) {
+            val docSegment = rawContentUri.substringAfter("/document/", missingDelimiterValue = "")
+                .ifEmpty { rawContentUri.substringAfter("/tree/", missingDelimiterValue = "") }
+                .substringBefore('?')
+                .substringBefore('#')
+            if (docSegment.isNotEmpty()) {
+                val decoded = decodeUrlComponentPreservingPlus(docSegment)
+                val withoutVolume = if (':' in decoded) decoded.substringAfter(':') else decoded
+                return withoutVolume.replace('\\', '/').replace(Regex("/+"), "/").trim('/')
+            }
+        }
+        val rawPath = target.recordUrl.ifBlank { target.url }
+        val normalized = when {
+            rawPath.startsWith("file://", ignoreCase = true) -> {
+                val uriRawPath = runCatching { URI(rawPath).rawPath }.getOrNull() ?: rawPath.removePrefix("file://")
+                decodeUrlComponentPreservingPlus(uriRawPath)
+            }
+            rawPath.startsWith("/") -> rawPath
+            else -> return ""
+        }
+        return normalized
+            .replace('\\', '/')
+            .removePrefix("/storage/emulated/0/")
+            .removePrefix("/sdcard/")
+            .replace(Regex("/+"), "/")
+            .trim('/')
+    }
+
+    override suspend fun validateRecentLaunch(
+        context: Context,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val canonicalUrl = request.url.ifBlank { request.contentUri.orEmpty() }
+        check(canonicalUrl.isNotBlank()) { "本地播放地址无效" }
+        val resolvedProviderId = if (request.providerId == "CONTENT_URI") "CONTENT_URI" else providerId
+        return PreparedPlaybackTarget(
+            url = request.contentUri ?: canonicalUrl,
+            recordUrl = canonicalUrl,
+            headers = emptyMap(),
+            httpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
+            contentUri = request.contentUri,
+            mediaKey = request.mediaKey,
+            providerId = resolvedProviderId,
+            sourceKind = MediaSourceKind.LOCAL,
+            fileSizeBytes = request.fileSizeBytes,
+            metadataBag = request.metadataBag,
+        )
+    }
+
+    override suspend fun preparePlayback(
+        context: Context,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget {
+        val playUrl = request.contentUri ?: request.url
+        val resolvedProviderId = if (request.providerId == "CONTENT_URI") "CONTENT_URI" else providerId
+        return PreparedPlaybackTarget(
+            url = playUrl,
+            recordUrl = request.url,
+            headers = emptyMap(),
+            httpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
+            contentUri = request.contentUri,
+            mediaKey = request.mediaKey,
+            providerId = resolvedProviderId,
+            sourceKind = MediaSourceKind.LOCAL,
+            fileSizeBytes = request.fileSizeBytes,
+        )
+    }
+
+    override suspend fun computePrefixMd5AndSize(
+        context: Context?,
+        media: PlayableMedia,
+        maxBytes: Long,
+    ): MediaPrefixHash? = LocalMediaSourceSupport.computePrefixMd5AndSize(
+        context = context,
+        rawUriOrPath = media.contentUri ?: media.url,
+        hintSize = media.fileSizeBytes,
+        maxBytes = maxBytes,
+    )
+
+    override suspend fun listSiblingSubtitles(
+        context: Context?,
+        mediaKey: String?,
+        contentUri: String?,
+        videoTitle: String,
+        preference: String,
+    ): List<SiblingSubtitleCandidate> {
+        val target = resolveLocalTarget(mediaKey, contentUri) ?: return emptyList()
+        return LocalMediaSourceSupport.listSiblingSubtitles(context, target, videoTitle, preference)
+    }
+
+    override suspend fun listAllSiblingSubtitles(
+        context: Context?,
+        mediaKey: String?,
+        contentUri: String?,
+    ): List<SiblingSubtitleCandidate> {
+        val target = resolveLocalTarget(mediaKey, contentUri) ?: return emptyList()
+        return LocalMediaSourceSupport.listAllSiblingSubtitles(context, target)
+    }
+
+    private fun resolveLocalTarget(mediaKey: String?, contentUri: String?): String? {
+        if (!contentUri.isNullOrBlank()) return contentUri
+        if (mediaKey != null && mediaKey.startsWith("local:")) {
+            return mediaKey.removePrefix("local:").takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    override suspend fun loadItems(context: Context): List<MediaSourceEntryItem> {
+        val repo = repositoryProvider(context.applicationContext)
+        return repo.loadAll().map { dir ->
+            MediaSourceEntryItem(
+                providerId = providerId,
+                id = dir.uri,
+                name = dir.name,
+                subtitle = dir.uri,
+                isDirectory = true,
+            )
+        }
+    }
+
+    override suspend fun removeItem(context: Context, itemId: String) {
+        repositoryProvider(context.applicationContext).remove(itemId)
+    }
+
+    @Composable
+    override fun AddChoiceFlow(
+        choiceId: String,
+        onItemsUpdated: () -> Unit,
+        onDismiss: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val context = LocalContext.current.applicationContext
+        val repo = remember(context) { repositoryProvider(context) }
+        val scope = rememberCoroutineScope()
+        var directPathReason by remember(choiceId) {
+            mutableStateOf(
+                if (choiceId == CHOICE_ADD_DIRECT) {
+                    "请授予存储读取权限，并从挂载存储中选取或直接输入目录路径。"
+                } else {
+                    null
+                },
+            )
+        }
+        var safLaunched by remember(choiceId) { mutableStateOf(false) }
+
+        fun addUri(uri: String) {
+            scope.launch {
+                runSuspendCatching { repo.add(uri) }.fold(
+                    onSuccess = {
+                        onItemsUpdated()
+                        onDismiss()
+                    },
+                    onFailure = {
+                        onError("本地目录添加失败")
+                        onDismiss()
+                    },
+                )
+            }
+        }
+
+        val pickLocalTreeLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocumentTree(),
+        ) { treeUri: Uri? ->
+            if (treeUri != null) {
+                addUri(treeUri.toString())
+            } else if (directPathReason == null) {
+                onDismiss()
+            }
+        }
+
+        if (choiceId == CHOICE_ADD_SAF && !safLaunched && directPathReason == null) {
+            LaunchedEffect(choiceId) {
+                safLaunched = true
+                safeLaunchDocumentTree(
+                    launcher = pickLocalTreeLauncher,
+                    onUnavailable = {
+                        directPathReason =
+                            "当前系统未安装系统文件选择器（DocumentsUI），请授权后直接选取或输入本地/USB 目录路径。"
+                    },
+                )
+            }
+        }
+
+        directPathReason?.let { reason ->
+            DirectLocalPathDialog(
+                reasonMessage = reason,
+                onConfirmPath = { path ->
+                    directPathReason = null
+                    addUri(path)
+                },
+                onDismiss = {
+                    directPathReason = null
+                    onDismiss()
+                },
+            )
+        }
+    }
+
+    @Composable
+    override fun BrowserContent(
+        itemId: String,
+        onPlay: (PlayableMedia) -> Unit,
+        onExit: () -> Unit,
+    ) {
+        val context = LocalContext.current.applicationContext
+        val repo = remember(context) { repositoryProvider(context) }
+        val playbackRepo = remember(context) { PlaybackRecordRepositoryImpl.get(context) }
+        LocalBrowserScreen(
+            onPlay = onPlay,
+            repository = repo,
+            playbackRepository = playbackRepo,
+            initialUri = itemId,
+            onExit = onExit,
+        )
+    }
+
+    companion object {
+        const val CHOICE_ADD_SAF = "add_local_saf"
+        const val CHOICE_ADD_DIRECT = "add_local_direct"
+    }
+}

@@ -1,0 +1,683 @@
+package io.github.beingnoability.uvuplayer.ui.player
+
+import android.app.Activity
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.SurfaceView
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
+import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
+import io.github.beingnoability.uvuplayer.ui.AppBackHandler
+import io.github.beingnoability.uvuplayer.ui.local.safeLaunchOpenDocument
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * 纯净统一播放器编排层（手机 + Android TV）：
+ * - 引擎/切集/跨源 FD/进度落盘/扩展会话由 [PlayerSessionViewModel] 托管；
+ * - 手势与提示由 [PlayerGestureLayer] 托管，控制栏、全局覆盖层与模态弹窗由 [PlayerModalHost] 托管；
+ * - 覆盖层叠放与返回仲裁统一由 [PlayerOverlayState] 与 [resolveTopOverlayCloseAction] 单源驱动。
+ */
+@Composable
+fun PlayerScreen(
+    viewModel: PlayerSessionViewModel,
+    playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    onPlaybackEndBehaviorChange: (PlaybackEndBehavior) -> Unit = {},
+    longPressSpeed: Float = 2f,
+    speedPresets: List<Float> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f),
+    perfMonitorOverlay: Boolean = false,
+    onRegisterKeyEventHandler: (((KeyEvent) -> Boolean) -> Unit)? = null,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val isTv = rememberIsTvDevice()
+    val configuration = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val engine = viewModel.engine
+    val sessionState by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by viewModel.engineState.collectAsStateWithLifecycle()
+    val mediaInfo by viewModel.mediaInfo.collectAsStateWithLifecycle()
+    val tracks by viewModel.tracks.collectAsStateWithLifecycle()
+    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
+
+    val playTitle = sessionState.prepared?.playTitle ?: sessionState.currentRequest?.title.orEmpty()
+    val playbackQueue = sessionState.queue
+    val controllers = sessionState.controllers
+    val effectiveError = sessionState.credentialError ?: state.error
+
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialPane by remember { mutableStateOf(PlayerSettingsPane.SUBTITLE) }
+    var showMoreActionsDrawer by remember { mutableStateOf(false) }
+    var showInfoPanel by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var extensionOverflowMenuOpen by remember { mutableStateOf(false) }
+    var isScreenLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var unlockPillGeneration by remember { mutableLongStateOf(0L) }
+    var screenshotInProgress by remember { mutableStateOf(false) }
+    var videoSurfaceView by remember { mutableStateOf<SurfaceView?>(null) }
+    var sliderDragging by remember { mutableStateOf(false) }
+    var controlsInteractionGeneration by remember { mutableLongStateOf(0L) }
+
+    fun renewControlsDeadline(show: Boolean = false) {
+        if (show) showControls = true
+        controlsInteractionGeneration++
+    }
+
+    val gestureState = rememberPlayerGestureState()
+    PlayerWindowSideEffects(
+        activity = activity,
+        lifecycleOwner = lifecycleOwner,
+        viewModel = viewModel,
+        state = state,
+        mediaInfo = mediaInfo,
+        hdrMode = sessionState.currentHdrMode,
+    )
+
+    // 外部字幕与插件文件选择桥接
+    val pickSubLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) viewModel.importExternalSubtitle(uri)
+    }
+    var pendingExtensionFileCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    val pickExtensionFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val callback = pendingExtensionFileCallback
+        pendingExtensionFileCallback = null
+        if (uri != null && callback != null) {
+            viewModel.importExtensionExternalFile(uri, callback)
+        }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.pickLocalFileRequests.collect { request ->
+            pendingExtensionFileCallback = request.onUriSelected
+            safeLaunchOpenDocument(pickExtensionFileLauncher, request.mimeTypes) {
+                pendingExtensionFileCallback = null
+                viewModel.showToast("当前设备无系统文件选择器，无法导入外部文件")
+            }
+        }
+    }
+
+    // 竖屏全屏切换与自动释放方向锁
+    val orientationController = rememberPortraitOrientationController(activity, configuration.orientation)
+    val portraitFullscreenRequested = orientationController.fullscreenRequested
+
+    // 扩展状态与布局表现模式
+    val extUi = rememberPlayerExtensionUiState(
+        extensions = extensions,
+        controllers = controllers,
+        selectedPortraitCompanionExtId = sessionState.selectedPortraitCompanionExtId,
+    )
+    val isPortraitOrientation = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+    val presentation = resolvePlayerPresentation(
+        hasPortraitCompanion = extUi.anyPortraitCompanion,
+        fullscreenRequested = portraitFullscreenRequested,
+        isPortraitOrientation = isPortraitOrientation,
+        isTv = isTv,
+    )
+    val isPortraitCompanion = presentation == PlayerPresentation.PORTRAIT_COMPANION
+    val visibleDeclarativeExtensionActions = remember(
+        extUi.declarativeExtensionActions,
+        presentation,
+        extUi.portraitCompanionExtIds,
+    ) {
+        filterControlBarActionsForPresentation(
+            actions = extUi.declarativeExtensionActions,
+            presentation = presentation,
+            portraitCompanionExtIds = extUi.portraitCompanionExtIds.toSet(),
+        )
+    }
+
+    val hostModal = when {
+        sessionState.activeSideDrawerExtId != null -> HostPlayerModalKind.SIDE_DRAWER
+        showSettingsSheet -> HostPlayerModalKind.SETTINGS
+        sessionState.showEpisodeSheet -> HostPlayerModalKind.EPISODE_QUEUE
+        sessionState.showSiblingSubDialog -> HostPlayerModalKind.SIBLING_SUBS
+        showMoreActionsDrawer -> HostPlayerModalKind.MORE_ACTIONS
+        else -> HostPlayerModalKind.NONE
+    }
+    val effectiveShowInfoPanel = showInfoPanel && mediaInfo != null
+    val overlayState = PlayerOverlayState(
+        hostModal = hostModal,
+        activeSideDrawerExtId = sessionState.activeSideDrawerExtId,
+        showInfoPanel = effectiveShowInfoPanel,
+        hasExtensionModal = extUi.anyExtensionModal,
+        hasPlaybackError = effectiveError != null,
+    )
+
+    // 报错、切回竖屏或 TV 端时自动解除手机防误触锁屏
+    LaunchedEffect(isTv, isPortraitOrientation, effectiveError) {
+        if (isScreenLocked && (isTv || isPortraitOrientation || effectiveError != null)) {
+            isScreenLocked = false
+            showUnlockPill = false
+        }
+    }
+    LaunchedEffect(showUnlockPill, unlockPillGeneration, isScreenLocked) {
+        if (isScreenLocked && showUnlockPill) {
+            delay(3_000L)
+            showUnlockPill = false
+        }
+    }
+
+    LaunchedEffect(isTv, showControls, controlsInteractionGeneration, overlayState.hasAnyModal, extensionOverflowMenuOpen) {
+        if (showControls && !overlayState.hasAnyModal && !extensionOverflowMenuOpen) {
+            val timeoutGeneration = controlsInteractionGeneration
+            // TV 遥控器导航给予 8s 充裕窗口（配合所有焦点移动续命），手机保持 5s
+            delay(if (isTv) 8_000L else 5_000L)
+            if (shouldHidePlayerControls(
+                    timeoutGeneration = timeoutGeneration,
+                    currentGeneration = controlsInteractionGeneration,
+                    gestureActive = gestureState.isGestureActive || sliderDragging,
+                )
+            ) {
+                showControls = false
+            }
+        }
+    }
+
+    // 跨模块插件弹窗打开时收敛冲突宿主抽屉；刻意保留 TV showControls 状态（由 canHudFocus 锁焦），
+    // 确保关闭弹窗后 TvPlayerOverlay 的 modalJustClosed 精准回焦原触发按钮。
+    LaunchedEffect(isTv, extUi.anyExtensionModal) {
+        if (extUi.anyExtensionModal) {
+            showSettingsSheet = false
+            showMoreActionsDrawer = false
+            showInfoPanel = false
+            viewModel.setShowEpisodeSheet(false)
+            viewModel.setShowSiblingSubDialog(false)
+        }
+    }
+
+    fun closeAllOtherDrawers(keepInfoPanel: Boolean = false) {
+        showSettingsSheet = false
+        showMoreActionsDrawer = false
+        if (!keepInfoPanel) showInfoPanel = false
+        viewModel.setShowEpisodeSheet(false)
+        viewModel.setShowSiblingSubDialog(false)
+        viewModel.setActiveSideDrawerExtId(null)
+        controllers.values.forEach { it.requestCloseModal() }
+    }
+
+    fun closeTopOverlay(): Boolean = executeTopOverlayClose(
+        overlayState = overlayState,
+        controllers = controllers,
+        onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
+        onCloseInfoPanel = { showInfoPanel = false },
+        onCloseSettings = { showSettingsSheet = false },
+        onCloseEpisodeQueue = { viewModel.setShowEpisodeSheet(false) },
+        onCloseSiblingSubs = { viewModel.setShowSiblingSubDialog(false) },
+        onCloseMoreActions = { showMoreActionsDrawer = false },
+        onClosePlaybackError = onBack,
+    )
+
+    val handleBack: () -> Unit = {
+        when {
+            isScreenLocked -> {
+                showUnlockPill = true
+                unlockPillGeneration++
+                viewModel.showToast("屏幕已锁定，请点击左侧解锁按钮")
+            }
+            closeTopOverlay() -> Unit
+            !isTv && extUi.anyPortraitCompanion && portraitFullscreenRequested -> orientationController.exitFullscreen()
+            else -> onBack()
+        }
+    }
+
+    // 无条件同时组合预测返回与常规返回，互斥 enabled 防回调栈乱序；锁屏态关闭预测返回并由 AppBackHandler 拦截仅唤出解锁胶囊
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    val predictiveBackEnabled = shouldEnablePlayerPredictiveBack(isTv, overlayState.hasAnyModal, isScreenLocked)
+    LaunchedEffect(predictiveBackEnabled) {
+        if (!predictiveBackEnabled) backProgress = 0f
+    }
+    PredictiveBackHandler(enabled = predictiveBackEnabled) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                backProgress = backEvent.progress.coerceIn(0f, 1f)
+            }
+            backProgress = 0f
+            handleBack()
+        } catch (cancelled: CancellationException) {
+            backProgress = 0f
+            throw cancelled
+        }
+    }
+    AppBackHandler(
+        enabled = !predictiveBackEnabled && (isScreenLocked || overlayState.hasAnyModal || portraitFullscreenRequested),
+        onBack = handleBack,
+    )
+
+    val rootFocusRequester = remember { FocusRequester() }
+    val activeTvScrubCanceler = remember { mutableStateOf<(() -> Boolean)?>(null) }
+    val handleHardwareKeyDown: (KeyEvent) -> Boolean = { keyEvent ->
+        dispatchPlayerHardwareKeyDown(
+            keyEvent = keyEvent,
+            viewModel = viewModel,
+            sessionState = sessionState,
+            state = state,
+            showControls = showControls,
+            overlayState = overlayState,
+            onSetShowControls = { showControls = it },
+            onSetShowInfoPanel = { open ->
+                if (open) {
+                    if (mediaInfo == null) {
+                        viewModel.showToast("媒体信息加载中...")
+                    } else {
+                        closeAllOtherDrawers(keepInfoPanel = true)
+                        showInfoPanel = true
+                    }
+                } else {
+                    showInfoPanel = false
+                }
+            },
+            onCloseTopOverlay = ::closeTopOverlay,
+            onCancelActiveScrub = { activeTvScrubCanceler.value?.invoke() == true },
+            onRenewControlsDeadline = ::renewControlsDeadline,
+        )
+    }
+    val latestHandleHardwareKeyDown by rememberUpdatedState(handleHardwareKeyDown)
+    DisposableEffect(onRegisterKeyEventHandler) {
+        onRegisterKeyEventHandler?.invoke { event -> latestHandleHardwareKeyDown(event) }
+        onDispose { onRegisterKeyEventHandler?.invoke { false } }
+    }
+
+    val screenshotEnabled = videoSurfaceView != null && (
+        state.status == PlaybackStatus.READY ||
+            state.status == PlaybackStatus.PLAYING ||
+            state.status == PlaybackStatus.PAUSED ||
+            state.status == PlaybackStatus.ENDED
+        )
+
+    // 「继续观看」进度帧自动抓帧管线（非阻塞 PixelCopy + 应用生命周期异步落盘 + 12s 防抖单飞）
+    val thumbnailStore = remember(context) { PlaybackThumbnailStoreProvider.get(context.applicationContext) }
+    val thumbnailGate = remember { ThumbnailCaptureGate() }
+    val activeRecordKey = sessionState.prepared?.recordKey
+    val hasValidVideoFrame = (
+        ((mediaInfo?.width ?: 0) > 0 && (mediaInfo?.height ?: 0) > 0) ||
+            ((videoSurfaceView?.width ?: 0) > 0 && state.durationMs > 0L && tracks.video.isNotEmpty())
+        ) &&
+        (state.status == PlaybackStatus.READY || state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED)
+
+    // 注意：不能用 `rememberUpdatedState(::localFun)`，Compose 编译器会记忆绑定函数引用导致捕获首帧 `hasValidVideoFrame=false` 永不更新！
+    // 直接在 lambda 内从最新的 engine/surface/state 读取实时状态。
+    val latestCaptureThumbnail by rememberUpdatedState { recordKey: String?, positionMs: Long, force: Boolean ->
+        val curState = engine.state.value
+        val curInfo = engine.mediaInfo.value
+        val surface = videoSurfaceView
+        if (!recordKey.isNullOrBlank() &&
+            surface != null &&
+            (
+                ((curInfo?.width ?: 0) > 0 && (curInfo?.height ?: 0) > 0) ||
+                    (surface.width > 0 && curState.durationMs > 0L && engine.tracks.value.video.isNotEmpty())
+                ) &&
+            (curState.status == PlaybackStatus.READY || curState.status == PlaybackStatus.PLAYING || curState.status == PlaybackStatus.PAUSED)
+        ) {
+            val key = recordKey
+            val nowMs = SystemClock.uptimeMillis()
+            if (thumbnailGate.tryAcquire(key, positionMs, nowMs, force = force)) {
+                val submitted = requestVideoThumbnailFrame(
+                    surfaceView = surface,
+                    onCaptured = { bitmap -> thumbnailStore.saveBitmapAsync(key, bitmap) },
+                    onFinished = { ok -> thumbnailGate.onFinished(key, positionMs, SystemClock.uptimeMillis(), ok) },
+                )
+                if (!submitted) {
+                    thumbnailGate.onFinished(key, positionMs, SystemClock.uptimeMillis(), succeeded = false)
+                }
+            }
+        }
+    }
+    DisposableEffect(viewModel) {
+        viewModel.onRequestThumbnailCapture = { key, pos, force ->
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                latestCaptureThumbnail(key, pos, force)
+            } else {
+                Handler(Looper.getMainLooper()).post { latestCaptureThumbnail(key, pos, force) }
+            }
+        }
+        onDispose { viewModel.onRequestThumbnailCapture = null }
+    }
+    // 首帧稳定 3.5s + 播放每 30s
+    LaunchedEffect(activeRecordKey, hasValidVideoFrame, videoSurfaceView, state.status, state.paused) {
+        if (activeRecordKey.isNullOrBlank() || !hasValidVideoFrame || videoSurfaceView == null) return@LaunchedEffect
+        if (state.paused && state.status == PlaybackStatus.PAUSED) {
+            latestCaptureThumbnail(activeRecordKey, engine.position.value, false)
+            return@LaunchedEffect
+        }
+        if (!state.paused && (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.READY)) {
+            if (!thumbnailGate.hasCaptured(activeRecordKey)) {
+                delay(3_500L)
+                latestCaptureThumbnail(activeRecordKey, engine.position.value, false)
+            }
+            while (true) {
+                delay(30_000L)
+                latestCaptureThumbnail(activeRecordKey, engine.position.value, false)
+            }
+        }
+    }
+    // Seek 稳定 600ms
+    LaunchedEffect(viewModel, activeRecordKey, hasValidVideoFrame) {
+        if (activeRecordKey.isNullOrBlank() || !hasValidVideoFrame) return@LaunchedEffect
+        viewModel.seekEvents.collectLatest { targetPosMs ->
+            delay(600L)
+            latestCaptureThumbnail(activeRecordKey, targetPosMs, false)
+        }
+    }
+    val captureScreenshotAction: () -> Unit = {
+        if (!screenshotInProgress) {
+            screenshotInProgress = true
+            scope.launch {
+                val result = runSuspendCatching {
+                    captureAndroidVideoScreenshot(
+                        context = context,
+                        engine = engine,
+                        surfaceView = videoSurfaceView ?: error("视频画面尚未创建"),
+                    )
+                }
+                viewModel.showToast(
+                    result.fold(
+                        onSuccess = { "截图已保存：$it" },
+                        onFailure = { "截图失败：${it.message ?: "未知错误"}" },
+                    ),
+                )
+                screenshotInProgress = false
+            }
+        }
+    }
+
+    val hasPreviousEpisode = playbackQueue != null && playbackQueue.currentIndex > 0
+    val hasNextEpisode = playbackQueue != null && playbackQueue.currentIndex < playbackQueue.items.lastIndex
+
+    val controlsUiModel = PlayerControlsUiModel(
+        isTv = isTv,
+        showControls = showControls && !isScreenLocked,
+        hasAnyModal = overlayState.hasAnyModal,
+        state = state,
+        mediaInfo = mediaInfo,
+        playTitle = playTitle,
+        showInfoPanel = effectiveShowInfoPanel,
+        screenshotEnabled = screenshotEnabled,
+        screenshotInProgress = screenshotInProgress,
+        isPortraitCompanion = isPortraitCompanion,
+        portraitFullscreenRequested = portraitFullscreenRequested,
+        longPressSpeed = longPressSpeed,
+        visibleExtensionActions = visibleDeclarativeExtensionActions,
+        hasPreviousEpisode = hasPreviousEpisode,
+        hasNextEpisode = hasNextEpisode,
+        chapters = chapters,
+        videoAspectMode = sessionState.videoAspectMode,
+        activeVideoZoom = sessionState.activeVideoZoom,
+        isScreenLocked = isScreenLocked,
+    )
+    val openSettingsAt: (PlayerSettingsPane) -> Unit = { pane ->
+        closeAllOtherDrawers()
+        settingsInitialPane = pane
+        showSettingsSheet = true
+    }
+    val controlCallbacks = PlayerControlCallbacks(
+        onBack = handleBack,
+        onPlayPause = { if (state.paused) viewModel.requestPlay() else viewModel.requestPause() },
+        onSeek = viewModel::performSeekTo,
+        onSeekByDelta = { deltaMs ->
+            val target = (engine.position.value + deltaMs).coerceIn(0L, state.durationMs.coerceAtLeast(0L))
+            viewModel.performSeekTo(target)
+        },
+        onSliderDraggingChange = { sliderDragging = it },
+        onCaptureScreenshot = captureScreenshotAction,
+        onOpenSettings = { openSettingsAt(PlayerSettingsPane.SUBTITLE) },
+        onOpenSettingsPane = openSettingsAt,
+        onOpenMoreActions = {
+            closeAllOtherDrawers()
+            showMoreActionsDrawer = true
+        },
+        onToggleInfo = {
+            if (effectiveShowInfoPanel) {
+                showInfoPanel = false
+            } else if (mediaInfo == null) {
+                viewModel.showToast("媒体信息加载中...")
+            } else {
+                closeAllOtherDrawers()
+                showInfoPanel = true
+            }
+        },
+        onOpenEpisodeQueue = playbackQueue?.let {
+            {
+                closeAllOtherDrawers()
+                viewModel.setShowEpisodeSheet(true)
+            }
+        },
+        onPreviousEpisode = if (hasPreviousEpisode) {
+            {
+                if (playbackQueue.currentIndex > 0) viewModel.selectQueueIndex(playbackQueue.currentIndex - 1)
+            }
+        } else null,
+        onNextEpisode = if (hasNextEpisode) {
+            {
+                if (playbackQueue.currentIndex < playbackQueue.items.lastIndex) {
+                    viewModel.selectQueueIndex(playbackQueue.currentIndex + 1)
+                }
+            }
+        } else null,
+        onToggleFullscreen = if (extUi.anyPortraitCompanion && (isPortraitOrientation || portraitFullscreenRequested)) {
+            { if (portraitFullscreenRequested) orientationController.exitFullscreen() else orientationController.enterFullscreen() }
+        } else null,
+        onToggleScreenLock = {
+            isScreenLocked = !isScreenLocked
+            if (isScreenLocked) {
+                closeAllOtherDrawers()
+                showControls = false
+                showUnlockPill = true
+                unlockPillGeneration++
+                viewModel.showToast("屏幕已锁定")
+            } else {
+                showUnlockPill = false
+                renewControlsDeadline(true)
+                viewModel.showToast("屏幕已解锁")
+            }
+        },
+        onResetPinchZoom = viewModel::resetPinchZoom,
+        onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+        onSeekToChapter = viewModel::seekToChapter,
+        onTriggerExtensionAction = { slot ->
+            if (slot.action.opensSideDrawer) {
+                closeAllOtherDrawers()
+                viewModel.setActiveSideDrawerExtId(slot.extensionId)
+            }
+            slot.action.onClick()
+            renewControlsDeadline(false)
+        },
+        onRenewControlsDeadline = ::renewControlsDeadline,
+        onExtensionMenuExpandedChange = { extensionOverflowMenuOpen = it },
+    )
+
+    val scaleTransform = if (backProgress > 0f) {
+        val factor = 1f - backProgress * 0.1f
+        Modifier.graphicsLayer { scaleX = factor; scaleY = factor }
+    } else {
+        Modifier
+    }
+    val videoContainerModifier = if (isPortraitCompanion) {
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            )
+            .aspectRatio(16f / 9f)
+    } else {
+        Modifier.fillMaxSize()
+    }
+    val fallbackPreviewKeyModifier = if (onRegisterKeyEventHandler == null) {
+        Modifier.onPreviewKeyEvent { composeKeyEvent -> handleHardwareKeyDown(composeKeyEvent.nativeKeyEvent) }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .then(scaleTransform)
+            .focusRequester(rootFocusRequester)
+            .focusProperties { canFocus = !overlayState.hasAnyModal && (!isTv || !showControls) }
+            .focusable()
+            .then(fallbackPreviewKeyModifier),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            PlayerGestureContainer(
+                isTv = isTv,
+                gestureState = gestureState,
+                viewModel = viewModel,
+                activity = activity,
+                showControls = showControls,
+                showInfoPanel = effectiveShowInfoPanel,
+                activeSideDrawerExtId = sessionState.activeSideDrawerExtId,
+                isPortraitOrientation = isPortraitOrientation,
+                presentation = presentation,
+                longPressSpeed = longPressSpeed,
+                playbackState = state,
+                isScreenLocked = isScreenLocked,
+                onLockedTap = {
+                    showUnlockPill = !showUnlockPill
+                    if (showUnlockPill) unlockPillGeneration++
+                },
+                onToggleControls = { showControls = it },
+                onDismissInfoPanel = { showInfoPanel = false },
+                onRenewControlsDeadline = { renewControlsDeadline() },
+                modifier = videoContainerModifier,
+            ) {
+                // SurfaceView 硬件层打洞不变量：不加 clip / alpha<1 / Offscreen
+                MpvVideoSurface(
+                    engine = engine,
+                    modifier = Modifier.fillMaxSize(),
+                    onSurfaceViewChanged = { videoSurfaceView = it },
+                )
+                controllers.values.forEach { ctrl ->
+                    ctrl.VideoOverlayContent(Modifier.fillMaxSize())
+                }
+                PlayerControlsLayer(
+                    uiModel = controlsUiModel,
+                    callbacks = controlCallbacks,
+                    positionFlow = engine.position,
+                    gestureState = gestureState,
+                    rootFocusRequester = rootFocusRequester,
+                    onRegisterTvScrubCanceler = { activeTvScrubCanceler.value = it },
+                )
+                if (isScreenLocked) {
+                    ScreenLockOverlay(
+                        showUnlockPill = showUnlockPill,
+                        onUnlock = {
+                            isScreenLocked = false
+                            showUnlockPill = false
+                            renewControlsDeadline(true)
+                            viewModel.showToast("屏幕已解锁")
+                        },
+                    )
+                }
+            }
+
+            if (isPortraitCompanion) {
+                PlayerPortraitCompanionPane(
+                    extensions = extensions,
+                    controllers = controllers,
+                    portraitCompanionExtIds = extUi.portraitCompanionExtIds,
+                    activeCompanionId = extUi.activePortraitCompanionExtId,
+                    onSelectCompanionExtId = viewModel::setSelectedPortraitCompanionExtId,
+                )
+            }
+        }
+
+        PlayerGlobalOverlays(
+            sessionState = sessionState,
+            state = state,
+            mediaInfo = mediaInfo,
+            engine = engine,
+            controllers = controllers,
+            effectiveError = effectiveError,
+            showInfoPanel = effectiveShowInfoPanel,
+            systemVolumePct = gestureState.systemVolumePct,
+            perfMonitorOverlay = perfMonitorOverlay,
+            isTv = isTv,
+            onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
+            onCloseInfoPanel = { showInfoPanel = false },
+            onRetry = { viewModel.retryCurrentPlayback() },
+            onBack = onBack,
+        )
+
+        // 全部横屏/TV 右侧抽屉与模态层统一挂载于根 Box 内，共享坐标系与 UvUPlayerOverlayTheme 暗色保护
+        PlayerModalHost(
+            viewModel = viewModel,
+            sessionState = sessionState,
+            state = state,
+            tracks = tracks,
+            playTitle = playTitle,
+            speedPresets = speedPresets,
+            playbackEndBehavior = playbackEndBehavior,
+            onPlaybackEndBehaviorChange = onPlaybackEndBehaviorChange,
+            showSettingsSheet = showSettingsSheet,
+            settingsInitialPane = settingsInitialPane,
+            onDismissSettingsSheet = { showSettingsSheet = false },
+            showMoreActionsDrawer = showMoreActionsDrawer,
+            onDismissMoreActionsDrawer = { showMoreActionsDrawer = false },
+            controlsUiModel = controlsUiModel,
+            controlCallbacks = controlCallbacks,
+            onPickExternalSubtitle = {
+                safeLaunchOpenDocument(
+                    pickSubLauncher,
+                    arrayOf("application/x-subrip", "text/plain", "application/octet-stream"),
+                ) {
+                    viewModel.showToast("当前设备无系统文件选择器，无法浏览字幕文件")
+                }
+            },
+            isTv = isTv,
+        )
+    }
+}

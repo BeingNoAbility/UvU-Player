@@ -1,0 +1,94 @@
+package io.github.beingnoability.uvuplayer.webdav
+
+import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.media.MediaKeys
+import io.github.beingnoability.uvuplayer.core.media.MediaSource
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
+import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
+import io.github.beingnoability.uvuplayer.util.Crypto
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import java.io.File
+
+class WebDavSource(
+    private val conn: WebDavConnection,
+    private val httpClient: HttpClient = createHttpClient(),
+    private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : MediaSource {
+
+    init {
+        require(!conn.credentialUnavailable) { "WebDAV 凭据不可用，请重新添加连接" }
+    }
+
+    override val kind: MediaSourceKind = MediaSourceKind.WEBDAV
+    override val displayName: String = conn.name
+
+    private val client = WebDavClient(
+        httpClient = httpClient,
+        baseUrl = conn.baseUrl,
+        username = conn.username,
+        password = conn.password,
+        cpuDispatcher = cpuDispatcher,
+    )
+
+    override suspend fun listFolder(path: String): List<MediaEntry> =
+        client.listDirectory(path)
+
+    suspend fun searchFiles(
+        keyword: String,
+        startPath: String,
+        scope: WebDavSearchScope,
+        depthLimit: Int,
+        searchTargets: Set<WebDavSearchTarget>,
+        timeoutSeconds: Int,
+        requestIntervalMs: Int,
+        onProgress: ((searched: Int, found: Int) -> Unit)? = null,
+        onResultFound: ((WebDavSearchResult) -> Unit)? = null,
+        onStopRequested: (() -> Boolean)? = null,
+    ): List<WebDavSearchResult> = client.searchFiles(
+        keyword = keyword,
+        startPath = startPath,
+        scope = scope,
+        depthLimit = depthLimit,
+        searchTargets = searchTargets,
+        timeoutSeconds = timeoutSeconds,
+        requestIntervalMs = requestIntervalMs,
+        connectionId = conn.id,
+        onProgress = onProgress,
+        onResultFound = onResultFound,
+        onStopRequested = onStopRequested,
+    )
+
+    override suspend fun resolvePlayMedia(entry: MediaEntry): PlayableMedia =
+        PlayableMedia(
+            url = client.resolvePlayUrl(entry.path),
+            headers = client.playHeaders(),
+            title = entry.name,
+            sourceKind = MediaSourceKind.WEBDAV,
+            mediaKey = MediaKeys.webDav(conn.id, entry.path),
+            fileSizeBytes = entry.size.takeIf { it > 0L },
+        )
+
+    override suspend fun testConnection(): Boolean = client.ping()
+
+    override suspend fun listFolderAll(path: String): List<MediaEntry> =
+        client.listDirectoryAll(path)
+
+    override suspend fun readTextFile(path: String): String? = client.fetchText(path)
+
+    override suspend fun downloadToFile(path: String, dest: File, maxBytes: Long): Boolean =
+        client.downloadTo(path, dest, maxBytes)
+
+    override suspend fun deleteFile(path: String): Boolean = client.delete(path)
+
+    override fun close() {
+        // 共享 HttpClient，不在此关闭
+    }
+}
+
+fun webDavCredentialsToken(connection: WebDavConnection): String =
+    Crypto.sha256Base64(connection.username + Char.MIN_VALUE + connection.password)

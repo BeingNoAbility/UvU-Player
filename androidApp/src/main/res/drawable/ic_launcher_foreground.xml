@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Scaled cleanly to 0.68 around (54,54) so all strokes and corner badge sit inside the 66dp OEM safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <!-- Twin minimalist V-shaped TV signal antennas -->
+        <path
+            android:pathData="M47.5,32.5 L36.5,19.5"
+            android:strokeColor="#FF8AB4F8"
+            android:strokeLineCap="round"
+            android:strokeWidth="4.2" />
+        <path
+            android:pathData="M60.5,32.5 L71.5,19.5"
+            android:strokeColor="#FF8AB4F8"
+            android:strokeLineCap="round"
+            android:strokeWidth="4.2" />
+
+        <!-- Outer Material 3 tonal TV casing -->
+        <path android:pathData="M38,31.5 L70,31.5 A18,18 0 0 1 88,49.5 L88,67.5 A18,18 0 0 1 70,85.5 L38,85.5 A18,18 0 0 1 20,67.5 L20,49.5 A18,18 0 0 1 38,31.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="88"
+                    android:endY="85.5"
+                    android:startX="20"
+                    android:startY="31.5"
+                    android:type="linear">
+                    <item android:color="#FF315896" android:offset="0" />
+                    <item android:color="#FF1F3963" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Inner dark OLED glass TV screen -->
+        <path android:pathData="M38,37 L70,37 A12.5,12.5 0 0 1 82.5,49.5 L82.5,67.5 A12.5,12.5 0 0 1 70,80 L38,80 A12.5,12.5 0 0 1 25.5,67.5 L25.5,49.5 A12.5,12.5 0 0 1 38,37 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="54"
+                    android:endY="80"
+                    android:startX="54"
+                    android:startY="37"
+                    android:type="linear">
+                    <item android:color="#FF151D30" android:offset="0" />
+                    <item android:color="#FF0E1422" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Glowing pill eyes -->
+        <path
+            android:fillColor="#FFD6E4FF"
+            android:pathData="M39.1,45.2 A4.3,4.3 0 0 1 43.4,49.5 L43.4,55.9 A4.3,4.3 0 0 1 39.1,60.2 A4.3,4.3 0 0 1 34.8,55.9 L34.8,49.5 A4.3,4.3 0 0 1 39.1,45.2 Z" />
+        <path
+            android:fillColor="#FFD6E4FF"
+            android:pathData="M68.9,45.2 A4.3,4.3 0 0 1 73.2,49.5 L73.2,55.9 A4.3,4.3 0 0 1 68.9,60.2 A4.3,4.3 0 0 1 64.6,55.9 L64.6,49.5 A4.3,4.3 0 0 1 68.9,45.2 Z" />
+
+        <!-- Rounded v smile -->
+        <path
+            android:pathData="M47.4,64 L54,70 L60.6,64"
+            android:strokeColor="#FF8AB4F8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="4.4" />
+
+        <!-- Bottom-right dusty-rose Play badge with dark bezel halo -->
+        <path
+            android:fillColor="#FF12141C"
+            android:pathData="M80,67.4 A11.6,11.6 0 1 1 80,90.6 A11.6,11.6 0 1 1 80,67.4 Z" />
+        <path
+            android:fillColor="#FFE2B5C4"
+            android:pathData="M80,69.6 A9.4,9.4 0 1 1 80,88.4 A9.4,9.4 0 1 1 80,69.6 Z" />
+        <path
+            android:fillColor="#FF2A141D"
+            android:pathData="M77.4,74.8 C77.4,74.1 78.2,73.7 78.8,74.1 L84.1,78.2 C84.7,78.6 84.7,79.4 84.1,79.8 L78.8,83.9 C78.2,84.3 77.4,83.9 77.4,83.2 Z" />
+    </group>
+</vector>

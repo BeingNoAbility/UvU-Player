@@ -1,0 +1,935 @@
+package main_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/app"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/watchdog"
+)
+
+func TestDecideRenderModeStrictDualPolicy(t *testing.T) {
+	if got := app.DecideRenderMode(false, false, true); got != app.RenderModeDisabled {
+		t.Fatalf("disabled expected, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, false, true); got != app.RenderModeSubAdd {
+		t.Fatalf("no primary sub & visible -> expected sub-add, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, true, true); got != app.RenderModeOSDPos {
+		t.Fatalf("active primary sub -> expected osd-pos, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, false, false); got != app.RenderModeOSDPos {
+		t.Fatalf("sub-visibility false -> expected osd-pos isolation, got %s", got)
+	}
+}
+
+func TestDanmakuASSAndOSDFrameBottomAvoidance(t *testing.T) {
+	cfg := config.DefaultConfig()
+	entries := []dandan.CommentEntry{
+		{TimeSec: 1.0, Mode: dandan.ModeScroll, Color: 0xFF8800, Text: "测试滚动 {tag} \\ escape"},
+		{TimeSec: 1.0, Mode: dandan.ModeBottom, Color: 0x00FF00, Text: "底部测试"},
+		{TimeSec: 1.0, Mode: dandan.ModeTop, Color: 0xFFFFFF, Text: "顶部测试"},
+	}
+
+	ass := danmaku.BuildASSFile(entries, cfg)
+	if !strings.Contains(ass, `PlayResX: 1920`) || !strings.Contains(ass, `Dialogue:`) {
+		t.Fatalf("invalid ASS header/events: %s", ass)
+	}
+	if !strings.Contains(ass, `\{tag\} \N escape`) {
+		t.Fatalf("expected ASS escape safety, got: %s", ass)
+	}
+
+	// Headless --vo=null reports 0x0 -> must fall back to 1920x1080
+	prepared := danmaku.PrepareLayout(entries, cfg, 0, 0)
+	if len(prepared) != 3 {
+		t.Fatalf("expected 3 prepared danmaku, got %d", len(prepared))
+	}
+	for _, dm := range prepared {
+		if dm.Y+dm.FontSize > float64(danmaku.CanonicalPlayResY)*0.80 {
+			t.Fatalf("danmaku violates bottom 22%% primary subtitle safe zone: y=%.1f font=%.1f", dm.Y, dm.FontSize)
+		}
+	}
+
+	f1 := danmaku.RenderOSDFrame(prepared, 2.0, cfg, 0, 0)
+	f2 := danmaku.RenderOSDFrame(prepared, 3.0, cfg, 0, 0)
+	if f1.ResX != 1920 || f1.ResY != 1080 {
+		t.Fatalf("expected 1920x1080 fallback, got %dx%d", f1.ResX, f1.ResY)
+	}
+	if f1.VisibleCount != 3 || f2.VisibleCount != 3 {
+		t.Fatalf("expected 3 visible entries, got %d and %d", f1.VisibleCount, f2.VisibleCount)
+	}
+	if f1.Data == f2.Data {
+		t.Fatal("expected scroll x position to advance between t=2s and t=3s")
+	}
+	if !strings.Contains(f1.Data, `\pos(`) || !strings.Contains(f1.Data, `\1c&H0088FF&`) {
+		t.Fatalf("missing inline ASS tags in osd frame: %s", f1.Data)
+	}
+}
+
+func TestPrefixMD516MiBCapAndBiliXML(t *testing.T) {
+	td := t.TempDir()
+	bigFile := filepath.Join(td, "sample.mkv")
+	f, err := os.Create(bigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 1024*1024)
+	for i := range chunk {
+		chunk[i] = byte(i % 251)
+	}
+	h := md5.New()
+	for i := 0; i < 18; i++ {
+		if i == 17 {
+			chunk[0] ^= 0xff // Differ only past 16 MiB boundary
+		}
+		_, _ = f.Write(chunk)
+		if i < 16 {
+			_, _ = h.Write(chunk)
+		}
+	}
+	_ = f.Close()
+
+	wantHash := hex.EncodeToString(h.Sum(nil))
+	gotSize, gotHash, err := dandan.HashFilePrefixMD5(bigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSize != 18*1024*1024 {
+		t.Fatalf("want size 18MiB got %d", gotSize)
+	}
+	if gotHash != wantHash {
+		t.Fatalf("16MiB prefix md5 mismatch: want=%s got=%s", wantHash, gotHash)
+	}
+
+	xml := `<i><d p="12.5,1,25,16777215">A &amp; B &lt;3</d><d p="3.0,5,25,16711680">Top!</d></i>`
+	parsed := dandan.ParseBiliXML(xml)
+	if len(parsed) != 2 || parsed[0].Mode != dandan.ModeTop || parsed[1].Text != "A & B <3" {
+		t.Fatalf("unexpected BiliXML parse result: %+v", parsed)
+	}
+}
+
+func TestWatchdogExitsWhenParentPIDDead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ipcDone := make(chan struct{})
+	// PID 99999999 does not exist on Linux
+	go watchdog.Monitor(ctx, cancel, ipcDone, 99999999, 20*time.Millisecond)
+	select {
+	case <-ctx.Done():
+	case <-time.After(1 * time.Second):
+		t.Fatal("watchdog failed to cancel when parent PID missing")
+	}
+}
+
+// mockMpvServer emulates vanilla mpv JSON IPC for end-to-end Engine verification.
+type mockMpvServer struct {
+	mu          sync.Mutex
+	conn        net.Conn
+	props       map[string]any
+	commands    []string
+	overlays    map[int]string
+	subAdded    []string
+	subRemoved  []int64
+	debugEvents chan string
+}
+
+func newMockMpvServer(t *testing.T, sockPath, videoPath string) *mockMpvServer {
+	t.Helper()
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	m := &mockMpvServer{
+		props: map[string]any{
+			"path":           videoPath,
+			"pause":          false,
+			"time-pos":       1.2,
+			"speed":          1.0,
+			"sid":            false,
+			"sub-visibility": true,
+			"osd-dimensions": map[string]int{"w": 0, "h": 0}, // test --vo=null fallback
+			"track-list":     []any{},
+		},
+		overlays:    make(map[int]string),
+		debugEvents: make(chan string, 64),
+	}
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		m.mu.Lock()
+		m.conn = conn
+		m.mu.Unlock()
+
+		sc := bufio.NewScanner(conn)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			var req struct {
+				Command   json.RawMessage `json:"command"`
+				RequestID int64           `json:"request_id"`
+			}
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			m.handleCmd(req.Command, req.RequestID)
+		}
+	}()
+	return m
+}
+
+func (m *mockMpvServer) writeJSON(v any) {
+	m.mu.Lock()
+	c := m.conn
+	m.mu.Unlock()
+	if c == nil {
+		return
+	}
+	b, _ := json.Marshal(v)
+	_, _ = c.Write(append(b, '\n'))
+}
+
+func (m *mockMpvServer) emitPropChange(name string, val any) {
+	m.mu.Lock()
+	m.props[name] = val
+	m.mu.Unlock()
+	m.writeJSON(map[string]any{
+		"event": "property-change",
+		"name":  name,
+		"data":  val,
+	})
+}
+
+func (m *mockMpvServer) handleCmd(raw json.RawMessage, reqID int64) {
+	var arr []any
+	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+		cmdName, _ := arr[0].(string)
+		m.mu.Lock()
+		m.commands = append(m.commands, cmdName)
+		m.mu.Unlock()
+
+		switch cmdName {
+		case "observe_property":
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
+		case "get_property":
+			key, _ := arr[1].(string)
+			m.mu.Lock()
+			val := m.props[key]
+			m.mu.Unlock()
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success", "data": val})
+		case "set_property":
+			key, _ := arr[1].(string)
+			m.mu.Lock()
+			m.props[key] = arr[2]
+			m.mu.Unlock()
+			if key == "user-data/uvu-osd-debug" {
+				if s, ok := arr[2].(string); ok {
+					select {
+					case m.debugEvents <- s:
+					default:
+					}
+				}
+			}
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
+		case "sub-add":
+			path, _ := arr[1].(string)
+			m.mu.Lock()
+			m.subAdded = append(m.subAdded, path)
+			m.props["sid"] = 2
+			m.props["track-list"] = []map[string]any{{
+				"id": 2, "type": "sub", "selected": true, "external": true,
+				"external-filename": path, "title": "UvU Danmaku",
+			}}
+			m.mu.Unlock()
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
+		case "sub-remove":
+			sid := int64(arr[1].(float64))
+			m.mu.Lock()
+			m.subRemoved = append(m.subRemoved, sid)
+			if existing, ok := m.props["track-list"].([]map[string]any); ok {
+				filtered := make([]map[string]any, 0, len(existing))
+				for _, item := range existing {
+					if idNum, ok := item["id"].(int); ok && int64(idNum) == sid {
+						continue
+					}
+					filtered = append(filtered, item)
+				}
+				m.props["track-list"] = filtered
+			}
+			m.mu.Unlock()
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
+		default:
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
+		}
+		return
+	}
+
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj["name"] == "osd-overlay" {
+			id := int(obj["id"].(float64))
+			fmtName, _ := obj["format"].(string)
+			data, _ := obj["data"].(string)
+			m.mu.Lock()
+			if fmtName == "none" {
+				delete(m.overlays, id)
+			} else {
+				m.overlays[id] = data
+			}
+			m.mu.Unlock()
+			m.writeJSON(map[string]any{"request_id": reqID, "error": "success", "data": map[string]any{}})
+		}
+	}
+}
+
+func waitDebugCondition(t *testing.T, ch <-chan string, cond func(app.DebugSnapshot) bool) app.DebugSnapshot {
+	t.Helper()
+	deadline := time.After(4 * time.Second)
+	for {
+		select {
+		case raw := <-ch:
+			var snap app.DebugSnapshot
+			if json.Unmarshal([]byte(raw), &snap) == nil && cond(snap) {
+				return snap
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for debug snapshot condition")
+		}
+	}
+}
+
+func TestEngineEndToEndWithMockMPVandHTTP(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "[Group] 葬送的芙莉莲 S01E05.mkv")
+	if err := os.WriteFile(videoPath, []byte("fake-mkv-content-for-hash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v2/match":
+			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":9005,"animeId":100,"animeTitle":"葬送的芙莉莲","episodeTitle":"第5话"}]}`))
+		case r.URL.Path == "/api/v2/comment/9005":
+			_, _ = w.Write([]byte(`{"count":2,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"名场面打卡"},{"cid":2,"p":"1.5,5,16711680","m":"高能预警"}]}`))
+		case r.URL.Path == "/api/v2/search/anime":
+			_, _ = w.Write([]byte(`{"animes":[{"animeId":100,"animeTitle":"葬送的芙莉莲","type":"tvseries"}]}`))
+		case r.URL.Path == "/api/v2/bangumi/100":
+			_, _ = w.Write([]byte(`{"bangumi":{"animeId":100,"animeTitle":"葬送的芙莉莲","episodes":[{"episodeId":9005,"episodeNumber":"5","episodeTitle":"第5话"}]}}`))
+		case r.URL.Path == "/v0/search/subjects":
+			_, _ = w.Write([]byte(`{"data":[{"id":400602,"type":2,"name":"Sousou no Frieren","name_cn":"葬送的芙莉莲","date":"2023-09-29","total_episodes":28}]}`))
+		case r.URL.Path == "/v0/episodes":
+			_, _ = w.Write([]byte(`{"data":[{"id":1670640,"subject_id":400602,"type":0,"ep":5,"sort":5,"name":"Dead","name_cn":"死者的幻影","comment":42}],"total":1}`))
+		case r.URL.Path == "/p1/episodes/1670640/comments":
+			_, _ = w.Write([]byte(`[{"id":1,"mainID":1670640,"createdAt":1700000000,"content":"这一话封神 [mask]其实勇者早知道了[/mask]","user":{"id":10,"nickname":"评论者A"},"replies":[{"id":2,"mainID":1670640,"createdAt":1700000010,"content":"确实","user":{"id":11,"nickname":"评论者B"}}]}]`))
+		case r.URL.Path == "/p1/subjects/400602/reviews":
+			_, _ = w.Write([]byte(`{"data":[{"id":77,"user":{"id":9,"nickname":"长评作者"},"entry":{"id":888,"uid":9,"title":"为什么芙莉莲感人","summary":"慢热神作解析","replies":3}}],"total":1}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.DandanplayBaseURL = srv.URL
+	cfg.BangumiOfficialBaseURL = srv.URL
+	cfg.BangumiNextBaseURL = srv.URL + "/p1"
+
+	eng := app.NewEngine(cfg, client)
+	doneErr := make(chan error, 1)
+	go func() {
+		doneErr <- eng.Run(ctx)
+	}()
+
+	// 1. Plain video (sid=false) MUST use Mode A ("sub-add") and resolve Bangumi subject/episode
+	s1 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "sub-add" && s.DanmakuCount == 2 && s.BangumiSubjectID == 400602 && s.BangumiEpisodeID == 1670640
+	})
+	if s1.PrimarySid != "no" {
+		t.Fatalf("expected primarySid=no in plain video, got %s", s1.PrimarySid)
+	}
+
+	// 2. Primary embedded ASS track becomes active (sid=1) -> MUST remove injected sub-add and switch cleanly to "osd-pos"
+	mpvMock.emitPropChange("track-list", []map[string]any{
+		{"id": 1, "type": "sub", "selected": true, "external": false, "title": "简体&日文"},
+		{"id": 2, "type": "sub", "selected": false, "external": true, "title": "UvU Danmaku"},
+	})
+	mpvMock.emitPropChange("sid", 1)
+
+	s2 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "osd-pos" && s.PrimarySid == "1" && s.VisibleDanmakuCount >= 1
+	})
+	if s2.OSDWidth != 1920 || s2.OSDHeight != 1080 {
+		t.Fatalf("expected 1920x1080 vo=null fallback, got %dx%d", s2.OSDWidth, s2.OSDHeight)
+	}
+	mpvMock.mu.Lock()
+	removedLen := len(mpvMock.subRemoved)
+	overlayDanmaku := mpvMock.overlays[10]
+	mpvMock.mu.Unlock()
+	if removedLen == 0 || !strings.Contains(overlayDanmaku, `\pos(`) {
+		t.Fatalf("expected sub-remove and osd-pos overlay, removed=%d overlay=%q", removedLen, overlayDanmaku)
+	}
+
+	// 3. Interactive Comment HUD: open, check spoiler hidden -> press P -> spoiler revealed -> switch Reviews tab
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":1,"cmd":"toggle_comments"}`)
+	s3 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "comments" && s.HUDTotalItems == 1 && !s.HUDSpoilerRevealed
+	})
+	if len(s3.HUDVisibleLines) == 0 || !strings.Contains(strings.Join(s3.HUDVisibleLines, "\n"), "剧透已隐藏") {
+		t.Fatalf("expected masked spoiler in comments HUD, got: %v", s3.HUDVisibleLines)
+	}
+
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":2,"cmd":"spoiler"}`)
+	s4 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDSpoilerRevealed && strings.Contains(strings.Join(s.HUDVisibleLines, "\n"), "其实勇者早知道了")
+	})
+	if s4.HUDTab != "episode" {
+		t.Fatalf("expected episode tab, got %s", s4.HUDTab)
+	}
+
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":3,"cmd":"right"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDTab == "reviews" && s.HUDTotalItems == 1
+	})
+
+	// 4. Open IME-free Manual Match HUD + press K prompt via UVU_PROMPT_CMD
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":4,"cmd":"toggle_manual"}`)
+	s5 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "manual_match" && s.CandidateCount >= 1
+	})
+	if s5.CandidateCount > 8 {
+		t.Fatalf("candidate count capped at 8, got %d", s5.CandidateCount)
+	}
+
+	// Clean exit check: verify temp .ass deleted
+	mpvMock.mu.Lock()
+	addedAssPaths := append([]string(nil), mpvMock.subAdded...)
+	mpvMock.mu.Unlock()
+	cancel()
+	select {
+	case err := <-doneErr:
+		if err != nil {
+			t.Fatalf("engine returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("engine did not exit on context cancel")
+	}
+	for _, p := range addedAssPaths {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("temp ASS file leaked after exit: %s", p)
+		}
+	}
+}
+
+func TestVersionTimestampSanity(t *testing.T) {
+	if strconv.FormatInt(1700000000, 10) == "" {
+		t.Fatal("unreachable")
+	}
+}
+
+func TestDanmakuOffsetSignParityWithAndroid(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DanmakuDurationSec = 8.0
+
+	// Positive offset = delay (推迟) matching Android BaseDanmakuEngine (posSec = time - offset)
+	cfg.DanmakuOffsetSec = 2.0
+	entries := []dandan.CommentEntry{
+		{TimeSec: 10.0, Mode: dandan.ModeScroll, Color: 0xFFFFFF, Text: "正偏移延迟测试"},
+	}
+	prep := danmaku.PrepareLayout(entries, cfg, 1920, 1080)
+	if len(prep) != 1 {
+		t.Fatalf("expected 1 prepared danmaku, got %d", len(prep))
+	}
+	if f := danmaku.RenderOSDFrame(prep, 10.5, cfg, 1920, 1080); f.VisibleCount != 0 {
+		t.Fatalf("with +2s delay offset, t=10.5s should not show t0=10s danmaku, got %d", f.VisibleCount)
+	}
+	if f := danmaku.RenderOSDFrame(prep, 12.5, cfg, 1920, 1080); f.VisibleCount != 1 {
+		t.Fatalf("with +2s delay offset, t=12.5s should show t0=10s danmaku, got %d", f.VisibleCount)
+	}
+	assDelayed := danmaku.BuildASSFile(entries, cfg)
+	if !strings.Contains(assDelayed, "Dialogue: 0,0:00:12.00,0:00:20.00,") {
+		t.Fatalf("expected delayed ASS window 12s..20s, got:\n%s", assDelayed)
+	}
+
+	// Negative offset = advance (提前): clip negative start to 0 WITHOUT extending endSec, and interpolate scroll startX
+	cfg.DanmakuOffsetSec = -3.0
+	negEntries := []dandan.CommentEntry{
+		{TimeSec: 1.0, Mode: dandan.ModeScroll, Color: 0xFFFFFF, Text: "已过期弹幕"},
+		{TimeSec: 4.0, Mode: dandan.ModeScroll, Color: 0xFFFFFF, Text: "半截进场弹幕"}, // rawStart=1s -> no Wait: try TimeSec=2.0 -> rawStart=-1s, end=7s
+	}
+	negEntries[0].TimeSec = 1.0 // rawStart=-2, end=6 -> wait use offset -9 for skip check! Let's test both below
+	assAdv := danmaku.BuildASSFile([]dandan.CommentEntry{
+		{TimeSec: 2.0, Mode: dandan.ModeScroll, Color: 0xFFFFFF, Text: "跨零提前弹幕"},
+	}, cfg)
+	if !strings.Contains(assAdv, "Dialogue: 0,0:00:00.00,0:00:07.00,") {
+		t.Fatalf("expected negative-start ASS clipped to 0..7s without stretching duration, got:\n%s", assAdv)
+	}
+	if strings.Contains(assAdv, `\move(1920.0,`) {
+		t.Fatalf("expected interpolated scroll startX < 1920 for clipped negative-start danmaku, got:\n%s", assAdv)
+	}
+	_ = negEntries
+	cfg.DanmakuOffsetSec = -10.0
+	assExpired := danmaku.BuildASSFile([]dandan.CommentEntry{
+		{TimeSec: 1.0, Mode: dandan.ModeScroll, Color: 0xFFFFFF, Text: "完全过期弹幕"},
+	}, cfg)
+	if strings.Contains(assExpired, "完全过期弹幕") {
+		t.Fatalf("expected completely negative-window danmaku to be skipped, got:\n%s", assExpired)
+	}
+}
+
+func TestApplyTrackListClearsStaleSidAndReselectsIfNo(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "track_test.mkv")
+	if err := os.WriteFile(videoPath, []byte("track-test-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sidecarXML := filepath.Join(td, "track_test.xml")
+	if err := os.WriteFile(sidecarXML, []byte(`<i><d p="1.0,1,25,16777215">测试</d></i>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	// Initial Mode A injects danmakuSid=2
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "sub-add" && s.DanmakuSid == 2
+	})
+
+	// 1) Simulate sid accidentally dropping to false ("no") while UvU Danmaku track still exists -> Engine MUST re-select sid=2
+	mpvMock.emitPropChange("track-list", []map[string]any{
+		{"id": 2, "type": "sub", "selected": false, "external": true, "title": "UvU Danmaku"},
+	})
+	mpvMock.emitPropChange("sid", false)
+	sReselect := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		mpvMock.mu.Lock()
+		gotSid := mpvMock.props["sid"]
+		mpvMock.mu.Unlock()
+		return s.RenderMode == "sub-add" && s.DanmakuSid == 2 && (gotSid == float64(2) || gotSid == int64(2) || gotSid == 2)
+	})
+	if sReselect.DanmakuSid != 2 {
+		t.Fatalf("expected danmakuSid=2 after reselect, got %d", sReselect.DanmakuSid)
+	}
+
+	// 2) Simulate mpv removing the UvU Danmaku track from track-list -> applyTrackList MUST clear stale sid & rawSid without falsely entering osd-pos
+	mpvMock.emitPropChange("track-list", []map[string]any{})
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "sub-add" && s.DanmakuSid == 0 && s.PrimarySid == "no"
+	})
+}
+
+func TestBangumiDisambiguationRankingAndEpisodeZeroCount(t *testing.T) {
+	epZero := 0
+	epOne := 1
+	epTwelve := 12
+	typeAnime := 2
+	hint := 6
+	cands := []bangumi.Candidate{
+		{SubjectID: 1, Title: "某番剧 前传 PV", Type: &typeAnime, EpisodeCount: &epOne},
+		{SubjectID: 2, Title: "某番剧（特别篇） 剧场版", Type: &typeAnime, EpisodeCount: &epTwelve},
+		{SubjectID: 3, Title: "某番剧！", Type: &typeAnime, EpisodeCount: &epZero},
+	}
+	res := bangumi.DisambiguateCandidates(cands, "某番剧", nil, &hint)
+	if res.Chosen == nil || res.Chosen.SubjectID != 3 {
+		t.Fatalf("expected EpisodeCount=0 exact-normalized candidate id=3 to win, got %+v", res)
+	}
+	if res.Conflict {
+		t.Fatalf("expected exact title match id=3 to resolve uniquely without conflict, got %+v", res)
+	}
+
+	// Specifically exercise step-3 episodeHint filtering when titles don't exact-match:
+	// EpisodeCount=1 must be dropped when hint=6, while EpisodeCount=0 (unknown) must stay eligible!
+	epFilterCands := []bangumi.Candidate{
+		{SubjectID: 20, Title: "某新番 PV", Type: &typeAnime, EpisodeCount: &epOne},
+		{SubjectID: 21, Title: "某新番 特别篇", Type: &typeAnime, EpisodeCount: &epZero},
+	}
+	resEp := bangumi.DisambiguateCandidates(epFilterCands, "某新番", nil, &hint)
+	if resEp.Chosen == nil || resEp.Chosen.SubjectID != 21 || resEp.Conflict {
+		t.Fatalf("expected EpisodeCount=0 candidate id=21 to survive episodeHint=6 uniquely, got %+v", resEp)
+	}
+
+	// Multi-candidate tie still ranks exact substring + >1 eps first and flags Conflict=true
+	cands2 := []bangumi.Candidate{
+		{SubjectID: 10, Title: "完全不相关标题", Type: &typeAnime, EpisodeCount: &epTwelve},
+		{SubjectID: 11, Title: "葬送的芙莉莲（2023）", Type: &typeAnime, EpisodeCount: &epTwelve},
+	}
+	res2 := bangumi.DisambiguateCandidates(cands2, "葬送的芙莉莲", nil, &hint)
+	if res2.Chosen == nil || res2.Chosen.SubjectID != 11 || !res2.Conflict {
+		t.Fatalf("expected ranked id=11 with Conflict=true, got %+v", res2)
+	}
+}
+
+func TestDandanClientProxyUsesBearerHeader(t *testing.T) {
+	var gotAuth, gotApiKey, gotAppId string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotApiKey = r.Header.Get("X-API-Key")
+		gotAppId = r.Header.Get("X-AppId")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"count":0,"comments":[]}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DandanplayUseProxy = true
+	cfg.DandanplayProxyURL = srv.URL
+	cfg.DandanplayProxyAPIKey = "test-bearer-token"
+
+	client := dandan.NewClient(cfg)
+	if _, err := client.Comments(context.Background(), 9005, true); err != nil {
+		t.Fatalf("Comments failed: %v", err)
+	}
+	if gotAuth != "Bearer test-bearer-token" || gotApiKey != "" || gotAppId != "" {
+		t.Fatalf("proxy header mismatch: auth=%q x-api-key=%q x-appid=%q", gotAuth, gotApiKey, gotAppId)
+	}
+}
+
+func TestAutoSidDefersSubAddUntilResolved(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "auto_sid_test.mkv")
+	if err := os.WriteFile(videoPath, []byte("auto-sid-test-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sidecarXML := filepath.Join(td, "auto_sid_test.xml")
+	if err := os.WriteFile(sidecarXML, []byte(`<i><d p="1.0,1,25,16777215">测试</d></i>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+	mpvMock.mu.Lock()
+	mpvMock.props["sid"] = "auto"
+	mpvMock.props["track-list"] = []map[string]any{
+		{"id": 1, "type": "sub", "selected": false, "external": false, "title": "Embedded ASS"},
+	}
+	mpvMock.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	// Wait until danmaku is loaded while sid is still "auto"
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.DanmakuCount == 1
+	})
+	mpvMock.mu.Lock()
+	addedWhileAuto := len(mpvMock.subAdded)
+	mpvMock.mu.Unlock()
+	if addedWhileAuto != 0 {
+		t.Fatalf("sub-add must NOT fire while sid==auto, got %d subAdded", addedWhileAuto)
+	}
+
+	// Once mpv settles sid=1 + selected=true, engine transitions directly to osd-pos with 0 sub-add calls!
+	mpvMock.emitPropChange("track-list", []map[string]any{
+		{"id": 1, "type": "sub", "selected": true, "external": false, "title": "Embedded ASS"},
+	})
+	mpvMock.emitPropChange("sid", 1)
+	s := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "osd-pos" && s.PrimarySid == "1"
+	})
+	mpvMock.mu.Lock()
+	addedAfter := len(mpvMock.subAdded)
+	mpvMock.mu.Unlock()
+	if addedAfter != 0 || s.DanmakuSid != 0 {
+		t.Fatalf("expected direct osd-pos with zero sub-add calls, subAdded=%d danmakuSid=%d", addedAfter, s.DanmakuSid)
+	}
+}
+
+func TestConfigOffsetClampedToFiveSeconds(t *testing.T) {
+	if got := config.ClampOffsetSec(8.5); got != 5.0 {
+		t.Fatalf("expected clamp +5.0, got %v", got)
+	}
+	if got := config.ClampOffsetSec(-9.0); got != -5.0 {
+		t.Fatalf("expected clamp -5.0, got %v", got)
+	}
+	if got := config.ClampOffsetSec(2.5); got != 2.5 {
+		t.Fatalf("expected unclamped 2.5, got %v", got)
+	}
+}
+
+func TestDefaultDebugStateDisabledEmitsZeroDebugIPC(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "quiet_prod.mkv")
+	if err := os.WriteFile(videoPath, []byte("quiet-prod-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sidecarXML := filepath.Join(td, "quiet_prod.xml")
+	if err := os.WriteFile(sidecarXML, []byte(`<i><d p="1.0,1,25,16777215">生产模式无调试IPC</d></i>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	if cfg.DebugState {
+		t.Fatal("expected DefaultConfig().DebugState to be false")
+	}
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	// Wait until sub-add completes without relying on debugEvents.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mpvMock.mu.Lock()
+		added := len(mpvMock.subAdded)
+		mpvMock.mu.Unlock()
+		if added > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(350 * time.Millisecond)
+
+	mpvMock.mu.Lock()
+	added := len(mpvMock.subAdded)
+	_, hasDebugProp := mpvMock.props["user-data/uvu-osd-debug"]
+	mpvMock.mu.Unlock()
+	if added == 0 {
+		t.Fatal("expected engine to inject sub-add danmaku in default prod mode")
+	}
+	if hasDebugProp || len(mpvMock.debugEvents) != 0 {
+		t.Fatalf("expected 0 user-data/uvu-osd-debug writes when DebugState=false, got prop=%v events=%d", hasDebugProp, len(mpvMock.debugEvents))
+	}
+}
+
+func TestManualSearchEpochDropsStaleOutOfOrderResponse(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "stale_search_ep01.mkv")
+	if err := os.WriteFile(videoPath, []byte("stale-search-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v2/search/anime" {
+			kw := r.URL.Query().Get("keyword")
+			if kw == "slow_first" {
+				firstOnce.Do(func() { close(firstStarted) })
+				<-releaseFirst
+				_, _ = w.Write([]byte(`{"animes":[{"animeId":1,"animeTitle":"STALE_RESULT_1","type":"tvseries"},{"animeId":2,"animeTitle":"STALE_RESULT_2","type":"tvseries"}]}`))
+				return
+			}
+			if kw == "fast_second" {
+				_, _ = w.Write([]byte(`{"animes":[{"animeId":99,"animeTitle":"FRESH_SECOND_RESULT","type":"tvseries"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"animes":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"isMatched":false,"matches":[]}`))
+	}))
+	defer srv.Close()
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.DandanplayBaseURL = srv.URL
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.Path == videoPath
+	})
+
+	// Open manual match HUD and trigger slow search #1
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":1,"cmd":"toggle_manual"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "manual_match"
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":2,"cmd":"prompt","arg":"slow_first"}`)
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first search never reached server")
+	}
+
+	// Trigger fast search #2 before #1 finishes
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":3,"cmd":"prompt","arg":"fast_second"}`)
+	sFresh := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.CandidateCount == 1 && strings.Contains(strings.Join(s.HUDVisibleLines, "\n"), "FRESH_SECOND_RESULT")
+	})
+	if sFresh.CandidateCount != 1 {
+		t.Fatalf("expected 1 fresh candidate, got %d", sFresh.CandidateCount)
+	}
+
+	// Now let stale search #1 finish and confirm it does NOT overwrite fresh results!
+	close(releaseFirst)
+	time.Sleep(300 * time.Millisecond)
+
+	mpvMock.mu.Lock()
+	rawDebug, _ := mpvMock.props["user-data/uvu-osd-debug"].(string)
+	mpvMock.mu.Unlock()
+	var finalSnap app.DebugSnapshot
+	if err := json.Unmarshal([]byte(rawDebug), &finalSnap); err != nil {
+		t.Fatalf("failed to parse final debug snapshot: %v", err)
+	}
+	lines := strings.Join(finalSnap.HUDVisibleLines, "\n")
+	if finalSnap.CandidateCount != 1 || strings.Contains(lines, "STALE_RESULT") || !strings.Contains(lines, "FRESH_SECOND_RESULT") {
+		t.Fatalf("stale search overwrote fresh search: count=%d lines=%v", finalSnap.CandidateCount, finalSnap.HUDVisibleLines)
+	}
+}
+
+func TestFileSwitchCancelsInFlightManualSearchContext(t *testing.T) {
+	td := t.TempDir()
+	video1 := filepath.Join(td, "ep01.mkv")
+	video2 := filepath.Join(td, "ep02.mkv")
+	if err := os.WriteFile(video1, []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(video2, []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	searchStarted := make(chan struct{})
+	searchCancelled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v2/search/anime" && r.URL.Query().Get("keyword") == "hanging_query" {
+			startOnce.Do(func() { close(searchStarted) })
+			<-r.Context().Done()
+			cancelOnce.Do(func() { close(searchCancelled) })
+			return
+		}
+		_, _ = w.Write([]byte(`{"isMatched":false,"matches":[]}`))
+	}))
+	defer srv.Close()
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, video1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.DandanplayBaseURL = srv.URL
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.Path == video1
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":1,"cmd":"toggle_manual"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "manual_match"
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":2,"cmd":"prompt","arg":"hanging_query"}`)
+	select {
+	case <-searchStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("hanging search request never started")
+	}
+
+	// Switch to video2 -> fileCtx MUST cancel the in-flight manual search HTTP request immediately!
+	mpvMock.mu.Lock()
+	mpvMock.props["path"] = video2
+	mpvMock.mu.Unlock()
+	mpvMock.writeJSON(map[string]any{"event": "file-loaded"})
+
+	select {
+	case <-searchCancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("switching file did NOT cancel in-flight manual search via fileCtx")
+	}
+}

@@ -1,0 +1,68 @@
+# ===== 本地工具链 / 内核二进制 / SDK / 缓存(全部不公开) =====
+tools/*
+!tools/libmpv/
+tools/libmpv/*
+!tools/libmpv/maven/
+!tools/libmpv/patches/
+sdk/
+android-sdk/
+ndk/
+.cxx/
+*.jdk
+*.tar.gz
+*.zip
+
+# ===== 构建产物 =====
+.gradle/
+build/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+captures/
+local.properties
+
+# ===== IDE / OS =====
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ===== 日志 / 临时 / 测试媒体 =====
+*.log
+*.mkv
+*.mp4
+*.avi
+tmp/
+temp/
+tempfile/
+hs_err_pid*
+replay_pid*
+danmutmp/
+postertmp/
+*.so.bak
+obj/
+docs/
+
+# ===== 桌面插件本地构建产物(不入库) =====
+desktop-mpv-plugin/uvu-mpv-daemon
+desktop-mpv-plugin/uvu-mpv-daemon.exe
+desktop-mpv-plugin/daemon/daemon
+desktop-mpv-plugin/uvu-mpv-daemon-*
+desktop-mpv-plugin/dist/
+
+# ===== 开发流程 / 会话 / 记忆 / 调研(公开版默认不含) =====
+.claude/
+memory/
+1.md
+AGENTS.md
+CLAUDE.md
+help.md

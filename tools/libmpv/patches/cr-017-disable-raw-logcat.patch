@@ -1,0 +1,20 @@
+diff --git a/libmpv/src/main/cpp/event.cpp b/libmpv/src/main/cpp/event.cpp
+index 1111111..2222222 100644
+--- a/libmpv/src/main/cpp/event.cpp
++++ b/libmpv/src/main/cpp/event.cpp
+@@ -88,15 +88,13 @@
+         switch (mp_event->event_id) {
+         case MPV_EVENT_LOG_MESSAGE:
+             msg = (mpv_event_log_message*)mp_event->data;
+-            ALOGV("[%s:%s] %s", msg->prefix, msg->level, msg->text);
+             sendLogMessageToJava(env, instance, msg);
+             break;
+         case MPV_EVENT_PROPERTY_CHANGE:
+             mp_property = (mpv_event_property*)mp_event->data;
+             sendPropertyUpdateToJava(env, instance, mp_property);
+             break;
+         default:
+-            ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
+             sendEventToJava(env, instance, mp_event->event_id);
+             break;
+         }

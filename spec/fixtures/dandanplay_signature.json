@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "prefixMd5MaxBytes": 16777216,
+  "signatureCases": [
+    {
+      "name": "match_endpoint",
+      "appId": "uvuapp",
+      "timestamp": 1700000000,
+      "path": "/api/v2/match",
+      "appSecret": "secret123",
+      "expectedSignature": "CvGX9kE7/S0FBQ8ai5r0SLgrQNXBt0TF1uqWcryGbns="
+    },
+    {
+      "name": "comment_endpoint_excludes_query",
+      "appId": "my_app_id",
+      "timestamp": 1723456789,
+      "path": "/api/v2/comment/175290003",
+      "appSecret": "top_secret_key!",
+      "expectedSignature": "8UERP7htT9xk+w6KNJ/emREbnX/twCRvDBPBsj3R/VE="
+    },
+    {
+      "name": "empty_credentials_root_path",
+      "appId": "",
+      "timestamp": 0,
+      "path": "/",
+      "appSecret": "",
+      "expectedSignature": "H/cOyHmss3eQAmoBlBniFR3Hgh0qYvUf2BD9ACDofUI="
+    }
+  ],
+  "hashVectors": [
+    {
+      "name": "rfc1321_abc",
+      "utf8Text": "abc",
+      "expectedMd5Hex": "900150983cd24fb0d6963f7d28e17f72",
+      "expectedSha256Hex": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}

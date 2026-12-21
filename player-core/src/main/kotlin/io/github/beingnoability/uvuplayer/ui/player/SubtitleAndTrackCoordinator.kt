@@ -1,0 +1,302 @@
+package io.github.beingnoability.uvuplayer.ui.player
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
+import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
+import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
+import io.github.beingnoability.uvuplayer.core.player.TrackInfo
+import io.github.beingnoability.uvuplayer.core.player.TrackList
+import io.github.beingnoability.uvuplayer.core.player.matchesTrackPattern
+import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private const val SIBLING_SUB_METADATA_WAIT_TIMEOUT_MS = 6_000L
+
+private val FORCED_TRACK_REGEX = Regex("""(\bforced\b|强制|強製)""", RegexOption.IGNORE_CASE)
+private val SIMPLIFIED_TRACK_REGEX = Regex(
+    """(zh[-_]hans|zh[-_]cn|simplified|简体|简中|简日|简英|简双|\bchs\b|\bsc\b|\bgb\b)""",
+    RegexOption.IGNORE_CASE,
+)
+private val TRADITIONAL_TRACK_REGEX = Regex(
+    """(zh[-_]hant|zh[-_]tw|zh[-_]hk|traditional|繁体|繁體|繁中|繁日|繁英|\bcht\b|\btc\b|\bbig5\b)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isForcedSubtitleTrack(track: TrackInfo): Boolean =
+    track.title?.let { FORCED_TRACK_REGEX.containsMatchIn(it) } == true
+
+internal fun isExplicitSimplifiedTrack(track: TrackInfo): Boolean {
+    val combined = "${track.title.orEmpty()} ${track.lang.orEmpty()}"
+    return SIMPLIFIED_TRACK_REGEX.containsMatchIn(combined)
+}
+
+internal fun isExplicitTraditionalTrack(track: TrackInfo): Boolean {
+    val combined = "${track.title.orEmpty()} ${track.lang.orEmpty()}"
+    return TRADITIONAL_TRACK_REGEX.containsMatchIn(combined)
+}
+
+/**
+ * 字幕首选轨两级匹配（用于解决 12 轨内封 PGS 等场景默认误选英文/繁体/Forced 轨）：
+ * 1) 过滤出命中用户首选正则的轨道并优先排除 `forced`；
+ * 2) 启用简体优先时：显式简体 > 非繁体通用中文(`zho`/`chi`) > 任意命中轨。
+ */
+internal fun pickPreferredSubtitleTrack(
+    subtitles: List<TrackInfo>,
+    pattern: String,
+    preferSimplifiedChinese: Boolean,
+): TrackInfo? {
+    val matched = subtitles.filter { it.matchesTrackPattern(pattern) }
+    if (matched.isEmpty()) return null
+    val nonForced = matched.filterNot(::isForcedSubtitleTrack).ifEmpty { matched }
+    if (preferSimplifiedChinese) {
+        nonForced.firstOrNull(::isExplicitSimplifiedTrack)?.let { return it }
+        nonForced.firstOrNull { !isExplicitTraditionalTrack(it) }?.let { return it }
+    }
+    return nonForced.first()
+}
+
+internal fun shouldAutoLoadSiblingSubtitle(
+    embeddedSubtitles: List<TrackInfo>,
+    settings: PlayerSessionSettings,
+): Boolean {
+    if (!settings.autoLoadSiblingSubtitle) return false
+    val pattern = settings.defaultSubtitleTrackPattern.trim()
+    if (pattern.isEmpty()) return embeddedSubtitles.isEmpty()
+    // 已有命中首选正则的非 forced 内封字幕时不再重复挂载同目录外挂字幕；
+    // 若内封仅有英文字幕等非首选语言，仍自动扫描并挂载同目录中文 .ass/.srt/.sup。
+    return embeddedSubtitles.none { it.matchesTrackPattern(pattern) && !isForcedSubtitleTrack(it) }
+}
+
+/**
+ * 字幕/音轨自动选轨（每集一次性门闩）、同目录外挂字幕加载与外部文件导入协作类。
+ */
+internal class SubtitleAndTrackCoordinator(
+    private val appContext: Context,
+    private val tempFileSession: PlaybackTempFileSession,
+    private val siblingSubtitleLoader: SiblingSubtitleLoader,
+) {
+    private var autoAudioAppliedEpisodeGen: Long = -1L
+    private var autoSubtitleAppliedEpisodeGen: Long = -1L
+
+    fun resetEpisodeTrackSelectionLatch() {
+        autoAudioAppliedEpisodeGen = -1L
+        autoSubtitleAppliedEpisodeGen = -1L
+    }
+
+    fun markSubtitleAutoSelectionDone(episodeGeneration: Long) {
+        autoSubtitleAppliedEpisodeGen = episodeGeneration
+    }
+
+    fun resolveDefaultTrackSelection(
+        trackList: TrackList,
+        settings: PlayerSessionSettings,
+        userPickedAudio: Boolean,
+        userPickedSubtitle: Boolean,
+        autoAudioAlreadyApplied: Boolean = false,
+        autoSubtitleAlreadyApplied: Boolean = false,
+    ): Pair<Int?, Int?> {
+        val audioPattern = settings.defaultAudioTrackPattern.trim()
+        val selectedAudioId = if (!userPickedAudio &&
+            !autoAudioAlreadyApplied &&
+            audioPattern.isNotEmpty() &&
+            trackList.audio.size > 1
+        ) {
+            trackList.audio.firstOrNull { it.matchesTrackPattern(audioPattern) }
+                ?.takeIf { !it.selected }
+                ?.id
+        } else {
+            null
+        }
+        val subPattern = settings.defaultSubtitleTrackPattern.trim()
+        val selectedSubId = if (!userPickedSubtitle &&
+            !autoSubtitleAlreadyApplied &&
+            subPattern.isNotEmpty() &&
+            trackList.subtitle.isNotEmpty()
+        ) {
+            val preferSc = settings.subtitleLanguagePreference.equals("sc", ignoreCase = true) ||
+                subPattern == DEFAULT_SUBTITLE_TRACK_PATTERN
+            pickPreferredSubtitleTrack(trackList.subtitle, subPattern, preferSc)
+                ?.takeIf { !it.selected }
+                ?.id
+        } else {
+            null
+        }
+        return selectedAudioId to selectedSubId
+    }
+
+    fun applyDefaultTrackSelectionIfNeeded(
+        trackList: TrackList,
+        settings: PlayerSessionSettings,
+        preparedPresent: Boolean,
+        episodeGeneration: Long,
+        userPickedAudio: Boolean,
+        userPickedSubtitle: Boolean,
+        engine: MpvPlayerEngine,
+    ) {
+        if (!preparedPresent || episodeGeneration <= 0L) return
+        val audioAlreadyDone = autoAudioAppliedEpisodeGen == episodeGeneration
+        val subAlreadyDone = autoSubtitleAppliedEpisodeGen == episodeGeneration
+        val (audioId, subId) = resolveDefaultTrackSelection(
+            trackList = trackList,
+            settings = settings,
+            userPickedAudio = userPickedAudio,
+            userPickedSubtitle = userPickedSubtitle,
+            autoAudioAlreadyApplied = audioAlreadyDone,
+            autoSubtitleAlreadyApplied = subAlreadyDone,
+        )
+        if (!audioAlreadyDone && trackList.audio.isNotEmpty()) {
+            autoAudioAppliedEpisodeGen = episodeGeneration
+            audioId?.let(engine::setAudioTrack)
+        }
+        if (!subAlreadyDone && trackList.subtitle.isNotEmpty()) {
+            autoSubtitleAppliedEpisodeGen = episodeGeneration
+            subId?.let(engine::setSubtitleTrack)
+        }
+    }
+
+    fun applySubtitleStyleUpdates(
+        previous: PlayerSessionSettings,
+        effective: PlayerSessionSettings,
+        engine: MpvPlayerEngine,
+    ) {
+        if (engine.needsInit()) return
+        if (previous.subtitleScale != effective.subtitleScale) {
+            engine.setPropertyString("sub-scale", effective.subtitleScale.toString())
+        }
+        if (previous.subtitleBorderSize != effective.subtitleBorderSize) {
+            engine.setPropertyString("sub-border-size", effective.subtitleBorderSize.toString())
+        }
+        if (previous.subtitleBold != effective.subtitleBold) {
+            engine.setPropertyString("sub-bold", if (effective.subtitleBold) "yes" else "no")
+        }
+        if (previous.subtitleStyleOverride != effective.subtitleStyleOverride) {
+            engine.setPropertyString("sub-ass-override", effective.subtitleStyleOverride)
+        }
+    }
+
+    suspend fun autoLoadSiblingSubtitleIfNeeded(
+        prepared: PreparedEpisodeInfo,
+        episodeGeneration: Long,
+        settings: PlayerSessionSettings,
+        isRequestActive: () -> Boolean,
+        engine: MpvPlayerEngine,
+    ) {
+        if (!settings.autoLoadSiblingSubtitle) return
+        awaitMediaMetadataReady(
+            stateFlow = engine.state,
+            mediaInfoFlow = engine.mediaInfo,
+            totalTimeoutMs = SIBLING_SUB_METADATA_WAIT_TIMEOUT_MS,
+        )
+        if (!isRequestActive() || engine.state.value.status == PlaybackStatus.ERROR) return
+        delay(150)
+        if (!isRequestActive() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
+        val candidates = withContext(Dispatchers.IO) {
+            runSuspendCatching {
+                siblingSubtitleLoader.listCandidates(
+                    mediaKey = prepared.mediaKey,
+                    contentUri = prepared.contentUri,
+                    videoTitle = prepared.playTitle,
+                    preference = settings.subtitleLanguagePreference,
+                    providerId = prepared.providerId,
+                )
+            }.getOrDefault(emptyList())
+        }
+        if (!isRequestActive() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
+        val first = candidates.firstOrNull() ?: return
+        val file = downloadSiblingSubtitle(first) ?: return
+        if (!isRequestActive()) return
+        markSubtitleAutoSelectionDone(episodeGeneration)
+        engine.addExternalSubtitle(file.absolutePath, title = first.displayName.substringBeforeLast('.'))
+    }
+
+    suspend fun listAllSiblingSubtitles(prepared: PreparedEpisodeInfo): List<SiblingSubtitleLoader.Candidate> =
+        withContext(Dispatchers.IO) {
+            runSuspendCatching {
+                siblingSubtitleLoader.listAllSubtitles(
+                    mediaKey = prepared.mediaKey,
+                    contentUri = prepared.contentUri,
+                    providerId = prepared.providerId,
+                )
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun downloadSiblingSubtitle(picked: SiblingSubtitleLoader.Candidate): File? =
+        withContext(Dispatchers.IO) {
+            val lease = tempFileSession.newFile("sub_auto", picked.displayName.substringAfterLast('.', "srt"))
+            try {
+                siblingSubtitleLoader.download(picked, lease.file)
+            } finally {
+                lease.close()
+            }
+        }
+
+    suspend fun importExternalSubtitle(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
+        runSuspendCatching {
+            val displayName = resolveSubtitleDisplayName(uri)
+            val ext = displayName?.substringAfterLast('.', "")
+                ?.lowercase()
+                ?.takeIf { it in SiblingSubtitleMatcher.extensions }
+                ?: "ass"
+            val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "import.$ext")
+            val lease = tempFileSession.newFile("sub_import", ext)
+            var ok = false
+            try {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
+                } ?: error("无法读取字幕文件")
+                ok = true
+                lease.file
+            } finally {
+                if (!ok) runCatching { lease.file.delete() }
+                lease.close()
+            }
+        }
+    }
+
+    private fun resolveSubtitleDisplayName(uri: Uri): String? {
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    val name = cursor.getString(idx)?.trim()
+                    if (!name.isNullOrEmpty()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun importExtensionExternalFile(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
+        runSuspendCatching {
+            val lease = tempFileSession.newFile("ext_play", "xml")
+            var ok = false
+            try {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    lease.file.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("无法读取文件")
+                ok = true
+                lease.file
+            } finally {
+                if (!ok) runCatching { lease.file.delete() }
+                lease.close()
+            }
+        }
+    }
+
+    fun clearEpisodeTempSubtitles() {
+        tempFileSession.clearFilesWithPrefixAsync("sub_")
+    }
+
+    fun closeTempFileSession() {
+        tempFileSession.closeSession()
+    }
+}

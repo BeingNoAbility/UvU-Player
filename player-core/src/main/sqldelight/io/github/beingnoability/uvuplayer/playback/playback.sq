@@ -1,0 +1,81 @@
+-- 纯净播放器历史表 (uvu_pure.db)
+-- 仅保留本地 / WebDAV / SMB / 外部 Intent 媒体定位与续播进度，
+-- 已剥离 EpisodeProgress / Tombstone / PlaybackSyncState / Scraped 等业务字段。
+CREATE TABLE PlaybackRecord (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    media_key TEXT NOT NULL UNIQUE,
+    source_kind TEXT NOT NULL,
+    url TEXT NOT NULL,
+    content_uri TEXT,
+    title TEXT NOT NULL,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    watch_progress REAL NOT NULL DEFAULT 0.0,
+    is_completed INTEGER NOT NULL DEFAULT 0,
+    last_played_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_playback_last_played ON PlaybackRecord(last_played_at DESC);
+
+getByMediaKey:
+SELECT * FROM PlaybackRecord WHERE media_key = :media_key LIMIT 1;
+
+getByMediaKeys:
+SELECT * FROM PlaybackRecord WHERE media_key IN :media_keys;
+
+listPage:
+SELECT * FROM PlaybackRecord ORDER BY last_played_at DESC, id DESC LIMIT :limit OFFSET :offset;
+
+listAll:
+SELECT * FROM PlaybackRecord ORDER BY last_played_at DESC, id DESC;
+
+countAll:
+SELECT COUNT(*) FROM PlaybackRecord;
+
+finishPlayback:
+UPDATE PlaybackRecord
+SET position_ms = :position_ms,
+    duration_ms = :duration_ms,
+    watch_progress = :watch_progress,
+    is_completed = :is_completed,
+    last_played_at = :last_played_at
+WHERE media_key = :media_key AND last_played_at <= :last_played_at;
+
+updatePosition:
+UPDATE PlaybackRecord
+SET position_ms = :position_ms,
+    watch_progress = :watch_progress,
+    last_played_at = :last_played_at
+WHERE media_key = :media_key AND last_played_at <= :last_played_at;
+
+-- API 26 SQLite 3.18 不支持 ON CONFLICT DO UPDATE (3.24+)，故保留两段式事务 upsert
+upsertUpdateIfNewer:
+UPDATE PlaybackRecord
+SET source_kind = :source_kind,
+    url = :url,
+    content_uri = :content_uri,
+    title = :title,
+    position_ms = :position_ms,
+    duration_ms = :duration_ms,
+    watch_progress = :watch_progress,
+    is_completed = :is_completed,
+    last_played_at = :last_played_at
+WHERE media_key = :media_key AND last_played_at <= :last_played_at;
+
+upsertInsertIfAbsent:
+INSERT OR IGNORE INTO PlaybackRecord(
+    media_key, source_kind, url, content_uri, title,
+    position_ms, duration_ms, watch_progress, is_completed, last_played_at
+) VALUES (
+    :media_key, :source_kind, :url, :content_uri, :title,
+    :position_ms, :duration_ms, :watch_progress, :is_completed, :last_played_at
+);
+
+deleteByKey:
+DELETE FROM PlaybackRecord WHERE media_key = :media_key;
+
+deleteByPrefix:
+DELETE FROM PlaybackRecord WHERE media_key LIKE :prefix;
+
+deleteAll:
+DELETE FROM PlaybackRecord;

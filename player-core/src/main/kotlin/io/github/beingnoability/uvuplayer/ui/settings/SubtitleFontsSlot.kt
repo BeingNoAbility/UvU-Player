@@ -1,0 +1,399 @@
+package io.github.beingnoability.uvuplayer.ui.settings
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
+import io.github.beingnoability.uvuplayer.platform.AndroidImportedFont
+import io.github.beingnoability.uvuplayer.platform.SystemFonts
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.ui.components.UvUPickerRow
+import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
+import io.github.beingnoability.uvuplayer.ui.local.safeLaunchOpenDocument
+import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
+import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val EXCLUDED_SYSTEM_FONT_PREFIXES = listOf(
+    "androidclock",
+    "notocoloremoji",
+    "notosanssymbols",
+)
+
+/**
+ * 过滤时钟、Emoji 与符号专用字体，避免字幕字体选择器出现大量不可用于正文字幕的杂项；
+ * 同时始终保留用户当前已选字体，并在过滤结果为空时回退至原列表。
+ */
+internal fun filterUsableSubtitleFonts(
+    rawSystemFonts: List<String>,
+    currentSelectedFont: String,
+): List<String> {
+    if (rawSystemFonts.isEmpty()) return emptyList()
+    val filtered = rawSystemFonts.filter { name ->
+        val lower = name.lowercase()
+        val isExcluded = EXCLUDED_SYSTEM_FONT_PREFIXES.any { prefix -> lower.startsWith(prefix) || prefix in lower }
+        !isExcluded || name.equals(currentSelectedFont, ignoreCase = true)
+    }
+    return filtered.ifEmpty { rawSystemFonts }
+}
+
+private data class FontChoiceItem(
+    val key: String,
+    val label: String,
+    val subtitle: String?,
+    val fontFamily: String,
+    val fontDir: String?,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubtitleFontsSlot(
+    repository: SettingsRepository,
+    isTv: Boolean = rememberIsTvDevice(),
+) {
+    val state by repository.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var systemFonts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var importedFonts by remember { mutableStateOf<List<AndroidImportedFont>>(emptyList()) }
+    var fontDirPath by remember { mutableStateOf("") }
+    var refreshToken by remember { mutableIntStateOf(0) }
+    var showPicker by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val canImportFont = remember(context) { hasOpenDocumentHandler(context) }
+
+    LaunchedEffect(refreshToken) {
+        val loaded = withContext(Dispatchers.IO) {
+            AndroidFontSnapshot(
+                systemFonts = SystemFonts.listSystemFontNames(),
+                importedFonts = SystemFonts.listImportedFonts(context),
+                fontDirPath = SystemFonts.fontDirPath(context),
+            )
+        }
+        systemFonts = loaded.systemFonts
+        importedFonts = loaded.importedFonts
+        fontDirPath = loaded.fontDirPath
+    }
+
+    val pickFontLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val result = runSuspendCatching {
+                    withContext(Dispatchers.IO) {
+                        val imported = SystemFonts.importFont(context, uri)
+                        imported.faces.first().family to imported.directoryPath
+                    }
+                }
+                result.onSuccess { (name, dir) ->
+                    runSuspendCatching {
+                        repository.update { it.copy(subtitleFont = name, subtitleFontDir = dir) }
+                    }.onSuccess { refreshToken++ }
+                        .onFailure { err -> errorMessage = "保存字体设置失败：${err.message ?: err.javaClass.simpleName}" }
+                }.onFailure { err ->
+                    errorMessage = "导入字体失败：${err.message ?: err.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    val currentLabel = state.subtitleFont.ifBlank { "系统默认" }
+    UvUPickerRow(
+        title = "字幕字体",
+        subtitle = if (state.subtitleFontDir != null) "已使用导入字体" else "跟随播放器默认或系统字体",
+        valueLabel = currentLabel,
+        onClick = { showPicker = true },
+    )
+
+    if (showPicker) {
+        val filteredSystem = remember(systemFonts, state.subtitleFont) {
+            filterUsableSubtitleFonts(systemFonts, state.subtitleFont)
+        }
+        val choices = remember(importedFonts, filteredSystem, fontDirPath) {
+            buildList {
+                add(
+                    FontChoiceItem(
+                        key = "default",
+                        label = "系统默认（跟随 mpv）",
+                        subtitle = "留空由播放内核自动回落",
+                        fontFamily = "",
+                        fontDir = null,
+                    ),
+                )
+                importedFonts.forEach { font ->
+                    add(
+                        FontChoiceItem(
+                            key = "imp:${font.fileName}:${font.family}",
+                            label = font.family,
+                            subtitle = "已导入 · ${font.fileName}",
+                            fontFamily = font.family,
+                            fontDir = fontDirPath,
+                        ),
+                    )
+                }
+                filteredSystem.forEach { name ->
+                    add(
+                        FontChoiceItem(
+                            key = "sys:$name",
+                            label = name,
+                            subtitle = "系统字体",
+                            fontFamily = name,
+                            fontDir = null,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val onSelectChoice: (FontChoiceItem) -> Unit = { item ->
+            scope.launch {
+                repository.update { it.copy(subtitleFont = item.fontFamily, subtitleFontDir = item.fontDir) }
+            }
+            showPicker = false
+        }
+
+        val onImportClick = {
+            safeLaunchOpenDocument(
+                launcher = pickFontLauncher,
+                mimeTypes = arrayOf("font/ttf", "font/otf", "font/collection", "application/octet-stream"),
+                onUnavailable = {
+                    errorMessage =
+                        "当前设备缺少系统文件选择器，可直接选用列表中的系统字体。"
+                },
+            )
+        }
+
+        val onClearImportedClick: () -> Unit = {
+            scope.launch {
+                val result = runSuspendCatching {
+                    withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) }
+                    repository.update { it.copy(subtitleFont = "", subtitleFontDir = null) }
+                }
+                result.onSuccess { refreshToken++ }
+                    .onFailure { err -> errorMessage = "清除字体失败：${err.message ?: err.javaClass.simpleName}" }
+            }
+        }
+
+        val selectedIndex = remember(choices, state.subtitleFont, state.subtitleFontDir) {
+            choices.indexOfFirst { state.subtitleFont == it.fontFamily && state.subtitleFontDir == it.fontDir }
+                .coerceAtLeast(0)
+        }
+        val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+        val selectedFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(isTv, choices.size, selectedIndex) {
+            if (isTv && choices.isNotEmpty()) {
+                withFrameNanos { }
+                runCatching { selectedFocusRequester.requestFocus() }
+            }
+        }
+
+        val pickerContent: @Composable () -> Unit = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = rememberWindowContainerHeightDp() * 0.50f),
+                ) {
+                    itemsIndexed(choices, key = { _, it -> it.key }) { index, item ->
+                        val selected = state.subtitleFont == item.fontFamily && state.subtitleFontDir == item.fontDir
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (isTv && index == selectedIndex) Modifier.focusRequester(selectedFocusRequester) else Modifier)
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .clip(UvUShapes.medium)
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0f),
+                                )
+                                .tvFocusHighlight(shape = UvUShapes.medium)
+                                .selectable(selected = selected, role = Role.RadioButton) { onSelectChoice(item) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                                item.subtitle?.let { sub ->
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已选中",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (canImportFont || importedFonts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (canImportFont) {
+                            FilledTonalButton(
+                                onClick = onImportClick,
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
+                                Text("导入 .ttf/.otf 字体")
+                            }
+                        }
+                        if (importedFonts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onClearImportedClick,
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
+                                Text("清除导入")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isTv) {
+            Dialog(
+                onDismissRequest = { showPicker = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = UvUShapes.extraLarge,
+                    modifier = Modifier
+                        .widthIn(min = 380.dp, max = 520.dp)
+                        .heightIn(max = rememberWindowContainerHeightDp() * 0.82f)
+                        .padding(horizontal = 24.dp),
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 20.dp)) {
+                        Text(
+                            text = "选择字幕字体",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        pickerContent()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { showPicker = false }, modifier = Modifier.tvFocusHighlight()) {
+                                Text("关闭")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showPicker = false },
+                sheetState = sheetState,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(bottom = 12.dp),
+                ) {
+                    Text(
+                        text = "选择字幕字体",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    pickerContent()
+                }
+            }
+        }
+    }
+
+    errorMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { errorMessage = null },
+            title = { Text("字幕字体提示") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { errorMessage = null }, modifier = Modifier.tvFocusHighlight()) {
+                    Text("确定")
+                }
+            },
+        )
+    }
+}
+
+private data class AndroidFontSnapshot(
+    val systemFonts: List<String>,
+    val importedFonts: List<AndroidImportedFont>,
+    val fontDirPath: String,
+)

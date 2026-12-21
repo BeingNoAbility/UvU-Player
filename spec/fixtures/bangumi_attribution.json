@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "standaloneAttributionCases": [
+    {
+      "name": "dandan_anime_title_direct_bangumi_match",
+      "fileName": "[LoliHouse] 葬送的芙莉莲 S01E05.mkv",
+      "dandanAnimeTitle": "葬送的芙莉莲",
+      "episodeHint": 5,
+      "bangumiSearchResults": [
+        { "subjectId": 400602, "title": "葬送的芙莉莲", "type": 2, "date": "2023-09-29", "episodeCount": 28 },
+        { "subjectId": 500001, "title": "葬送的芙莉莲 漫画", "type": 1, "date": "2020-04-28", "episodeCount": null }
+      ],
+      "expectedSubjectId": 400602,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 5
+    },
+    {
+      "name": "season_specific_disambiguation_over_season_1",
+      "fileName": "碧蓝之海 S02E03.mkv",
+      "dandanAnimeTitle": "碧蓝之海 第二季",
+      "episodeHint": 3,
+      "bangumiSearchResults": [
+        { "subjectId": 227263, "title": "碧蓝之海", "type": 2, "date": "2018-07-13", "episodeCount": 12 },
+        { "subjectId": 511999, "title": "碧蓝之海 第二季", "type": 2, "date": "2025-07-08", "episodeCount": 12 }
+      ],
+      "expectedSubjectId": 511999,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 3
+    },
+    {
+      "name": "ambiguous_multiple_anime_matches_flags_conflict",
+      "fileName": "某动画 S01E01.mkv",
+      "dandanAnimeTitle": null,
+      "episodeHint": 1,
+      "bangumiSearchResults": [
+        { "subjectId": 1001, "title": "某动画 TV", "type": 2, "date": "2021-04-01", "episodeCount": 12 },
+        { "subjectId": 1002, "title": "某动画 Remake", "type": 2, "date": "2024-04-01", "episodeCount": 12 }
+      ],
+      "expectedSubjectId": 1001,
+      "expectedConflict": true,
+      "expectedEpisodeSort": 1
+    },
+    {
+      "name": "episode_count_zero_kept_when_episode_hint_gt_1",
+      "fileName": "某新番 S01E06.mkv",
+      "dandanAnimeTitle": null,
+      "episodeHint": 6,
+      "bangumiSearchResults": [
+        { "subjectId": 2001, "title": "某新番 PV", "type": 2, "date": "2025-01-01", "episodeCount": 1 },
+        { "subjectId": 2002, "title": "某新番 特别连载", "type": 2, "date": "2025-04-01", "episodeCount": 0 }
+      ],
+      "expectedSubjectId": 2002,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 6
+    },
+    {
+      "name": "real_drama_type6_hanzawa_naoki",
+      "fileName": "S01E01.mkv",
+      "logicalPath": "openlist/dav/电视剧/半泽直树/S01E01.mkv",
+      "dandanAnimeTitle": null,
+      "episodeHint": 1,
+      "allowedTypes": [6],
+      "bangumiSearchResults": [
+        { "subjectId": 76123, "title": "半泽直树", "type": 6, "date": "2013-07-07", "episodeCount": 10, "platform": "日剧", "ratingTotal": 8500 },
+        { "subjectId": 299999, "title": "半泽直树 2020", "type": 6, "date": "2020-07-19", "episodeCount": 10, "platform": "日剧", "ratingTotal": 4200 }
+      ],
+      "expectedSubjectId": 76123,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 1
+    },
+    {
+      "name": "zero_overlap_garbage_result_honestly_rejected",
+      "fileName": "完全不相关的自制视频.mkv",
+      "dandanAnimeTitle": null,
+      "episodeHint": null,
+      "bangumiSearchResults": [
+        { "subjectId": 999001, "title": "海贼王", "type": 2, "date": "1999-10-20", "episodeCount": 1100, "platform": "TV", "ratingTotal": 20000 }
+      ],
+      "expectedSubjectId": null,
+      "expectedConflict": false,
+      "expectedEpisodeSort": null
+    },
+    {
+      "name": "arc_subtitle_and_platform_pick_youguo_over_s1_and_movie",
+      "fileName": "34.mkv",
+      "logicalPath": "openlist/dav/动画/鬼灭之刃/4.第三季 游郭篇/34.mkv",
+      "siblingFileNames": ["27.mkv", "28.mkv", "34.mkv", "37.mkv"],
+      "dandanAnimeTitle": null,
+      "episodeHint": 34,
+      "bangumiSearchResults": [
+        { "subjectId": 245665, "title": "鬼灭之刃", "type": 2, "date": "2019-04-06", "episodeCount": 26, "platform": "TV", "ratingTotal": 30000 },
+        { "subjectId": 291494, "title": "剧场版 鬼灭之刃 无限列车篇", "type": 2, "date": "2020-10-16", "episodeCount": 1, "platform": "剧场版", "ratingTotal": 18000 },
+        { "subjectId": 328609, "title": "鬼灭之刃 游郭篇", "type": 2, "date": "2021-12-05", "episodeCount": 11, "platform": "TV", "ratingTotal": 16000 }
+      ],
+      "expectedSubjectId": 328609,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 34
+    }
+  ],
+  "resolveEpisodeCases": [
+    {
+      "name": "nil_hint_falls_back_to_first_regular_episode",
+      "episodeHint": null,
+      "episodes": [
+        { "id": 9001, "type": 1, "ep": 1.0, "sort": 0.5, "name": "SP0", "nameCn": "先导SP" },
+        { "id": 9002, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Movie", "nameCn": "剧场版正片" }
+      ],
+      "expectedEpisodeId": 9002,
+      "expectedConflict": false
+    },
+    {
+      "name": "fractional_point_five_never_rounds_to_next_integer",
+      "episodeHint": 5,
+      "episodes": [
+        { "id": 9010, "type": 0, "ep": 4.5, "sort": 4.5, "name": "Recap", "nameCn": "总集篇" },
+        { "id": 9011, "type": 1, "ep": 5.0, "sort": 5.0, "name": "SP5", "nameCn": "特别篇5" },
+        { "id": 9012, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Ep1", "nameCn": "第1话" }
+      ],
+      "expectedEpisodeId": null,
+      "expectedConflict": false
+    },
+    {
+      "name": "duplicate_regular_ep_marks_conflict_and_returns_null",
+      "episodeHint": 5,
+      "episodes": [
+        { "id": 9020, "type": 0, "ep": 5.0, "sort": 5.0, "name": "Ep5a", "nameCn": "第5话A" },
+        { "id": 9021, "type": 0, "ep": 5.0, "sort": 5.0, "name": "Ep5b", "nameCn": "第5话B" }
+      ],
+      "expectedEpisodeId": null,
+      "expectedConflict": true
+    },
+    {
+      "name": "sequel_season_matches_ep_coordinate_not_cumulative_sort",
+      "episodeHint": 2,
+      "episodes": [
+        { "id": 9030, "type": 0, "ep": 12.0, "sort": 2.0, "name": "WrongSort", "nameCn": "错位sort" },
+        { "id": 9031, "type": 0, "ep": 2.0, "sort": 13.0, "name": "RightEp", "nameCn": "第二季第2话" }
+      ],
+      "expectedEpisodeId": 9031,
+      "expectedConflict": false
+    },
+    {
+      "name": "cumulative_sort_fallback_matches_youguo_ep34",
+      "episodeHint": 34,
+      "allowCumulativeSortFallback": true,
+      "episodes": [
+        { "id": 9040, "type": 0, "ep": 1.0, "sort": 27.0, "name": "Ep1", "nameCn": "音柱宇髓天元" },
+        { "id": 9041, "type": 0, "ep": 8.0, "sort": 34.0, "name": "Ep8", "nameCn": "集结" }
+      ],
+      "expectedEpisodeId": 9041,
+      "expectedConflict": false
+    },
+    {
+      "name": "sibling_min_episode_relative_offset_fallback",
+      "episodeHint": 34,
+      "allowCumulativeSortFallback": true,
+      "siblingMinEpisode": 27,
+      "episodes": [
+        { "id": 9050, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Ep1", "nameCn": "第1话" },
+        { "id": 9051, "type": 0, "ep": 8.0, "sort": 8.0, "name": "Ep8", "nameCn": "第8话" }
+      ],
+      "expectedEpisodeId": 9051,
+      "expectedConflict": false
+    }
+  ]
+}

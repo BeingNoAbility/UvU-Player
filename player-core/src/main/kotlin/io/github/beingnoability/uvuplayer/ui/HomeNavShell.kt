@@ -1,0 +1,171 @@
+package io.github.beingnoability.uvuplayer.ui
+
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.domain.StartupHome
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+
+/** 纯净播放器封闭首页 3 标签页。 */
+enum class HomeTab(
+    val label: String,
+    val icon: ImageVector,
+) {
+    MEDIA_SOURCE("媒体源", Icons.Filled.Movie),
+    RECENT("继续观看", Icons.Filled.History),
+    SETTINGS("设置", Icons.Filled.Settings),
+}
+
+internal fun resolveStartupHomeTab(startupHome: StartupHome): HomeTab = when (startupHome) {
+    StartupHome.MEDIA_SOURCE -> HomeTab.MEDIA_SOURCE
+    StartupHome.RECENT -> HomeTab.RECENT
+}
+
+/**
+ * 首页 3-Tab 导航壳（单一 Inset / Overscan 归属权）：
+ * - Android TV：左侧 NavigationRail 独占左 48dp + 上下 27dp Overscan（总宽 136dp），
+ *   固定 3 项无 verticalScroll 真正垂直居中对齐右侧 CTA，并向子页传入单一安全内容区 padding；
+ * - Android 手机：外层 Scaffold 设 `contentWindowInsets = WindowInsets(0)`，
+ *   由 NavigationBar 独占底部 inset、子页 TopAppBar 独占顶部 statusBars inset，根除双重系统栏塌陷。
+ */
+@Composable
+fun HomeNavShell(
+    selectedTab: HomeTab,
+    onSelectTab: (HomeTab) -> Unit,
+    isTv: Boolean = rememberIsTvDevice(),
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    if (isTv) {
+        val spacing = UvUDesignTokens.spacing
+        val railFocusRequesters = remember { HomeTab.entries.associateWith { FocusRequester() } }
+        var initialRailFocused by rememberSaveable { mutableStateOf(false) }
+
+        LaunchedEffect(isTv) {
+            if (isTv && !initialRailFocused) {
+                initialRailFocused = true
+                withFrameNanos { }
+                runCatching { railFocusRequesters[selectedTab]?.requestFocus() }
+            }
+        }
+
+        Scaffold(
+            contentWindowInsets = WindowInsets(0),
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { scaffoldPadding ->
+            Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
+                NavigationRail(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(136.dp)
+                        .focusGroup(),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    windowInsets = WindowInsets(0),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = spacing.tvOverscanHorizontal,
+                                end = 4.dp,
+                                top = spacing.tvOverscanVertical,
+                                bottom = spacing.tvOverscanVertical,
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    ) {
+                        HomeTab.entries.forEach { tab ->
+                            NavigationRailItem(
+                                selected = selectedTab == tab,
+                                onClick = { onSelectTab(tab) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .focusRequester(railFocusRequesters.getValue(tab))
+                                    .tvFocusHighlight(),
+                            )
+                        }
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    // 单一 Overscan 归属权：子 Tab 直接承接此安全边距，严禁再叠加左 48dp
+                    content(
+                        PaddingValues(
+                            start = 20.dp,
+                            end = spacing.tvOverscanHorizontal,
+                            top = spacing.tvOverscanVertical,
+                            bottom = spacing.tvOverscanVertical,
+                        ),
+                    )
+                }
+            }
+        }
+    } else {
+        Scaffold(
+            contentWindowInsets = WindowInsets(0),
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar {
+                    HomeTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = { onSelectTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = {
+                                Text(
+                                    tab.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            content(padding)
+        }
+    }
+}

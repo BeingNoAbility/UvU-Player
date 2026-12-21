@@ -1,0 +1,359 @@
+package io.github.beingnoability.uvuplayer.plugin
+
+import io.github.beingnoability.uvuplayer.bangumi.BangumiEndpointConfig
+import io.github.beingnoability.uvuplayer.bangumi.BangumiSourcePreset
+import io.github.beingnoability.uvuplayer.bangumi.OFFICIAL_BANGUMI_ENDPOINTS
+import io.github.beingnoability.uvuplayer.bangumi.parseHttpsBaseUrl
+import io.github.beingnoability.uvuplayer.bangumi.resolveBangumiEndpoints
+import io.github.beingnoability.uvuplayer.core.platform.Storage
+import io.github.beingnoability.uvuplayer.core.security.SecretStorage
+import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuConfig
+import io.github.beingnoability.uvuplayer.danmaku.model.toSupportedDanmakuEngineType
+import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
+import io.github.beingnoability.uvuplayer.danmaku.source.parseDanmakuMatchOrder
+import io.github.beingnoability.uvuplayer.extension.PREFIX_HASH_MAX_BYTES
+import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+val DEFAULT_DANMAKU_MATCH_PRIORITY: List<String> = listOf(
+    DanmakuMatchMethod.TMDB_DATABASE.name,
+    DanmakuMatchMethod.TMDB_PATH.name,
+    DanmakuMatchMethod.HASH.name,
+)
+
+private val KNOWN_DANMAKU_MATCH_METHODS = listOf(
+    DanmakuMatchMethod.TMDB_DATABASE.name,
+    DanmakuMatchMethod.TMDB_PATH.name,
+    DanmakuMatchMethod.HASH.name,
+)
+
+data class BangumiPluginSourceSettings(
+    val preset: BangumiSourcePreset = BangumiSourcePreset.GATEWAY,
+    val customSiteBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl,
+    val customApiBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
+    val customNextApiBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
+    val customImageBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
+    val thirdPartyDisclaimerAcceptedFor: String = "",
+) {
+    fun normalizedForUse(): BangumiPluginSourceSettings {
+        val safePreset = when (preset) {
+            BangumiSourcePreset.GATEWAY -> BangumiSourcePreset.GATEWAY
+            BangumiSourcePreset.OFFICIAL -> BangumiSourcePreset.OFFICIAL
+            BangumiSourcePreset.CUSTOM -> {
+                val allValid = listOf(
+                    customSiteBaseUrl,
+                    customApiBaseUrl,
+                    customNextApiBaseUrl,
+                    customImageBaseUrl,
+                ).all { parseHttpsBaseUrl(it).isValid }
+                if (allValid && customIdentity() == thirdPartyDisclaimerAcceptedFor) {
+                    BangumiSourcePreset.CUSTOM
+                } else {
+                    BangumiSourcePreset.OFFICIAL
+                }
+            }
+        }
+        return copy(preset = safePreset)
+    }
+
+    fun customIdentity(): String = listOf(
+        customSiteBaseUrl.trim().trimEnd('/'),
+        customApiBaseUrl.trim().trimEnd('/'),
+        customNextApiBaseUrl.trim().trimEnd('/'),
+        customImageBaseUrl.trim().trimEnd('/'),
+    ).joinToString("|")
+
+    fun endpoints(): BangumiEndpointConfig {
+        val safe = normalizedForUse()
+        return resolveBangumiEndpoints(
+            preset = safe.preset,
+            customSiteBaseUrl = safe.customSiteBaseUrl,
+            customApiBaseUrl = safe.customApiBaseUrl,
+            customNextApiBaseUrl = safe.customNextApiBaseUrl,
+            customImageBaseUrl = safe.customImageBaseUrl,
+        )
+    }
+}
+
+data class AnimePluginSettings(
+    val recognizeAnime: Boolean = true,
+    val bangumiDataSource: BangumiPluginSourceSettings = BangumiPluginSourceSettings(),
+    val dandanplayUseProxy: Boolean = true,
+    val dandanplayAppId: String = "",
+    val dandanplayAppSecret: String = "",
+    val dandanplayBaseUrl: String = DEFAULT_DANDANPLAY_BASE_URL,
+    val networkProxyUrl: String = "",
+    val tmdbIdMatchPattern: String = DEFAULT_TMDB_MATCH_PATTERN,
+    val danmakuMatchPriority: List<String> = DEFAULT_DANMAKU_MATCH_PRIORITY,
+    val danmakuEnabled: Boolean = true,
+    val danmakuEngine: String = "ATLAS",
+    val danmakuShowMatchToast: Boolean = false,
+    val danmakuAutoManualMatch: Boolean = true,
+    val danmakuOpacity: Float = 1.0f,
+    val danmakuFontSize: Float = 0f,
+    val danmakuDisplayArea: Float = 1.0f,
+    val danmakuSpeedMultiplier: Float = 1.0f,
+    val danmakuMaxOnScreen: Int = 0,
+    val danmakuStrokeWidth: Float = 2.0f,
+    val danmakuTimeOffsetSec: Double = 0.0,
+) {
+    fun toDanmakuConfig(): DanmakuConfig = DanmakuConfig(
+        enabled = danmakuEnabled,
+        opacity = danmakuOpacity,
+        fontSize = danmakuFontSize,
+        displayArea = danmakuDisplayArea,
+        speedMultiplier = danmakuSpeedMultiplier,
+        strokeWidth = danmakuStrokeWidth,
+        timeOffsetSec = danmakuTimeOffsetSec,
+        engineType = danmakuEngine.toSupportedDanmakuEngineType(),
+        maxOnScreen = danmakuMaxOnScreen,
+    )
+
+    fun withDanmakuConfig(config: DanmakuConfig): AnimePluginSettings = copy(
+        danmakuEnabled = config.enabled,
+        danmakuOpacity = config.opacity,
+        danmakuFontSize = config.fontSize,
+        danmakuDisplayArea = config.displayArea,
+        danmakuSpeedMultiplier = config.speedMultiplier,
+        danmakuStrokeWidth = config.strokeWidth,
+        danmakuTimeOffsetSec = config.timeOffsetSec,
+        danmakuEngine = config.engineType.name,
+        danmakuMaxOnScreen = config.maxOnScreen,
+    )
+
+    fun matchOrder(): List<DanmakuMatchMethod> = parseDanmakuMatchOrder(danmakuMatchPriority)
+
+    fun normalizedDandanplayBaseUrl(): String =
+        parseHttpsBaseUrl(dandanplayBaseUrl).normalizedUrl ?: DEFAULT_DANDANPLAY_BASE_URL
+
+    fun normalizedNetworkProxyUrl(): String =
+        normalizePluginNetworkProxyUrl(networkProxyUrl) ?: ""
+
+    /** 导出符合 `spec/schemas/settings.schema.json` 的真实跨端共享设置子集，用于跨端防漂移门禁校验。 */
+    fun toCanonicalSchemaJson(): String {
+        val safeBangumi = bangumiDataSource.normalizedForUse()
+        val obj = buildJsonObject {
+            putJsonObject("bangumiDataSource") {
+                put("preset", safeBangumi.preset.name)
+                put("apiBaseUrl", safeBangumi.customApiBaseUrl)
+                put("nextApiBaseUrl", safeBangumi.customNextApiBaseUrl)
+                put("imageBaseUrl", safeBangumi.customImageBaseUrl)
+            }
+            putJsonObject("dandanplay") {
+                put("useProxy", dandanplayUseProxy)
+                put("baseUrl", normalizedDandanplayBaseUrl())
+                put("appId", dandanplayAppId)
+                put("appSecret", dandanplayAppSecret)
+                put("hashMaxBytes", PREFIX_HASH_MAX_BYTES)
+            }
+            put("networkProxyUrl", normalizedNetworkProxyUrl())
+            putJsonObject("danmaku") {
+                put("enabled", danmakuEnabled)
+                put("opacity", danmakuOpacity.toDouble())
+                put("speedMultiplier", danmakuSpeedMultiplier.toDouble())
+                put("timeOffsetSec", danmakuTimeOffsetSec.coerceIn(-5.0, 5.0))
+            }
+        }
+        return CANONICAL_PRETTY_JSON.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), obj)
+    }
+
+    companion object {
+        private val CANONICAL_PRETTY_JSON = Json { prettyPrint = true }
+        const val DEFAULT_TMDB_MATCH_PATTERN = "tmdb(id)?[=-](\\d+)"
+        const val DEFAULT_DANDANPLAY_BASE_URL = "https://api.dandanplay.net"
+    }
+}
+
+internal fun parseStoredDanmakuMatchPriority(stored: String?): List<String> {
+    if (stored == null) return DEFAULT_DANMAKU_MATCH_PRIORITY
+    if (stored.isBlank()) return emptyList()
+    return stored.split(',')
+        .map(String::trim)
+        .filter { it in KNOWN_DANMAKU_MATCH_METHODS }
+        .distinct()
+}
+
+internal class AnimePluginSettingsStore(
+    private val storage: Storage,
+    private val secretStorage: SecretStorage,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val mutex = Mutex()
+    private val mutableState = MutableStateFlow(AnimePluginSettings())
+    val state: StateFlow<AnimePluginSettings> = mutableState.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
+    init {
+        scope.launch { ensureLoaded() }
+    }
+
+    suspend fun ensureLoaded(): AnimePluginSettings {
+        if (loaded) return mutableState.value
+        return mutex.withLock {
+            if (!loaded) {
+                val read = readFromStorage()
+                mutableState.value = read
+                loaded = true
+            }
+            mutableState.value
+        }
+    }
+
+    suspend fun update(transform: (AnimePluginSettings) -> AnimePluginSettings) {
+        ensureLoaded()
+        mutex.withLock {
+            val old = mutableState.value
+            val updated = transform(old)
+            val normalized = updated.copy(
+                bangumiDataSource = updated.bangumiDataSource.normalizedForUse(),
+                dandanplayBaseUrl = updated.normalizedDandanplayBaseUrl(),
+                networkProxyUrl = updated.normalizedNetworkProxyUrl(),
+                danmakuMaxOnScreen = if (updated.danmakuMaxOnScreen == 150) 0 else updated.danmakuMaxOnScreen,
+                danmakuTimeOffsetSec = updated.danmakuTimeOffsetSec.coerceIn(-5.0, 5.0),
+            )
+            persist(old, normalized)
+            mutableState.value = normalized
+            io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools.configureProxyUrl(normalized.networkProxyUrl)
+        }
+    }
+
+    private suspend fun readFromStorage(): AnimePluginSettings {
+        val snapshot = storage.readSnapshot()
+        fun readString(key: String, default: String? = null): String? =
+            snapshot?.getString(key, default) ?: default
+
+        val appId = snapshot?.getString("dandanplayAppId", "") ?: storage.getString("dandanplayAppId", "") ?: ""
+        val secret = runCatching { secretStorage.getString(DANDANPLAY_SECRET_KEY) }.getOrNull() ?: ""
+        val rawDandanBaseUrl = readString("dandanplayBaseUrl")
+            ?: storage.getString("dandanplayBaseUrl", AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL)
+            ?: AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
+        val dandanBaseUrl = parseHttpsBaseUrl(rawDandanBaseUrl).normalizedUrl
+            ?: AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
+
+        val recognizeAnime = snapshot?.getBoolean("recognizeAnime", true) ?: storage.getBoolean("recognizeAnime", true)
+        val storedPriority = if (snapshot != null) {
+            snapshot.getString("danmakuMatchPriority", null)
+        } else {
+            storage.getString("danmakuMatchPriority", null)
+        }
+        val matchPriority = parseStoredDanmakuMatchPriority(storedPriority)
+
+        val dandanUseProxy = snapshot?.getBoolean("dandanplayUseProxy", true) ?: storage.getBoolean("dandanplayUseProxy", true)
+        val rawNetworkProxy = readString("networkProxyUrl") ?: storage.getString("networkProxyUrl", "") ?: ""
+        val networkProxyUrl = normalizePluginNetworkProxyUrl(rawNetworkProxy) ?: ""
+
+        val rawPreset = readString("bangumiSourcePreset")
+            ?: storage.getString("bangumiSourcePreset", BangumiSourcePreset.GATEWAY.name)
+        val preset = runCatching { BangumiSourcePreset.valueOf(rawPreset.orEmpty()) }
+            .getOrDefault(BangumiSourcePreset.GATEWAY)
+        val bangumi = BangumiPluginSourceSettings(
+            preset = preset,
+            customSiteBaseUrl = readString("bangumiCustomSiteBaseUrl")
+                ?: storage.getString("bangumiCustomSiteBaseUrl", OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl)
+                ?: OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl,
+            customApiBaseUrl = readString("bangumiCustomApiBaseUrl")
+                ?: storage.getString("bangumiCustomApiBaseUrl", OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl)
+                ?: OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
+            customNextApiBaseUrl = readString("bangumiCustomNextApiBaseUrl")
+                ?: storage.getString("bangumiCustomNextApiBaseUrl", OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl)
+                ?: OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
+            customImageBaseUrl = readString("bangumiCustomImageBaseUrl")
+                ?: storage.getString("bangumiCustomImageBaseUrl", OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl)
+                ?: OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
+            thirdPartyDisclaimerAcceptedFor = readString("bangumiThirdPartyDisclaimerAcceptedFor")
+                ?: storage.getString("bangumiThirdPartyDisclaimerAcceptedFor", "")
+                ?: "",
+        ).normalizedForUse()
+
+        val maxOnScreen = (readString("danmakuMaxOnScreen")
+            ?: storage.getString("danmakuMaxOnScreen", "0"))?.toIntOrNull() ?: 0
+
+        return AnimePluginSettings(
+            recognizeAnime = recognizeAnime,
+            bangumiDataSource = bangumi,
+            dandanplayUseProxy = dandanUseProxy,
+            dandanplayAppId = appId,
+            dandanplayAppSecret = secret,
+            dandanplayBaseUrl = dandanBaseUrl,
+            networkProxyUrl = networkProxyUrl,
+            tmdbIdMatchPattern = readString("tmdbIdMatchPattern")
+                ?: storage.getString("tmdbIdMatchPattern", AnimePluginSettings.DEFAULT_TMDB_MATCH_PATTERN)
+                ?: AnimePluginSettings.DEFAULT_TMDB_MATCH_PATTERN,
+            danmakuMatchPriority = matchPriority,
+            danmakuEnabled = snapshot?.getBoolean("danmakuEnabled", true) ?: storage.getBoolean("danmakuEnabled", true),
+            danmakuEngine = (readString("danmakuEngine") ?: storage.getString("danmakuEngine", "ATLAS"))
+                .toSupportedDanmakuEngineType().name,
+            danmakuShowMatchToast = snapshot?.getBoolean("danmakuShowMatchToast", false)
+                ?: storage.getBoolean("danmakuShowMatchToast", false),
+            danmakuAutoManualMatch = snapshot?.getBoolean("danmakuAutoManualMatch", true)
+                ?: storage.getBoolean("danmakuAutoManualMatch", true),
+            danmakuOpacity = (readString("danmakuOpacity")
+                ?: storage.getString("danmakuOpacity", "1.0"))?.toFloatOrNull() ?: 1.0f,
+            danmakuFontSize = (readString("danmakuFontSize")
+                ?: storage.getString("danmakuFontSize", "0"))?.toFloatOrNull() ?: 0f,
+            danmakuDisplayArea = (readString("danmakuDisplayArea")
+                ?: storage.getString("danmakuDisplayArea", "1.0"))?.toFloatOrNull() ?: 1.0f,
+            danmakuSpeedMultiplier = (readString("danmakuSpeedMultiplier")
+                ?: storage.getString("danmakuSpeedMultiplier", "1.0"))?.toFloatOrNull() ?: 1.0f,
+            danmakuMaxOnScreen = if (maxOnScreen == 150) 0 else maxOnScreen,
+            danmakuStrokeWidth = (readString("danmakuStrokeWidth")
+                ?: storage.getString("danmakuStrokeWidth", "2.0"))?.toFloatOrNull() ?: 2.0f,
+            danmakuTimeOffsetSec = ((readString("danmakuTimeOffsetSec")
+                ?: storage.getString("danmakuTimeOffsetSec", "0.0"))?.toDoubleOrNull() ?: 0.0).coerceIn(-5.0, 5.0),
+        )
+    }
+
+    private suspend fun persist(old: AnimePluginSettings, s: AnimePluginSettings) {
+        if (old.dandanplayAppSecret != s.dandanplayAppSecret) {
+            if (s.dandanplayAppSecret.isEmpty()) {
+                runCatching { secretStorage.remove(DANDANPLAY_SECRET_KEY) }
+            } else {
+                runCatching { secretStorage.putString(DANDANPLAY_SECRET_KEY, s.dandanplayAppSecret) }
+            }
+        }
+        storage.edit {
+            putBoolean("recognizeAnime", s.recognizeAnime)
+            putString("bangumiSourcePreset", s.bangumiDataSource.preset.name)
+            putString("bangumiCustomSiteBaseUrl", s.bangumiDataSource.customSiteBaseUrl)
+            putString("bangumiCustomApiBaseUrl", s.bangumiDataSource.customApiBaseUrl)
+            putString("bangumiCustomNextApiBaseUrl", s.bangumiDataSource.customNextApiBaseUrl)
+            putString("bangumiCustomImageBaseUrl", s.bangumiDataSource.customImageBaseUrl)
+            putString("bangumiThirdPartyDisclaimerAcceptedFor", s.bangumiDataSource.thirdPartyDisclaimerAcceptedFor)
+            putString("tmdbIdMatchPattern", s.tmdbIdMatchPattern)
+            putString("danmakuMatchPriority", s.danmakuMatchPriority.joinToString(","))
+            putBoolean("dandanplayUseProxy", s.dandanplayUseProxy)
+            putString("dandanplayAppId", s.dandanplayAppId)
+            putString("dandanplayBaseUrl", s.normalizedDandanplayBaseUrl())
+            putString("networkProxyUrl", s.normalizedNetworkProxyUrl())
+            putBoolean("danmakuEnabled", s.danmakuEnabled)
+            putString("danmakuEngine", s.danmakuEngine)
+            putBoolean("danmakuShowMatchToast", s.danmakuShowMatchToast)
+            putBoolean("danmakuAutoManualMatch", s.danmakuAutoManualMatch)
+            putString("danmakuOpacity", s.danmakuOpacity.toString())
+            putString("danmakuFontSize", s.danmakuFontSize.toString())
+            putString("danmakuDisplayArea", s.danmakuDisplayArea.toString())
+            putString("danmakuSpeedMultiplier", s.danmakuSpeedMultiplier.toString())
+            putString("danmakuMaxOnScreen", s.danmakuMaxOnScreen.toString())
+            putString("danmakuStrokeWidth", s.danmakuStrokeWidth.toString())
+            putString("danmakuTimeOffsetSec", s.danmakuTimeOffsetSec.toString())
+        }
+    }
+
+    private companion object {
+        const val DANDANPLAY_SECRET_KEY = "dandanplayAppSecret"
+    }
+}

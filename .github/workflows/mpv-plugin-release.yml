@@ -1,0 +1,120 @@
+name: Mirror & Release Standalone uvu-mpv-plugin
+
+on:
+  push:
+    tags:
+      - "mpv-v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to mirror/publish (e.g. mpv-v0.1.0)"
+        required: true
+        default: "mpv-v0.1.0"
+      push_mirror:
+        description: "Push clean source mirror to target repo (requires UVU_MPV_MIRROR_TOKEN secret)"
+        type: boolean
+        required: true
+        default: false
+
+jobs:
+  stage-and-release:
+    name: Stage Clean Mirror, Verify & Release Cross-Platform Binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source monorepo
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop-mpv-plugin/daemon/go.mod
+
+      - name: Assemble clean standalone mirror tree (source + spec/fixtures, zero binaries)
+        run: |
+          rm -rf dist/mirror dist/archives
+          mkdir -p dist/mirror/spec dist/archives
+          cp -a desktop-mpv-plugin/. dist/mirror/
+          # Remove any prebuilt local binaries if present
+          rm -f dist/mirror/uvu-mpv-daemon dist/mirror/uvu-mpv-daemon.exe dist/mirror/uvu-mpv-daemon-* dist/mirror/daemon/daemon
+          cp -a spec/fixtures dist/mirror/spec/
+          cp -a spec/schemas dist/mirror/spec/
+          cp spec/parity-matrix.md dist/mirror/spec/
+          cp LICENSE dist/mirror/LICENSE
+          cp THIRD-PARTY-LICENSES.txt dist/mirror/THIRD-PARTY-LICENSES.txt
+
+      - name: Verify standalone mirror Go tests pass against bundled spec/fixtures
+        run: |
+          cd dist/mirror/daemon
+          go vet ./...
+          go test -count=1 -v -race ./...
+
+      - name: Build cross-platform release archives (linux/darwin/windows amd64 & arm64)
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag_name }}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          mkdir -p dist/archives
+          build_pkg() {
+            local goos="$1"
+            local goarch="$2"
+            local label="$3"
+            local pkg_dir="dist/pkg-$label"
+            local bin_name="uvu-mpv-daemon"
+            local ldflags="-s -w"
+            if [[ "$goos" == "windows" ]]; then
+              bin_name="uvu-mpv-daemon.exe"
+              ldflags="-s -w -H=windowsgui"
+            fi
+            rm -rf "$pkg_dir"
+            mkdir -p "$pkg_dir"
+            (
+              cd dist/mirror/daemon
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../../$pkg_dir/$bin_name" .
+            )
+            cp dist/mirror/uvu_plugin.lua dist/mirror/README.md dist/mirror/LICENSE "$pkg_dir/"
+            if [[ "$goos" == "windows" ]]; then
+              (cd "$pkg_dir" && zip -r "../archives/uvu-mpv-plugin-${TAG}-${label}.zip" .)
+            else
+              tar -C "$pkg_dir" -czf "dist/archives/uvu-mpv-plugin-${TAG}-${label}.tar.gz" .
+            fi
+          }
+          build_pkg linux amd64 linux-amd64
+          build_pkg linux arm64 linux-arm64
+          build_pkg darwin amd64 darwin-amd64
+          build_pkg darwin arm64 darwin-arm64
+          build_pkg windows amd64 windows-amd64
+          (cd dist/archives && sha256sum * > SHA256SUMS.txt)
+
+      - name: Push clean source mirror to uvu-mpv-plugin (if token configured)
+        if: ${{ secrets.UVU_MPV_MIRROR_TOKEN != '' && (github.event_name == 'push' || inputs.push_mirror) }}
+        env:
+          MIRROR_TOKEN: ${{ secrets.UVU_MPV_MIRROR_TOKEN }}
+          MIRROR_REPO: ${{ vars.UVU_MPV_MIRROR_REPO || 'BeingNoAbility/uvu-mpv-plugin' }}
+        run: |
+          cd dist/mirror
+          git init -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(mirror): sync ${RELEASE_TAG} from UvU-Player (${GITHUB_SHA::8})"
+          git tag -f "${RELEASE_TAG}"
+          git push --force "https://x-access-token:${MIRROR_TOKEN}@github.com/${MIRROR_REPO}.git" main
+          git push --force "https://x-access-token:${MIRROR_TOKEN}@github.com/${MIRROR_REPO}.git" "${RELEASE_TAG}"
+
+      - name: Upload release archives as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvu-mpv-plugin-release-${{ env.RELEASE_TAG }}
+          path: dist/archives/
+
+      - name: Create Release on source repository for mpv-v* tags
+        if: ${{ startsWith(github.ref, 'refs/tags/mpv-v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/archives/*
+          generate_release_notes: true

@@ -1,0 +1,221 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "sxxexx_standard",
+      "input": "S01E12.mkv",
+      "episode": 12,
+      "season": 1,
+      "sxxExx": "S01E12",
+      "cleanKeyword": ""
+    },
+    {
+      "name": "title_sxxexx_with_subtitle_and_group",
+      "input": "[LoliHouse] 义妹生活 S01E03-反射与修正.mkv",
+      "episode": 3,
+      "season": 1,
+      "sxxExx": "S01E03",
+      "cleanKeyword": "义妹生活"
+    },
+    {
+      "name": "dash_episode_before_resolution_bracket",
+      "input": "Title - 03 [1080p]",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "dash_episode_before_extension",
+      "input": "Title - 03.mkv",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "multiple_tags_and_codecs",
+      "input": "[Group] Foo Bar - 12 [1080p][x264]",
+      "episode": 12,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Foo Bar"
+    },
+    {
+      "name": "resolution_1080p_not_misread_as_episode",
+      "input": "Foo - 1080p - 05.mkv",
+      "episode": 5,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Foo"
+    },
+    {
+      "name": "only_resolution_returns_null",
+      "input": "Foo - 720p.mkv",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Foo"
+    },
+    {
+      "name": "dash_followed_by_dash",
+      "input": "Title - 07 - 预告.mkv",
+      "episode": 7,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "underscore_wrapped_episode",
+      "input": "Title_09_.mkv",
+      "episode": 9,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title 09"
+    },
+    {
+      "name": "trailing_number_no_ext",
+      "input": "Title - 04",
+      "episode": 4,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "fullwidth_paren_after_episode",
+      "input": "Title - 06（修正）.mkv",
+      "episode": 6,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "cjk_di_hua",
+      "input": "某番 第3话.mkv",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "某番"
+    },
+    {
+      "name": "cjk_di_spaced_traditional_hua",
+      "input": "某番 第 08 話.mkv",
+      "episode": 8,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "某番"
+    },
+    {
+      "name": "ep_uppercase",
+      "input": "Foo EP05.mkv",
+      "episode": 5,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Foo"
+    },
+    {
+      "name": "e_space_number",
+      "input": "Foo E 02.mkv",
+      "episode": 2,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Foo"
+    },
+    {
+      "name": "steins_gate_zero_word_boundary",
+      "input": "Steins;Gate 0.mkv",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Steins;Gate"
+    },
+    {
+      "name": "square_bracket_numeric",
+      "input": "[Group] Title [03].mkv",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Title"
+    },
+    {
+      "name": "non_media_dot_folder_preserved",
+      "input": "Attack.on.Titan",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "Attack.on.Titan"
+    },
+    {
+      "name": "non_matching_text",
+      "input": "readme.txt",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "readme.txt"
+    },
+    {
+      "name": "clean_keyword_truncated_to_40_chars",
+      "input": "这是一个非常非常长超过四十个字符用来验证清理关键词长度上限截断行为的动画名称示例第一二三 S01E01.mkv",
+      "episode": 1,
+      "season": 1,
+      "sxxExx": "S01E01",
+      "cleanKeyword": "这是一个非常非常长超过四十个字符用来验证清理关键词长度上限截断行为的动画名称示例"
+    },
+    {
+      "name": "season_space_episode",
+      "input": "Frieren S2 04 [1080p].mkv",
+      "episode": 4,
+      "season": 2,
+      "sxxExx": null,
+      "cleanKeyword": "Frieren S2"
+    },
+    {
+      "name": "merged_bracket_episodes",
+      "input": "[LoliHouse] 葬送的芙莉莲 [01-02] [WebRip 1080p].mkv",
+      "episode": 1,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "葬送的芙莉莲"
+    },
+    {
+      "name": "versioned_bracket_episode",
+      "input": "[ANi] 鬼灭之刃 [34v2][1080P].mp4",
+      "episode": 34,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "鬼灭之刃"
+    },
+    {
+      "name": "title_space_episode_before_bracket",
+      "input": "冰菓 05 [1080P][HEVC].mkv",
+      "episode": 5,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "冰菓"
+    },
+    {
+      "name": "bare_numeric_filename",
+      "input": "01.mkv",
+      "episode": 1,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "01"
+    },
+    {
+      "name": "group_adjacent_episode_cjk",
+      "input": "【极影字幕社】08冰菓.mkv",
+      "episode": 8,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": ""
+    },
+    {
+      "name": "leading_zero_padded_episode",
+      "input": "03 游郭篇.mkv",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "03 游郭篇"
+    }
+  ]
+}

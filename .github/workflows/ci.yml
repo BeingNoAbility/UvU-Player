@@ -1,0 +1,130 @@
+name: UvU-Player CI
+
+on:
+  push:
+    branches: [main, "refactor/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity-and-desktop-mpv:
+    name: Parity Gates & Desktop Vanilla mpv
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop-mpv-plugin/daemon/go.mod
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install mpv, ffmpeg, and python3-jsonschema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg python3-jsonschema
+
+      - name: Run cross-platform parity & schema gate
+        run: ./scripts/check-parity.sh
+
+      - name: Run portable vanilla mpv IPC integration tests
+        run: python3 scripts/test-mpv-integration.py
+
+      - name: Cross-compile desktop mpv daemon binaries (linux/darwin/windows)
+        run: |
+          mkdir -p dist/desktop-mpv-plugin
+          cd desktop-mpv-plugin/daemon
+          build_target() {
+            local goos="$1"
+            local goarch="$2"
+            local out="$3"
+            local ldflags="-s -w"
+            if [[ "$goos" == "windows" ]]; then
+              ldflags="-s -w -H=windowsgui"
+            fi
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$ldflags" -o "../../dist/desktop-mpv-plugin/$out" .
+          }
+          build_target linux amd64 uvu-mpv-daemon-linux-amd64
+          build_target linux arm64 uvu-mpv-daemon-linux-arm64
+          build_target darwin amd64 uvu-mpv-daemon-darwin-amd64
+          build_target darwin arm64 uvu-mpv-daemon-darwin-arm64
+          build_target windows amd64 uvu-mpv-daemon-windows-amd64.exe
+          cp ../uvu_plugin.lua ../README.md ../../dist/desktop-mpv-plugin/
+          (cd ../../dist/desktop-mpv-plugin && sha256sum * > SHA256SUMS.txt)
+
+      - name: Upload desktop mpv plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mpv-plugin-binaries
+          path: dist/desktop-mpv-plugin/
+
+  android-core-and-apks:
+    name: Android Unit Tests, Lint & R8 Release APKs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tracked libmpv local Maven artifact
+        run: |
+          test -f tools/libmpv/maven/dev/jdtech/mpv/libmpv/1.0.0/libmpv-1.0.0.aar
+          test -f tools/libmpv/maven/dev/jdtech/mpv/libmpv/1.0.0/libmpv-1.0.0.pom
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run full Gradle unit test & lint suite
+        run: |
+          ./gradlew --no-daemon \
+            :plugin-anime-core:test \
+            :player-core:testDebugUnitTest \
+            :plugin-anime:testDebugUnitTest \
+            :androidApp:testPureDebugUnitTest \
+            :androidApp:testFullDebugUnitTest \
+            :player-core:lintDebug \
+            :plugin-anime:lintDebug \
+            :androidApp:lintDebug
+
+      - name: Build R8 Release APKs (full & pure)
+        run: |
+          ./gradlew --no-daemon \
+            :androidApp:assembleFullRelease \
+            :androidApp:assemblePureRelease \
+            -Puvu.allowDebugReleaseSigning=true
+
+      - name: Verify R8 seeds preserve SPI & JNI bridges
+        run: |
+          SEEDS="androidApp/build/outputs/mapping/fullRelease/seeds.txt"
+          test -f "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.plugin.AnimePlayerExtension" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvEventBridge" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvLogBridge" "$SEEDS"
+          grep -q "dev.jdtech.mpv.MPVLib" "$SEEDS"
+
+      - name: Upload R8 Release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apks
+          path: |
+            androidApp/build/outputs/apk/full/release/*.apk
+            androidApp/build/outputs/apk/pure/release/*.apk
+            androidApp/build/outputs/mapping/fullRelease/mapping.txt

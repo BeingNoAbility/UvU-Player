@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uvu-player.local/spec/schemas/settings.schema.json",
+  "title": "UvU Plugin Shared Settings Contract Schema",
+  "description": "Honest cross-platform shared defaults, bounds, and security invariants enforced by both Android AnimePluginSettings and Desktop mpv daemon config. Platform-specific rendering/UI preferences are intentionally excluded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bangumiDataSource", "dandanplay", "networkProxyUrl", "danmaku"],
+  "properties": {
+    "bangumiDataSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset", "apiBaseUrl", "nextApiBaseUrl", "imageBaseUrl"],
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["GATEWAY", "OFFICIAL", "CUSTOM"],
+          "default": "GATEWAY",
+          "description": "Defaults to authorized built-in GATEWAY preset; OFFICIAL and CUSTOM remain available."
+        },
+        "apiBaseUrl": { "type": "string", "pattern": "^https://", "default": "https://api.bgm.tv" },
+        "nextApiBaseUrl": { "type": "string", "pattern": "^https://", "default": "https://next.bgm.tv/p1" },
+        "imageBaseUrl": { "type": "string", "pattern": "^https://", "default": "https://lain.bgm.tv" }
+      }
+    },
+    "dandanplay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["useProxy", "baseUrl", "appId", "appSecret", "hashMaxBytes"],
+      "properties": {
+        "useProxy": {
+          "type": "boolean",
+          "default": true,
+          "description": "Defaults to authorized built-in UnU-Gateway Dandanplay proxy; user credentials remain available when disabled."
+        },
+        "baseUrl": { "type": "string", "pattern": "^https://", "default": "https://api.dandanplay.net" },
+        "appId": { "type": "string", "default": "" },
+        "appSecret": { "type": "string", "default": "" },
+        "hashMaxBytes": { "type": "integer", "const": 16777216 }
+      }
+    },
+    "networkProxyUrl": {
+      "type": "string",
+      "default": "",
+      "description": "Optional plugin-scoped proxy URL (http://host:port or socks5://host:port without credentials; empty for direct)."
+    },
+    "danmaku": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "opacity", "speedMultiplier", "timeOffsetSec"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
+        "timeOffsetSec": {
+          "type": "number",
+          "minimum": -5.0,
+          "maximum": 5.0,
+          "default": 0.0,
+          "description": "Positive delays danmaku, negative advances danmaku; clamped to [-5.0, 5.0] across Android and Desktop."
+        }
+      }
+    }
+  }
+}

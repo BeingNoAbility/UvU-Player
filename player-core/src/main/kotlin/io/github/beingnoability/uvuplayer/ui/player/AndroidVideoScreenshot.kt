@@ -1,0 +1,252 @@
+package io.github.beingnoability.uvuplayer.ui.player
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.PixelCopy
+import android.view.SurfaceView
+import io.github.beingnoability.uvuplayer.core.platform.publishAndroidImage
+import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.resume
+
+internal suspend fun captureAndroidVideoScreenshot(
+    context: Context,
+    engine: MpvPlayerEngine,
+    surfaceView: SurfaceView,
+): String =
+    withContext(Dispatchers.IO) {
+        val cacheDirectory = File(context.cacheDir, "video-screenshots").apply {
+            check(exists() || mkdirs()) { "无法创建截图缓存目录" }
+        }
+        val displayName = screenshotDisplayName()
+        val temporary = File(cacheDirectory, ".part_$displayName")
+        if (temporary.exists() && !temporary.delete()) error("无法清理旧截图缓存")
+
+        try {
+            val overlayState = engine.prepareCleanVideoScreenshot()
+                ?: error("播放器尚未准备好视频画面")
+            val bitmap = try {
+                // 属性变化需要至少一次视频重绘；暂停状态下 mpv 也会因属性变化刷新当前帧。
+                delay(80)
+                copyVideoSurface(surfaceView)
+            } finally {
+                engine.restoreAfterCleanVideoScreenshot(overlayState)
+            }
+            try {
+                temporary.outputStream().buffered().use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法编码视频截图" }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            check(temporary.length() > 0L) { "视频截图内容为空" }
+            publishAndroidImage(context, displayName, "image/png") { temporary.inputStream() }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+private suspend fun copyVideoSurface(surfaceView: SurfaceView): Bitmap {
+    val dimensions = withContext(Dispatchers.Main.immediate) {
+        check(surfaceView.isAttachedToWindow && surfaceView.holder.surface.isValid) { "视频画面尚未连接" }
+        val width = surfaceView.width
+        val height = surfaceView.height
+        check(width > 0 && height > 0) { "视频画面尺寸无效" }
+        width to height
+    }
+    val bitmap = withContext(Dispatchers.IO) {
+        Bitmap.createBitmap(dimensions.first, dimensions.second, Bitmap.Config.ARGB_8888)
+    }
+    var lastResult = PixelCopy.ERROR_UNKNOWN
+    var copied = false
+    try {
+        for (attempt in 0 until 3) {
+            // PixelCopy 没有取消 API；请求提交后必须等回调，避免退出播放器时提前回收目标 Bitmap。
+            lastResult = withContext(NonCancellable) {
+                requestPixelCopy(surfaceView, bitmap)
+            }
+            if (lastResult == PixelCopy.SUCCESS) {
+                copied = true
+                return bitmap
+            }
+            if (lastResult != PixelCopy.ERROR_SOURCE_NO_DATA || attempt == 2) break
+            delay(80)
+        }
+        error(pixelCopyFailureMessage(lastResult))
+    } finally {
+        if (!copied) bitmap.recycle()
+    }
+}
+
+private suspend fun requestPixelCopy(surfaceView: SurfaceView, bitmap: Bitmap): Int =
+    suspendCancellableCoroutine { continuation ->
+        PixelCopy.request(
+            surfaceView,
+            bitmap,
+            { result -> if (continuation.isActive) continuation.resume(result) },
+            Handler(Looper.getMainLooper()),
+        )
+    }
+
+private fun pixelCopyFailureMessage(result: Int): String = when (result) {
+    PixelCopy.ERROR_SOURCE_NO_DATA -> "视频画面暂时没有可截取的帧"
+    PixelCopy.ERROR_SOURCE_INVALID -> "视频画面已失效"
+    PixelCopy.ERROR_DESTINATION_INVALID -> "截图缓冲区无效"
+    PixelCopy.ERROR_TIMEOUT -> "读取视频画面超时"
+    else -> "读取视频画面失败（错误码 $result）"
+}
+
+private fun screenshotDisplayName(): String {
+    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+    return "UvU_Player_$timestamp.png"
+}
+
+internal const val THUMBNAIL_MAX_WIDTH_PX = 480
+internal const val THUMBNAIL_MIN_INTERVAL_MS = 12_000L
+private const val THUMBNAIL_FORCE_MIN_GAP_MS = 1_500L
+private const val THUMBNAIL_POSITION_JUMP_MS = 15_000L
+
+internal fun computeThumbnailDimensions(
+    srcWidth: Int,
+    srcHeight: Int,
+    maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
+): Pair<Int, Int> {
+    require(srcWidth > 0 && srcHeight > 0 && maxWidthPx > 0)
+    if (srcWidth <= maxWidthPx) return srcWidth to srcHeight
+    val dstHeight = ((srcHeight.toLong() * maxWidthPx) / srcWidth).toInt().coerceAtLeast(1)
+    return maxWidthPx to dstHeight
+}
+
+/**
+ * 缩略图抓帧防抖与单飞门控（纯 Kotlin，支持 JVM 单测）：
+ * - 同一时刻仅允许 1 个 `PixelCopy` 在途（单飞）；
+ * - 常规触发保持 12s 冷却，新剧集切换立即放行；
+ * - 切集 / 退出 / 大跨度 Seek（>=15s 且距上次 >=1.5s）允许及时刷新以准确反映当前观看帧。
+ */
+internal class ThumbnailCaptureGate(
+    private val minIntervalMs: Long = THUMBNAIL_MIN_INTERVAL_MS,
+) {
+    private var inFlight = false
+    private var lastMediaKey: String? = null
+    private var lastCaptureAtMs: Long = 0L
+    private var lastPositionMs: Long = Long.MIN_VALUE
+
+    fun tryAcquire(
+        mediaKey: String,
+        positionMs: Long,
+        nowMs: Long,
+        force: Boolean = false,
+    ): Boolean {
+        if (mediaKey.isBlank() || inFlight) return false
+        val sameMedia = mediaKey == lastMediaKey
+        if (sameMedia) {
+            val elapsed = nowMs - lastCaptureAtMs
+            val jumpedFar = lastPositionMs != Long.MIN_VALUE &&
+                kotlin.math.abs(positionMs - lastPositionMs) >= THUMBNAIL_POSITION_JUMP_MS
+            val allowed = when {
+                elapsed >= minIntervalMs -> true
+                (force || jumpedFar) && elapsed >= THUMBNAIL_FORCE_MIN_GAP_MS -> true
+                else -> false
+            }
+            if (!allowed) return false
+        }
+        inFlight = true
+        return true
+    }
+
+    fun onFinished(mediaKey: String, positionMs: Long, nowMs: Long, succeeded: Boolean) {
+        inFlight = false
+        if (succeeded) {
+            lastMediaKey = mediaKey
+            lastCaptureAtMs = nowMs
+            lastPositionMs = positionMs
+        }
+    }
+
+    fun hasCaptured(mediaKey: String): Boolean = lastMediaKey == mediaKey && lastCaptureAtMs > 0L
+}
+
+/**
+ * 安全非阻塞 `PixelCopy` 缩略图抓取（主线程调用）：
+ * - 主线程校验 `SurfaceView` 附着与尺寸有效后创建 <=480px 目标小图；
+ * - `PixelCopy.request` 整体包裹于 `try/catch (Throwable)`（同步抛错立即回收）；
+ * - 提交成功后由回调独占 `Bitmap` 生命周期：成功移交 [onCaptured]，失败立即回收，
+ *   绝不在可取消协程 `finally` 中回收在途 `Bitmap`（杜绝 `libhwui` UAF）。
+ */
+internal fun requestVideoThumbnailFrame(
+    surfaceView: SurfaceView,
+    maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
+    onCaptured: (Bitmap) -> Unit,
+    onFinished: (Boolean) -> Unit = {},
+): Boolean {
+    if (Looper.myLooper() != Looper.getMainLooper()) return false
+    if (!surfaceView.isAttachedToWindow) return false
+    val surface = surfaceView.holder?.surface ?: return false
+    if (!surface.isValid) return false
+    val srcWidth = surfaceView.width
+    val srcHeight = surfaceView.height
+    if (srcWidth <= 0 || srcHeight <= 0) return false
+
+    val (dstW, dstH) = computeThumbnailDimensions(srcWidth, srcHeight, maxWidthPx)
+    val handler = Handler(Looper.getMainLooper())
+
+    fun submitCopy(targetW: Int, targetH: Int, attempt: Int, isFallbackFullSize: Boolean): Boolean {
+        if (!surfaceView.isAttachedToWindow || surfaceView.holder?.surface?.isValid != true) return false
+        val bitmap = runCatching {
+            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return false
+        return try {
+            PixelCopy.request(
+                surfaceView,
+                bitmap,
+                { copyResult ->
+                    if (copyResult == PixelCopy.SUCCESS) {
+                        onCaptured(bitmap)
+                        onFinished(true)
+                    } else {
+                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                        Log.w("UvUThumb", "PixelCopy fail=$copyResult ${targetW}x${targetH} src=${srcWidth}x${srcHeight} fallback=$isFallbackFullSize attempt=$attempt")
+                        when {
+                            copyResult == PixelCopy.ERROR_SOURCE_NO_DATA && attempt < 2 &&
+                                surfaceView.isAttachedToWindow && surfaceView.holder?.surface?.isValid == true -> {
+                                handler.postDelayed({
+                                    if (!submitCopy(targetW, targetH, attempt + 1, isFallbackFullSize)) {
+                                        onFinished(false)
+                                    }
+                                }, 150L)
+                            }
+                            !isFallbackFullSize && (targetW != srcWidth || targetH != srcHeight) &&
+                                surfaceView.isAttachedToWindow && surfaceView.holder?.surface?.isValid == true -> {
+                                if (!submitCopy(srcWidth, srcHeight, 0, isFallbackFullSize = true)) {
+                                    onFinished(false)
+                                }
+                            }
+                            else -> onFinished(false)
+                        }
+                    }
+                },
+                handler,
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w("UvUThumb", "PixelCopy threw", t)
+            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+            false
+        }
+    }
+
+    val ok = submitCopy(dstW, dstH, attempt = 0, isFallbackFullSize = false)
+    if (!ok) onFinished(false)
+    return ok
+}
