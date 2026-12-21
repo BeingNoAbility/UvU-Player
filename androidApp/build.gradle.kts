@@ -38,8 +38,8 @@ android {
         applicationId = "io.github.beingnoability.uvuplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.2.3"
+        versionCode = 15
+        versionName = "0.3.0-rc.1"
     }
 
     splits {
@@ -124,7 +124,7 @@ androidComponents {
                 .find { it.filterType == FilterConfiguration.FilterType.ABI }
                 ?.identifier
             val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
-            val base = output.versionCode.orNull ?: 14
+            val base = output.versionCode.orNull ?: 15
             output.versionCode.set(base * 10 + offset)
         }
     }
