@@ -210,10 +210,30 @@ private class SubtitleOverlayContainer(
         isFocusable = false
         addView(canvasView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         if (useGlForAss) {
-            val tv = AssGlTextureView(context) {
-                glFailed = true
-                post { switchVisibleLayer(ActiveSubtitleMode.LIBASS) }
-            }
+            val tv = AssGlTextureView(
+                context = context,
+                onGlReady = {
+                    post {
+                        if (!released) {
+                            lastGeometryKey = ""
+                            syncGeometryIfNeeded()
+                            switchVisibleLayer(subtitleEngine.currentMode)
+                            renderOneTick(force = true)
+                        }
+                    }
+                },
+                onGlFailure = {
+                    glFailed = true
+                    post {
+                        if (!released) {
+                            lastGeometryKey = ""
+                            syncGeometryIfNeeded()
+                            switchVisibleLayer(subtitleEngine.currentMode)
+                            renderOneTick(force = true)
+                        }
+                    }
+                },
+            )
             glTextureView = tv
             tv.visibility = GONE
             addView(tv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -353,11 +373,14 @@ private class SubtitleOverlayContainer(
 
     private fun switchVisibleLayer(mode: ActiveSubtitleMode) {
         val glTv = glTextureView
-        val shouldUseGl = mode == ActiveSubtitleMode.LIBASS && useGlForAss && !glFailed && glTv != null && glTv.isGlReady
+        val wantGl = mode == ActiveSubtitleMode.LIBASS && useGlForAss && !glFailed && glTv != null
         if (glTv != null) {
-            glTv.visibility = if (shouldUseGl) VISIBLE else GONE
+            // Keep TextureView VISIBLE while LIBASS is active so SurfaceTexture initializes EGL;
+            // keep CanvasView visible only until EGL is ready (instant first frame with zero drop).
+            glTv.visibility = if (wantGl) VISIBLE else GONE
         }
-        canvasView.visibility = if (shouldUseGl) GONE else VISIBLE
+        val glActive = wantGl && glTv.isGlReady
+        canvasView.visibility = if (glActive) GONE else VISIBLE
     }
 
     private fun renderOneTick(force: Boolean) {
@@ -540,6 +563,7 @@ private class SubtitleCanvasView(context: Context) : View(context) {
 @android.annotation.SuppressLint("ViewConstructor")
 private class AssGlTextureView(
     context: Context,
+    private val onGlReady: () -> Unit,
     private val onGlFailure: () -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
@@ -582,6 +606,7 @@ private class AssGlTextureView(
             onGlFailure()
         } else {
             clearFrame()
+            onGlReady()
         }
     }
 
@@ -600,10 +625,14 @@ private class AssGlTextureView(
     fun clearFrame() {
         if (!isGlReady || eglSurface == EGL14.EGL_NO_SURFACE) return
         if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return
-        GLES20.glViewport(0, 0, surfaceW.coerceAtLeast(1), surfaceH.coerceAtLeast(1))
-        GLES20.glClearColor(0f, 0f, 0f, 0f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        try {
+            GLES20.glViewport(0, 0, surfaceW.coerceAtLeast(1), surfaceH.coerceAtLeast(1))
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        } finally {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        }
     }
 
     fun drawAtlasFrame(
@@ -688,20 +717,22 @@ private class AssGlTextureView(
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
         val strideBytes = 8 * 4
-        vb.position(0)
+        val posBuf = vb.duplicate().apply { position(0) }
+        val uvBuf = vb.duplicate().apply { position(2) }
+        val colBuf = vb.duplicate().apply { position(4) }
+
         GLES20.glEnableVertexAttribArray(aPosLoc)
-        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, strideBytes, vb)
+        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, strideBytes, posBuf)
 
-        vb.position(2)
         GLES20.glEnableVertexAttribArray(aUvLoc)
-        GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, strideBytes, vb)
+        GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, strideBytes, uvBuf)
 
-        vb.position(4)
         GLES20.glEnableVertexAttribArray(aColorLoc)
-        GLES20.glVertexAttribPointer(aColorLoc, 4, GLES20.GL_FLOAT, false, strideBytes, vb)
+        GLES20.glVertexAttribPointer(aColorLoc, 4, GLES20.GL_FLOAT, false, strideBytes, colBuf)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, quadCount * 6)
         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
     }
 
     private fun putVertex(
@@ -796,7 +827,7 @@ private class AssGlTextureView(
                 EGL14.eglDestroyContext(eglDisplay, eglContext)
                 eglContext = EGL14.EGL_NO_CONTEXT
             }
-            EGL14.eglTerminate(eglDisplay)
+            // NEVER call EGL14.eglTerminate(EGL_DEFAULT_DISPLAY): HWUI/Compose shares the default display.
             eglDisplay = EGL14.EGL_NO_DISPLAY
         }
     }

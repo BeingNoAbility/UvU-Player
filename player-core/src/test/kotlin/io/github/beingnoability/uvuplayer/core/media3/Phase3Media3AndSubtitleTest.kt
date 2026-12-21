@@ -14,6 +14,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -263,6 +264,20 @@ class Phase3Media3AndSubtitleTest {
         assertEquals("42,0,Default,Speaker,0,0,0,,Hello, world!", String(parsed.chunkBytes, StandardCharsets.UTF_8))
     }
 
+    @Test
+    fun `Matroska embedded SRT sample parser strips cue index and timing header while extracting exact duration`() {
+        val raw = "1\r\n00:00:00,000 --> 00:00:01,250\r\n[Chuckles]\r\nSecond line"
+        val parsed = SubtitleEngine.parseMatroskaSrtSample(raw)
+        assertNotNull(parsed)
+        assertEquals(1_250L, parsed!!.durationMs)
+        assertEquals("[Chuckles]\nSecond line", parsed.cueText)
+
+        val plain = SubtitleEngine.parseMatroskaSrtSample("Plain cue text")
+        assertNotNull(plain)
+        assertEquals(4_000L, plain!!.durationMs)
+        assertEquals("Plain cue text", plain.cueText)
+    }
+
     // ==================== 5. Streaming PGS RLE, Binary-Search Seek & RGB-only Dimmer ====================
 
     @Test
@@ -320,6 +335,28 @@ class Phase3Media3AndSubtitleTest {
         val src = MemorySource(out.toByteArray())
         val foundOff = renderer.binarySearchSupOffsetLocked(src, 123_500L)
         assertTrue("Expected offset near 123s (${offsetsBySec[123]}), got $foundOff", foundOff in offsetsBySec[100]..offsetsBySec[123])
+
+        // 回归验证：allowExternalIo = false（主线程渲染路径）绝不调用 MediaByteSource.readAt()
+        var readCalls = 0
+        val countingSource = object : MediaByteSource {
+            override val length: Long = out.size().toLong()
+            override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
+                readCalls++
+                return src.readAt(offset, buffer, dstOffset, count)
+            }
+            override fun close() = Unit
+        }
+        renderer.attachExternalSup(countingSource)
+        assertTrue(renderer.needsExternalPrefetch(5_000L))
+        assertNull(renderer.getFrameAt(5_000L, hdrDimmer = 1.0f, allowExternalIo = false))
+        assertEquals("Main-thread getFrameAt(allowExternalIo=false) must never touch MediaByteSource", 0, readCalls)
+
+        assertTrue(renderer.prefetchExternalTo(5_000L))
+        assertTrue("Background prefetch should have read from MediaByteSource", readCalls > 0)
+        val readsAfterPrefetch = readCalls
+        val frame = renderer.getFrameAt(5_000L, hdrDimmer = 1.0f, allowExternalIo = false)
+        assertNotNull("Cached PGS display set should be returned purely from memory", frame)
+        assertEquals("No extra reads allowed during main-thread cache hit", readsAfterPrefetch, readCalls)
         renderer.close()
     }
 

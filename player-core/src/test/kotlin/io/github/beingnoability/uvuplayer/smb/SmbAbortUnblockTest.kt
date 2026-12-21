@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.smb
 
+import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -54,5 +55,22 @@ class SmbAbortUnblockTest {
             readerThread.join(1_000)
             serverThread.join(1_000)
         }
+    }
+
+    @Test
+    fun `AndroidSmbClient builds valid SMBJ 3x SmbConfig with optimistic signingRequired=false`() {
+        val conn = SmbConnection(
+            id = "test-smb",
+            name = "TestNAS",
+            host = "192.0.2.1",
+            share = "Media",
+            username = "u",
+            password = "p",
+        )
+        AndroidSmbClient.clearSigningCacheForTest()
+        AndroidSmbClient(conn).use { /* SmbConfig.build() must not throw IllegalStateException */ }
+        AndroidSmbClient.markConnectionRequiresSigning(conn)
+        AndroidSmbClient(conn).use { /* signingRequired=true must also build cleanly */ }
+        AndroidSmbClient.clearSigningCacheForTest()
     }
 }

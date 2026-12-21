@@ -270,32 +270,77 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
         val pixels2Bit: ByteArray,
     )
 
-    private val lock = Any()
-    private var header: IdxHeader = IdxHeader()
-    private var subSource: MediaByteSource? = null
+    private val stateLock = Any()
+    private val ioLock = Any()
+    @Volatile private var header: IdxHeader = IdxHeader()
+    @Volatile private var subSource: MediaByteSource? = null
     private val embeddedCache = TreeMap<Long, DecodedSpu>()
 
     private var lastCuePts: Long = Long.MIN_VALUE
     private var lastDimmer: Float = Float.NaN
     private var cachedFrame: BitmapSubtitleFrame? = null
 
+    val hasExternalSource: Boolean
+        get() = subSource != null
+
+    fun needsExternalPrefetch(timeMs: Long): Boolean {
+        if (subSource == null) return false
+        val cues = header.cues
+        val best = findCueIndex(cues, timeMs)
+        if (best < 0) return false
+        val targetPts = cues[best].ptsMs
+        return synchronized(stateLock) { !embeddedCache.containsKey(targetPts) }
+    }
+
+    /** 后台线程加载 `timeMs` 对应外挂 `.sub` SPU（顺带预取下一条），严禁阻塞主线程。 */
+    fun prefetchExternalAt(timeMs: Long): Boolean {
+        synchronized(ioLock) {
+            val src = subSource ?: return false
+            val hdr = header
+            val cues = hdr.cues
+            val best = findCueIndex(cues, timeMs)
+            if (best < 0) return false
+            var loadedAny = false
+            for (idx in best..minOf(best + 1, cues.size - 1)) {
+                if (subSource !== src) break
+                val cue = cues[idx]
+                val alreadyCached = synchronized(stateLock) { embeddedCache.containsKey(cue.ptsMs) }
+                if (alreadyCached) continue
+                val decoded = readExternalCueOnIoLocked(src, hdr, cues, idx) ?: continue
+                synchronized(stateLock) {
+                    if (subSource === src) {
+                        embeddedCache[cue.ptsMs] = decoded
+                        while (embeddedCache.size > MAX_SPU_CACHE) {
+                            embeddedCache.pollFirstEntry()
+                        }
+                        loadedAny = true
+                    }
+                }
+            }
+            return loadedAny
+        }
+    }
+
     fun openExternal(idxText: String, subByteSource: MediaByteSource) {
-        synchronized(lock) {
-            clearInternalLocked()
-            header = parseIdx(idxText)
+        synchronized(ioLock) {
+            runCatching { subSource?.close() }
+            synchronized(stateLock) {
+                clearInternalLocked()
+                header = parseIdx(idxText)
+            }
             subSource = subByteSource
         }
     }
 
     fun openEmbedded(codecPrivateIdxText: String) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             clearInternalLocked()
             header = parseIdx(codecPrivateIdxText)
         }
     }
 
     fun pushEmbeddedSample(ptsMs: Long, rawSample: ByteArray, durationMsHint: Long = -1L) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             val spuBytes = maybeDecompressZlib(rawSample)
             val decoded = decodeSpuPacket(spuBytes, ptsMs, header.width, header.height) ?: return
             val adjusted = if (durationMsHint > 0L) {
@@ -311,16 +356,24 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
     }
 
     fun seekTo(targetPtsMs: Long) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             embeddedCache.clear()
             invalidateFrameCacheLocked()
         }
     }
 
-    fun getFrameAt(timeMs: Long, hdrDimmer: Float): BitmapSubtitleFrame? {
-        synchronized(lock) {
+    fun getFrameAt(timeMs: Long, hdrDimmer: Float, allowExternalIo: Boolean = true): BitmapSubtitleFrame? {
+        if (allowExternalIo && needsExternalPrefetch(timeMs)) {
+            prefetchExternalAt(timeMs)
+        }
+        synchronized(stateLock) {
             val spu: DecodedSpu? = if (subSource != null && header.cues.isNotEmpty()) {
-                findExternalSpuLocked(timeMs)
+                val best = findCueIndex(header.cues, timeMs)
+                if (best >= 0) {
+                    embeddedCache[header.cues[best].ptsMs]?.takeIf { timeMs <= it.endMs }
+                } else {
+                    null
+                }
             } else {
                 embeddedCache.floorEntry(timeMs)?.value?.takeIf { timeMs <= it.endMs }
             }
@@ -346,15 +399,18 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
     }
 
     override fun close() {
-        synchronized(lock) {
+        val oldSrc = subSource
+        subSource = null
+        runCatching { oldSrc?.abort() }
+        synchronized(stateLock) {
             clearInternalLocked()
-            runCatching { subSource?.close() }
-            subSource = null
+        }
+        synchronized(ioLock) {
+            runCatching { oldSrc?.close() }
         }
     }
 
-    private fun findExternalSpuLocked(timeMs: Long): DecodedSpu? {
-        val cues = header.cues
+    private fun findCueIndex(cues: List<IdxCue>, timeMs: Long): Int {
         var lo = 0
         var hi = cues.size - 1
         var best = -1
@@ -367,25 +423,23 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
                 hi = mid - 1
             }
         }
-        if (best < 0) return null
-        val cue = cues[best]
-        embeddedCache[cue.ptsMs]?.let { cached ->
-            return if (timeMs <= cached.endMs) cached else null
-        }
+        return best
+    }
 
-        val src = subSource ?: return null
-        val nextPos = if (best + 1 < cues.size) cues[best + 1].filePos else src.length
+    private fun readExternalCueOnIoLocked(
+        src: MediaByteSource,
+        hdr: IdxHeader,
+        cues: List<IdxCue>,
+        idx: Int,
+    ): DecodedSpu? {
+        val cue = cues[idx]
+        val nextPos = if (idx + 1 < cues.size) cues[idx + 1].filePos else src.length
         val readLen = (nextPos - cue.filePos).coerceIn(2048L, MAX_SUB_READ_BYTES.toLong()).toInt()
         val buf = ByteArray(readLen)
         val got = readFullyAt(src, cue.filePos, buf, readLen)
         if (got < 16) return null
         val spuPacket = extractSpuFromMpegPs(buf, got) ?: return null
-        val decoded = decodeSpuPacket(spuPacket, cue.ptsMs, header.width, header.height) ?: return null
-        embeddedCache[cue.ptsMs] = decoded
-        while (embeddedCache.size > MAX_SPU_CACHE) {
-            embeddedCache.pollFirstEntry()
-        }
-        return if (timeMs <= decoded.endMs) decoded else null
+        return decodeSpuPacket(spuPacket, cue.ptsMs, hdr.width, hdr.height)
     }
 
     /** 从 `.sub` MPEG-2 PS Pack (`0x000001BD` Private Stream 1) 提取拼装完整 SPU 包。 */
@@ -493,9 +547,6 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
     }
 
     private fun invalidateFrameCacheLocked() {
-        cachedFrame?.items?.forEach { item ->
-            runCatching { if (!item.bitmap.isRecycled) item.bitmap.recycle() }
-        }
         cachedFrame = null
         lastCuePts = Long.MIN_VALUE
         lastDimmer = Float.NaN

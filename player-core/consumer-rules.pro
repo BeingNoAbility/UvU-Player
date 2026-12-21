@@ -15,7 +15,7 @@
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind { *; }
 
-# Keep MediaSourceProvider SPI and MpvRemoteFdAccessSession implementations across R8 optimization
+# Keep MediaSourceProvider SPI implementations across R8 optimization
 -keep interface io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider { *; }
 -keep class * implements io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry { *; }
@@ -33,6 +33,11 @@
 -keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge { *; }
 -keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media3.UvuFfmpegAudioRenderer { *; }
+
+# Android X509TrustManagerExtensions 通过反射查找 3 参 hostname-aware checkServerTrusted
+-keepclassmembers class * extends javax.net.ssl.X509ExtendedTrustManager {
+    public java.util.List checkServerTrusted(java.security.cert.X509Certificate[], java.lang.String, java.lang.String);
+}
 
 # libmpv-android: native 通过 JNI 按名引用类/方法/常量, 整包 keep。
 # 覆盖 MPVLib + 嵌套 MpvFormat/MpvEvent/MpvLogLevel + EventObserver/LogObserver 接口。

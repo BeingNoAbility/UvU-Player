@@ -19,7 +19,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 internal enum class ActiveSubtitleMode {
@@ -109,6 +112,61 @@ internal class SubtitleEngine(
             }
             return ((h * 3600L + m * 60L + s) * 1000L) + ms
         }
+
+        internal data class ParsedMatroskaSrtSample(
+            val durationMs: Long,
+            val cueText: String,
+        )
+
+        /**
+         * 解析 Media3 `MatroskaExtractor` 在 `FLAG_EMIT_RAW_SUBTITLE_DATA` 下输出的 SRT/VTT 样本：
+         * Media3 会将单条 `S_TEXT/UTF8` 包装为标准 SRT 块（序号行 + `00:00:00,000 --> 00:00:01,500` + 正文），
+         * 此处剥离序号与时间轴头并提取精准持续时长；若已是纯正文则保留并给默认时长。
+         */
+        internal fun parseMatroskaSrtSample(rawText: String): ParsedMatroskaSrtSample? {
+            val cleaned = rawText.trim('\uFEFF', '\u0000', '\r', '\n')
+            if (cleaned.isEmpty()) return null
+            val lines = cleaned.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+            val arrowIdx = lines.indexOfFirst { "-->" in it }
+            if (arrowIdx >= 0) {
+                val timeLine = lines[arrowIdx]
+                val arrowPos = timeLine.indexOf("-->")
+                val startStr = timeLine.substring(0, arrowPos).trim()
+                val endToken = timeLine.substring(arrowPos + 3).trim().substringBefore(' ').substringBefore('\t')
+                val startMs = parseSrtOrVttTimestampMs(startStr)
+                val endMs = parseSrtOrVttTimestampMs(endToken)
+                val durationMs = if (startMs != null && endMs != null && endMs > startMs) {
+                    (endMs - startMs).coerceIn(100L, 60_000L)
+                } else {
+                    4_000L
+                }
+                val body = lines.drop(arrowIdx + 1).joinToString("\n").trim()
+                if (body.isEmpty()) return null
+                return ParsedMatroskaSrtSample(durationMs = durationMs, cueText = body)
+            }
+            return ParsedMatroskaSrtSample(durationMs = 4_000L, cueText = cleaned)
+        }
+
+        private fun parseSrtOrVttTimestampMs(ts: String): Long? {
+            val parts = ts.trim().split(':')
+            return when (parts.size) {
+                3 -> parseAssTimestampMs(ts)
+                2 -> {
+                    val m = parts[0].trim().toLongOrNull() ?: return null
+                    val secParts = parts[1].trim().split('.', ',')
+                    val s = secParts[0].toLongOrNull() ?: return null
+                    val frac = secParts.getOrNull(1).orEmpty()
+                    val ms = when (frac.length) {
+                        0 -> 0L
+                        1 -> (frac.toLongOrNull() ?: 0L) * 100L
+                        2 -> (frac.toLongOrNull() ?: 0L) * 10L
+                        else -> frac.take(3).toLongOrNull() ?: 0L
+                    }
+                    ((m * 60L + s) * 1000L) + ms
+                }
+                else -> null
+            }
+        }
     }
 
     private data class ExternalTrackEntry(
@@ -139,6 +197,15 @@ internal class SubtitleEngine(
 
     private val pgsRenderer = StreamingPgsRenderer()
     private val vobsubRenderer = VobsubSubtitleRenderer()
+
+    // 专职后台线程执行外挂 .sup / .sub 流式预读与二分 Seek，彻底杜绝主线程 NetworkOnMainThreadException 与锁竞争
+    private val externalIoExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "uvu-sub-io").apply { isDaemon = true }
+    }
+    private val externalIoGen = AtomicLong(0L)
+    private val externalPrefetchScheduled = AtomicBoolean(false)
+    private val latestPrefetchPtsMs = AtomicLong(0L)
+    @Volatile private var externalSeekPending = false
 
     // Cached libass frame geometry (re-applied when libass lazily initializes)
     private var geomFrameW = 0
@@ -198,6 +265,9 @@ internal class SubtitleEngine(
         val entry = synchronized(lock) { externalTracks[trackId] } ?: return false
         val opened = openExternalSource(entry)
         if (opened) {
+            externalIoGen.incrementAndGet()
+            externalPrefetchScheduled.set(false)
+            externalSeekPending = false
             synchronized(lock) {
                 selectedExternalTrackId = trackId
                 subtitleEnabled = true
@@ -209,20 +279,23 @@ internal class SubtitleEngine(
 
     /** 切回内封字幕（取消当前外挂轨）或彻底关闭字幕。 */
     fun selectEmbeddedOrOff(enabled: Boolean) {
+        externalIoGen.incrementAndGet()
+        externalPrefetchScheduled.set(false)
+        externalSeekPending = false
         synchronized(lock) {
             val wasExternal = selectedExternalTrackId != null
             selectedExternalTrackId = null
             subtitleEnabled = enabled
             if (!enabled) {
                 if (wasExternal) {
-                    pgsRenderer.clear()
+                    pgsRenderer.close()
                     vobsubRenderer.close()
                     if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
                 }
                 bumpContentVersionLocked()
             } else if (wasExternal) {
                 // 从外挂切回内封时重置旧外挂状态，等待 UvuSubtitleRenderer 推入内封格式
-                pgsRenderer.clear()
+                pgsRenderer.close()
                 vobsubRenderer.close()
                 if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
                 activeMode = ActiveSubtitleMode.NONE
@@ -233,6 +306,9 @@ internal class SubtitleEngine(
 
     /** 清空单集状态（切集/加载新视频时调用，释放内嵌字体与轨道，保留原生 `libass` 上下文）。 */
     fun resetForNewMedia() {
+        externalIoGen.incrementAndGet()
+        externalPrefetchScheduled.set(false)
+        externalSeekPending = false
         synchronized(lock) {
             externalTracks.clear()
             selectedExternalTrackId = null
@@ -359,7 +435,8 @@ internal class SubtitleEngine(
                         ?.takeIf { it.isNotEmpty() }
                         ?: initData.getOrNull(0)
                         ?: SrtToAssConverter.buildAssHeader(styleConfig).toByteArray(StandardCharsets.UTF_8)
-                    if (UvuLibAssBridge.openStreamingTrack(h, codecPrivate, ASS_PRUNE_DELAY_MS)) {
+                    val ok = UvuLibAssBridge.openStreamingTrack(h, codecPrivate, ASS_PRUNE_DELAY_MS)
+                    if (ok) {
                         activeMode = ActiveSubtitleMode.LIBASS
                         bumpContentVersionLocked()
                     }
@@ -405,11 +482,12 @@ internal class SubtitleEngine(
                 "application/x-subrip", "text/vtt" -> {
                     if (assHandle == 0L) return
                     val raw = String(data, 0, length, StandardCharsets.UTF_8).trimEnd('\u0000')
-                    val assText = SrtToAssConverter.convertCueTextToAss(raw)
+                    val parsed = parseMatroskaSrtSample(raw) ?: return
+                    val assText = SrtToAssConverter.convertCueTextToAss(parsed.cueText)
                     if (assText.isEmpty()) return
                     val ro = embeddedSrtReadOrder++
                     val chunk = "$ro,0,Default,,0,0,0,,$assText".toByteArray(StandardCharsets.UTF_8)
-                    UvuLibAssBridge.processChunk(assHandle, chunk, ptsMs.coerceAtLeast(0L), 4_000L)
+                    UvuLibAssBridge.processChunk(assHandle, chunk, ptsMs.coerceAtLeast(0L), parsed.durationMs)
                 }
                 "application/pgs" -> {
                     pgsRenderer.pushEmbeddedSample(ptsMs, data, 0, length)
@@ -423,6 +501,9 @@ internal class SubtitleEngine(
     }
 
     internal fun onSeek(newPositionMs: Long) {
+        val targetPtsMs = (newPositionMs - subtitleDelayMs).coerceAtLeast(0L)
+        var asyncPgsSeek = false
+        var asyncVobsubSeek = false
         synchronized(lock) {
             when (activeMode) {
                 ActiveSubtitleMode.LIBASS -> {
@@ -435,11 +516,44 @@ internal class SubtitleEngine(
                     }
                     lastAssPositionMs = newPositionMs
                 }
-                ActiveSubtitleMode.PGS -> pgsRenderer.seekTo(newPositionMs + subtitleDelayMs)
-                ActiveSubtitleMode.VOBSUB -> vobsubRenderer.seekTo(newPositionMs + subtitleDelayMs)
+                ActiveSubtitleMode.PGS -> {
+                    pgsRenderer.resetForSeekSync()
+                    asyncPgsSeek = pgsRenderer.hasExternalSource
+                }
+                ActiveSubtitleMode.VOBSUB -> {
+                    vobsubRenderer.seekTo(targetPtsMs)
+                    asyncVobsubSeek = vobsubRenderer.hasExternalSource
+                }
                 ActiveSubtitleMode.NONE -> Unit
             }
             bumpContentVersionLocked()
+        }
+
+        if (asyncPgsSeek || asyncVobsubSeek) {
+            val gen = externalIoGen.incrementAndGet()
+            externalSeekPending = true
+            externalPrefetchScheduled.set(false)
+            runCatching {
+                externalIoExecutor.execute {
+                    if (externalIoGen.get() != gen) return@execute
+                    try {
+                        if (asyncPgsSeek) {
+                            pgsRenderer.seekTo(targetPtsMs)
+                        } else if (asyncVobsubSeek) {
+                            vobsubRenderer.prefetchExternalAt(targetPtsMs)
+                        }
+                    } catch (_: Throwable) {
+                        // 网络瞬断或源已关闭时静默忽略，等待下次预读重试
+                    } finally {
+                        if (externalIoGen.get() == gen) {
+                            externalSeekPending = false
+                            synchronized(lock) { bumpContentVersionLocked() }
+                        }
+                    }
+                }
+            }.onFailure {
+                externalSeekPending = false
+            }
         }
     }
 
@@ -477,20 +591,67 @@ internal class SubtitleEngine(
         assHandle != 0L && UvuLibAssBridge.copyGlAtlas(assHandle, outQuads, dstAtlas)
     }
 
-    /** 查询当前时刻 PGS 或 VobSub 位图字幕帧。 */
+    /**
+     * 查询当前时刻 PGS 或 VobSub 位图字幕帧（主线程安全，纯内存 O(log N) 查询，绝不触发网络 I/O）。
+     * 若外挂 `.sup`/`.sub` 需要预读下一批字幕段，自动合并派发至后台 `uvu-sub-io` 线程并在就绪后刷新 `contentVersion`。
+     */
     fun renderBitmapSubtitleFrame(videoPtsMs: Long): BitmapSubtitleFrame? {
-        synchronized(lock) {
+        val mode = synchronized(lock) {
             if (!subtitleEnabled) return null
-            val effectivePts = (videoPtsMs - subtitleDelayMs).coerceAtLeast(0L)
-            return when (activeMode) {
-                ActiveSubtitleMode.PGS -> pgsRenderer.getFrameAt(effectivePts, hdrDimmer)
-                ActiveSubtitleMode.VOBSUB -> vobsubRenderer.getFrameAt(effectivePts, hdrDimmer)
-                else -> null
+            activeMode
+        }
+        val effectivePts = (videoPtsMs - subtitleDelayMs).coerceAtLeast(0L)
+        val dimmer = hdrDimmer
+        return when (mode) {
+            ActiveSubtitleMode.PGS -> {
+                if (!externalSeekPending && pgsRenderer.needsExternalPrefetch(effectivePts)) {
+                    scheduleExternalPrefetch(ActiveSubtitleMode.PGS, effectivePts)
+                }
+                pgsRenderer.getFrameAt(effectivePts, dimmer, allowExternalIo = false)
             }
+            ActiveSubtitleMode.VOBSUB -> {
+                if (!externalSeekPending && vobsubRenderer.needsExternalPrefetch(effectivePts)) {
+                    scheduleExternalPrefetch(ActiveSubtitleMode.VOBSUB, effectivePts)
+                }
+                vobsubRenderer.getFrameAt(effectivePts, dimmer, allowExternalIo = false)
+            }
+            else -> null
+        }
+    }
+
+    private fun scheduleExternalPrefetch(mode: ActiveSubtitleMode, targetPtsMs: Long) {
+        latestPrefetchPtsMs.set(targetPtsMs)
+        if (!externalPrefetchScheduled.compareAndSet(false, true)) return
+        val gen = externalIoGen.get()
+        runCatching {
+            externalIoExecutor.execute {
+                try {
+                    if (externalIoGen.get() != gen) return@execute
+                    val pts = latestPrefetchPtsMs.get()
+                    val updated = when (mode) {
+                        ActiveSubtitleMode.PGS -> pgsRenderer.prefetchExternalTo(pts)
+                        ActiveSubtitleMode.VOBSUB -> vobsubRenderer.prefetchExternalAt(pts)
+                        else -> false
+                    }
+                    if (updated && externalIoGen.get() == gen) {
+                        synchronized(lock) { bumpContentVersionLocked() }
+                    }
+                } catch (_: Throwable) {
+                    // 网络异常或已切轨时安全忽略
+                } finally {
+                    externalPrefetchScheduled.set(false)
+                }
+            }
+        }.onFailure {
+            externalPrefetchScheduled.set(false)
         }
     }
 
     override fun close() {
+        externalIoGen.incrementAndGet()
+        externalSeekPending = false
+        externalPrefetchScheduled.set(false)
+        runCatching { externalIoExecutor.shutdownNow() }
         synchronized(lock) {
             externalTracks.clear()
             embeddedFonts.clear()

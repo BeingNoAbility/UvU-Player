@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.core.network
 
+import android.net.http.X509TrustManagerExtensions
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
 import io.github.beingnoability.uvuplayer.extension.ValidatedPluginProxy
 import io.github.beingnoability.uvuplayer.extension.parsePluginNetworkProxyUrl
@@ -9,11 +10,14 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
@@ -65,15 +69,57 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     private val strictHostnameVerifier = OkHttpClient().hostnameVerifier
 
-    private val customDelegatingTrustManager = object : X509TrustManager {
+    /**
+     * 继承 [X509ExtendedTrustManager]（API 24+）并透传带 hostname 上下文的校验重载，
+     * 兼容 `network_security_config.xml` 中 `<domain-config>` 触发的 Android `RootTrustManager` 强校验。
+     */
+    private val customDelegatingTrustManager: X509TrustManager = object : X509ExtendedTrustManager() {
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
             if (allowCustomInsecure) return
             systemTrustManager.checkClientTrusted(chain, authType)
         }
 
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
+            if (allowCustomInsecure) return
+            val ext = systemTrustManager as? X509ExtendedTrustManager
+            if (ext != null) ext.checkClientTrusted(chain, authType, socket)
+            else systemTrustManager.checkClientTrusted(chain, authType)
+        }
+
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
+            if (allowCustomInsecure) return
+            val ext = systemTrustManager as? X509ExtendedTrustManager
+            if (ext != null) ext.checkClientTrusted(chain, authType, engine)
+            else systemTrustManager.checkClientTrusted(chain, authType)
+        }
+
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
             if (allowCustomInsecure) return
             systemTrustManager.checkServerTrusted(chain, authType)
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
+            if (allowCustomInsecure) return
+            val ext = systemTrustManager as? X509ExtendedTrustManager
+            if (ext != null) ext.checkServerTrusted(chain, authType, socket)
+            else systemTrustManager.checkServerTrusted(chain, authType)
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
+            if (allowCustomInsecure) return
+            val ext = systemTrustManager as? X509ExtendedTrustManager
+            if (ext != null) ext.checkServerTrusted(chain, authType, engine)
+            else systemTrustManager.checkServerTrusted(chain, authType)
+        }
+
+        @Suppress("unused")
+        fun checkServerTrusted(
+            chain: Array<X509Certificate>,
+            authType: String,
+            host: String,
+        ): List<X509Certificate> {
+            if (allowCustomInsecure) return chain.toList()
+            return X509TrustManagerExtensions(systemTrustManager).checkServerTrusted(chain, authType, host)
         }
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = systemTrustManager.acceptedIssuers

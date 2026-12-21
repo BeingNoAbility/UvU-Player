@@ -276,7 +276,7 @@ class MpvEngineActorConcurrencyContractTest {
         val dv5Mpv = instances[2]
         assertEquals("gpu-next", dv5Mpv.options["vo"])
         assertEquals("opengl", dv5Mpv.options["gpu-api"])
-        assertEquals("mediacodec-copy", dv5Mpv.options["hwdec"])
+        assertEquals("no", dv5Mpv.options["hwdec"])
         assertEquals("24MiB", dv5Mpv.options["demuxer-max-bytes"])
         assertSame(surface1, dv5Mpv.attachedSurfaces.single())
 

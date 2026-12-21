@@ -79,6 +79,12 @@ class SwitchablePlaybackEngine internal constructor(
     private val _frameClockAnchor = MutableStateFlow<FrameClockAnchor?>(null)
     override val frameClockAnchor: StateFlow<FrameClockAnchor?> = _frameClockAnchor.asStateFlow()
 
+    private val _activeMedia3SubtitleEngine =
+        MutableStateFlow<io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine?>(null)
+    internal val activeMedia3SubtitleEngine:
+        StateFlow<io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine?> =
+        _activeMedia3SubtitleEngine.asStateFlow()
+
     override val engineKind: PlaybackEngineKind
         get() = _activeEngineKind.value
 
@@ -87,10 +93,6 @@ class SwitchablePlaybackEngine internal constructor(
 
     /** 返回当前活跃实例（仅供媒体3字幕叠层等宿主机内部协作查询）。 */
     fun activeDelegate(): PlaybackEngine? = current
-
-    /** 当前活跃为 Media3 主核时返回其独立字幕引擎；兼容核 MPV 内部自渲染字幕时返回 null。 */
-    internal fun activeMedia3SubtitleEngine(): io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine? =
-        (current as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
 
     /**
      * 确保活跃引擎为 [targetKind]：
@@ -121,6 +123,7 @@ class SwitchablePlaybackEngine internal constructor(
                 runCatching { existing.releaseAndAwait() }
                 current = null
                 currentSurface = null
+                _activeMedia3SubtitleEngine.value = null
                 _surfaceAttached.value = false
                 _frameClockAnchor.value = null
                 _tracks.value = TrackList()
@@ -138,6 +141,8 @@ class SwitchablePlaybackEngine internal constructor(
                 created.init(config)
             }
             current = created
+            _activeMedia3SubtitleEngine.value =
+                (created as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
             startRelays(created)
             val changedKind = _activeEngineKind.value != targetKind || existing != null
             _activeEngineKind.value = targetKind
@@ -181,6 +186,8 @@ class SwitchablePlaybackEngine internal constructor(
             PlaybackEngineKind.MPV -> createMpv()
         }.also {
             current = it
+            _activeMedia3SubtitleEngine.value =
+                (it as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
             startRelays(it)
         }
         delegate.init(config)
@@ -219,6 +226,7 @@ class SwitchablePlaybackEngine internal constructor(
                     val active = current
                     current = null
                     currentSurface = null
+                    _activeMedia3SubtitleEngine.value = null
                     _surfaceAttached.value = false
                     active?.releaseAndAwait()
                 }
@@ -235,6 +243,7 @@ class SwitchablePlaybackEngine internal constructor(
         val active = current
         current = null
         currentSurface = null
+        _activeMedia3SubtitleEngine.value = null
         active?.close()
         relayScope.cancel()
     }

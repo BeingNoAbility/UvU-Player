@@ -104,7 +104,7 @@ fun PlayerScreen(
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
-    val media3SubEngine = remember(activeEngineKind, engineGeneration) { engine.activeMedia3SubtitleEngine() }
+    val media3SubEngine by engine.activeMedia3SubtitleEngine.collectAsStateWithLifecycle()
     val subContentVersion = media3SubEngine?.contentVersion?.collectAsStateWithLifecycle()?.value ?: 0L
 
     val playTitle = sessionState.prepared?.playTitle ?: sessionState.currentRequest?.title.orEmpty()

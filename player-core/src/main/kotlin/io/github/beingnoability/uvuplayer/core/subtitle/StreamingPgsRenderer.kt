@@ -46,7 +46,8 @@ internal class StreamingPgsRenderer : AutoCloseable {
 
         private const val STREAM_CHUNK_BYTES = 64 * 1024
         private const val SYNC_SCAN_LIMIT_BYTES = 64 * 1024
-        private const val MAX_DISPLAY_SET_CACHE = 8
+        private const val BACKSCAN_WINDOW_BYTES = 256 * 1024
+        private const val MAX_DISPLAY_SET_CACHE = 32
 
         /** YCbCrA -> 预乘 ARGB（`w >= 1280` 用 BT.709，否则 BT.601；`hdrDimmer` 仅压 RGB 绝不压 Alpha）。 */
         internal fun ycrcbaToPremulArgb(
@@ -166,7 +167,10 @@ internal class StreamingPgsRenderer : AutoCloseable {
         val objects: List<Pair<PgsCompObject, PgsObjectData>>,
     )
 
-    private val lock = Any()
+    // stateLock: 仅保护微秒级内存数据结构（供主线程 Choreographer 无阻塞读帧）
+    // ioLock: 保护外部 .sup MediaByteSource 流式读/二分查找（严禁在持有 stateLock 时执行网络 I/O）
+    private val stateLock = Any()
+    private val ioLock = Any()
     private val palettes = HashMap<Int, IntArray>() // paletteId -> 256 packed YCrCbA entries
     private val windows = HashMap<Int, PgsWindow>()
     private val objects = HashMap<Int, PgsObjectData>()
@@ -183,33 +187,46 @@ internal class StreamingPgsRenderer : AutoCloseable {
     // Bounded decoded display-set queue (PTS-ordered)
     private val displaySets = TreeMap<Long, DecodedDisplaySet>()
 
-    // External streaming .sup state
-    private var externalSource: MediaByteSource? = null
+    // External streaming .sup state (guarded by ioLock; volatile summary flags for lock-free main-thread checks)
+    @Volatile private var externalSource: MediaByteSource? = null
+    @Volatile private var streamEof: Boolean = false
+    @Volatile private var lastStreamReadPtsMs: Long = Long.MIN_VALUE
     private var streamOffset: Long = 0L
     private var streamBuf = ByteArray(STREAM_CHUNK_BYTES)
     private var streamBufPos = 0
     private var streamBufLen = 0
-    private var lastStreamReadPtsMs = Long.MIN_VALUE
 
-    // Cached rendered frame (rebuilt only when display-set or hdrDimmer changes)
+    // Cached rendered frame (rebuilt only when display-set or hdrDimmer changes; guarded by stateLock)
     private var lastRenderedPts: Long = Long.MIN_VALUE
     private var lastRenderedDimmer: Float = Float.NaN
     private var cachedFrame: BitmapSubtitleFrame? = null
 
+    val hasExternalSource: Boolean
+        get() = externalSource != null
+
+    fun needsExternalPrefetch(timeMs: Long): Boolean {
+        if (externalSource == null || streamEof) return false
+        return lastStreamReadPtsMs < timeMs + 1_500L
+    }
+
     fun attachExternalSup(source: MediaByteSource) {
-        synchronized(lock) {
-            clearInternalLocked()
+        synchronized(ioLock) {
+            runCatching { externalSource?.close() }
+            synchronized(stateLock) {
+                clearInternalLocked()
+            }
             externalSource = source
             streamOffset = 0L
             streamBufPos = 0
             streamBufLen = 0
+            streamEof = false
             lastStreamReadPtsMs = Long.MIN_VALUE
         }
     }
 
     /** 接收内封 MKV/TS 的原始 PGS 样本（样本可包含 1 个或多个 `[type(1B), len(2B), payload]` 段）。 */
     fun pushEmbeddedSample(ptsMs: Long, data: ByteArray, offset: Int = 0, length: Int = data.size - offset) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             var pos = offset
             val end = (offset + length).coerceAtMost(data.size)
             while (pos + 3 <= end) {
@@ -227,37 +244,55 @@ internal class StreamingPgsRenderer : AutoCloseable {
         }
     }
 
-    /** Seek 清空已解码状态，并对外部 `.sup` 执行 O(log N) 二分查找定位到最近 Epoch Start。 */
-    fun seekTo(targetPtsMs: Long) {
-        synchronized(lock) {
+    /** 主线程无阻塞 Seek 重置：立即清空已解码显示队列与位图缓存，不做任何网络/磁盘 I/O。 */
+    fun resetForSeekSync() {
+        synchronized(stateLock) {
             resetDecoderStateLocked()
             displaySets.clear()
             invalidateFrameCacheLocked()
+        }
+    }
+
+    /** 后台线程流式预读至覆盖 `targetPtsMs + 2500ms`（不阻塞主线程锁）；返回是否有新显示集入队。 */
+    fun prefetchExternalTo(targetPtsMs: Long): Boolean {
+        synchronized(ioLock) {
+            val src = externalSource ?: return false
+            if (streamEof && lastStreamReadPtsMs >= targetPtsMs) return false
+            return advanceExternalStreamOnIoLocked(src, targetPtsMs + 2_500L)
+        }
+    }
+
+    /** Seek 清空已解码状态，并对外部 `.sup` 执行 O(log N) 二分查找定位到最近 Epoch Start（请在后台线程调用）。 */
+    fun seekTo(targetPtsMs: Long) {
+        synchronized(ioLock) {
+            resetForSeekSync()
             val src = externalSource ?: return
             val seekOff = binarySearchSupOffsetLocked(src, targetPtsMs)
             streamOffset = seekOff
             streamBufPos = 0
             streamBufLen = 0
+            streamEof = false
             lastStreamReadPtsMs = Long.MIN_VALUE
             // 立即流读至覆盖 targetPtsMs，保证 Seek 后首帧即可出图
-            advanceExternalStreamLocked(src, targetPtsMs + 250L)
+            advanceExternalStreamOnIoLocked(src, targetPtsMs + 500L)
         }
     }
 
-    /** 查询 `timeMs` 时刻应显示的 PGS 位图帧（无变化时复用缓存，空 PCS 返回 empty items 清屏）。 */
-    fun getFrameAt(timeMs: Long, hdrDimmer: Float): BitmapSubtitleFrame? {
-        synchronized(lock) {
-            externalSource?.let { src ->
-                if (lastStreamReadPtsMs < timeMs + 1_500L) {
-                    advanceExternalStreamLocked(src, timeMs + 2_000L)
-                }
-            }
+    /**
+     * 查询 `timeMs` 时刻应显示的 PGS 位图帧（无变化时复用缓存，空 PCS 返回 empty items 清屏）。
+     * @param allowExternalIo 主线程渲染请传 `false`（纯内存 O(log N) 查询，绝不触发网络 I/O）。
+     */
+    fun getFrameAt(timeMs: Long, hdrDimmer: Float, allowExternalIo: Boolean = true): BitmapSubtitleFrame? {
+        if (allowExternalIo && needsExternalPrefetch(timeMs)) {
+            prefetchExternalTo(timeMs)
+        }
+        synchronized(stateLock) {
             val entry = displaySets.floorEntry(timeMs) ?: return null
             val ds = entry.value
             if (ds.ptsMs == lastRenderedPts && hdrDimmer == lastRenderedDimmer) {
                 return cachedFrame
             }
-            recycleCachedFrameLocked()
+            invalidateFrameCacheLocked()
             val frame = renderDisplaySetLocked(ds, hdrDimmer)
             lastRenderedPts = ds.ptsMs
             lastRenderedDimmer = hdrDimmer
@@ -267,16 +302,25 @@ internal class StreamingPgsRenderer : AutoCloseable {
     }
 
     fun clear() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             clearInternalLocked()
         }
     }
 
     override fun close() {
-        synchronized(lock) {
+        val oldSrc = externalSource
+        externalSource = null
+        streamEof = true
+        runCatching { oldSrc?.abort() }
+        synchronized(stateLock) {
             clearInternalLocked()
-            runCatching { externalSource?.close() }
-            externalSource = null
+        }
+        synchronized(ioLock) {
+            runCatching { oldSrc?.close() }
+            streamOffset = 0L
+            streamBufPos = 0
+            streamBufLen = 0
+            lastStreamReadPtsMs = Long.MIN_VALUE
         }
     }
 
@@ -313,34 +357,47 @@ internal class StreamingPgsRenderer : AutoCloseable {
             }
         }
 
-        // 在缩小后的 [lo, hi]（<= 64 KiB）区间内做精确线性微调，定位最后一个 pts <= targetPtsMs 的段
-        var refineCursor = lo
-        while (refineCursor < hi) {
-            val seg = findNextValidPgSegment(source, refineCursor, fileLen, scanBuf) ?: break
-            if (seg.offset >= hi || seg.ptsMs > targetPtsMs) break
-            bestPos = seg.offset
-            val next = seg.offset + 13L + seg.segLen
-            if (next <= refineCursor) break
-            refineCursor = next
+        // 在缩小后的 [lo, hi]（<= 64 KiB）区间内单次读入内存做精确线性微调，定位最后一个 pts <= targetPtsMs 的段
+        val refineLen = (hi - lo).coerceIn(0L, SYNC_SCAN_LIMIT_BYTES.toLong()).toInt()
+        if (refineLen >= 13) {
+            val got = readFullyAt(source, lo, scanBuf, refineLen)
+            var rel = 0
+            while (rel + 13 <= got) {
+                val seg = findNextValidPgSegmentInBuffer(scanBuf, rel, got, lo, fileLen, source) ?: break
+                if (seg.offset >= hi || seg.ptsMs > targetPtsMs) break
+                bestPos = seg.offset
+                val nextRel = ((seg.offset - lo) + 13L + seg.segLen).toInt()
+                if (nextRel <= rel) break
+                rel = nextRel
+            }
         }
 
-        // 回扫最多 256 KiB 寻找最近的 Epoch Start (0x80) 或 Acquisition Point (0x40) PCS
-        val backStart = (bestPos - 256L * 1024L).coerceAtLeast(0L)
-        var cursor = backStart
+        // 单次读取最多 256 KiB 窗口回扫最近的 Epoch Start (0x80) 或 Acquisition Point (0x40) PCS（仅 1 次 Range 请求）
+        val backStart = (bestPos - BACKSCAN_WINDOW_BYTES.toLong()).coerceAtLeast(0L)
+        val backReadLen = ((bestPos - backStart) + 32L).coerceAtMost(fileLen - backStart).toInt()
         var epochPos = backStart
-        while (cursor <= bestPos) {
-            val seg = findNextValidPgSegment(source, cursor, fileLen, scanBuf) ?: break
-            if (seg.offset > bestPos) break
-            if (seg.segType == SEG_PCS && seg.ptsMs <= targetPtsMs) {
-                // Read composition_state byte (offset + 13 + 7 inside PCS payload)
-                val compState = readPcsCompositionState(source, seg.offset)
-                if (compState == COMP_STATE_EPOCH_START || compState == COMP_STATE_ACQUISITION) {
-                    epochPos = seg.offset
+        if (backReadLen >= 13) {
+            val backBuf = ByteArray(backReadLen)
+            val got = readFullyAt(source, backStart, backBuf, backReadLen)
+            var rel = 0
+            while (rel + 13 <= got) {
+                val seg = findNextValidPgSegmentInBuffer(backBuf, rel, got, backStart, fileLen, source) ?: break
+                if (seg.offset > bestPos) break
+                if (seg.segType == SEG_PCS && seg.ptsMs <= targetPtsMs) {
+                    val pcsStateRel = (seg.offset - backStart).toInt() + 13 + 7
+                    val compState = if (pcsStateRel < got) {
+                        backBuf[pcsStateRel].toInt() and 0xFF
+                    } else {
+                        readPcsCompositionState(source, seg.offset)
+                    }
+                    if (compState == COMP_STATE_EPOCH_START || compState == COMP_STATE_ACQUISITION) {
+                        epochPos = seg.offset
+                    }
                 }
+                val nextRel = ((seg.offset - backStart) + 13L + seg.segLen).toInt()
+                if (nextRel <= rel) break
+                rel = nextRel
             }
-            val next = seg.offset + 13L + seg.segLen
-            if (next <= cursor) break
-            cursor = next
         }
         return epochPos
     }
@@ -357,14 +414,25 @@ internal class StreamingPgsRenderer : AutoCloseable {
         if (toRead < 13) return null
         val got = readFullyAt(source, startOffset, buf, toRead)
         if (got < 13) return null
+        return findNextValidPgSegmentInBuffer(buf, 0, got, startOffset, fileLen, source)
+    }
 
+    private fun findNextValidPgSegmentInBuffer(
+        buf: ByteArray,
+        startIdx: Int,
+        got: Int,
+        bufBaseOffset: Long,
+        fileLen: Long,
+        source: MediaByteSource,
+    ): SyncedPgSegment? {
+        if (got - startIdx < 13) return null
         val verify = ByteArray(2)
-        for (i in 0..(got - 13)) {
+        for (i in startIdx..(got - 13)) {
             if (buf[i] != 0x50.toByte() || buf[i + 1] != 0x47.toByte()) continue
             val segType = buf[i + 10].toInt() and 0xFF
             if (!isValidSegmentType(segType)) continue
             val segLen = ((buf[i + 11].toInt() and 0xFF) shl 8) or (buf[i + 12].toInt() and 0xFF)
-            val absOff = startOffset + i
+            val absOff = bufBaseOffset + i
             val nextOff = absOff + 13L + segLen
             if (nextOff > fileLen) continue
             // 校验下一段魔数也是 'PG'（或恰好到达 EOF），彻底排除 ODS 载荷内部偶然出现 0x50 0x47 的误同步
@@ -397,11 +465,20 @@ internal class StreamingPgsRenderer : AutoCloseable {
         }
     }
 
-    private fun advanceExternalStreamLocked(source: MediaByteSource, targetPtsMs: Long) {
+    private fun advanceExternalStreamOnIoLocked(source: MediaByteSource, targetPtsMs: Long): Boolean {
         val fileLen = source.length
+        if (fileLen <= 0L) {
+            streamEof = true
+            return false
+        }
         var segmentsRead = 0
-        while (segmentsRead < 256) {
-            if (!ensureStreamBytesLocked(source, fileLen, 13)) break
+        var committedAny = false
+        while (segmentsRead < 2048) {
+            if (externalSource !== source) break
+            if (!ensureStreamBytesLocked(source, fileLen, 13)) {
+                streamEof = true
+                break
+            }
             if (streamBuf[streamBufPos] != 0x50.toByte() || streamBuf[streamBufPos + 1] != 0x47.toByte()) {
                 streamBufPos++
                 continue
@@ -415,9 +492,17 @@ internal class StreamingPgsRenderer : AutoCloseable {
                 streamBufPos++
                 continue
             }
-            if (!ensureStreamBytesLocked(source, fileLen, 13 + segLen)) break
+            if (!ensureStreamBytesLocked(source, fileLen, 13 + segLen)) {
+                streamEof = true
+                break
+            }
 
-            processSegmentLocked(ptsMs, segType, streamBuf, streamBufPos + 13, segLen)
+            synchronized(stateLock) {
+                if (externalSource === source) {
+                    processSegmentLocked(ptsMs, segType, streamBuf, streamBufPos + 13, segLen)
+                    if (segType == SEG_END) committedAny = true
+                }
+            }
             streamBufPos += 13 + segLen
             lastStreamReadPtsMs = ptsMs
             segmentsRead++
@@ -426,6 +511,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
                 break
             }
         }
+        return committedAny
     }
 
     private fun ensureStreamBytesLocked(source: MediaByteSource, fileLen: Long, needed: Int): Boolean {
@@ -683,16 +769,11 @@ internal class StreamingPgsRenderer : AutoCloseable {
     }
 
     private fun invalidateFrameCacheLocked() {
-        recycleCachedFrameLocked()
+        // 不跨线程调用 Bitmap.recycle()，防止 SubtitleCanvasView.onDraw 竞争崩溃；
+        // API 26+ NativeAllocationRegistry 会在视图替换引用后立即回收原生像素内存。
+        cachedFrame = null
         lastRenderedPts = Long.MIN_VALUE
         lastRenderedDimmer = Float.NaN
-    }
-
-    private fun recycleCachedFrameLocked() {
-        cachedFrame?.items?.forEach { item ->
-            runCatching { if (!item.bitmap.isRecycled) item.bitmap.recycle() }
-        }
-        cachedFrame = null
     }
 
     private fun isValidSegmentType(t: Int): Boolean =

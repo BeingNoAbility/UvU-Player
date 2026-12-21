@@ -39,16 +39,21 @@ internal class AndroidSmbClient(
     private val shutdownSocketFactory = socketFactory as? ShutdownAwareSocketFactory
     @Volatile private var aborted = false
     @Volatile private var activeConnection: com.hierynomus.smbj.connection.Connection? = null
-    @Volatile private var activeClient: SMBClient = createClient(signingEnabled = shouldStartWithSigning(connection))
+    @Volatile private var activeClient: SMBClient = createClient(signingRequired = shouldStartWithSigning(connection))
 
-    private fun createClient(signingEnabled: Boolean): SMBClient = SMBClient(
+    /**
+     * SMBJ 0.14 要求启用 SMB 3.x 时 `withSigningEnabled(true)`（仅表示支持协商签名，不强制每包签名）；
+     * `withSigningRequired(false)` 在局域网 NAS 未要求签名时免签名直读，遇到强制签名服务器再按需开启 `withSigningRequired(true)`。
+     */
+    private fun createClient(signingRequired: Boolean): SMBClient = SMBClient(
         SmbConfig.builder()
             .withTimeout(30, TimeUnit.SECONDS)
             .withSoTimeout(30, TimeUnit.SECONDS)
             .withReadTimeout(30, TimeUnit.SECONDS)
             .withWriteTimeout(30, TimeUnit.SECONDS)
-            .withBufferSize(SMB_IO_BUFFER_BYTES)
-            .withSigningEnabled(signingEnabled)
+            .withNegotiatedBufferSize()
+            .withSigningEnabled(true)
+            .withSigningRequired(signingRequired)
             .withEncryptData(connection.requireEncryption)
             .withSocketFactory(socketFactory)
             .build(),
@@ -117,12 +122,29 @@ internal class AndroidSmbClient(
     override fun close() = runCatching { activeClient.close() }.getOrDefault(Unit)
 
     private fun <T> withShare(block: (DiskShare) -> T): T {
-        val connected = connectShare()
+        val startedSigned = shouldStartWithSigning(connection)
         return try {
-            block(connected.share)
-        } finally {
-            connected.close(forceOnly = aborted)
-            activeConnection = null
+            val connected = connectShare()
+            try {
+                block(connected.share)
+            } finally {
+                connected.close(forceOnly = aborted)
+                activeConnection = null
+            }
+        } catch (firstError: Throwable) {
+            if (aborted || startedSigned || !isSigningRequiredError(firstError)) {
+                throw firstError
+            }
+            markConnectionRequiresSigning(connection)
+            runCatching { activeClient.close() }
+            activeClient = createClient(signingRequired = true)
+            val connected = connectShareOnce(activeClient)
+            try {
+                block(connected.share)
+            } finally {
+                connected.close(forceOnly = aborted)
+                activeConnection = null
+            }
         }
     }
 
@@ -137,7 +159,7 @@ internal class AndroidSmbClient(
             // 服务器强制要求 SMB2 签名（如 Windows 11 24H2 / 严格 NAS）：缓存标记并自动重试一次
             markConnectionRequiresSigning(connection)
             runCatching { activeClient.close() }
-            val signedClient = createClient(signingEnabled = true)
+            val signedClient = createClient(signingRequired = true)
             activeClient = signedClient
             connectShareOnce(signedClient)
         }
@@ -187,7 +209,6 @@ internal class AndroidSmbClient(
     }
 
     companion object {
-        private const val SMB_IO_BUFFER_BYTES = 1024 * 1024
         private val signingRequiredCache = ConcurrentHashMap<String, Boolean>()
 
         internal fun signingCacheKey(conn: SmbConnection): String =

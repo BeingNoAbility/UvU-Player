@@ -544,7 +544,9 @@ internal class Media3PlayerEngine(
             val exo = player ?: buildExoPlayerLocked()
             val dataSourceFactory = buildDataSourceFactory(source)
             val extractorsFactory = UvUExtractorsFactory(dv7TransformMode = dv7Mode)
+            @Suppress("DEPRECATION")
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                .experimentalParseSubtitlesDuringExtraction(false)
 
             val uri = resolveMediaUri(source)
             val mediaItem = MediaItem.Builder().setUri(uri).build()

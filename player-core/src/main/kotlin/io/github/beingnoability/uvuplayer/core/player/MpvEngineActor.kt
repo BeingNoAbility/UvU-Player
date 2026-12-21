@@ -156,7 +156,9 @@ internal object MpvConfigSpec {
 
         val effectiveHwdec = when {
             config.hwdec == "no" -> "no"
-            profile == MpvLaunchProfile.DV5_TONEMAP -> "mediacodec-copy"
+            // 实机实证：Android MediaCodec (`mediacodec-copy`) 剥离 DV Profile 5 NAL 62 RPU 侧数据，
+            // 导致 libplacebo 无法重塑 IPTPQc2 而偏绿/紫；DV5_TONEMAP 固定走 FFmpeg 软解保留完整 RPU 交给 gpu-next MMR 重塑。
+            profile == MpvLaunchProfile.DV5_TONEMAP -> "no"
             else -> "mediacodec"
         }
         add("hwdec" to effectiveHwdec)
@@ -883,7 +885,7 @@ internal class MpvEngineActor(
             droppedFrames = runCatching { mpv.getPropertyInt("frame-drop-count") }.getOrNull(),
             avSyncMs = runCatching { mpv.getPropertyDouble("avsync")?.times(1000.0) }.getOrNull(),
             cacheSeconds = runCatching { mpv.getPropertyDouble("demuxer-cache-duration") }.getOrNull(),
-            cacheUsedBytes = runCatching { mpv.getPropertyDouble("demuxer-cache-state/fw-bytes")?.toLong() }.getOrNull(),
+            cacheUsedBytes = runCatching { mpv.getPropertyInt("demuxer-cache-state/fw-bytes")?.toLong() }.getOrNull(),
         )
     }
 
