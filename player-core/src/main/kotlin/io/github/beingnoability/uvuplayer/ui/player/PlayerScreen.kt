@@ -139,6 +139,8 @@ fun PlayerScreen(
         state = state,
         mediaInfo = mediaInfo,
         hdrMode = sessionState.currentHdrMode,
+        isTv = isTv,
+        tvRefreshRateMode = sessionState.tvRefreshRateMode,
     )
 
     // 外部字幕与插件文件选择桥接
@@ -625,6 +627,11 @@ fun PlayerScreen(
                         engine = engine,
                         modifier = surfaceModifier,
                         onSurfaceViewChanged = { videoSurfaceView = it },
+                        onSurfaceViewDestroyed = { destroyed ->
+                            if (videoSurfaceView === destroyed) {
+                                videoSurfaceView = null
+                            }
+                        },
                     )
                 }
 
@@ -644,7 +651,7 @@ fun PlayerScreen(
                             mediaInfo = mediaInfo,
                             aspectMode = sessionState.videoAspectMode,
                             zoomFactor = sessionState.activeVideoZoom,
-                            isPlaying = !state.paused && state.status == PlaybackStatus.PLAYING,
+                            isPlaying = !state.paused && !state.buffering && state.status == PlaybackStatus.PLAYING,
                             isConstrainedMemory = viewModel.platformInfo.isConstrainedMemoryDevice,
                             frameClockAnchorProvider = { engine.frameClockAnchor.value },
                             fallbackPositionMsProvider = { engine.position.value },
@@ -741,6 +748,7 @@ fun PlayerScreen(
                     viewModel.showToast("当前设备无系统文件选择器，无法浏览字幕文件")
                 }
             },
+            activeEngineKind = activeEngineKind,
             isTv = isTv,
         )
     }

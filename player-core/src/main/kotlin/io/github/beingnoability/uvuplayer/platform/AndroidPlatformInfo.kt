@@ -1,7 +1,10 @@
 package io.github.beingnoability.uvuplayer.platform
 
 import android.app.ActivityManager
+import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -29,9 +32,9 @@ data class DisplayHdrCapabilities(
 
     fun supportsDvProfile(profile: Int): Boolean = profile in supportedDvProfiles
 
-    val canDecodeDv5Hardware: Boolean get() = 5 in supportedDvProfiles
-    val canDecodeDv7Hardware: Boolean get() = 7 in supportedDvProfiles
-    val canDecodeDv81Hardware: Boolean get() = 8 in supportedDvProfiles
+    val canDecodeDv5Hardware: Boolean get() = supportsDolbyVisionDisplay && (5 in supportedDvProfiles)
+    val canDecodeDv7Hardware: Boolean get() = supportsDolbyVisionDisplay && (7 in supportedDvProfiles)
+    val canDecodeDv81Hardware: Boolean get() = supportsDolbyVisionDisplay && (8 in supportedDvProfiles)
 
     fun supportsHardwareVideo(mimeType: String): Boolean =
         mimeType.lowercase() in hwSupportedVideoMimeTypes
@@ -132,6 +135,7 @@ class AndroidPlatformInfo(private val context: Context) : PlatformInfo {
         }
 
         val dvProfiles = LinkedHashSet<Int>()
+        val dvCodecNames = ArrayList<String>()
         val hwVideoMimes = LinkedHashSet<String>()
         runCatching {
             val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
@@ -144,6 +148,7 @@ class AndroidPlatformInfo(private val context: Context) : PlatformInfo {
                         hwVideoMimes += mime
                     }
                     if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
+                        dvCodecNames += info.name
                         val caps = runCatching { info.getCapabilitiesForType(rawType) }.getOrNull()
                         val levels = caps?.profileLevels ?: emptyArray()
                         if (levels.isEmpty()) {
@@ -159,9 +164,20 @@ class AndroidPlatformInfo(private val context: Context) : PlatformInfo {
             }
         }
 
-        // 部分联发科/MStar 电视（如 MT5879）拥有 OMX.MS.DOLBY_VISION 硬件视频平面，
-        // 但 SurfaceFlinger 不在 defaultDisplay.hdrCapabilities 上报 HDR_TYPE_DOLBY_VISION。
-        val effectiveDvDisplay = dvDisplay || dvProfiles.isNotEmpty()
+        val isTvDevice = runCatching {
+            val uiMode = (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
+            uiMode == Configuration.UI_MODE_TYPE_TELEVISION ||
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                @Suppress("DEPRECATION") context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+        }.getOrDefault(false)
+
+        // 仅针对联发科/MStar 集成式电视（如 MT5879 的 OMX.MS.DOLBY_VISION 硬件视频平面）放行缺失 HDR_TYPE_DOLBY_VISION；
+        // 避免外接非 DV 显示器的电视盒子或非 DV 屏手机因 SoC 暴露 DV 解码器而误判为 DV 显示器。
+        val effectiveDvDisplay = resolveEffectiveDvDisplay(
+            dvDisplayReported = dvDisplay,
+            isTvDevice = isTvDevice,
+            dvCodecNames = dvCodecNames,
+        )
         return DisplayHdrCapabilities(
             supportsHdr10 = hdr10,
             supportsHlg = hlg,
@@ -173,6 +189,16 @@ class AndroidPlatformInfo(private val context: Context) : PlatformInfo {
 
     internal companion object {
         const val CONSTRAINED_RAM_THRESHOLD_BYTES = 3_400_000_000L
+
+        internal fun resolveEffectiveDvDisplay(
+            dvDisplayReported: Boolean,
+            isTvDevice: Boolean,
+            dvCodecNames: Collection<String>,
+        ): Boolean {
+            if (dvDisplayReported) return true
+            if (!isTvDevice) return false
+            return dvCodecNames.any { it.lowercase().startsWith("omx.ms.dolby_vision") }
+        }
 
         fun isConstrainedMemory(
             is64BitProcess: Boolean,

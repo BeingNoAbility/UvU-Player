@@ -3,7 +3,6 @@ package io.github.beingnoability.uvuplayer.ui.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.os.Build
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
@@ -55,8 +54,10 @@ import androidx.lifecycle.LifecycleOwner
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.TrackList
+import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.core.player.shouldKeepScreenOn
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
@@ -302,6 +303,7 @@ internal fun PlayerModalHost(
     controlsUiModel: PlayerControlsUiModel? = null,
     controlCallbacks: PlayerControlCallbacks? = null,
     onPickExternalSubtitle: () -> Unit,
+    activeEngineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
     isTv: Boolean,
 ) {
     UvUPlayerOverlayTheme(isTv = isTv) {
@@ -346,6 +348,7 @@ internal fun PlayerModalHost(
                     onResetSubDelay = viewModel::resetSubDelay,
                     videoAspectMode = sessionState.videoAspectMode,
                     onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                    activeEngineKind = activeEngineKind,
                     isTv = isTv,
                     initialPane = settingsInitialPane,
                     modifier = Modifier.animateEnterExit(
@@ -387,6 +390,7 @@ internal fun PlayerModalHost(
                 onResetSubDelay = viewModel::resetSubDelay,
                 videoAspectMode = sessionState.videoAspectMode,
                 onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                activeEngineKind = activeEngineKind,
                 isTv = false,
                 initialPane = settingsInitialPane,
             )
@@ -536,6 +540,8 @@ internal fun PlayerWindowSideEffects(
     state: PlayerState,
     mediaInfo: MediaInfo?,
     hdrMode: HdrMode,
+    isTv: Boolean = false,
+    tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
 ) {
     DisposableEffect(state.paused, state.status) {
         activity?.window?.let { window ->
@@ -546,6 +552,52 @@ internal fun PlayerWindowSideEffects(
             }
         }
         onDispose {}
+    }
+
+    // TV 端 TvRefreshRateMode.ALWAYS（强制匹配）：按当前物理分辨率选择与视频帧率精确匹配的 Display.Mode（1x 优先，其次 2x/3x 倍频），
+    // 退出或关闭时立即复位 preferredDisplayModeId = 0 避免影响系统桌面。
+    val videoFps = mediaInfo?.fps ?: 0.0
+    DisposableEffect(activity, isTv, tvRefreshRateMode, videoFps) {
+        if (isTv && activity != null) {
+            runCatching {
+                val window = activity.window
+                val lp = window.attributes
+                if (tvRefreshRateMode == TvRefreshRateMode.ALWAYS && videoFps > 10.0) {
+                    @Suppress("DEPRECATION")
+                    val display = if (android.os.Build.VERSION.SDK_INT >= 30) activity.display else activity.windowManager.defaultDisplay
+                    val currentMode = display?.mode
+                    val supported = display?.supportedModes ?: emptyArray()
+                    val targetMode = if (currentMode != null) {
+                        selectBestDisplayModeForFps(
+                            videoFps = videoFps,
+                            currentWidth = currentMode.physicalWidth,
+                            currentHeight = currentMode.physicalHeight,
+                            modes = supported.map { it.modeId to Triple(it.physicalWidth, it.physicalHeight, it.refreshRate) },
+                        )
+                    } else {
+                        null
+                    }
+                    if (targetMode != null && lp.preferredDisplayModeId != targetMode) {
+                        lp.preferredDisplayModeId = targetMode
+                        window.attributes = lp
+                    }
+                } else if (lp.preferredDisplayModeId != 0) {
+                    lp.preferredDisplayModeId = 0
+                    window.attributes = lp
+                }
+            }
+        }
+        onDispose {
+            if (isTv && activity != null) {
+                runCatching {
+                    val lp = activity.window.attributes
+                    if (lp.preferredDisplayModeId != 0) {
+                        lp.preferredDisplayModeId = 0
+                        activity.window.attributes = lp
+                    }
+                }
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -559,27 +611,27 @@ internal fun PlayerWindowSideEffects(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+}
 
-    val hdrEnabled = hdrMode == HdrMode.HDR_PASSTHROUGH ||
-        (hdrMode == HdrMode.AUTO && viewModel.platformInfo.supportsHdr)
-    val gamma = mediaInfo?.hdrInfo?.gamma
-    val isDolbyVision = mediaInfo?.hdrInfo?.isDolbyVision == true
-    val gpuApi = mediaInfo?.gpuApi
-    DisposableEffect(gamma, isDolbyVision, hdrEnabled, gpuApi) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            activity?.window?.let { w ->
-                val wantHdr = hdrEnabled &&
-                    gpuApi == "vulkan" &&
-                    (gamma == "pq" || gamma == "hlg" || isDolbyVision)
-                w.colorMode = if (wantHdr) ActivityInfo.COLOR_MODE_HDR else ActivityInfo.COLOR_MODE_DEFAULT
-            }
-        }
-        onDispose {
-            if (Build.VERSION.SDK_INT >= 33) {
-                activity?.window?.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
-            }
-        }
+/** 纯函数：在保持当前物理分辨率不变的前提下，为目标视频帧率挑选最佳 Display.Mode（1x 精确匹配优先，其次 2x/3x 倍频）。 */
+internal fun selectBestDisplayModeForFps(
+    videoFps: Double,
+    currentWidth: Int,
+    currentHeight: Int,
+    modes: List<Pair<Int, Triple<Int, Int, Float>>>,
+): Int? {
+    if (videoFps <= 10.0) return null
+    val sameRes = modes.filter { (_, spec) -> spec.first == currentWidth && spec.second == currentHeight }
+    if (sameRes.isEmpty()) return null
+    for (multiplier in intArrayOf(1, 2, 3)) {
+        val desiredHz = videoFps * multiplier
+        val best = sameRes
+            .map { (id, spec) -> id to kotlin.math.abs(spec.third.toDouble() - desiredHz) }
+            .filter { (_, diff) -> diff <= 0.15 }
+            .minByOrNull { (_, diff) -> diff }
+        if (best != null) return best.first
     }
+    return null
 }
 
 @Composable

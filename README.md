@@ -118,7 +118,7 @@ mpv --script=desktop-mpv-plugin/uvu_plugin.lua /path/to/video.mkv
 
 | 目录 | 职责 |
 |---|---|
-| `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、零重复 C11 JNI 桥（复用 AAR 内 FFmpeg 8.1.2 / `libass` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
+| `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、零重复 C11 JNI 桥（复用 AAR 内 FFmpeg 9.0.2 / `libass 0.17.5` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
 | `plugin-anime-core/` | 纯 JVM 插件核心：弹弹 play 匹配签名、结构化媒体身份提取、Bangumi 归因与 BBCode 解析、弹幕防碰撞布局 |
 | `plugin-anime/` | Android 扩展插件：通过 `ServiceLoader` 动态注入的弹幕（Atlas 渲染）与 Bangumi 评论抽屉 |
 | `androidApp/` | Android & Android TV 应用壳工程（`full` / `pure` 双构建变体，`minSdk = 26`，`arm64-v8a` + `armeabi-v7a`） |
@@ -145,4 +145,4 @@ Copyright (C) 2026  weiyongzenqi
 ```
 
 - 二进制发行版包含 GPL 组件（`mpv`、`FFmpeg`），整体遵循 GPLv3；第三方依赖许可清单见应用内「设置 → 存储、诊断与关于 → 关于」及 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。
-- 特别感谢上游项目 [UnU-Player](https://github.com/weiyongzenqi/UnU-Player)（`weiyongzenqi`）以及开源项目与服务：[AndroidX Media3](https://github.com/androidx/media)、[libdovi / dovi_tool](https://github.com/quietvoid/dovi_tool)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[Mbed TLS](https://github.com/Mbed-TLS/mbedtls)、[libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android)、[mpv-android](https://github.com/mpv-android/mpv-android)、[弹弹 play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose)、[OkHttp](https://square.github.io/okhttp/)、[Ktor](https://ktor.io/)、[SQLDelight](https://sqldelight.github.io/sqldelight/)、[Coil](https://coil-kt.github.io/coil/)、[JNA](https://github.com/java-native-access/jna)。部分前期弹幕设计参考了 [NipaPlay-Reload](https://github.com/AimesSoft/NipaPlay-Reload)。
+- 特别感谢上游项目 [UnU-Player](https://github.com/weiyongzenqi/UnU-Player)（`weiyongzenqi`）以及开源项目与服务：[AndroidX Media3](https://github.com/androidx/media)、[libdovi / dovi_tool](https://github.com/quietvoid/dovi_tool)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass)、[libplacebo](https://code.videolan.org/videolan/libplacebo)、[dav1d](https://code.videolan.org/videolan/dav1d)、[Mbed TLS](https://github.com/Mbed-TLS/mbedtls)、[libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android)、[mpv-android](https://github.com/mpv-android/mpv-android)、[弹弹 play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose)、[OkHttp](https://square.github.io/okhttp/)、[Ktor](https://ktor.io/)、[SMBJ](https://github.com/hierynomus/smbj)、[RE2/J](https://github.com/google/re2j)、[SQLDelight](https://sqldelight.github.io/sqldelight/)、[Coil](https://coil-kt.github.io/coil/)。部分前期弹幕设计参考了 [NipaPlay-Reload](https://github.com/AimesSoft/NipaPlay-Reload)。

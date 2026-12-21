@@ -18,12 +18,22 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
 
     internal data class IdxCue(val ptsMs: Long, val filePos: Long)
 
+    internal data class IdxTrack(
+        val index: Int,
+        val lang: String?,
+        val delayMs: Long,
+        val cues: List<IdxCue>,
+    )
+
     internal data class IdxHeader(
         val width: Int = 720,
         val height: Int = 576,
         val paletteRgb: IntArray = DEFAULT_PALETTE,
         val delayMs: Long = 0L,
         val cues: List<IdxCue> = emptyList(),
+        val trackIndex: Int = 0,
+        val trackLang: String? = null,
+        val tracks: List<IdxTrack> = emptyList(),
     )
 
     companion object {
@@ -37,20 +47,31 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
         }
         private val SIZE_REGEX = Regex("""size:\s*(\d+)\s*x\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val PALETTE_REGEX = Regex("""palette:\s*(.+)""", RegexOption.IGNORE_CASE)
+        private val TRACK_ID_REGEX = Regex("""id:\s*([^,\s]+)\s*,\s*index:\s*(\d+)""", RegexOption.IGNORE_CASE)
         private val DELAY_REGEX = Regex("""delay:\s*([+-]?)(\d+):(\d+):(\d+):(\d+)""", RegexOption.IGNORE_CASE)
         private val CUE_REGEX = Regex(
             """timestamp:\s*([+-]?)(\d+):(\d+):(\d+):(\d+)\s*,\s*filepos:\s*([0-9a-fA-F]+)""",
             RegexOption.IGNORE_CASE,
         )
-        private const val MAX_SPU_CACHE = 8
+        private const val MAX_SPU_CACHE = 64
         private const val MAX_SUB_READ_BYTES = 128 * 1024
 
-        fun parseIdx(idxText: String): IdxHeader {
+        fun parseIdx(idxText: String, requestedTrackIndex: Int? = null): IdxHeader {
             var width = 720
             var height = 576
             var palette = DEFAULT_PALETTE.copyOf()
-            var delayMs = 0L
-            val cues = ArrayList<IdxCue>()
+            var currentIndex = 0
+            var currentLang: String? = null
+            var currentDelayMs = 0L
+            var hasSeenTrackHeader = false
+
+            class TrackBucket(val index: Int, var lang: String?, var delayMs: Long = 0L) {
+                val cues = ArrayList<IdxCue>()
+            }
+
+            val buckets = LinkedHashMap<Int, TrackBucket>()
+            fun activeBucket(): TrackBucket =
+                buckets.getOrPut(currentIndex) { TrackBucket(currentIndex, currentLang, currentDelayMs) }
 
             for (rawLine in idxText.lineSequence()) {
                 val line = rawLine.trim()
@@ -69,20 +90,52 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
                     }
                     return@let
                 }
+                TRACK_ID_REGEX.find(line)?.let { m ->
+                    val lang = m.groupValues[1].trim().takeIf { it.isNotEmpty() }
+                    val idx = m.groupValues[2].toIntOrNull() ?: return@let
+                    currentIndex = idx
+                    currentLang = lang
+                    currentDelayMs = 0L
+                    hasSeenTrackHeader = true
+                    buckets.getOrPut(idx) { TrackBucket(idx, lang, 0L) }.lang = lang
+                    return@let
+                }
                 DELAY_REGEX.find(line)?.let { m ->
-                    delayMs = parseSignedIdxTimeMs(m)
+                    currentDelayMs = parseSignedIdxTimeMs(m)
+                    if (hasSeenTrackHeader) {
+                        activeBucket().delayMs = currentDelayMs
+                    }
                     return@let
                 }
                 CUE_REGEX.find(line)?.let { m ->
-                    val pts = parseSignedIdxTimeMs(m) + delayMs
+                    val pts = parseSignedIdxTimeMs(m) + currentDelayMs
                     val pos = m.groupValues[6].toLongOrNull(16) ?: return@let
                     if (pts >= 0L && pos >= 0L) {
-                        cues += IdxCue(ptsMs = pts, filePos = pos)
+                        val b = activeBucket()
+                        b.delayMs = currentDelayMs
+                        b.cues += IdxCue(ptsMs = pts, filePos = pos)
                     }
                 }
             }
-            cues.sortBy { it.ptsMs }
-            return IdxHeader(width, height, palette, delayMs, cues)
+            val parsedTracks = buckets.values.map { b ->
+                b.cues.sortBy { it.ptsMs }
+                IdxTrack(index = b.index, lang = b.lang, delayMs = b.delayMs, cues = b.cues)
+            }
+            val selected = requestedTrackIndex?.let { req ->
+                parsedTracks.firstOrNull { it.index == req && it.cues.isNotEmpty() }
+            } ?: parsedTracks.firstOrNull { it.cues.isNotEmpty() }
+                ?: parsedTracks.firstOrNull()
+
+            return IdxHeader(
+                width = width,
+                height = height,
+                paletteRgb = palette,
+                delayMs = selected?.delayMs ?: currentDelayMs,
+                cues = selected?.cues ?: emptyList(),
+                trackIndex = selected?.index ?: 0,
+                trackLang = selected?.lang,
+                tracks = parsedTracks,
+            )
         }
 
         private fun parseSignedIdxTimeMs(m: MatchResult): Long {
@@ -433,17 +486,26 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
         idx: Int,
     ): DecodedSpu? {
         val cue = cues[idx]
-        val nextPos = if (idx + 1 < cues.size) cues[idx + 1].filePos else src.length
-        val readLen = (nextPos - cue.filePos).coerceIn(2048L, MAX_SUB_READ_BYTES.toLong()).toInt()
+        val nextSameTrackPos = if (idx + 1 < cues.size && cues[idx + 1].filePos > cue.filePos) {
+            cues[idx + 1].filePos
+        } else {
+            src.length
+        }
+        val readLen = (nextSameTrackPos - cue.filePos).coerceIn(2048L, MAX_SUB_READ_BYTES.toLong()).toInt()
         val buf = ByteArray(readLen)
         val got = readFullyAt(src, cue.filePos, buf, readLen)
         if (got < 16) return null
-        val spuPacket = extractSpuFromMpegPs(buf, got) ?: return null
+        val expectedSubStreamId = 0x20 + (hdr.trackIndex and 0x1F)
+        val spuPacket = extractSpuFromMpegPs(buf, got, expectedSubStreamId = expectedSubStreamId) ?: return null
         return decodeSpuPacket(spuPacket, cue.ptsMs, hdr.width, hdr.height)
     }
 
-    /** 从 `.sub` MPEG-2 PS Pack (`0x000001BD` Private Stream 1) 提取拼装完整 SPU 包。 */
-    private fun extractSpuFromMpegPs(buf: ByteArray, len: Int): ByteArray? {
+    /** 从 `.sub` MPEG-2 PS Pack (`0x000001BD` Private Stream 1) 提取拼装完整 SPU 包（按 DVD 子流 ID 0x20+index 精确过滤）。 */
+    internal fun extractSpuFromMpegPs(
+        buf: ByteArray,
+        len: Int,
+        expectedSubStreamId: Int? = null,
+    ): ByteArray? {
         val out = ByteArrayOutputStream(4096)
         var pos = 0
         var expectedSpuSize = -1
@@ -466,13 +528,17 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
                     val pesEnd = (pos + 6 + pesLen).coerceAtMost(len)
                     if (pos + 9 > pesEnd) break
                     val hdrDataLen = buf[pos + 8].toInt() and 0xFF
-                    // +1 byte for DVD sub-stream ID (0x20..0x3F)
-                    val payloadStart = pos + 9 + hdrDataLen + 1
-                    if (payloadStart < pesEnd) {
-                        out.write(buf, payloadStart, pesEnd - payloadStart)
-                        if (expectedSpuSize < 0 && out.size() >= 2) {
-                            val b = out.toByteArray()
-                            expectedSpuSize = u16be(b, 0)
+                    val subStreamIdPos = pos + 9 + hdrDataLen
+                    if (subStreamIdPos < pesEnd) {
+                        val subStreamId = buf[subStreamIdPos].toInt() and 0xFF
+                        val matchesTrack = expectedSubStreamId == null || subStreamId == expectedSubStreamId
+                        val payloadStart = subStreamIdPos + 1
+                        if (matchesTrack && payloadStart < pesEnd) {
+                            out.write(buf, payloadStart, pesEnd - payloadStart)
+                            if (expectedSpuSize < 0 && out.size() >= 2) {
+                                val b = out.toByteArray()
+                                expectedSpuSize = u16be(b, 0)
+                            }
                         }
                     }
                     pos = pesEnd

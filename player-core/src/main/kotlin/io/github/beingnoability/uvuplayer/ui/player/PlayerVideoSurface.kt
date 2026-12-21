@@ -19,6 +19,7 @@ fun PlayerVideoSurface(
     engine: PlaybackEngine?,
     modifier: Modifier = Modifier,
     onSurfaceViewChanged: (SurfaceView?) -> Unit = {},
+    onSurfaceViewDestroyed: ((SurfaceView) -> Unit)? = null,
 ) {
     AndroidView(
         modifier = modifier,
@@ -45,8 +46,12 @@ fun PlayerVideoSurface(
                     }
 
                     override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        onSurfaceViewChanged(null)
-                        engine?.detachSurface()
+                        if (onSurfaceViewDestroyed != null) {
+                            onSurfaceViewDestroyed(sv)
+                        } else {
+                            onSurfaceViewChanged(null)
+                        }
+                        engine?.detachSurface(holder.surface)
                     }
                 })
             }

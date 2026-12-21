@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -44,9 +45,11 @@ import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
+import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
 import io.github.beingnoability.uvuplayer.core.player.HdrInfo
@@ -71,6 +74,7 @@ import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
 import io.github.beingnoability.uvuplayer.core.subtitle.UvuSubtitleRenderer
 import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
 import io.github.beingnoability.uvuplayer.platform.AppLogger
+import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
 import io.github.beingnoability.uvuplayer.smb.SmbDataSource
@@ -92,6 +96,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,7 +105,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * 增强型 AndroidX Media3 `1.11.2` 主播放内核（承担 ~95%+ 播放）：
  * - `MediaCodec -> SurfaceView -> HWC` 零拷贝硬解直出 HDR10 / HLG / DV 8.1 / DV 7（实时 `libdovi` P7→8.1 或安全回退 HDR10）/ 硬件支持的 DV 5；
- * - 集成 `UvuFfmpegAudioRenderer`（复用 AAR 内 FFmpeg 8.1.2 解码 AC3/EAC3/TrueHD/DTS/FLAC/Opus/Vorbis/ALAC）+ HDMI IEC61937 直通 + `DelayAudioProcessor`；
+ * - 集成 `UvuFfmpegAudioRenderer`（复用 AAR 内 FFmpeg 9.0.2 解码 AC3/EAC3/TrueHD/DTS/FLAC/Opus/Vorbis/ALAC）+ HDMI IEC61937 直通 + `DelayAudioProcessor`；
  * - 集成独立于视频管线的 `UvuSubtitleRenderer` + `SubtitleEngine`（`libass` / 二分流式 `.sup` PGS / VobSub / SRT→ASS）与并行 MKV 内嵌字体加载；
  * - 遵循 `handleAudioFocus = false`、`ExoPlayer.setVideoChangeFrameRateStrategy` 统一刷新率管理，以及首帧前 `onTracksChanged` 防漏网兼容核移交。
  */
@@ -112,7 +117,8 @@ internal class Media3PlayerEngine(
     private val passthroughModeProvider: () -> AudioPassthroughMode = { AudioPassthroughMode.AUTO },
     private val tvRefreshRateModeProvider: () -> TvRefreshRateMode = { TvRefreshRateMode.SEAMLESS_ONLY },
     private val hdrOverlayBrightnessProvider: () -> Float = { 0.72f },
-    private val onCompatibilityFallbackRequired: ((reason: String, profile: MpvLaunchProfile) -> Unit)? = null,
+    private val enginePreferenceProvider: () -> EnginePreference = { EnginePreference.AUTO },
+    private val onCompatibilityFallbackRequired: ((reason: String, profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) -> Unit)? = null,
 ) : PlaybackEngine {
 
     override val engineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3
@@ -158,7 +164,11 @@ internal class Media3PlayerEngine(
     @Volatile private var trackSelector: DefaultTrackSelector? = null
     @Volatile private var attachedSurface: Surface? = null
     @Volatile private var currentSource: PlaybackMediaSource? = null
+    private val smbSessionLock = Any()
     @Volatile private var activeSmbSession: SmbPlaybackSession? = null
+    private var activeSmbSessionGen: Long = -1L
+    @Volatile private var builtPassthroughMode: AudioPassthroughMode? = null
+    private val subSwitchSeq = AtomicLong(0L)
     @Volatile private var currentConfig: PlayerConfig = PlayerConfig()
     @Volatile private var audioDelayMs: Long = 0L
     @Volatile private var volumePercent: Int = 100
@@ -362,16 +372,27 @@ internal class Media3PlayerEngine(
             }
         }
 
+        override fun onCues(cueGroup: CueGroup) {
+            val lines = cueGroup.cues.mapNotNull { cue ->
+                cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
+            }
+            subtitleEngine.onFallbackTextCues(lines)
+        }
+
         override fun onTracksChanged(tracks: Tracks) {
             rebuildTracksSnapshot(tracks)
 
-            // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：首帧前若检出非 DV 设备 DV5 或 Hi10P，无缝移交兼容核
-            if (!hasRenderedFirstFrame && !fallbackNotifiedForLoad.get()) {
+            // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：仅 AUTO 模式且首帧前检出非 DV 设备 DV5 或 Hi10P/Hi422P/Hi444P 时移交兼容核
+            if (enginePreferenceProvider() == EnginePreference.AUTO &&
+                !hasRenderedFirstFrame &&
+                !fallbackNotifiedForLoad.get()
+            ) {
                 val incompatible = detectRuntimeIncompatibleTrack(tracks)
                 if (incompatible != null && fallbackNotifiedForLoad.compareAndSet(false, true)) {
                     val (reason, profile) = incompatible
-                    appLogger?.appEvent("Media3", "Pre-first-frame fallback -> MPV ($profile): $reason", LogLevel.INFO)
-                    onCompatibilityFallbackRequired?.invoke(reason, profile)
+                    val stillAwaiting = loadTerminalDeferred?.isCompleted == false
+                    appLogger?.appEvent("Media3", "Pre-first-frame fallback -> MPV ($profile, awaiting=$stillAwaiting): $reason", LogLevel.INFO)
+                    onCompatibilityFallbackRequired?.invoke(reason, profile, stillAwaiting)
                     return
                 }
             }
@@ -440,17 +461,30 @@ internal class Media3PlayerEngine(
         }
     }
 
+    override fun detachSurface(surface: Surface) {
+        if (attachedSurface !== surface) return
+        attachedSurface = null
+        _surfaceAttached.value = false
+        runOnMain {
+            player?.clearVideoSurface(surface)
+        }
+    }
+
     override suspend fun beginSourceSwitch() {
         loadGeneration.incrementAndGet()
+        subSwitchSeq.incrementAndGet()
         fontExtractionJob?.cancel()
         fontExtractionJob = null
         completeLoadTerminal(PlaybackStatus.IDLE)
-        activeSmbSession?.abortSession()
+        val oldSmb = detachActiveSmbSessionLocked()
+        runCatching { oldSmb?.abortSession() }
         withContext(Dispatchers.Main.immediate) {
             player?.stop()
             player?.clearMediaItems()
         }
-        closeActiveSmbSession()
+        withContext(Dispatchers.IO) {
+            runCatching { oldSmb?.close() }
+        }
         subtitleEngine.resetForNewMedia()
     }
 
@@ -458,12 +492,14 @@ internal class Media3PlayerEngine(
         val done = CompletableDeferred<Unit>()
         released = true
         loadGeneration.incrementAndGet()
+        subSwitchSeq.incrementAndGet()
         fontExtractionJob?.cancel()
         fontExtractionJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
         completeLoadTerminal(PlaybackStatus.IDLE)
-        activeSmbSession?.abortSession()
+        val oldSmb = detachActiveSmbSessionLocked()
+        runCatching { oldSmb?.abortSession() }
 
         runOnMain {
             try {
@@ -476,33 +512,64 @@ internal class Media3PlayerEngine(
                 }
                 player = null
                 trackSelector = null
+                builtPassthroughMode = null
                 attachedSurface = null
                 _surfaceAttached.value = false
                 subtitleEngine.close()
-                closeActiveSmbSession()
             } finally {
-                done.complete(Unit)
-                scope.cancel()
+                if (oldSmb != null) {
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            runCatching { oldSmb.close() }
+                        } finally {
+                            done.complete(Unit)
+                            scope.cancel()
+                        }
+                    }
+                } else {
+                    done.complete(Unit)
+                    scope.cancel()
+                }
             }
         }
         return done
     }
 
     override fun close() {
-        releaseAsync()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // 主线程同步释放 ExoPlayer 防止 runBlocking 死锁，并在 IO 线程排空旧 SMB 连接
+            releaseAsync()
+        } else {
+            runBlocking { releaseAsync().await() }
+        }
     }
 
     override fun load(source: PlaybackMediaSource) {
         val gen = loadGeneration.incrementAndGet()
+        subSwitchSeq.incrementAndGet()
         fallbackNotifiedForLoad.set(false)
         hasRenderedFirstFrame = false
         droppedFramesTotal = 0
         currentSource = source
         currentVideoDecoderName = null
+        currentVideoIsHw = true
+        currentVideoCodec = null
+        currentVideoBitrate = 0
+        currentVideoFps = 0.0
+        currentVideoW = 0
+        currentVideoH = 0
+        currentRotation = 0
+        currentSar = 1.0f
+        currentAudioDecoderName = null
         currentAudioCodecName = null
         currentAudioPassthrough = false
+        currentAudioSampleRate = 0
+        currentAudioChannels = 0
+        currentAudioBitrate = 0
         currentColorInfo = null
         currentDvProfile = null
+        lastDiagDecoderKey = ""
+        _mediaInfo.value = null
         _frameClockAnchor.value = null
         _chapters.value = emptyList()
         _tracks.value = TrackList()
@@ -510,7 +577,8 @@ internal class Media3PlayerEngine(
 
         fontExtractionJob?.cancel()
         fontExtractionJob = null
-        closeActiveSmbSession()
+        val oldSmb = detachActiveSmbSessionLocked()
+        runCatching { oldSmb?.abortSession() }
         subtitleEngine.resetForNewMedia()
 
         val deferred = CompletableDeferred<PlaybackStatus>()
@@ -528,9 +596,24 @@ internal class Media3PlayerEngine(
         }
 
         scope.launch {
-            // 1. 异步轻探测容器（MKV SeekHead 章节/字体偏移/DV7 判断）
-            val probeResult = withContext(Dispatchers.IO) {
-                runCatching { probeSourceAndStartFontLoader(source, gen) }.getOrNull()
+            if (oldSmb != null) {
+                withContext(Dispatchers.IO) { runCatching { oldSmb.close() } }
+            }
+            if (gen != loadGeneration.get() || released) return@launch
+
+            // 1. 优先复用 EpisodeLoader 播前探测结果（零二次 SMB/HTTP 往返），仅缺失时补探测；按需启动 MKV 字体提取
+            val preProbed = source.probeResult
+            val probeResult = if (preProbed != null) {
+                val attOff = preProbed.attachmentsOffset
+                val attSize = preProbed.attachmentsSize
+                if (attOff != null && attSize != null && attSize > 0L) {
+                    launchAsyncMkvFontExtraction(source, attOff, attSize, gen)
+                }
+                preProbed
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching { probeSourceAndStartFontLoader(source, gen) }.getOrNull()
+                }
             }
             if (gen != loadGeneration.get() || released) return@launch
 
@@ -541,13 +624,24 @@ internal class Media3PlayerEngine(
                 probeResult.dolbyVisionProfile?.let { currentDvProfile = it }
             }
 
-            val dv7Mode = resolveDv7TransformMode(probeResult?.dolbyVisionProfile)
-            if (dv7Mode != Dv7TransformMode.NONE) {
+            // 不依赖播前探测结果（覆盖 TS/M2TS/超时流，且非 DV7 轨在 format() 零拷贝直通）；
+            // 并严格校验 UvuDoviBridge.isAvailable()，不可用时安全降级为 STRIP_TO_HDR10
+            val dv7Mode = resolveDv7TransformMode(
+                hdrCaps = platformInfo.hdrCapabilities,
+                doviAvailable = UvuDoviBridge.isAvailable(),
+            )
+            if (probeResult?.dolbyVisionProfile == 7 && dv7Mode != Dv7TransformMode.NONE) {
                 appLogger?.appEvent("Media3", "DV Profile 7 detected -> transform mode=$dv7Mode", LogLevel.INFO)
             }
 
+            // 若用户切换了 HDMI 音频直通模式，重建 ExoPlayer 使 DefaultAudioSink 立即生效
+            val currentPtMode = passthroughModeProvider()
+            if (player != null && builtPassthroughMode != currentPtMode) {
+                releaseExoPlayerOnlyOnMain()
+            }
+
             val exo = player ?: buildExoPlayerLocked()
-            val dataSourceFactory = buildDataSourceFactory(source)
+            val dataSourceFactory = buildDataSourceFactory(source, gen)
             val extractorsFactory = UvUExtractorsFactory(dv7TransformMode = dv7Mode)
             @Suppress("DEPRECATION")
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
@@ -604,6 +698,7 @@ internal class Media3PlayerEngine(
         val clamped = positionMs.coerceAtLeast(0L)
         runOnMain {
             val p = player ?: return@runOnMain
+            _frameClockAnchor.value = null
             p.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
             p.seekTo(clamped)
             _position.value = clamped
@@ -671,6 +766,8 @@ internal class Media3PlayerEngine(
     override fun setSubtitleTrack(id: Int) {
         runOnMain {
             val selector = trackSelector ?: return@runOnMain
+            val loadGen = loadGeneration.get()
+            val switchSeq = subSwitchSeq.incrementAndGet()
             if (id <= 0) {
                 subtitleEngine.selectEmbeddedOrOff(enabled = false)
                 selector.parameters = selector.buildUponParameters()
@@ -680,16 +777,24 @@ internal class Media3PlayerEngine(
                 return@runOnMain
             }
             if (id >= SubtitleEngine.EXTERNAL_TRACK_ID_BASE) {
-                // 外挂字幕轨：关闭内封文本渲染器并零重载切到外挂字幕
-                selector.parameters = selector.buildUponParameters()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    .build()
+                // 外挂字幕轨：仅在成功打开后再关闭内封文本渲染器并刷新轨道，避免失败导致字幕全失
                 scope.launch(Dispatchers.IO) {
                     val ok = subtitleEngine.selectExternalTrack(id)
+                    if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@launch
                     if (ok) {
                         val pos = _position.value
                         subtitleEngine.onSeek(pos)
-                        refreshTracksExternalSelection()
+                        withContext(Dispatchers.Main.immediate) {
+                            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@withContext
+                            trackSelector?.let { sel ->
+                                sel.parameters = sel.buildUponParameters()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    .build()
+                            }
+                            refreshTracksExternalSelection()
+                        }
+                    } else {
+                        _userMessages.tryEmit("外挂字幕切换失败")
                     }
                 }
                 return@runOnMain
@@ -709,11 +814,21 @@ internal class Media3PlayerEngine(
     }
 
     override fun addExternalSubtitle(source: ExternalSubtitleSource) {
+        val loadGen = loadGeneration.get()
+        val switchSeq = subSwitchSeq.incrementAndGet()
         scope.launch(Dispatchers.IO) {
+            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@launch
             val newId = subtitleEngine.addExternalSubtitle(source, selectImmediately = true)
+            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@launch
+            if (newId == null) {
+                _userMessages.tryEmit("字幕加载失败：${source.displayName}")
+                appLogger?.appEvent("Media3", "External subtitle failed to open (${source.displayName})", LogLevel.WARN)
+                return@launch
+            }
             val pos = _position.value
             subtitleEngine.onSeek(pos)
             withContext(Dispatchers.Main.immediate) {
+                if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@withContext
                 trackSelector?.let { sel ->
                     sel.parameters = sel.buildUponParameters()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -721,6 +836,7 @@ internal class Media3PlayerEngine(
                 }
                 refreshTracksExternalSelection()
             }
+            _userMessages.tryEmit("已加载字幕：${source.displayName}")
             appLogger?.appEvent("Media3", "External subtitle loaded (id=$newId, name=${source.displayName})", LogLevel.INFO)
         }
     }
@@ -771,7 +887,21 @@ internal class Media3PlayerEngine(
 
     // ==================== Internal ExoPlayer Construction ====================
 
+    private fun releaseExoPlayerOnlyOnMain() {
+        player?.let { p ->
+            p.removeListener(playerListener)
+            p.clearVideoFrameMetadataListener(frameMetadataListener)
+            p.clearVideoSurface()
+            p.stop()
+            p.release()
+        }
+        player = null
+        trackSelector = null
+        builtPassthroughMode = null
+    }
+
     private fun buildExoPlayerLocked(): ExoPlayer {
+        builtPassthroughMode = passthroughModeProvider()
         val selector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setTunnelingEnabled(false) // ASS 字幕需读取帧时间戳且兼容所有电视 HWC
@@ -920,12 +1050,30 @@ internal class Media3PlayerEngine(
 
     // ==================== Source, Probe & MKV Font Loading ====================
 
-    private fun buildDataSourceFactory(source: PlaybackMediaSource): DataSource.Factory {
+    private fun getOrCreateSmbSession(smbConn: io.github.beingnoability.uvuplayer.domain.SmbConnection, gen: Long): SmbPlaybackSession? {
+        synchronized(smbSessionLock) {
+            if (gen != loadGeneration.get() || released) return null
+            val existing = activeSmbSession
+            if (existing != null && activeSmbSessionGen == gen && !existing.isClosedOrAborted()) {
+                return existing
+            }
+            return SmbPlaybackSession(smbConn).also {
+                activeSmbSession = it
+                activeSmbSessionGen = gen
+            }
+        }
+    }
+
+    private fun buildDataSourceFactory(source: PlaybackMediaSource, gen: Long): DataSource.Factory {
         val smbConn = source.smbConnection
         val smbRelPath = source.smbRelativePath
         if (source.sourceKind == MediaSourceKind.SMB && smbConn != null && smbRelPath != null) {
-            val session = activeSmbSession ?: SmbPlaybackSession(smbConn).also { activeSmbSession = it }
-            val prefetchBytes = if (isConstrained) 2 * 1024 * 1024 else 4 * 1024 * 1024
+            val session = getOrCreateSmbSession(smbConn, gen) ?: SmbPlaybackSession(smbConn)
+            val prefetchBytes = if (isConstrained) {
+                PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
+            } else {
+                PrefetchingMediaByteSource.DEFAULT_WINDOW_BYTES
+            }
             return SmbDataSource.Factory(
                 session = session,
                 relativePath = smbRelPath,
@@ -953,11 +1101,11 @@ internal class Media3PlayerEngine(
         return if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
     }
 
-    private fun openAuxByteSourceForProbe(source: PlaybackMediaSource): MediaByteSource? {
+    private fun openAuxByteSourceForProbe(source: PlaybackMediaSource, gen: Long): MediaByteSource? {
         val smbConn = source.smbConnection
         val smbRelPath = source.smbRelativePath
         if (source.sourceKind == MediaSourceKind.SMB && smbConn != null && smbRelPath != null) {
-            val session = activeSmbSession ?: SmbPlaybackSession(smbConn).also { activeSmbSession = it }
+            val session = getOrCreateSmbSession(smbConn, gen) ?: return null
             val prefetch = if (isConstrained) 256 * 1024 else 512 * 1024
             return PrefetchingMediaByteSource(session.openByteSource(smbRelPath), prefetch)
         }
@@ -989,11 +1137,10 @@ internal class Media3PlayerEngine(
     }
 
     private fun probeSourceAndStartFontLoader(source: PlaybackMediaSource, gen: Long): ContainerProbeResult? {
-        val byteSource = openAuxByteSourceForProbe(source) ?: return null
+        val byteSource = openAuxByteSourceForProbe(source, gen) ?: return null
         val result = try {
             MediaContainerProbe.probe(byteSource, source.displayName)
         } finally {
-            // If there are no attachments, close immediately; otherwise hand off to async font loader!
             runCatching { byteSource.close() }
         }
 
@@ -1013,14 +1160,15 @@ internal class Media3PlayerEngine(
     ) {
         fontExtractionJob?.cancel()
         fontExtractionJob = scope.launch(Dispatchers.IO) {
-            val fontSource = openAuxByteSourceForProbe(source) ?: return@launch
+            val fontSource = openAuxByteSourceForProbe(source, gen) ?: return@launch
             try {
+                // cacheDir = null：纯内存 ass_add_font/ass_clear_fonts 隔离，严禁将每集子集字体写入全局磁盘缓存
                 val count = MkvFontLoader.extractFonts(
                     source = fontSource,
                     attachmentsOffset = attachmentsOffset,
                     attachmentsSize = attachmentsSize,
                     isConstrainedMemory = isConstrained,
-                    cacheDir = MkvFontLoader.diskCacheDir(context),
+                    cacheDir = null,
                     isCancelled = { gen != loadGeneration.get() || released || !isActive },
                     onFontReady = { name, data ->
                         if (gen == loadGeneration.get() && !released) {
@@ -1043,16 +1191,6 @@ internal class Media3PlayerEngine(
 
     // ==================== Track Mapping, Safety Net & Helpers ====================
 
-    private fun resolveDv7TransformMode(probedDvProfile: Int?): Dv7TransformMode {
-        if (probedDvProfile != 7) return Dv7TransformMode.NONE
-        val hdrCaps = platformInfo.hdrCapabilities
-        return when {
-            hdrCaps.canDecodeDv7Hardware -> Dv7TransformMode.NONE
-            hdrCaps.canDecodeDv81Hardware -> Dv7TransformMode.CONVERT_TO_DV81
-            else -> Dv7TransformMode.STRIP_TO_HDR10
-        }
-    }
-
     private fun detectRuntimeIncompatibleTrack(tracks: Tracks): Pair<String, MpvLaunchProfile>? {
         val hdrCaps = platformInfo.hdrCapabilities
         for (group in tracks.groups) {
@@ -1069,9 +1207,13 @@ internal class Media3PlayerEngine(
                         return "非杜比视界设备播放 DV Profile 5，自动切换 libplacebo 色彩重塑" to MpvLaunchProfile.DV5_TONEMAP
                     }
                 }
-                // H.264 Hi10P (profile_idc=110 => 0x6E)
-                if (mime == MimeTypes.VIDEO_H264 && (codecs.startsWith("avc1.6e") || codecs.startsWith("avc3.6e"))) {
-                    return "检测到 H.264 10-bit (Hi10P)，自动切换兼容内核软解" to MpvLaunchProfile.COMPAT_SW
+                // H.264 Hi10P (110=0x6E) / Hi422P (122=0x7A) / Hi444P (244=0xF4)
+                if (mime == MimeTypes.VIDEO_H264 &&
+                    (codecs.startsWith("avc1.6e") || codecs.startsWith("avc3.6e") ||
+                        codecs.startsWith("avc1.7a") || codecs.startsWith("avc3.7a") ||
+                        codecs.startsWith("avc1.f4") || codecs.startsWith("avc3.f4"))
+                ) {
+                    return "检测到 H.264 10-bit / 4:2:2 / 4:4:4，自动切换兼容内核软解" to MpvLaunchProfile.COMPAT_SW
                 }
             }
         }
@@ -1360,11 +1502,21 @@ internal class Media3PlayerEngine(
         }
     }
 
-    private fun closeActiveSmbSession() {
+    private fun detachActiveSmbSessionLocked(): SmbPlaybackSession? = synchronized(smbSessionLock) {
         val old = activeSmbSession
         activeSmbSession = null
-        if (old != null) {
-            runCatching { old.close() }
+        activeSmbSessionGen = -1L
+        old
+    }
+
+    companion object {
+        internal fun resolveDv7TransformMode(
+            hdrCaps: DisplayHdrCapabilities,
+            doviAvailable: Boolean,
+        ): Dv7TransformMode = when {
+            hdrCaps.canDecodeDv7Hardware -> Dv7TransformMode.NONE
+            hdrCaps.canDecodeDv81Hardware && doviAvailable -> Dv7TransformMode.CONVERT_TO_DV81
+            else -> Dv7TransformMode.STRIP_TO_HDR10
         }
     }
 

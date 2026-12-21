@@ -86,8 +86,10 @@ internal class UvuSubtitleRenderer(
                         subtitleEngine.onEmbeddedSample(ptsMs, bytes, len)
                     }
                     drained++
-                    // 提前缓存最多 1.5s 字幕事件，防止 ASS 提前触发特效丢帧
-                    if (sampleBuffer.timeUs > positionUs + 1_500_000L) {
+                    // 默认超前缓存 1.5s，并根据用户负字幕延迟动态放宽至最多 32s（避免负延迟下内封字幕被滞后解复用而全空）
+                    val negDelayUs = (-subtitleEngine.currentDelayMs).coerceAtLeast(0L) * 1_000L
+                    val leadUs = (1_500_000L + negDelayUs).coerceAtMost(32_000_000L)
+                    if (sampleBuffer.timeUs > positionUs + leadUs) {
                         return
                     }
                 }

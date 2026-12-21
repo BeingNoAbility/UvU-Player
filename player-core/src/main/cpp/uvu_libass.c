@@ -777,6 +777,12 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
         return had ? RENDER_STATUS_CLEARED : RENDER_STATUS_UNCHANGED;
     }
 
+    if (max_img_w > 4096) {
+        /* Single glyph wider than max GLES2 atlas width; fall back to Bitmap path. */
+        ctx->force_next_render = 1;
+        return -1;
+    }
+
     int atlas_w = next_pow2(max_img_w > 1024 ? max_img_w : 1024);
     if (atlas_w > 4096) atlas_w = 4096;
 
@@ -792,26 +798,37 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
             cur_y += shelf_h;
             shelf_h = 0;
         }
+        if (cur_x + img->w > atlas_w) {
+            ctx->force_next_render = 1;
+            return -1;
+        }
         cur_x += pw;
         if (ph > shelf_h) shelf_h = ph;
     }
     int atlas_h = next_pow2(cur_y + shelf_h + 1);
     if (atlas_h > 4096) {
         /* Extremely pathological frame; caller should fall back to Bitmap path. */
+        ctx->force_next_render = 1;
         return -1;
     }
 
     if (count > ctx->gl_quads_cap) {
         int next_cap = count < 128 ? 128 : count * 2;
         int *grown = (int *) realloc(ctx->gl_quads, (size_t) next_cap * 7u * sizeof(int));
-        if (!grown) return -1;
+        if (!grown) {
+            ctx->force_next_render = 1;
+            return -1;
+        }
         ctx->gl_quads = grown;
         ctx->gl_quads_cap = next_cap;
     }
     size_t atlas_bytes = (size_t) atlas_w * (size_t) atlas_h;
     if (atlas_bytes > ctx->gl_atlas_cap) {
         uint8_t *grown = (uint8_t *) realloc(ctx->gl_atlas, atlas_bytes);
-        if (!grown) return -1;
+        if (!grown) {
+            ctx->force_next_render = 1;
+            return -1;
+        }
         ctx->gl_atlas = grown;
         ctx->gl_atlas_cap = atlas_bytes;
     }
@@ -836,7 +853,7 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
             cur_y += shelf_h;
             shelf_h = 0;
         }
-        if (cur_y + img->h > atlas_h) break;
+        if (cur_y + img->h > atlas_h || cur_x + img->w > atlas_w) break;
 
         /* Row-by-row copy of exact w bytes (NEVER read past w on last row). */
         for (int row = 0; row < img->h; row++) {
@@ -919,15 +936,20 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
     ctx->log_count = 0;
     pthread_mutex_unlock(&ctx->log_mu);
 
-    jclass str_cls = (*env)->FindClass(env, "java/lang/String");
-    if (!str_cls) return NULL;
-    jobjectArray arr = (*env)->NewObjectArray(env, n, str_cls, NULL);
+    jclass ba_cls = (*env)->FindClass(env, "[B");
+    if (!ba_cls) return NULL;
+    jobjectArray arr = (*env)->NewObjectArray(env, n, ba_cls, NULL);
+    (*env)->DeleteLocalRef(env, ba_cls);
     if (!arr) return NULL;
     for (int i = 0; i < n; i++) {
-        jstring s = (*env)->NewStringUTF(env, copy[i]);
-        if (s) {
-            (*env)->SetObjectArrayElement(env, arr, i, s);
-            (*env)->DeleteLocalRef(env, s);
+        size_t len = strnlen(copy[i], LOG_MSG_MAX_LEN - 1);
+        jbyteArray ba = (*env)->NewByteArray(env, (jsize) len);
+        if (ba) {
+            if (len > 0) {
+                (*env)->SetByteArrayRegion(env, ba, 0, (jsize) len, (const jbyte *) copy[i]);
+            }
+            (*env)->SetObjectArrayElement(env, arr, i, ba);
+            (*env)->DeleteLocalRef(env, ba);
         }
     }
     return arr;

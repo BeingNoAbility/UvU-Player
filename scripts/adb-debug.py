@@ -14,6 +14,7 @@ Design guardrails:
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,8 +72,10 @@ def get_pid(dev: str) -> str:
 
 def dump_ui_xml(dev: str) -> ET.Element:
     adb(dev, "shell", "uiautomator", "dump", "/sdcard/_uvu_ui.xml", timeout=20.0)
-    res = adb(dev, "exec-out", "cat", "/sdcard/_uvu_ui.xml", timeout=15.0)
-    adb(dev, "shell", "rm", "-f", "/sdcard/_uvu_ui.xml", check=False)
+    try:
+        res = adb(dev, "exec-out", "cat", "/sdcard/_uvu_ui.xml", timeout=15.0)
+    finally:
+        adb(dev, "shell", "rm", "-f", "/sdcard/_uvu_ui.xml", check=False)
     xml_text = res.stdout
     start = xml_text.find("<?xml")
     if start > 0:
@@ -274,7 +277,7 @@ def sample_surfaceflinger_cadence(dev: str):
     sv = next((ln.strip() for ln in layers if "SurfaceView" in ln and PKG in ln and "Background" not in ln), None)
     if not sv:
         return None
-    lat = adb(dev, "shell", f"dumpsys SurfaceFlinger --latency '{sv}'", check=False).stdout.splitlines()
+    lat = adb(dev, "shell", f"dumpsys SurfaceFlinger --latency {shlex.quote(sv)}", check=False).stdout.splitlines()
     if len(lat) < 4:
         return None
     try:

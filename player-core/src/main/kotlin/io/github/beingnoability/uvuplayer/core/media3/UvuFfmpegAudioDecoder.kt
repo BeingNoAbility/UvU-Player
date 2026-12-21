@@ -18,7 +18,7 @@ internal class UvuFfmpegAudioDecoderException(
 ) : DecoderException(message, cause)
 
 /**
- * 基于 `UvuFfmpegAudioBridge`（复用 AAR 内 FFmpeg 8.1.2）的 Media3 音频解码器：
+ * 基于 `UvuFfmpegAudioBridge`（复用 AAR 内 FFmpeg 9.0.2）的 Media3 音频解码器：
  * - 完整支持 AC-3 / E-AC-3 / TrueHD / MLP / DTS / DTS-HD / FLAC / Opus / Vorbis / ALAC / WMA / AAC / MP3 / MP2；
  * - 严格按 Media3 `FfmpegLibrary.getExtraData()` 规范打包 Vorbis / ALAC / FLAC / Opus / AAC extradata；
  * - C 层循环 drain `avcodec_receive_frame()` 覆盖 TrueHD/MLP/DTS 单包多帧输出。

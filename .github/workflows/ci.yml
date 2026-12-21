@@ -86,7 +86,8 @@ jobs:
 
       - name: Install Android SDK 37, NDK 29 and CMake 3.22.1
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+          (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.0" \
             "ndk;29.0.14206865" \
             "cmake;3.22.1" >/dev/null

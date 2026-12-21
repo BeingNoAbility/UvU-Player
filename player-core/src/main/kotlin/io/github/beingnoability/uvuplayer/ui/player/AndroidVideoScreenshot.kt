@@ -69,9 +69,13 @@ private suspend fun copyVideoSurface(surfaceView: SurfaceView, maxPixels: Long):
     var copied = false
     try {
         for (attempt in 0 until 3) {
-            // PixelCopy 没有取消 API；请求提交后必须等回调，避免退出播放器时提前回收目标 Bitmap。
-            lastResult = withContext(NonCancellable) {
-                requestPixelCopy(surfaceView, bitmap)
+            // PixelCopy 没有取消 API；必须在主线程复检 Surface 有效性并提交请求，同时捕获同步 IllegalArgumentException。
+            lastResult = withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (!surfaceView.isAttachedToWindow || !surfaceView.holder.surface.isValid) {
+                    PixelCopy.ERROR_SOURCE_INVALID
+                } else {
+                    requestPixelCopyOnMain(surfaceView, bitmap)
+                }
             }
             if (lastResult == PixelCopy.SUCCESS) {
                 copied = true
@@ -86,14 +90,18 @@ private suspend fun copyVideoSurface(surfaceView: SurfaceView, maxPixels: Long):
     }
 }
 
-private suspend fun requestPixelCopy(surfaceView: SurfaceView, bitmap: Bitmap): Int =
+private suspend fun requestPixelCopyOnMain(surfaceView: SurfaceView, bitmap: Bitmap): Int =
     suspendCancellableCoroutine { continuation ->
-        PixelCopy.request(
-            surfaceView,
-            bitmap,
-            { result -> if (continuation.isActive) continuation.resume(result) },
-            Handler(Looper.getMainLooper()),
-        )
+        try {
+            PixelCopy.request(
+                surfaceView,
+                bitmap,
+                { result -> if (continuation.isActive) continuation.resume(result) },
+                Handler(Looper.getMainLooper()),
+            )
+        } catch (_: IllegalArgumentException) {
+            if (continuation.isActive) continuation.resume(PixelCopy.ERROR_SOURCE_INVALID)
+        }
     }
 
 private fun pixelCopyFailureMessage(result: Int): String = when (result) {

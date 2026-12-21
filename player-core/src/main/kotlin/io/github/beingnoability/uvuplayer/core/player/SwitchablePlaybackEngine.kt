@@ -181,6 +181,21 @@ class SwitchablePlaybackEngine internal constructor(
 
     override fun init(config: PlayerConfig) {
         currentConfig = config
+        if (switchMutex.tryLock()) {
+            try {
+                initLocked(config)
+            } finally {
+                switchMutex.unlock()
+            }
+        } else {
+            relayScope.launch {
+                switchMutex.withLock { initLocked(config) }
+            }
+        }
+    }
+
+    private fun initLocked(config: PlayerConfig) {
+        val existed = current != null
         val delegate = current ?: when (_activeEngineKind.value) {
             PlaybackEngineKind.MEDIA3 -> createMedia3()
             PlaybackEngineKind.MPV -> createMpv()
@@ -191,6 +206,12 @@ class SwitchablePlaybackEngine internal constructor(
             startRelays(it)
         }
         delegate.init(config)
+        if (!existed) {
+            currentSurface?.let { surf ->
+                delegate.attachSurface(surf)
+                currentSurfaceSize?.let { (w, h) -> delegate.updateSurfaceSize(w, h) }
+            }
+        }
     }
 
     override fun applyRuntimeConfig(config: PlayerConfig) {
@@ -211,6 +232,13 @@ class SwitchablePlaybackEngine internal constructor(
     override fun detachSurface() {
         currentSurface = null
         current?.detachSurface()
+    }
+
+    override fun detachSurface(surface: Surface) {
+        // 校验 Surface 身份：防止切内核重建 SurfaceView 时，旧 SurfaceView 的 surfaceDestroyed 误卸新内核的表面
+        if (currentSurface !== surface) return
+        currentSurface = null
+        current?.detachSurface(surface)
     }
 
     override suspend fun beginSourceSwitch() {

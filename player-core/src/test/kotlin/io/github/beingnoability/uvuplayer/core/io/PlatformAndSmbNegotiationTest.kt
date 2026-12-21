@@ -49,11 +49,23 @@ class PlatformAndSmbNegotiationTest {
         assertEquals(setOf(7), AndroidPlatformInfo.inferDolbyVisionProfilesFromCodecName("OMX.MS.DOLBY_VISION.DVHE.DTR.Decoder"))
         assertEquals(setOf(8), AndroidPlatformInfo.inferDolbyVisionProfilesFromCodecName("OMX.MS.DOLBY_VISION.DVHE.ST.Decoder"))
         assertEquals(setOf(10), AndroidPlatformInfo.inferDolbyVisionProfilesFromCodecName("OMX.MS.DOLBY_VISION.DVAV1.Decoder"))
-        val caps = DisplayHdrCapabilities(supportedDvProfiles = setOf(5, 7, 8))
-        assertTrue(caps.hasDolbyVisionDecoder)
-        assertTrue(caps.canDecodeDv5Hardware)
-        assertTrue(caps.canDecodeDv7Hardware)
-        assertTrue(caps.canDecodeDv81Hardware)
+        val tvDvCaps = DisplayHdrCapabilities(supportsDolbyVisionDisplay = true, supportedDvProfiles = setOf(5, 7, 8))
+        assertTrue(tvDvCaps.hasDolbyVisionDecoder)
+        assertTrue(tvDvCaps.canDecodeDv5Hardware)
+        assertTrue(tvDvCaps.canDecodeDv7Hardware)
+        assertTrue(tvDvCaps.canDecodeDv81Hardware)
+
+        // Non-DV display (e.g. TV box connected to SDR/HDR10 screen) must NOT report HW DV5/DV8.1 output
+        val nonDvDisplayCaps = DisplayHdrCapabilities(supportsDolbyVisionDisplay = false, supportedDvProfiles = setOf(5, 7, 8))
+        assertTrue(nonDvDisplayCaps.hasDolbyVisionDecoder)
+        assertFalse(nonDvDisplayCaps.canDecodeDv5Hardware)
+        assertFalse(nonDvDisplayCaps.canDecodeDv81Hardware)
+
+        // Carve-out applies ONLY to integrated MStar TV OMX.MS.DOLBY_VISION on TV devices
+        assertTrue(AndroidPlatformInfo.resolveEffectiveDvDisplay(false, isTvDevice = true, listOf("OMX.MS.DOLBY_VISION.DVHE.STN.Decoder")))
+        assertFalse(AndroidPlatformInfo.resolveEffectiveDvDisplay(false, isTvDevice = true, listOf("c2.qti.dv.decoder")))
+        assertFalse(AndroidPlatformInfo.resolveEffectiveDvDisplay(false, isTvDevice = false, listOf("OMX.MS.DOLBY_VISION.DVHE.STN.Decoder")))
+        assertTrue(AndroidPlatformInfo.resolveEffectiveDvDisplay(true, isTvDevice = false, emptyList()))
     }
 
     @Test
@@ -79,6 +91,8 @@ class PlatformAndSmbNegotiationTest {
         assertFalse(AndroidSmbClient.shouldStartWithSigning(conn))
         assertTrue(AndroidSmbClient.isSigningRequiredError(IOException("STATUS_ACCESS_DENIED: Server requires SMB2 signing")))
         assertTrue(AndroidSmbClient.isSigningRequiredError(IllegalStateException("Invalid signature from server")))
+        // Plain STATUS_ACCESS_DENIED (wrong password / ACL) must NOT poison signingRequiredCache
+        assertFalse(AndroidSmbClient.isSigningRequiredError(IOException("STATUS_ACCESS_DENIED (0xc0000022)")))
         assertFalse(AndroidSmbClient.isSigningRequiredError(IOException("Connection refused")))
 
         AndroidSmbClient.markConnectionRequiresSigning(conn)

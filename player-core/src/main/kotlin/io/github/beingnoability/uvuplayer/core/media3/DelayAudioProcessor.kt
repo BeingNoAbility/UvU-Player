@@ -25,20 +25,8 @@ internal class DelayAudioProcessor : BaseAudioProcessor() {
     private var appliedDelayMs: Long = 0L
 
     fun setDelayMs(delayMs: Long) {
-        val clamped = delayMs.coerceIn(-10_000L, 10_000L)
-        val prev = targetDelayMs
-        targetDelayMs = clamped
-        if (clamped != prev && sampleRateHz > 0 && bytesPerFrame > 0) {
-            val deltaMs = clamped - appliedDelayMs
-            if (deltaMs > 0L) {
-                pendingSilenceBytes += msToAlignedBytes(deltaMs)
-                pendingDropBytes = 0L
-            } else if (deltaMs < 0L) {
-                pendingDropBytes += msToAlignedBytes(-deltaMs)
-                pendingSilenceBytes = 0L
-            }
-            appliedDelayMs = clamped
-        }
+        // 仅在主线程写入 @Volatile 目标值；字节级增减完全由 ExoPlayer 播放线程在 queueInput/onFlush 中单线程结算，彻底消除数据竞争。
+        targetDelayMs = delayMs.coerceIn(-10_000L, 10_000L)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -52,12 +40,43 @@ internal class DelayAudioProcessor : BaseAudioProcessor() {
         return inputAudioFormat
     }
 
-    override fun isActive(): Boolean =
-        super.isActive() && (targetDelayMs != 0L || pendingSilenceBytes > 0L || pendingDropBytes > 0L)
+    // 始终保持活跃（PCM 配置后加入 AudioProcessingPipeline），确保播放中途从 0ms 调整延迟立即生效；
+    // 0 延迟且无待补/待丢字节时直接整块透传，无额外分配。
+    override fun isActive(): Boolean = super.isActive()
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
+
+        val desired = targetDelayMs
+        if (desired != appliedDelayMs && sampleRateHz > 0 && bytesPerFrame > 0) {
+            val deltaMs = desired - appliedDelayMs
+            val deltaBytes = msToAlignedBytes(abs(deltaMs))
+            if (deltaMs > 0L) {
+                if (pendingDropBytes >= deltaBytes) {
+                    pendingDropBytes -= deltaBytes
+                } else {
+                    pendingSilenceBytes += (deltaBytes - pendingDropBytes)
+                    pendingDropBytes = 0L
+                }
+            } else if (deltaMs < 0L) {
+                if (pendingSilenceBytes >= deltaBytes) {
+                    pendingSilenceBytes -= deltaBytes
+                } else {
+                    pendingDropBytes += (deltaBytes - pendingSilenceBytes)
+                    pendingSilenceBytes = 0L
+                }
+            }
+            appliedDelayMs = desired
+        }
+
+        // Fast pass-through when zero delay and no pending adjustments
+        if (pendingDropBytes == 0L && pendingSilenceBytes == 0L) {
+            val out = replaceOutputBuffer(remaining)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
 
         // Handle negative delay (skip samples)
         if (pendingDropBytes > 0L) {

@@ -162,13 +162,7 @@ internal object MpvConfigSpec {
         add("demuxer-max-back-bytes" to "${(effectiveCacheMb / 2).coerceIn(8, 32)}MiB")
         add("cache-secs" to "${config.cacheSecs}")
 
-        val effectiveHwdec = when {
-            config.hwdec == "no" -> "no"
-            // 实机实证：Android MediaCodec (`mediacodec-copy`) 剥离 DV Profile 5 NAL 62 RPU 侧数据，
-            // 导致 libplacebo 无法重塑 IPTPQc2 而偏绿/紫；DV5_TONEMAP 固定走 FFmpeg 软解保留完整 RPU 交给 gpu-next MMR 重塑。
-            profile == MpvLaunchProfile.DV5_TONEMAP -> "no"
-            else -> "mediacodec"
-        }
+        val effectiveHwdec = resolveEffectiveHwdec(config.hwdec, profile)
         add("hwdec" to effectiveHwdec)
         add("ao" to config.audioOutput)
         add("target-colorspace-hint" to "no")
@@ -179,11 +173,25 @@ internal object MpvConfigSpec {
         appendSubtitleStyleStringProperties(this, config, previousConfig = null)
     }
 
+    internal fun resolveEffectiveHwdec(requestedHwdec: String, profile: MpvLaunchProfile): String = when {
+        // 实机实证：Android MediaCodec (`mediacodec-copy`) 剥离 DV Profile 5 NAL 62 RPU 侧数据，
+        // 导致 libplacebo 无法重塑 IPTPQc2 而偏绿/紫；DV5_TONEMAP 固定走 FFmpeg 软解保留完整 RPU 交给 gpu-next MMR 重塑。
+        profile == MpvLaunchProfile.DV5_TONEMAP -> "no"
+        requestedHwdec == "no" -> "no"
+        requestedHwdec == "mediacodec-copy" -> "mediacodec-copy"
+        requestedHwdec == "mediacodec" -> "mediacodec"
+        else -> "mediacodec" // auto-copy / auto 在瘦身 COMPAT_SW 下默认零拷贝 mediacodec（低端 32 位电视免拷回内存）
+    }
+
     fun runtimeProperties(
         config: PlayerConfig,
         previousConfig: PlayerConfig? = null,
         isConstrainedMemory: Boolean = false,
-    ): List<Pair<String, String>> = buildList(12) {
+        profile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
+    ): List<Pair<String, String>> = buildList(14) {
+        if (previousConfig != null && previousConfig.hwdec != config.hwdec && profile != MpvLaunchProfile.DV5_TONEMAP) {
+            add("hwdec" to resolveEffectiveHwdec(config.hwdec, profile))
+        }
         if (previousConfig == null || previousConfig.audioOutput != config.audioOutput) {
             add("ao" to config.audioOutput)
         }
@@ -319,6 +327,10 @@ internal class MpvEngineActor(
     fun needsInit(): Boolean = phaseSnapshot == EnginePhaseSnapshot.IDLE || phaseSnapshot == EnginePhaseSnapshot.FAILED
 
     fun currentProfile(): MpvLaunchProfile = launchProfile
+
+    fun emitUserMessage(message: String) {
+        _userMessages.tryEmit(message)
+    }
 
     fun postAction(block: MpvEngineActor.() -> Unit) {
         if (releaseRequested.get()) return
@@ -577,7 +589,7 @@ internal class MpvEngineActor(
                 logger?.appEvent("MpvActor", "runtime requestLogMessages failed (rc=$logRc)", LogLevel.WARN)
             }
         }
-        val props = MpvConfigSpec.runtimeProperties(config, ready.config, isConstrainedMemory())
+        val props = MpvConfigSpec.runtimeProperties(config, ready.config, isConstrainedMemory(), ready.profile)
         for ((k, v) in props) {
             runCatching { ready.mpv.setPropertyString(k, v) }
         }
@@ -619,6 +631,8 @@ internal class MpvEngineActor(
         val active = ActiveLoad(loadId = loadId, url = url)
         ready.activeLoad = active
         hasUnconfirmedSeek = false
+        lastDiagDecoderKey = ""
+        _mediaInfo.value = null
         _position.value = 0L
         _tracks.value = TrackList()
         _chapters.value = emptyList()
@@ -634,6 +648,9 @@ internal class MpvEngineActor(
         }
 
         runCatching {
+            // 切集清零原生字幕/音频延迟，防止上一集偏移静默串台到新剧集
+            ready.mpv.setPropertyDouble("sub-delay", 0.0)
+            ready.mpv.setPropertyDouble("audio-delay", 0.0)
             if (!orderedChaptersPlaylistPath.isNullOrBlank()) {
                 ready.mpv.setPropertyString("ordered-chapters", "yes")
                 ready.mpv.setPropertyString("ordered-chapters-files", orderedChaptersPlaylistPath)
@@ -1058,18 +1075,34 @@ internal class MpvEngineActor(
                 val paused = value as? Boolean ?: return
                 _state.update { cur ->
                     val nextStatus = when {
-                        cur.status == PlaybackStatus.ERROR || cur.status == PlaybackStatus.ENDED -> cur.status
+                        cur.status == PlaybackStatus.ERROR -> cur.status
+                        cur.status == PlaybackStatus.ENDED -> if (!paused) PlaybackStatus.PLAYING else PlaybackStatus.ENDED
                         ready.activeLoad?.awaitingFileLoad == true -> PlaybackStatus.LOADING
                         paused -> if (cur.status == PlaybackStatus.READY) PlaybackStatus.READY else PlaybackStatus.PAUSED
                         else -> PlaybackStatus.PLAYING
                     }
-                    cur.copy(status = nextStatus, paused = paused)
+                    val nextEof = if (cur.status == PlaybackStatus.ENDED && !paused) false else cur.eof
+                    cur.copy(status = nextStatus, paused = paused, eof = nextEof)
                 }
             }
             "eof-reached" -> {
                 val eof = value as? Boolean ?: return
                 if (eof) {
                     _state.update { it.copy(status = PlaybackStatus.ENDED, eof = true, paused = true, buffering = false) }
+                } else {
+                    _state.update { cur ->
+                        if (cur.eof || cur.status == PlaybackStatus.ENDED) {
+                            val restored = when {
+                                cur.status == PlaybackStatus.ERROR -> cur.status
+                                ready.activeLoad?.awaitingFileLoad == true -> PlaybackStatus.LOADING
+                                cur.paused -> PlaybackStatus.PAUSED
+                                else -> PlaybackStatus.PLAYING
+                            }
+                            cur.copy(status = restored, eof = false)
+                        } else {
+                            cur
+                        }
+                    }
                 }
             }
             "paused-for-cache" -> {

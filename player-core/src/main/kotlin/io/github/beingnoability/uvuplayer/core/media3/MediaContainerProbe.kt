@@ -5,7 +5,7 @@ import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import java.io.EOFException
 import java.nio.charset.StandardCharsets
 
-internal enum class ProbedContainerKind {
+enum class ProbedContainerKind {
     MATROSKA,
     MP4,
     MPEG_TS,
@@ -16,7 +16,7 @@ internal enum class ProbedContainerKind {
     UNKNOWN,
 }
 
-internal data class ContainerProbeResult(
+data class ContainerProbeResult(
     val containerKind: ProbedContainerKind = ProbedContainerKind.UNKNOWN,
     val videoCodec: String? = null,
     val isHi10P: Boolean = false,
@@ -312,12 +312,14 @@ internal object MediaContainerProbe {
                             }
                         }
 
-                        // trackType == 1 => video
-                        if (trackType == 1L && videoCodec == null) {
+                        // trackType == 1 => video；跳过静帧封面图轨（V_MJPEG/V_PNG/V_BMP 等）避免遮蔽主视频轨
+                        val isStillImageCover = codecId?.uppercase() in STILL_IMAGE_VIDEO_CODECS
+                        if (trackType == 1L && videoCodec == null && !isStillImageCover) {
                             videoCodec = codecId
                             if (trackDvProfile != null) dvProfile = trackDvProfile
                             when {
-                                codecId == "V_MPEG4/ISO/AVC" && codecPrivateLen >= 4 && codecPrivateStart >= 0 -> {
+                                codecId == "V_MPEG4/ISO/AVC" && codecPrivateLen >= 4 && codecPrivateStart >= 0 &&
+                                    (buf[codecPrivateStart].toInt() and 0xFF) == 1 -> {
                                     // AVCDecoderConfigurationRecord: byte[0]=1, byte[1]=AVCProfileIndication (110 = High 10)
                                     val profileIdc = buf[codecPrivateStart + 1].toInt() and 0xFF
                                     if (profileIdc == 110 || profileIdc == 122 || profileIdc == 244) {
@@ -415,6 +417,8 @@ internal object MediaContainerProbe {
 
     // ==================== MP4 / MOV ISO BMFF ====================
 
+    private val STILL_IMAGE_VIDEO_CODECS = setOf("V_MJPEG", "V_PNG", "V_BMP", "V_GIF", "V_TIFF", "V_WEBP")
+
     private fun isMp4TopLevelBox(buf: ByteArray, typeOffset: Int): Boolean {
         val t = String(buf, typeOffset, 4, StandardCharsets.US_ASCII)
         return t == "ftyp" || t == "moov" || t == "wide" || t == "free" || t == "mdat" || t == "skip"
@@ -442,7 +446,7 @@ internal object MediaContainerProbe {
             } else if (boxSize == 0L) {
                 boxSize = fileLen - pos
             }
-            if (boxSize < hdrLen || pos + boxSize > fileLen + 1) break
+            if (boxSize < hdrLen || boxSize > fileLen - pos) break
             if (boxType == "moov") {
                 moovDataOffset = pos + hdrLen
                 moovDataSize = boxSize - hdrLen
@@ -482,7 +486,7 @@ internal object MediaContainerProbe {
                 } else if (sz == 0L) {
                     sz = end - cursor
                 }
-                if (sz < hLen || cursor + sz > end) break
+                if (sz < hLen || sz > end - cursor) break
                 val childStart = cursor + hLen
                 val childEnd = cursor + sz
                 when (type) {

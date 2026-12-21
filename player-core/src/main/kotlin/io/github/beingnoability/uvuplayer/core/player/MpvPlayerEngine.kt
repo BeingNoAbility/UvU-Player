@@ -16,9 +16,13 @@ import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
 import io.github.beingnoability.uvuplayer.smb.SmbPlaybackSession
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,8 +30,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 瘦身版内置 `libmpv` 兼容播放内核（实现统一 [PlaybackEngine] SPI）：
@@ -58,6 +65,9 @@ class MpvPlayerEngine internal constructor(
     override val engineKind: PlaybackEngineKind = PlaybackEngineKind.MPV
     override val kernelName: String = "MPV"
 
+    private val ioDispatcher: CoroutineDispatcher = ioDispatcher
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val loadSeq = AtomicLong(0L)
     private val bridgeLock = Any()
     private val loopbackEntrySeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var loopbackBridge: LoopbackRangeBridge? = null
@@ -100,18 +110,31 @@ class MpvPlayerEngine internal constructor(
     override fun applyRuntimeConfig(config: PlayerConfig) = actor.submitApplyRuntimeConfig(config)
 
     override suspend fun beginSourceSwitch() {
-        abortAndCloseLoopbackAndSmb()
+        loadSeq.incrementAndGet()
+        withContext(ioDispatcher) { abortAndCloseLoopbackAndSmb() }
         actor.beginSourceSwitch()
     }
 
     override fun releaseAsync(): Deferred<Unit> {
-        abortAndCloseLoopbackAndSmb()
-        return actor.releaseAsync()
+        loadSeq.incrementAndGet()
+        val detached = detachLoopbackAndSmbLocked()
+        runCatching { detached.second?.abortSession() }
+        val actorDeferred = actor.releaseAsync()
+        val done = CompletableDeferred<Unit>()
+        ioScope.launch {
+            try {
+                closeDetachedLoopbackAndSmb(detached)
+                actorDeferred.await()
+            } finally {
+                done.complete(Unit)
+                ioScope.cancel()
+            }
+        }
+        return done
     }
 
     override suspend fun releaseAndAwait() {
-        abortAndCloseLoopbackAndSmb()
-        actor.releaseAsync().await()
+        releaseAsync().await()
     }
 
     override fun close() = runBlocking {
@@ -124,13 +147,24 @@ class MpvPlayerEngine internal constructor(
     override fun detachSurface() { actor.postAction { onSurfaceDestroyed() } }
 
     override fun load(source: PlaybackMediaSource) {
-        abortAndCloseLoopbackAndSmb()
-        val (resolvedUrl, playlistPath) = resolvePlayableUrlForMpv(source)
-        actor.submitLoad(
-            url = resolvedUrl,
-            orderedChaptersPlaylistPath = playlistPath,
-            profile = source.mpvProfile,
-        )
+        val seq = loadSeq.incrementAndGet()
+        val detached = detachLoopbackAndSmbLocked()
+        runCatching { detached.second?.abortSession() }
+        // 所有 ServerSocket 绑定、.m3u 落盘与旧 SMB/Loopback 释放全部在 ioDispatcher 执行，严禁阻塞主线程
+        ioScope.launch {
+            closeDetachedLoopbackAndSmb(detached)
+            if (seq != loadSeq.get()) return@launch
+            val (resolvedUrl, playlistPath) = resolvePlayableUrlForMpv(source)
+            if (seq != loadSeq.get()) {
+                abortAndCloseLoopbackAndSmb()
+                return@launch
+            }
+            actor.submitLoad(
+                url = resolvedUrl,
+                orderedChaptersPlaylistPath = playlistPath,
+                profile = source.mpvProfile,
+            )
+        }
     }
 
     /** 供纯 JVM 契约测试直接加载 URL。 */
@@ -154,17 +188,32 @@ class MpvPlayerEngine internal constructor(
     override fun setVideoTrack(id: Int) { actor.postAction { setVideoTrackOnActor(id) } }
 
     override fun addExternalSubtitle(source: ExternalSubtitleSource) {
-        val target = when {
-            !source.localPath.isNullOrBlank() -> source.localPath
-            source.byteSourceFactory != null -> {
-                val bridge = ensureLoopbackBridge()
-                val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
-                val entryId = "sub_${loopbackEntrySeq.incrementAndGet()}" + if (ext.isNotEmpty()) ".$ext" else ""
-                bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
+        val seq = loadSeq.get()
+        ioScope.launch {
+            if (seq != loadSeq.get()) return@launch
+            val target = when {
+                !source.localPath.isNullOrBlank() -> source.localPath
+                source.byteSourceFactory != null -> {
+                    val bridge = ensureLoopbackBridge()
+                    val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                    val stem = "sub_${loopbackEntrySeq.incrementAndGet()}"
+                    val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ""
+                    // 若为 VobSub (.idx + 伴生 .sub)，以相同前缀注册 .sub，确保 libmpv/FFmpeg 请求伴生文件返回 200 而非 404
+                    if (source.companionByteSourceFactory != null) {
+                        bridge?.registerEntry("$stem.sub", sourceFactory = source.companionByteSourceFactory)
+                    }
+                    bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
+                }
+                else -> null
             }
-            else -> null
-        } ?: return
-        actor.postAction { addExternalSubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+            if (target == null) {
+                actor.emitUserMessage("字幕加载失败：${source.displayName}")
+                return@launch
+            }
+            if (seq != loadSeq.get()) return@launch
+            actor.postAction { addExternalSubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+            actor.emitUserMessage("已加载字幕：${source.displayName}")
+        }
     }
 
     override fun applySubtitleStyle(style: SubtitleStyleConfig) {
@@ -216,7 +265,11 @@ class MpvPlayerEngine internal constructor(
             source.sourceKind == MediaSourceKind.SMB && source.smbConnection != null && source.smbRelativePath != null -> {
                 val session = SmbPlaybackSession(source.smbConnection)
                 synchronized(bridgeLock) { activeSmbSession = session }
-                val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) 2 * 1024 * 1024 else 4 * 1024 * 1024
+                val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) {
+                    PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
+                } else {
+                    PrefetchingMediaByteSource.DEFAULT_WINDOW_BYTES
+                }
                 val relPath = source.smbRelativePath
                 { PrefetchingMediaByteSource(session.openByteSource(relPath), prefetchBytes) }
             }
@@ -272,17 +325,24 @@ class MpvPlayerEngine internal constructor(
         return mainLoopbackUrl to playlistPath
     }
 
-    private fun abortAndCloseLoopbackAndSmb() {
-        val (oldBridge, oldSmb, oldM3u) = synchronized(bridgeLock) {
+    private fun detachLoopbackAndSmbLocked(): Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?> =
+        synchronized(bridgeLock) {
             val b = loopbackBridge; loopbackBridge = null
             val s = activeSmbSession; activeSmbSession = null
             val m = activePlaylistFile; activePlaylistFile = null
             Triple(b, s, m)
         }
+
+    private fun closeDetachedLoopbackAndSmb(detached: Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?>) {
+        val (oldBridge, oldSmb, oldM3u) = detached
         runCatching { oldSmb?.abortSession() }
         runCatching { oldBridge?.close() }
         runCatching { oldSmb?.close() }
         runCatching { oldM3u?.delete() }
+    }
+
+    private fun abortAndCloseLoopbackAndSmb() {
+        closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked())
     }
 
     // === Android 原生桥（保持 MpvPlayerEngine$MpvEventBridge / MpvLogBridge 类名与 consumer-rules.pro 严格一致） ===

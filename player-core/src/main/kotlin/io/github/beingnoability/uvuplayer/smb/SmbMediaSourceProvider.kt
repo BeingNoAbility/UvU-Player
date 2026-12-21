@@ -221,7 +221,12 @@ class SmbMediaSourceProvider internal constructor(
         val openSource: (String) -> () -> MediaByteSource = { relPath ->
             {
                 val session = SmbPlaybackSession(conn)
-                val inner = session.openByteSource(relPath)
+                val inner = try {
+                    session.openByteSource(relPath)
+                } catch (t: Throwable) {
+                    runCatching { session.close() }
+                    throw t
+                }
                 object : MediaByteSource by inner {
                     override fun close() {
                         runCatching { inner.close() }

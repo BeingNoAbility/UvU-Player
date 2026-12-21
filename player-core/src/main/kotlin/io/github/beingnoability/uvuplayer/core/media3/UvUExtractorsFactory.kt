@@ -70,16 +70,23 @@ private class Dv7TransformingExtractor(
     private val mode: Dv7TransformMode,
     private val rpuConverter: (ByteArray, Int, Int) -> ByteArray?,
 ) : Extractor {
+    private var wrappedOutput: Dv7ExtractorOutput? = null
+
     override fun sniff(input: ExtractorInput): Boolean = delegate.sniff(input)
 
     override fun init(output: ExtractorOutput) {
-        delegate.init(Dv7ExtractorOutput(output, mode, rpuConverter))
+        val wrapped = Dv7ExtractorOutput(output, mode, rpuConverter)
+        wrappedOutput = wrapped
+        delegate.init(wrapped)
     }
 
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int =
         delegate.read(input, seekPosition)
 
-    override fun seek(position: Long, timeUs: Long) = delegate.seek(position, timeUs)
+    override fun seek(position: Long, timeUs: Long) {
+        wrappedOutput?.resetOnSeek()
+        delegate.seek(position, timeUs)
+    }
 
     override fun release() = delegate.release()
 
@@ -92,10 +99,16 @@ private class Dv7ExtractorOutput(
     private val mode: Dv7TransformMode,
     private val rpuConverter: (ByteArray, Int, Int) -> ByteArray?,
 ) : ExtractorOutput {
+    private val videoOutputs = ArrayList<Dv7VideoTrackOutput>()
+
     override fun track(id: Int, type: Int): TrackOutput {
         val raw = delegate.track(id, type)
         if (type != C.TRACK_TYPE_VIDEO) return raw
-        return Dv7VideoTrackOutput(raw, mode, rpuConverter)
+        return Dv7VideoTrackOutput(raw, mode, rpuConverter).also { videoOutputs += it }
+    }
+
+    fun resetOnSeek() {
+        videoOutputs.forEach { it.resetOnSeek() }
     }
 
     override fun endTracks() = delegate.endTracks()
@@ -170,6 +183,10 @@ internal class Dv7VideoTrackOutput(
         data.skipBytes(length)
     }
 
+    fun resetOnSeek() {
+        sampleAccum.reset()
+    }
+
     override fun sampleMetadata(
         timeUs: Long,
         flags: Int,
@@ -183,13 +200,34 @@ internal class Dv7VideoTrackOutput(
         }
         val raw = sampleAccum.toByteArray()
         sampleAccum.reset()
-        if (raw.isEmpty()) {
+        if (raw.isEmpty() || size <= 0) {
+            if (offset > 0 && offset <= raw.size) {
+                sampleAccum.write(raw, raw.size - offset, offset)
+            }
+            delegate.sampleMetadata(timeUs, flags, 0, 0, cryptoData)
+            return
+        }
+
+        // MPEG-TS/M2TS H265Reader 会传入 offset > 0（已预推的下一 AU 起始码与 NAL 头）：
+        // 仅转换 [raw.size - offset - size, raw.size - offset) 当前帧，并把尾部 offset 字节留回 sampleAccum。
+        val sampleEnd = (raw.size - offset).coerceIn(0, raw.size)
+        val sampleStart = (sampleEnd - size).coerceIn(0, sampleEnd)
+        val trailingLen = raw.size - sampleEnd
+        if (trailingLen > 0) {
+            sampleAccum.write(raw, sampleEnd, trailingLen)
+        }
+        val currentSample = if (sampleStart == 0 && sampleEnd == raw.size) {
+            raw
+        } else {
+            raw.copyOfRange(sampleStart, sampleEnd)
+        }
+        if (currentSample.isEmpty()) {
             delegate.sampleMetadata(timeUs, flags, 0, 0, cryptoData)
             return
         }
 
         val transformed = transformSample(
-            sample = raw,
+            sample = currentSample,
             hvccLenSize = hvccLengthFieldBytes,
             mode = mode,
             rpuConverter = rpuConverter,

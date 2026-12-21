@@ -1524,6 +1524,8 @@ internal fun PlayerSettingsSheet(
         io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.FIT,
     onSelectVideoAspectMode: (io.github.beingnoability.uvuplayer.core.player.VideoAspectMode) -> Unit = {},
     onPickSiblingSubtitle: (() -> Unit)? = null,
+    activeEngineKind: io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind =
+        io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MEDIA3,
     isTv: Boolean = false,
     initialPane: PlayerSettingsPane = PlayerSettingsPane.SUBTITLE,
 ) {
@@ -1722,22 +1724,24 @@ internal fun PlayerSettingsSheet(
                             boldWhenSelected = true,
                         )
                     }
-                    item(key = "ao-header") {
-                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                        Text("音频输出后端", style = MaterialTheme.typography.labelLarge)
-                    }
-                    items(
-                        PlaybackOptionDescriptors.audioOutputOptions,
-                        key = { "ao-${it.value}" },
-                    ) { option ->
-                        UvURadioRow(
-                            label = option.label,
-                            selected = audioOutput == option.value,
-                            onSelect = { onSelectAudioOutput(option.value) },
-                            horizontalPadding = 0.dp,
-                            verticalPadding = 6.dp,
-                            boldWhenSelected = true,
-                        )
+                    if (activeEngineKind == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV) {
+                        item(key = "ao-header") {
+                            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                            Text("音频输出后端（兼容内核）", style = MaterialTheme.typography.labelLarge)
+                        }
+                        items(
+                            PlaybackOptionDescriptors.audioOutputOptions,
+                            key = { "ao-${it.value}" },
+                        ) { option ->
+                            UvURadioRow(
+                                label = option.label,
+                                selected = audioOutput == option.value,
+                                onSelect = { onSelectAudioOutput(option.value) },
+                                horizontalPadding = 0.dp,
+                                verticalPadding = 6.dp,
+                                boldWhenSelected = true,
+                            )
+                        }
                     }
                 }
                 // 2x4 紧凑倍速胶囊网格
@@ -1837,19 +1841,21 @@ internal fun PlayerSettingsSheet(
                         }
                         HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     }
-                    item(key = "hwdec-header") { Text("硬件解码模式", style = MaterialTheme.typography.labelLarge) }
-                    items(
-                        PlaybackOptionDescriptors.hwdecOptions,
-                        key = { "hw-${it.value}" },
-                    ) { option ->
-                        UvURadioRow(
-                            label = option.label,
-                            selected = hwdec == option.value,
-                            onSelect = { onSelectHwdec(option.value) },
-                            horizontalPadding = 0.dp,
-                            verticalPadding = 6.dp,
-                            boldWhenSelected = true,
-                        )
+                    if (activeEngineKind == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV) {
+                        item(key = "hwdec-header") { Text("硬件解码模式（兼容内核）", style = MaterialTheme.typography.labelLarge) }
+                        items(
+                            PlaybackOptionDescriptors.hwdecOptions,
+                            key = { "hw-${it.value}" },
+                        ) { option ->
+                            UvURadioRow(
+                                label = option.label,
+                                selected = hwdec == option.value,
+                                onSelect = { onSelectHwdec(option.value) },
+                                horizontalPadding = 0.dp,
+                                verticalPadding = 6.dp,
+                                boldWhenSelected = true,
+                            )
+                        }
                     }
                     item(key = "hdr-header") {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))

@@ -178,6 +178,7 @@ typedef struct {
     uint8_t *pcm_buf;
     size_t pcm_cap;
     size_t pcm_len;
+    int has_pending_frame;
 } UvuAudioDecoderCtx;
 
 static void destroy_ctx(UvuAudioDecoderCtx *ctx) {
@@ -201,6 +202,21 @@ static void destroy_ctx(UvuAudioDecoderCtx *ctx) {
     }
     free(ctx->pcm_buf);
     free(ctx);
+}
+
+static uint64_t android_standard_channel_mask(int channels) {
+    /* Exact match for Android AudioTrack / Media3 Util.getAudioTrackChannelConfig(1..8). */
+    switch (channels) {
+        case 1: return AV_CH_LAYOUT_MONO;
+        case 2: return AV_CH_LAYOUT_STEREO;
+        case 3: return AV_CH_LAYOUT_SURROUND;      /* FL | FR | FC */
+        case 4: return AV_CH_LAYOUT_QUAD;          /* FL | FR | BL | BR */
+        case 5: return AV_CH_LAYOUT_5POINT0_BACK;  /* FL | FR | FC | BL | BR */
+        case 6: return AV_CH_LAYOUT_5POINT1_BACK;  /* FL | FR | FC | LFE | BL | BR */
+        case 7: return AV_CH_LAYOUT_6POINT1_BACK;  /* FL | FR | FC | LFE | BL | BR | BC */
+        case 8: return AV_CH_LAYOUT_7POINT1;       /* FL | FR | FC | LFE | BL | BR | SL | SR */
+        default: return 0;
+    }
 }
 
 static int ensure_swr_for_frame(UvuAudioDecoderCtx *ctx, const AVFrame *frame) {
@@ -248,11 +264,11 @@ static int ensure_swr_for_frame(UvuAudioDecoderCtx *ctx, const AVFrame *frame) {
 
     int target_channels = in_channels > UVU_MAX_OUT_CHANNELS ? UVU_MAX_OUT_CHANNELS : in_channels;
     AVChannelLayout out_layout = {0};
-    if (in_channels <= UVU_MAX_OUT_CHANNELS && normalized_in.order == AV_CHANNEL_ORDER_NATIVE) {
-        if (g_api.av_channel_layout_copy(&out_layout, &normalized_in) < 0) {
-            g_api.av_channel_layout_uninit(&normalized_in);
-            return -1;
-        }
+    uint64_t android_mask = android_standard_channel_mask(target_channels);
+    if (android_mask != 0) {
+        out_layout.order = AV_CHANNEL_ORDER_NATIVE;
+        out_layout.nb_channels = target_channels;
+        out_layout.u.mask = android_mask;
     } else {
         g_api.av_channel_layout_default(&out_layout, target_channels);
     }
@@ -403,65 +419,45 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     if (!ctx || !ctx->codec_ctx || !ensure_api()) return;
     g_api.avcodec_flush_buffers(ctx->codec_ctx);
     ctx->pcm_len = 0;
+    ctx->has_pending_frame = 0;
+    if (ctx->frame) {
+        g_api.av_frame_unref(ctx->frame);
+    }
 }
 
-JNIEXPORT jint JNICALL
-Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_nativeDecodePacket(
-    JNIEnv *env,
-    jclass clazz,
-    jlong handle,
-    jobject inputByteBuffer,
-    jint inputOffset,
-    jint inputSize,
-    jintArray jOutMeta) {
-    UvuAudioDecoderCtx *ctx = (UvuAudioDecoderCtx *) (intptr_t) handle;
-    if (!ctx || !ctx->codec_ctx || !ensure_api()) return UVU_AUDIO_ERR_FATAL;
-
-    ctx->pcm_len = 0;
-    if (inputSize <= 0) {
-        jint meta[4] = {0, ctx->out_sample_rate, ctx->out_channels, ctx->out_encoding};
-        (*env)->SetIntArrayRegion(env, jOutMeta, 0, 4, meta);
-        return 0;
-    }
-
-    uint8_t *in_base = (uint8_t *) (*env)->GetDirectBufferAddress(env, inputByteBuffer);
-    jlong in_cap = (*env)->GetDirectBufferCapacity(env, inputByteBuffer);
-    if (!in_base || inputOffset < 0 || (jlong) inputOffset + (jlong) inputSize > in_cap) {
-        return UVU_AUDIO_ERR_FATAL;
-    }
-
-    /* Copy into FFmpeg-allocated packet guaranteeing AV_INPUT_BUFFER_PADDING_SIZE zeroed tail. */
-    g_api.av_packet_unref(ctx->pkt);
-    if (g_api.av_new_packet(ctx->pkt, (int) inputSize) < 0) {
-        return UVU_AUDIO_ERR_FATAL;
-    }
-    memcpy(ctx->pkt->data, in_base + inputOffset, (size_t) inputSize);
-
-    int send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
-    g_api.av_packet_unref(ctx->pkt);
-    if (send_ret < 0 && send_ret != AVERROR(EAGAIN)) {
-        if (send_ret == AVERROR_INVALIDDATA) {
-            return UVU_AUDIO_ERR_RECOVERABLE;
-        }
-        return UVU_AUDIO_ERR_RECOVERABLE;
-    }
-
-    int bytes_per_sample = g_api.av_get_bytes_per_sample(ctx->out_sample_fmt);
-    if (bytes_per_sample <= 0) bytes_per_sample = 2;
-
-    /* Drain ALL decoded frames for this packet (essential for TrueHD/MLP/DTS). */
+static int drain_frames_into_pcm(
+    UvuAudioDecoderCtx *ctx,
+    int bytes_per_sample,
+    int *batch_rate,
+    int *batch_channels) {
+    /* Drain decoded frames while preserving uniform (sample_rate, channel_count) per output buffer. */
     while (1) {
-        g_api.av_frame_unref(ctx->frame);
-        int recv_ret = g_api.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
-        if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
-            break;
-        }
-        if (recv_ret < 0) {
-            if (ctx->pcm_len > 0) break;
-            return UVU_AUDIO_ERR_RECOVERABLE;
+        if (ctx->has_pending_frame) {
+            ctx->has_pending_frame = 0;
+        } else {
+            g_api.av_frame_unref(ctx->frame);
+            int recv_ret = g_api.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
+            if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
+                return 0;
+            }
+            if (recv_ret < 0) {
+                if (ctx->pcm_len > 0) return 0;
+                return UVU_AUDIO_ERR_RECOVERABLE;
+            }
         }
 
         if (ctx->frame->nb_samples <= 0) continue;
+
+        int frame_rate = ctx->frame->sample_rate > 0 ? ctx->frame->sample_rate : ctx->codec_ctx->sample_rate;
+        if (frame_rate <= 0) frame_rate = 48000;
+        int frame_ch = ctx->frame->ch_layout.nb_channels;
+        if (frame_ch <= 0) frame_ch = ctx->codec_ctx->ch_layout.nb_channels;
+        if (frame_ch > UVU_MAX_OUT_CHANNELS) frame_ch = UVU_MAX_OUT_CHANNELS;
+        if (ctx->pcm_len > 0 && (*batch_rate != frame_rate || *batch_channels != frame_ch)) {
+            /* Mid-packet format change: keep frame pending for next decode call so PCM stays homogeneous. */
+            ctx->has_pending_frame = 1;
+            return 0;
+        }
 
         if (ensure_swr_for_frame(ctx, ctx->frame) < 0) {
             return UVU_AUDIO_ERR_FATAL;
@@ -486,6 +482,77 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
             return UVU_AUDIO_ERR_FATAL;
         }
         ctx->pcm_len += (size_t) converted * (size_t) ctx->out_channels * (size_t) bytes_per_sample;
+        *batch_rate = ctx->out_sample_rate;
+        *batch_channels = ctx->out_channels;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_nativeDecodePacket(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jobject inputByteBuffer,
+    jint inputOffset,
+    jint inputSize,
+    jintArray jOutMeta) {
+    UvuAudioDecoderCtx *ctx = (UvuAudioDecoderCtx *) (intptr_t) handle;
+    if (!ctx || !ctx->codec_ctx || !ensure_api() || !jOutMeta) return UVU_AUDIO_ERR_FATAL;
+
+    ctx->pcm_len = 0;
+    int bytes_per_sample = g_api.av_get_bytes_per_sample(ctx->out_sample_fmt);
+    if (bytes_per_sample <= 0) bytes_per_sample = 2;
+    int batch_rate = ctx->out_sample_rate;
+    int batch_channels = ctx->out_channels;
+
+    if (inputSize <= 0) {
+        if (ctx->has_pending_frame) {
+            int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
+            if (drain_err < 0) return drain_err;
+        }
+        jint meta[4] = {(jint) ctx->pcm_len, ctx->out_sample_rate, ctx->out_channels, ctx->out_encoding};
+        (*env)->SetIntArrayRegion(env, jOutMeta, 0, 4, meta);
+        return 0;
+    }
+
+    uint8_t *in_base = (uint8_t *) (*env)->GetDirectBufferAddress(env, inputByteBuffer);
+    jlong in_cap = (*env)->GetDirectBufferCapacity(env, inputByteBuffer);
+    if (!in_base || inputOffset < 0 || (jlong) inputOffset + (jlong) inputSize > in_cap) {
+        return UVU_AUDIO_ERR_FATAL;
+    }
+
+    /* Copy into FFmpeg-allocated packet guaranteeing AV_INPUT_BUFFER_PADDING_SIZE zeroed tail. */
+    g_api.av_packet_unref(ctx->pkt);
+    if (g_api.av_new_packet(ctx->pkt, (int) inputSize) < 0) {
+        return UVU_AUDIO_ERR_FATAL;
+    }
+    memcpy(ctx->pkt->data, in_base + inputOffset, (size_t) inputSize);
+
+    int send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
+    if (send_ret == AVERROR(EAGAIN)) {
+        /* Drain pending frames first, then retry sending the packet so it is never dropped. */
+        int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
+        if (drain_err < 0) {
+            g_api.av_packet_unref(ctx->pkt);
+            return drain_err;
+        }
+        send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
+    }
+    g_api.av_packet_unref(ctx->pkt);
+    if (send_ret < 0 && send_ret != AVERROR(EAGAIN)) {
+        if (ctx->pcm_len > 0) {
+            jint meta[4] = {(jint) ctx->pcm_len, ctx->out_sample_rate, ctx->out_channels, ctx->out_encoding};
+            (*env)->SetIntArrayRegion(env, jOutMeta, 0, 4, meta);
+            return 0;
+        }
+        return UVU_AUDIO_ERR_RECOVERABLE;
+    }
+
+    if (!ctx->has_pending_frame) {
+        int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
+        if (drain_err < 0) {
+            return drain_err;
+        }
     }
 
     jint meta[4] = {

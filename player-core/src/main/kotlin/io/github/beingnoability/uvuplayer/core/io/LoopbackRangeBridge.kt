@@ -38,6 +38,7 @@ class LoopbackRangeBridge : AutoCloseable {
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
     private val entries = ConcurrentHashMap<String, RegisteredSource>()
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val activeSources = ConcurrentHashMap.newKeySet<MediaByteSource>()
     private val tempPlaylists = ConcurrentHashMap.newKeySet<File>()
     private val closed = AtomicBoolean(false)
 
@@ -67,17 +68,29 @@ class LoopbackRangeBridge : AutoCloseable {
 
     /** 为远程有序章节 / 片段链接 MKV 生成临时 `.m3u`（供 mpv `--ordered-chapters-files` 使用）。 */
     fun writeOrderedChaptersPlaylist(tempDir: File, entryIds: List<String>): File {
+        check(!closed.get()) { "LoopbackRangeBridge already closed" }
         tempDir.mkdirs()
         val file = File.createTempFile("uvu_ordered_", ".m3u", tempDir)
-        val content = buildString {
-            appendLine("#EXTM3U")
-            for (id in entryIds) {
-                appendLine(urlFor(id))
+        try {
+            val content = buildString {
+                appendLine("#EXTM3U")
+                for (id in entryIds) {
+                    appendLine(urlFor(id))
+                }
             }
+            file.writeText(content, Charsets.UTF_8)
+            tempPlaylists.add(file)
+            if (closed.get()) {
+                tempPlaylists.remove(file)
+                runCatching { file.delete() }
+                throw IllegalStateException("LoopbackRangeBridge closed concurrently")
+            }
+            return file
+        } catch (t: Throwable) {
+            tempPlaylists.remove(file)
+            runCatching { file.delete() }
+            throw t
         }
-        file.writeText(content, Charsets.UTF_8)
-        tempPlaylists.add(file)
-        return file
     }
 
     private fun acceptLoop() {
@@ -147,6 +160,11 @@ class LoopbackRangeBridge : AutoCloseable {
 
             val source = reg.sourceFactory()
             activeSource = source
+            activeSources.add(source)
+            if (closed.get()) {
+                runCatching { source.abort() }
+                return
+            }
             val totalLen = source.length
             if (totalLen < 0L) {
                 writeError(output, 502, "Unknown Content Length")
@@ -200,7 +218,10 @@ class LoopbackRangeBridge : AutoCloseable {
             // 客户端 Seek 取消或关闭连接时，立刻中止底层阻塞读
             runCatching { activeSource?.abort() }
         } finally {
-            runCatching { activeSource?.close() }
+            activeSource?.let { src ->
+                activeSources.remove(src)
+                runCatching { src.close() }
+            }
             activeSockets.remove(socket)
             runCatching { socket.close() }
         }
@@ -209,6 +230,8 @@ class LoopbackRangeBridge : AutoCloseable {
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { serverSocket.close() }
+        activeSources.toList().forEach { src -> runCatching { src.abort() } }
+        activeSources.clear()
         activeSockets.toList().forEach { s -> runCatching { s.close() } }
         activeSockets.clear()
         workerPool.shutdownNow()

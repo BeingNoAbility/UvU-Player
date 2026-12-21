@@ -45,9 +45,11 @@ internal class StreamingPgsRenderer : AutoCloseable {
         private const val COMP_STATE_EPOCH_START = 0x80
 
         private const val STREAM_CHUNK_BYTES = 64 * 1024
-        private const val SYNC_SCAN_LIMIT_BYTES = 64 * 1024
+        private const val SYNC_SCAN_LIMIT_BYTES = 132 * 1024
         private const val BACKSCAN_WINDOW_BYTES = 256 * 1024
-        private const val MAX_DISPLAY_SET_CACHE = 32
+        private const val MAX_BACKSCAN_WINDOWS = 4
+        private const val MAX_RESYNC_SKIP_BYTES = 256 * 1024
+        private const val MAX_DISPLAY_SET_CACHE = 128
 
         /** YCbCrA -> 预乘 ARGB（`w >= 1280` 用 BT.709，否则 BT.601；`hdrDimmer` 仅压 RGB 绝不压 Alpha）。 */
         internal fun ycrcbaToPremulArgb(
@@ -186,6 +188,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
 
     // Bounded decoded display-set queue (PTS-ordered)
     private val displaySets = TreeMap<Long, DecodedDisplaySet>()
+    private var lastQueriedPtsMs: Long = Long.MIN_VALUE
 
     // External streaming .sup state (guarded by ioLock; volatile summary flags for lock-free main-thread checks)
     @Volatile private var externalSource: MediaByteSource? = null
@@ -229,16 +232,26 @@ internal class StreamingPgsRenderer : AutoCloseable {
         synchronized(stateLock) {
             var pos = offset
             val end = (offset + length).coerceAtMost(data.size)
+            var segCount = 0
+            var sawEnd = false
+            var sawPayloadAfterPcs = false
             while (pos + 3 <= end) {
                 val segType = data[pos].toInt() and 0xFF
                 val segLen = ((data[pos + 1].toInt() and 0xFF) shl 8) or (data[pos + 2].toInt() and 0xFF)
                 pos += 3
                 if (pos + segLen > end) break
+                segCount++
+                if (segType == SEG_END) {
+                    sawEnd = true
+                } else if (hasPendingPcs && (segType == SEG_WDS || segType == SEG_PDS || segType == SEG_ODS)) {
+                    sawPayloadAfterPcs = true
+                }
                 processSegmentLocked(ptsMs, segType, data, pos, segLen)
                 pos += segLen
             }
-            // 部分 MKV 封装省略了尾部 0x80 END 段；若 PCS 已就绪且所有引用对象已收齐，补发 END
-            if (hasPendingPcs && (curCompObjects.isEmpty() || curCompObjects.all { it.objectId in objects })) {
+            // 严禁在单段非空 PCS 上过早提交（否则标准 MKV/TS 后续 WDS/PDS/ODS/0x80 会被丢弃）；
+            // 仅在多段打包样本含后续数据却省略 0x80 END，或空 PCS 清屏段未带 0x80 时补提。
+            if (!sawEnd && hasPendingPcs && (curCompObjects.isEmpty() || (segCount > 1 && sawPayloadAfterPcs))) {
                 commitDisplaySetLocked()
             }
         }
@@ -249,6 +262,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
         synchronized(stateLock) {
             resetDecoderStateLocked()
             displaySets.clear()
+            lastQueriedPtsMs = Long.MIN_VALUE
             invalidateFrameCacheLocked()
         }
     }
@@ -287,6 +301,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
             prefetchExternalTo(timeMs)
         }
         synchronized(stateLock) {
+            lastQueriedPtsMs = timeMs
             val entry = displaySets.floorEntry(timeMs) ?: return null
             val ds = entry.value
             if (ds.ptsMs == lastRenderedPts && hdrDimmer == lastRenderedDimmer) {
@@ -372,34 +387,50 @@ internal class StreamingPgsRenderer : AutoCloseable {
             }
         }
 
-        // 单次读取最多 256 KiB 窗口回扫最近的 Epoch Start (0x80) 或 Acquisition Point (0x40) PCS（仅 1 次 Range 请求）
-        val backStart = (bestPos - BACKSCAN_WINDOW_BYTES.toLong()).coerceAtLeast(0L)
-        val backReadLen = ((bestPos - backStart) + 32L).coerceAtMost(fileLen - backStart).toInt()
-        var epochPos = backStart
-        if (backReadLen >= 13) {
-            val backBuf = ByteArray(backReadLen)
-            val got = readFullyAt(source, backStart, backBuf, backReadLen)
-            var rel = 0
-            while (rel + 13 <= got) {
-                val seg = findNextValidPgSegmentInBuffer(backBuf, rel, got, backStart, fileLen, source) ?: break
-                if (seg.offset > bestPos) break
-                if (seg.segType == SEG_PCS && seg.ptsMs <= targetPtsMs) {
-                    val pcsStateRel = (seg.offset - backStart).toInt() + 13 + 7
-                    val compState = if (pcsStateRel < got) {
-                        backBuf[pcsStateRel].toInt() and 0xFF
-                    } else {
-                        readPcsCompositionState(source, seg.offset)
+        // 有界扩窗回扫（最多 4 x 256 KiB = 1 MiB）寻找最近 Epoch Start (0x80) 或 Acquisition Point (0x40) PCS；
+        // 若仍未命中，对齐到窗口内首个合法 PCS 或合法 'PG' 段（绝不落在未对齐的 ODS 中间）。
+        var epochPos = -1L
+        var fallbackAlignedPos = -1L
+        var windowEnd = bestPos
+        for (w in 0 until MAX_BACKSCAN_WINDOWS) {
+            val backStart = (windowEnd - BACKSCAN_WINDOW_BYTES.toLong()).coerceAtLeast(0L)
+            val backReadLen = ((windowEnd - backStart) + 32L).coerceAtMost(fileLen - backStart).toInt()
+            if (backReadLen >= 13) {
+                val backBuf = ByteArray(backReadLen)
+                val got = readFullyAt(source, backStart, backBuf, backReadLen)
+                var rel = 0
+                while (rel + 13 <= got) {
+                    val seg = findNextValidPgSegmentInBuffer(backBuf, rel, got, backStart, fileLen, source) ?: break
+                    if (seg.offset > windowEnd) break
+                    if (fallbackAlignedPos < 0L || seg.offset < fallbackAlignedPos) {
+                        if (seg.segType == SEG_PCS || fallbackAlignedPos < 0L) {
+                            fallbackAlignedPos = seg.offset
+                        }
                     }
-                    if (compState == COMP_STATE_EPOCH_START || compState == COMP_STATE_ACQUISITION) {
-                        epochPos = seg.offset
+                    if (seg.segType == SEG_PCS && seg.ptsMs <= targetPtsMs) {
+                        val pcsStateRel = (seg.offset - backStart).toInt() + 13 + 7
+                        val compState = if (pcsStateRel < got) {
+                            backBuf[pcsStateRel].toInt() and 0xFF
+                        } else {
+                            readPcsCompositionState(source, seg.offset)
+                        }
+                        if (compState == COMP_STATE_EPOCH_START || compState == COMP_STATE_ACQUISITION) {
+                            epochPos = seg.offset
+                        }
                     }
+                    val nextRel = ((seg.offset - backStart) + 13L + seg.segLen).toInt()
+                    if (nextRel <= rel) break
+                    rel = nextRel
                 }
-                val nextRel = ((seg.offset - backStart) + 13L + seg.segLen).toInt()
-                if (nextRel <= rel) break
-                rel = nextRel
             }
+            if (epochPos >= 0L || backStart == 0L) break
+            windowEnd = backStart
         }
-        return epochPos
+        return when {
+            epochPos >= 0L -> epochPos
+            fallbackAlignedPos >= 0L -> fallbackAlignedPos
+            else -> bestPos
+        }
     }
 
     private data class SyncedPgSegment(val offset: Long, val ptsMs: Long, val segType: Int, val segLen: Int)
@@ -472,6 +503,8 @@ internal class StreamingPgsRenderer : AutoCloseable {
             return false
         }
         var segmentsRead = 0
+        var skippedBytes = 0
+        var resyncing = false
         var committedAny = false
         while (segmentsRead < 2048) {
             if (externalSource !== source) break
@@ -481,6 +514,12 @@ internal class StreamingPgsRenderer : AutoCloseable {
             }
             if (streamBuf[streamBufPos] != 0x50.toByte() || streamBuf[streamBufPos + 1] != 0x47.toByte()) {
                 streamBufPos++
+                skippedBytes++
+                resyncing = true
+                if (skippedBytes > MAX_RESYNC_SKIP_BYTES) {
+                    streamEof = true
+                    break
+                }
                 continue
             }
             val pts90k = u32be(streamBuf, streamBufPos + 2)
@@ -490,11 +529,37 @@ internal class StreamingPgsRenderer : AutoCloseable {
                 (streamBuf[streamBufPos + 12].toInt() and 0xFF)
             if (!isValidSegmentType(segType)) {
                 streamBufPos++
+                skippedBytes++
+                resyncing = true
+                if (skippedBytes > MAX_RESYNC_SKIP_BYTES) {
+                    streamEof = true
+                    break
+                }
                 continue
             }
-            if (!ensureStreamBytesLocked(source, fileLen, 13 + segLen)) {
+            val segTotal = 13 + segLen
+            if (!ensureStreamBytesLocked(source, fileLen, segTotal)) {
                 streamEof = true
                 break
+            }
+            if (resyncing) {
+                // 重同步阶段校验下一段魔数也是 'PG'（或恰好到达 EOF），防止 ODS 载荷内偶然 0x50 0x47 误同步
+                val hasNext = ensureStreamBytesLocked(source, fileLen, segTotal + 2)
+                if (hasNext) {
+                    val nextOk = streamBuf[streamBufPos + segTotal] == 0x50.toByte() &&
+                        streamBuf[streamBufPos + segTotal + 1] == 0x47.toByte()
+                    if (!nextOk) {
+                        streamBufPos++
+                        skippedBytes++
+                        if (skippedBytes > MAX_RESYNC_SKIP_BYTES) {
+                            streamEof = true
+                            break
+                        }
+                        continue
+                    }
+                }
+                resyncing = false
+                skippedBytes = 0
             }
 
             synchronized(stateLock) {
@@ -503,7 +568,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
                     if (segType == SEG_END) committedAny = true
                 }
             }
-            streamBufPos += 13 + segLen
+            streamBufPos += segTotal
             lastStreamReadPtsMs = ptsMs
             segmentsRead++
 
@@ -552,6 +617,10 @@ internal class StreamingPgsRenderer : AutoCloseable {
 
     private fun parsePcsLocked(ptsMs: Long, buf: ByteArray, off: Int, len: Int) {
         if (len < 11) return
+        // 若上一显示集省略了 0x80 END 且当前是更新 PTS 的新 PCS，先将上一显示集提交入队
+        if (hasPendingPcs && ptsMs > curPtsMs) {
+            commitDisplaySetLocked()
+        }
         val videoW = u16be(buf, off).coerceAtLeast(1)
         val videoH = u16be(buf, off + 2).coerceAtLeast(1)
         val compState = buf[off + 7].toInt() and 0xFF
@@ -691,8 +760,19 @@ internal class StreamingPgsRenderer : AutoCloseable {
             objects = resolved,
         )
         displaySets[ds.ptsMs] = ds
-        while (displaySets.size > MAX_DISPLAY_SET_CACHE) {
-            displaySets.pollFirstEntry()
+        if (displaySets.size > MAX_DISPLAY_SET_CACHE) {
+            val newestPts = displaySets.lastKey()
+            val safeFloor = if (lastQueriedPtsMs != Long.MIN_VALUE) {
+                minOf(lastQueriedPtsMs, newestPts - 5_000L)
+            } else {
+                newestPts - 5_000L
+            }
+            val hardMax = MAX_DISPLAY_SET_CACHE * 4
+            while (displaySets.size > MAX_DISPLAY_SET_CACHE) {
+                val oldestKey = displaySets.firstKey()
+                if (oldestKey >= safeFloor && displaySets.size <= hardMax) break
+                displaySets.pollFirstEntry()
+            }
         }
     }
 
@@ -765,6 +845,7 @@ internal class StreamingPgsRenderer : AutoCloseable {
     private fun clearInternalLocked() {
         resetDecoderStateLocked()
         displaySets.clear()
+        lastQueriedPtsMs = Long.MIN_VALUE
         invalidateFrameCacheLocked()
     }
 

@@ -31,7 +31,7 @@ val hasFormalReleaseSigning = releaseSigningConfigurationIssues.isEmpty()
 
 android {
     namespace = "io.github.beingnoability.uvuplayer.app"
-    // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（targetSdk 仍为 35，minSdk 仍为 26）
+    // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（targetSdk=36，minSdk=26）
     compileSdk = 37
 
     defaultConfig {

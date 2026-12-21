@@ -13,6 +13,9 @@ private val urlUserInfoPattern = Regex(
 private val mediaServerResourceUrlPattern = Regex(
     pattern = "(?i)https?://[^\\s\\\"'<>]*/(?:videos|items)/[^\\s\\\"'<>]+",
 )
+private val loopbackTokenUrlPattern = Regex(
+    pattern = "(?i)(http://127\\.0\\.0\\.1:\\d+/)[^/\\s\\\"'<>]+/",
+)
 private val httpUrlPattern = Regex(
     pattern = "(?i)https?://[^\\s\\\"'<>]+",
 )
@@ -27,6 +30,7 @@ private fun redactUrlQueryAndFragment(url: String): String {
 /** 日志边界兜底脱敏；不改变实际网络 header，只处理将要持久化的文本。 */
 fun redactSensitiveText(text: String): String = text
     .replace(mediaServerResourceUrlPattern, "<redacted-media-url>")
+    .replace(loopbackTokenUrlPattern, "$1<redacted-token>/")
     // 签名字段没有稳定命名空间；日志里保留 origin/path 已足够定位，任意 query/fragment 一律移除。
     .replace(httpUrlPattern) { match -> redactUrlQueryAndFragment(match.value) }
     .replace(authorizationPattern, "$1<redacted>")

@@ -233,33 +233,36 @@ Apache License 2.0 组件（许可证全文见上）
 Kotlin                    Apache-2.0   https://kotlinlang.org/
 kotlinx.coroutines        Apache-2.0   https://github.com/Kotlin/kotlinx.coroutines
 kotlinx.serialization     Apache-2.0   https://github.com/Kotlin/kotlinx.serialization
-Compose Multiplatform     Apache-2.0   https://github.com/JetBrains/compose-multiplatform
+Jetpack Compose           Apache-2.0   https://developer.android.com/jetpack/compose
 Material 3                Apache-2.0   https://m3.material.io/
 Material Icons            Apache-2.0   https://github.com/google/material-design-icons
-Navigation Compose        Apache-2.0   https://github.com/JetBrains/compose-multiplatform-core
-Lifecycle                 Apache-2.0   https://github.com/JetBrains/compose-multiplatform-core
+Navigation Compose        Apache-2.0   https://developer.android.com/jetpack/androidx/releases/navigation
+Lifecycle                 Apache-2.0   https://developer.android.com/jetpack/androidx/releases/lifecycle
 AndroidX Jetpack          Apache-2.0   https://developer.android.com/jetpack/androidx
 AndroidX Media3           Apache-2.0   https://github.com/androidx/media
 Ktor                      Apache-2.0   https://github.com/ktorio/ktor
 OkHttp                    Apache-2.0   https://github.com/square/okhttp
+SMBJ                      Apache-2.0   https://github.com/hierynomus/smbj
 SQLDelight                Apache-2.0   https://github.com/cashapp/sqldelight
 Coil                      Apache-2.0   https://github.com/coil-kt/coil
 Mbed TLS                  Apache-2.0   https://github.com/Mbed-TLS/mbedtls
 
 --------------------------------------------------------------------------------
-MIT 组件
+MIT / BSD / ISC / Go 组件
 --------------------------------------------------------------------------------
 libdovi (dovi_tool)       MIT          https://github.com/quietvoid/dovi_tool
+libass (0.17.5)           ISC          https://github.com/libass/libass
+dav1d (1.5.4)             BSD-2-Clause https://code.videolan.org/videolan/dav1d
+RE2/J                     Go License   https://github.com/google/re2j
 
 --------------------------------------------------------------------------------
 GPL / LGPL 组件（全文见随包 LICENSE 及 https://www.gnu.org/licenses/）
 --------------------------------------------------------------------------------
-mpv                       GPL-2.0-or-later                      https://github.com/mpv-player/mpv
+mpv (0.42.0)              GPL-2.0-or-later                      https://github.com/mpv-player/mpv
 libmpv-android (1.1.0)    GPL-3.0-or-later (Maven Central 产物)  https://github.com/jarnedemeulemeester/libmpv-android
 mpv-android               MIT(应用代码) / GPL-2.0+(mpv)          https://github.com/mpv-android/mpv-android
-mpv-winbuild (zhongfly)   MIT(构建脚本) / GPL-2.0+(mpv 产物)     https://github.com/zhongfly/mpv-winbuild
-FFmpeg                    LGPL-2.1+ / GPL-2.0+                  https://ffmpeg.org/
-JNA                       LGPL-2.1 / Apache-2.0                 https://github.com/java-native-access/jna
+libplacebo (7.387.0)      LGPL-2.1-or-later                     https://code.videolan.org/videolan/libplacebo
+FFmpeg (9.0.2)            LGPL-2.1+ / GPL-2.0+                  https://ffmpeg.org/
 
 --------------------------------------------------------------------------------
 数据源 / 服务（非开源软件库）

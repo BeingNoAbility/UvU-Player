@@ -59,7 +59,7 @@ val libmpvAarVerification by configurations.creating {
 
 android {
     namespace = "io.github.beingnoability.uvuplayer.core"
-    // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（targetSdk 仍为 35，minSdk 仍为 26）
+    // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（minSdk=26）
     compileSdk = 37
     ndkVersion = "29.0.14206865"
 

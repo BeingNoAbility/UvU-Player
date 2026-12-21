@@ -112,7 +112,8 @@ for abi in arm64-v8a armeabi-v7a; do
   mpv_so="$TMP_DIR/jni/$abi/libmpv.so"
   test -f "$mpv_so"
   check_exported_syms "$mpv_so" "$abi/libmpv" "${ASS_SYMS[@]}" pl_shader_dovi_reshape pl_opengl_create
-  if "$READELF_BIN" -dW "$mpv_so" | grep -q "libvulkan.so"; then
+  local_dyn="$("$READELF_BIN" -dW "$mpv_so")"
+  if grep -q "libvulkan.so" <<< "$local_dyn"; then
     echo "FAIL [$abi]: unexpected libvulkan.so in DT_NEEDED of $mpv_so" >&2
     exit 1
   fi

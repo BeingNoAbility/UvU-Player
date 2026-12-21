@@ -78,6 +78,8 @@ class PrefetchingMediaByteSource(
         }
     }
 
+    fun isClosedOrAborted(): Boolean = closed || aborted.get()
+
     private fun refillLocked(startOffset: Long) {
         val total = length
         val maxRead = if (total >= 0L) {
@@ -92,14 +94,13 @@ class PrefetchingMediaByteSource(
         }
         val step = chunkBytes.coerceIn(64 * 1024, window.size)
         var filled = 0
-        // 首块立刻满足请求，若窗口更大则连续读满至多 2 块（避免单次 seek 停顿过长）
-        val targetFill = minOf(maxRead, minOf(window.size, step * 2))
+        // 按已分配窗口完整填充（消除闲置堆浪费），若底层短读且已覆盖常规读取则提前返回减少慢 RTT
+        val targetFill = minOf(maxRead, window.size)
         while (filled < targetFill && !aborted.get()) {
             val want = minOf(step, targetFill - filled)
             val n = delegate.readAt(startOffset + filled, window, filled, want)
             if (n <= 0) break
             filled += n
-            // 若底层返回远小于期望且已足够满足常规读，先返回避免多发一次慢 RTT
             if (filled >= 64 * 1024 && n < want) break
         }
         windowStart = startOffset
@@ -124,8 +125,8 @@ class PrefetchingMediaByteSource(
 
     companion object {
         const val MIN_WINDOW_BYTES = 128 * 1024
-        const val CONSTRAINED_WINDOW_BYTES = 2 * 1024 * 1024
-        const val DEFAULT_WINDOW_BYTES = 4 * 1024 * 1024
+        const val CONSTRAINED_WINDOW_BYTES = 512 * 1024
+        const val DEFAULT_WINDOW_BYTES = 1024 * 1024
         const val DEFAULT_CHUNK_BYTES = 256 * 1024
     }
 }
@@ -280,20 +281,28 @@ class HttpRangeByteSource(
                         totalLength = it
                     }
                 }
-                val bytes = resp.body.bytes()
                 if (resp.code == 200 && offset > 0L) {
-                    // 服务器忽略 Range 返回全量（极罕见）：切片取所需区间
-                    if (offset >= bytes.size) {
-                        cacheStart = offset
-                        cacheData = ByteArray(0)
-                    } else {
-                        cacheStart = offset
-                        cacheData = bytes.copyOfRange(offset.toInt(), bytes.size)
-                    }
-                } else {
-                    cacheStart = offset
-                    cacheData = bytes
+                    // 服务器忽略 Range 返回全量 200 OK：严禁整文件读入内存引发 OOM，立刻取消连接并快速失败
+                    call.cancel()
+                    throw IOException("HTTP server ignored Range request (200 OK) at offset=$offset")
                 }
+                val maxRead = minOf(fetchLen, MAX_RANGE_FETCH_BYTES)
+                val bodyLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it in 0L..maxRead.toLong() }?.toInt()
+                val bufSize = bodyLen?.coerceAtLeast(0) ?: maxRead
+                val buf = ByteArray(bufSize)
+                var got = 0
+                val stream = resp.body.byteStream()
+                while (got < bufSize && !aborted.get()) {
+                    val n = stream.read(buf, got, bufSize - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                if (resp.code == 200) {
+                    // 仅截取开头有界前缀后立刻 cancel，避免 close() 排空多 GB 响应体
+                    call.cancel()
+                }
+                cacheStart = offset
+                cacheData = if (got == buf.size) buf else buf.copyOf(got)
             }
         } finally {
             activeCall.compareAndSet(call, null)

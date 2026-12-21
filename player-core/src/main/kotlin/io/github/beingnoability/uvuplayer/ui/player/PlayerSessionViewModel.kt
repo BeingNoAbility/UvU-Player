@@ -14,6 +14,7 @@ import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
+import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
@@ -50,7 +51,7 @@ import kotlin.math.roundToInt
  * - 播前轻探测路由、播前错误应用内自动回退、进度落盘与同目录流式字幕由 [EpisodeLoader]、[PlaybackProgressCoordinator]、[SubtitleAndTrackCoordinator] 分工协作。
  */
 class PlayerSessionViewModel(
-    appContext: Context,
+    private val appContext: Context,
     val isTvDevice: Boolean,
     initialLogger: AppLogger?,
     recordRepo: PlaybackRecordRepository = PlaybackRecordRepositoryImpl.get(appContext),
@@ -79,8 +80,9 @@ class PlayerSessionViewModel(
                 passthroughModeProvider = { latestSettings.audioPassthroughMode },
                 tvRefreshRateModeProvider = { latestSettings.tvRefreshRateMode },
                 hdrOverlayBrightnessProvider = { latestSettings.hdrOverlayBrightness },
-                onCompatibilityFallbackRequired = { _, profile ->
-                    episodeLoaderRef?.notifyRuntimeFallbackNeeded(profile)
+                enginePreferenceProvider = { latestSettings.enginePreference },
+                onCompatibilityFallbackRequired = { _, profile, loadStillAwaitingTerminal ->
+                    handleMedia3RuntimeFallback(profile, loadStillAwaitingTerminal)
                 },
             )
         },
@@ -206,7 +208,12 @@ class PlayerSessionViewModel(
         _uiState.update { it.syncFromSettings(previous, effective) }
         subtitleTrackCoordinator.applySubtitleStyleUpdates(previous, effective, engine)
         if (!engine.needsInit() &&
-            (previous.enableLogs != effective.enableLogs || previous.logLevel != effective.logLevel)
+            (previous.enableLogs != effective.enableLogs ||
+                previous.logLevel != effective.logLevel ||
+                previous.cacheSize != effective.cacheSize ||
+                previous.cacheSecs != effective.cacheSecs ||
+                previous.audioOutput != effective.audioOutput ||
+                previous.hwdec != effective.hwdec)
         ) {
             engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(effective))
         }
@@ -217,6 +224,7 @@ class PlayerSessionViewModel(
         request: PlayerLaunchRequest,
         settings: PlayerSessionSettings = latestSettings,
         forceReload: Boolean = false,
+        overrideMpvFallbackProfile: MpvLaunchProfile? = null,
     ) {
         require(request.initialPositionMs >= 0L) { "初始播放位置不能为负数" }
         if (settings !== latestSettings) mergeGlobalSettings(settings)
@@ -275,6 +283,7 @@ class PlayerSessionViewModel(
                 onSeekTo = ::performSeekTo,
                 onShowToast = ::showToast,
                 onPickLocalFile = { mimeTypes, cb -> _pickLocalFileRequests.tryEmit(PickLocalFileRequest(mimeTypes, cb)) },
+                overrideMpvFallbackProfile = overrideMpvFallbackProfile,
             )
             if (startedEpisode != null && activeLoadRequestId == requestId) {
                 startPostResumeTasks(requestId, startedEpisode.first, startedEpisode.second)
@@ -421,9 +430,40 @@ class PlayerSessionViewModel(
         engineApply()
     }
 
+    private fun handleMedia3RuntimeFallback(profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) {
+        if (latestSettings.enginePreference != io.github.beingnoability.uvuplayer.core.player.EnginePreference.AUTO) {
+            return
+        }
+        if (loadStillAwaitingTerminal) {
+            episodeLoaderRef?.notifyRuntimeFallbackNeeded(profile)
+            return
+        }
+        // 已进入 STATE_READY→首帧窗口：通过独立切换协程无错切换到 MPV，不篡改全局 enginePreference=AUTO
+        val req = _uiState.value.currentRequest ?: return
+        val resumePos = engine.position.value.coerceAtLeast(0L)
+        showToast("已自动切换兼容内核播放")
+        submitLaunchRequest(
+            request = req.copy(initialPositionMs = resumePos),
+            settings = latestSettings,
+            forceReload = true,
+            overrideMpvFallbackProfile = profile,
+        )
+    }
+
     fun selectHwdec(mode: String) =
         applyRuntimeSetting({ it.copy(hwdec = mode) }, { it.copy(currentHwdec = mode) }) {
-            // 仅兼容核 MPV 生效，下一次加载应用
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(hwdec = mode) }
+                }
+            }
+            if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
+                engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(latestSettings))
+                showToast("已应用解码模式（部分切换下次加载生效）")
+            } else {
+                showToast("已保存兼容内核解码模式")
+            }
         }
 
     fun selectHdrMode(mode: HdrMode) =
@@ -431,7 +471,18 @@ class PlayerSessionViewModel(
 
     fun selectAudioOutput(ao: String) =
         applyRuntimeSetting({ it.copy(audioOutput = ao) }, { it.copy(currentAudioOutput = ao) }) {
-            // 仅兼容核 MPV 生效
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(audioOutput = ao) }
+                }
+            }
+            if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
+                engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(latestSettings))
+                showToast("已应用音频输出后端（下次加载完全生效）")
+            } else {
+                showToast("已保存兼容内核音频输出设置")
+            }
         }
 
     fun updateSubScale(value: Float) =
@@ -482,7 +533,6 @@ class PlayerSessionViewModel(
                         ),
                     )
                     _uiState.update { it.copy(userPickedSubtitle = true) }
-                    showToast("已加载外挂字幕")
                 },
                 onFailure = { error -> showToast("字幕加载失败：${error.message ?: "无法读取"}") },
             )
@@ -522,7 +572,6 @@ class PlayerSessionViewModel(
             if (activeLoadRequestId != requestId) return@launch
             engine.addExternalSubtitle(source)
             _uiState.update { it.copy(userPickedSubtitle = true) }
-            showToast("已加载字幕：${picked.displayName}")
         }
     }
 

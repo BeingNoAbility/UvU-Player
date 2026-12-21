@@ -27,7 +27,7 @@ object PlaybackOptionDescriptors {
     val hdrModeOptions: List<PlaybackOptionDescriptor<HdrMode>> = listOf(
         PlaybackOptionDescriptor(HdrMode.AUTO, "自动 (支持则 HDR 直通，否则 Tone-Map)"),
         PlaybackOptionDescriptor(HdrMode.TONE_MAP_SDR, "强制 Tone-Map 到 SDR"),
-        PlaybackOptionDescriptor(HdrMode.HDR_PASSTHROUGH, "强制 HDR 直通 (Vulkan)"),
+        PlaybackOptionDescriptor(HdrMode.HDR_PASSTHROUGH, "强制 HDR 直通"),
         PlaybackOptionDescriptor(HdrMode.OFF, "关闭 HDR 处理"),
     )
 

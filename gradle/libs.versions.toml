@@ -2,7 +2,7 @@
 # 版本选择原则: 与 libmpv-android 对齐(AGP/Gradle/SDK/NDK/CMake/JDK), Kotlin/Jetpack Compose 取官方稳定版
 
 [versions]
-# === 构建工具(与 libmpv-android v1.0.0 对齐) ===
+# === 构建工具(与 libmpv-android v1.1.0 对齐) ===
 android-gradle = "9.1.0"
 kotlin = "2.3.21"
 gradle = "9.4.1"
@@ -75,7 +75,7 @@ ktor-logging = { module = "io.ktor:ktor-client-logging", version.ref = "ktor" }
 re2j = { module = "com.google.re2j:re2j", version.ref = "re2j" }
 
 # === Android SMB2/3 客户端 ===
-# SMB 在 Android 应用层通过 ProxyFileDescriptor 接入, 不编进 libmpv/FFmpeg。
+# SMB 在 Android 应用层通过 MediaByteSource / SmbDataSource / LoopbackRangeBridge 接入，不编进 libmpv/FFmpeg。
 smbj = { module = "com.hierynomus:smbj", version.ref = "smbj" }
 slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 

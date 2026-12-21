@@ -208,18 +208,11 @@ class WebDavMediaSourceProvider(
         }
         val request = requestBuilder.build()
 
-        val client = okHttpClientProvider().newBuilder()
-            .followRedirects(true)
-            .addNetworkInterceptor { chain ->
-                val req = chain.request()
-                val origHostUrl = media.url
-                if (!webDavUrlsHaveSameOrigin(origHostUrl, req.url.toString())) {
-                    chain.proceed(req.newBuilder().removeHeader("Authorization").build())
-                } else {
-                    chain.proceed(req)
-                }
-            }
-            .build()
+        val client = PlaybackOkHttpFactory.createPlaybackClient(
+            initialUrl = media.url,
+            redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
+            baseClient = okHttpClientProvider(),
+        )
 
         val call = client.newCall(request)
         try {

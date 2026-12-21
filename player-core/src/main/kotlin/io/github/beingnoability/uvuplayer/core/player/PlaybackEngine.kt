@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.core.player
 import android.view.Surface
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.media3.ContainerProbeResult
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.SharedFlow
@@ -95,6 +96,7 @@ data class PlaybackMediaSource(
     val siblingNamesInDir: List<String> = emptyList(),
     val siblingByteSourceOpener: ((fileName: String) -> MediaByteSource?)? = null,
     val mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
+    val probeResult: ContainerProbeResult? = null,
 )
 
 /**
@@ -120,6 +122,7 @@ interface PlaybackEngine : AutoCloseable {
     fun attachSurface(surface: Surface)
     fun updateSurfaceSize(width: Int, height: Int)
     fun detachSurface()
+    fun detachSurface(surface: Surface) = detachSurface()
 
     suspend fun beginSourceSwitch()
     fun releaseAsync(): Deferred<Unit>

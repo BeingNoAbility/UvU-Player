@@ -53,7 +53,12 @@ internal object UvuLibAssBridge {
         val cfgFile = File(cfgDir, "fonts.conf")
         val existing = runCatching { if (cfgFile.isFile) cfgFile.readText(Charsets.UTF_8) else null }.getOrNull()
         if (existing != xml) {
-            cfgFile.writeText(xml, Charsets.UTF_8)
+            val tmpFile = File(cfgDir, "fonts.conf.tmp.${Thread.currentThread().id}")
+            tmpFile.writeText(xml, Charsets.UTF_8)
+            if (!tmpFile.renameTo(cfgFile)) {
+                cfgFile.writeText(xml, Charsets.UTF_8)
+                tmpFile.delete()
+            }
         }
         return cfgFile
     }
@@ -211,8 +216,14 @@ internal object UvuLibAssBridge {
         dstAtlasBuffer: ByteBuffer,
     ): Boolean = handle != 0L && nativeCopyGlAtlas(handle, outQuads, dstAtlasBuffer)
 
-    fun drainLogs(handle: Long): Array<String>? =
-        if (handle != 0L) nativeDrainLogs(handle) else null
+    fun drainLogs(handle: Long): Array<String>? {
+        if (handle == 0L) return null
+        val raw = nativeDrainLogs(handle) ?: return null
+        return Array(raw.size) { i ->
+            val bytes = raw[i]
+            if (bytes != null) String(bytes, Charsets.UTF_8) else ""
+        }
+    }
 
     fun destroy(handle: Long) {
         if (handle != 0L) nativeDestroy(handle)
@@ -306,6 +317,6 @@ internal object UvuLibAssBridge {
         outQuads: IntArray,
         dstAtlasBuffer: ByteBuffer,
     ): Boolean
-    @JvmStatic private external fun nativeDrainLogs(handle: Long): Array<String>?
+    @JvmStatic private external fun nativeDrainLogs(handle: Long): Array<ByteArray?>?
     @JvmStatic private external fun nativeDestroy(handle: Long)
 }

@@ -5,6 +5,7 @@ import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.msfscc.fileinformation.FileStandardInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
@@ -31,6 +32,10 @@ internal interface SmbAbortable {
     fun abort()
 }
 
+internal class SmbServerRequiresSigningException(
+    message: String = "SMB server requires message signing",
+) : IOException(message)
+
 /** 只封装 SMBJ，不把第三方类型泄漏到 commonMain。所有调用方必须在 IO 调度器执行。 */
 internal class AndroidSmbClient(
     private val connection: SmbConnection,
@@ -42,22 +47,31 @@ internal class AndroidSmbClient(
     @Volatile private var activeClient: SMBClient = createClient(signingRequired = shouldStartWithSigning(connection))
 
     /**
-     * SMBJ 0.14 要求启用 SMB 3.x 时 `withSigningEnabled(true)`（仅表示支持协商签名，不强制每包签名）；
-     * `withSigningRequired(false)` 在局域网 NAS 未要求签名时免签名直读，遇到强制签名服务器再按需开启 `withSigningRequired(true)`。
+     * SMBJ 0.14 在启用 SMB 3.x 方言时强制要求 `withSigningEnabled(true)`，且 `Session.send()` 会对所有非访客请求逐包签名；
+     * 因此当服务器未要求签名且未开启加密时，优先使用 SMB 2.1/2.0.2 + `withSigningEnabled(false)` 零签名高速通道；
+     * 若握手发现 `connectionContext.isServerRequiresSigning` 或仅支持 SMB 3.x / 强制签名，再缓存并自动切换 SMB 3.x 签名连接。
      */
-    private fun createClient(signingRequired: Boolean): SMBClient = SMBClient(
-        SmbConfig.builder()
+    private fun createClient(signingRequired: Boolean): SMBClient {
+        val builder = SmbConfig.builder()
             .withTimeout(30, TimeUnit.SECONDS)
             .withSoTimeout(30, TimeUnit.SECONDS)
             .withReadTimeout(30, TimeUnit.SECONDS)
             .withWriteTimeout(30, TimeUnit.SECONDS)
             .withNegotiatedBufferSize()
-            .withSigningEnabled(true)
-            .withSigningRequired(signingRequired)
             .withEncryptData(connection.requireEncryption)
             .withSocketFactory(socketFactory)
-            .build(),
-    )
+        if (signingRequired || connection.requireEncryption) {
+            builder
+                .withSigningEnabled(true)
+                .withSigningRequired(signingRequired)
+        } else {
+            builder
+                .withDialects(SMB2Dialect.SMB_2_1, SMB2Dialect.SMB_2_0_2)
+                .withSigningEnabled(false)
+                .withSigningRequired(false)
+        }
+        return SMBClient(builder.build())
+    }
 
     fun list(path: String): List<MediaEntry> = withShare { share ->
         share.list(normalizePath(path))
@@ -138,7 +152,7 @@ internal class AndroidSmbClient(
             markConnectionRequiresSigning(connection)
             runCatching { activeClient.close() }
             activeClient = createClient(signingRequired = true)
-            val connected = connectShareOnce(activeClient)
+            val connected = connectShareOnce(activeClient, signingRequired = true)
             try {
                 block(connected.share)
             } finally {
@@ -151,21 +165,21 @@ internal class AndroidSmbClient(
     internal fun connectShare(): ConnectedShare {
         val startedSigned = shouldStartWithSigning(connection)
         return try {
-            connectShareOnce(activeClient)
+            connectShareOnce(activeClient, signingRequired = startedSigned)
         } catch (firstError: Throwable) {
             if (aborted || startedSigned || !isSigningRequiredError(firstError)) {
                 throw firstError
             }
-            // 服务器强制要求 SMB2 签名（如 Windows 11 24H2 / 严格 NAS）：缓存标记并自动重试一次
+            // 服务器强制要求 SMB2/3 签名或仅支持 SMB3（如 Windows 11 24H2 / 严格 NAS）：缓存标记并自动重试一次
             markConnectionRequiresSigning(connection)
             runCatching { activeClient.close() }
             val signedClient = createClient(signingRequired = true)
             activeClient = signedClient
-            connectShareOnce(signedClient)
+            connectShareOnce(signedClient, signingRequired = true)
         }
     }
 
-    private fun connectShareOnce(smbClient: SMBClient): ConnectedShare {
+    private fun connectShareOnce(smbClient: SMBClient, signingRequired: Boolean): ConnectedShare {
         if (aborted) throw IOException("SMB 客户端已中止")
         val tcp = smbClient.connect(connection.host, connection.port)
         activeConnection = tcp
@@ -175,6 +189,9 @@ internal class AndroidSmbClient(
             throw IOException("SMB 客户端已中止")
         }
         return try {
+            if (!signingRequired && !connection.requireEncryption && tcp.connectionContext.isServerRequiresSigning) {
+                throw SmbServerRequiresSigningException()
+            }
             val authentication = AuthenticationContext(
                 connection.username,
                 connection.password.toCharArray(),
@@ -229,12 +246,14 @@ internal class AndroidSmbClient(
             var cur: Throwable? = error
             var depth = 0
             while (cur != null && depth < 8) {
+                if (cur is SmbServerRequiresSigningException) return true
                 val msg = cur.message.orEmpty().lowercase()
                 val cls = cur::class.java.simpleName.lowercase()
                 if ("signing" in msg ||
                     "signature" in msg ||
-                    "status_access_denied" in msg ||
                     "invalid_signature" in msg ||
+                    "dialect" in msg ||
+                    "status_not_supported" in msg ||
                     "signing" in cls
                 ) {
                     return true
