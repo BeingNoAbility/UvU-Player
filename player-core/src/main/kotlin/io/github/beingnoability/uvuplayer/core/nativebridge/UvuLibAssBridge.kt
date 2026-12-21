@@ -1,0 +1,311 @@
+package io.github.beingnoability.uvuplayer.core.nativebridge
+
+import android.content.Context
+import android.graphics.Bitmap
+import java.io.File
+import java.nio.ByteBuffer
+
+/**
+ * 复用 `libmpv.so` 导出的 219 个 `libass` 符号的 JNI 桥：
+ * - 生成持久化 `fonts.conf`（将 `<cachedir>` 重定向至应用可写 `cacheDir/fontconfig`，修复 `/var/local/cache/fontconfig` 不可写导致的 1–4s 起播扫描卡顿）；
+ * - 支持脏区预乘 RGBA `Bitmap` 直写与 GLES `ALPHA_8` 纹理图集两种输出路径。
+ */
+internal object UvuLibAssBridge {
+    const val RENDER_UNCHANGED = 0
+    const val RENDER_RENDERED = 1
+    const val RENDER_CLEARED = 2
+
+    const val OVERRIDE_MODE_NO = 0
+    const val OVERRIDE_MODE_SCALE = 1
+    const val OVERRIDE_MODE_FORCE = 2
+
+    fun isAvailable(): Boolean {
+        if (!UvuNativeLoader.ensureLibAssLoaded()) return false
+        return runCatching { nativeIsAvailable() }.getOrDefault(false)
+    }
+
+    /**
+     * 在 `context.filesDir/fontconfig/fonts.conf` 生成持久化 Fontconfig 配置文件，
+     * 返回绝对路径供 `ass_set_fonts()` 使用。
+     */
+    fun ensureFontConfigFile(
+        context: Context,
+        extraFontDirs: List<File> = emptyList(),
+    ): File {
+        val cfgDir = File(context.filesDir, "fontconfig").apply { mkdirs() }
+        val cacheDir = File(context.cacheDir, "fontconfig").apply { mkdirs() }
+        val subtitleFontsDir = File(context.filesDir, "subtitle_fonts").apply { mkdirs() }
+
+        val scanDirs = buildList {
+            add(subtitleFontsDir.absolutePath)
+            extraFontDirs.forEach { dir ->
+                if (dir.exists() && dir.isDirectory) add(dir.absolutePath)
+            }
+            listOf("/system/fonts", "/product/fonts", "/system_ext/fonts").forEach { sysDir ->
+                if (File(sysDir).isDirectory) add(sysDir)
+            }
+        }.distinct()
+
+        val xml = buildFontConfigXml(
+            cacheDirPath = cacheDir.absolutePath,
+            fontDirPaths = scanDirs,
+        )
+        val cfgFile = File(cfgDir, "fonts.conf")
+        val existing = runCatching { if (cfgFile.isFile) cfgFile.readText(Charsets.UTF_8) else null }.getOrNull()
+        if (existing != xml) {
+            cfgFile.writeText(xml, Charsets.UTF_8)
+        }
+        return cfgFile
+    }
+
+    /** 查找系统默认 CJK 兜底字体路径（供无 Fontconfig 命中时立即渲染中文/日文字幕）。 */
+    fun findDefaultFallbackFontPath(): String? {
+        val candidates = listOf(
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSerifCJK-Regular.ttc",
+            "/product/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/DroidSansFallback.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+        )
+        return candidates.firstOrNull { File(it).isFile }
+    }
+
+    internal fun buildFontConfigXml(
+        cacheDirPath: String,
+        fontDirPaths: List<String>,
+    ): String = buildString {
+        appendLine("""<?xml version="1.0"?>""")
+        appendLine("""<!DOCTYPE fontconfig SYSTEM "fonts.dtd">""")
+        appendLine("<fontconfig>")
+        fontDirPaths.forEach { dir ->
+            append("  <dir>").append(escapeXml(dir)).appendLine("</dir>")
+        }
+        append("  <cachedir>").append(escapeXml(cacheDirPath)).appendLine("</cachedir>")
+        appendLine("</fontconfig>")
+    }
+
+    private fun escapeXml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    fun create(
+        fontsDir: String?,
+        fontConfigPath: String?,
+        defaultFontPath: String?,
+        defaultFontFamily: String?,
+        glyphCacheMax: Int,
+        bitmapCacheMb: Int,
+    ): Long {
+        if (!isAvailable()) return 0L
+        return nativeCreate(
+            fontsDir = fontsDir,
+            fontConfigPath = fontConfigPath,
+            defaultFontPath = defaultFontPath,
+            defaultFontFamily = defaultFontFamily,
+            glyphCacheMax = glyphCacheMax,
+            bitmapCacheMb = bitmapCacheMb,
+        )
+    }
+
+    fun reloadFonts(
+        handle: Long,
+        fontConfigPath: String?,
+        defaultFontPath: String?,
+        defaultFontFamily: String?,
+    ) {
+        if (handle != 0L) nativeReloadFonts(handle, fontConfigPath, defaultFontPath, defaultFontFamily)
+    }
+
+    fun addFont(handle: Long, name: String, data: ByteArray) {
+        if (handle != 0L && name.isNotBlank() && data.isNotEmpty()) nativeAddFont(handle, name, data)
+    }
+
+    fun clearFonts(handle: Long) {
+        if (handle != 0L) nativeClearFonts(handle)
+    }
+
+    fun setFrameGeometry(
+        handle: Long,
+        frameW: Int,
+        frameH: Int,
+        storageW: Int,
+        storageH: Int,
+        marginT: Int,
+        marginB: Int,
+        marginL: Int,
+        marginR: Int,
+        useMargins: Boolean,
+        par: Double,
+    ) {
+        if (handle != 0L) {
+            nativeSetFrameGeometry(
+                handle, frameW, frameH, storageW, storageH,
+                marginT, marginB, marginL, marginR, useMargins, par,
+            )
+        }
+    }
+
+    fun setStyleOverride(
+        handle: Long,
+        mode: Int,
+        fontScale: Double,
+        fontName: String?,
+        fontSize: Double,
+        primaryColorAssRgba: Int,
+        outlineColorAssRgba: Int,
+        backColorAssRgba: Int,
+        bold: Boolean,
+        outline: Double,
+        shadow: Double,
+        borderStyle: Int,
+        marginV: Int,
+        linePosition: Double,
+    ) {
+        if (handle != 0L) {
+            nativeSetStyleOverride(
+                handle, mode, fontScale, fontName, fontSize,
+                primaryColorAssRgba, outlineColorAssRgba, backColorAssRgba,
+                bold, outline, shadow, borderStyle, marginV, linePosition,
+            )
+        }
+    }
+
+    fun openStreamingTrack(handle: Long, codecPrivate: ByteArray, pruneDelayMs: Long = 60_000L): Boolean =
+        handle != 0L && nativeOpenStreamingTrack(handle, codecPrivate, pruneDelayMs)
+
+    fun processChunk(handle: Long, chunk: ByteArray, startMs: Long, durationMs: Long) {
+        if (handle != 0L && chunk.isNotEmpty()) nativeProcessChunk(handle, chunk, startMs, durationMs)
+    }
+
+    fun openMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean =
+        handle != 0L && scriptUtf8.isNotEmpty() && nativeOpenMemoryTrack(handle, scriptUtf8)
+
+    fun flushEvents(handle: Long) {
+        if (handle != 0L) nativeFlushEvents(handle)
+    }
+
+    fun clearTrack(handle: Long) {
+        if (handle != 0L) nativeClearTrack(handle)
+    }
+
+    fun renderToBitmap(
+        handle: Long,
+        timeMs: Long,
+        bitmap: Bitmap,
+        hdrDimmer: Float,
+        outDirtyRect: IntArray?,
+    ): Int = if (handle != 0L) nativeRenderToBitmap(handle, timeMs, bitmap, hdrDimmer, outDirtyRect) else RENDER_UNCHANGED
+
+    fun prepareGlAtlas(
+        handle: Long,
+        timeMs: Long,
+        hdrDimmer: Float,
+        outMeta: IntArray,
+    ): Int = if (handle != 0L) nativePrepareGlAtlas(handle, timeMs, hdrDimmer, outMeta) else RENDER_UNCHANGED
+
+    fun copyGlAtlas(
+        handle: Long,
+        outQuads: IntArray,
+        dstAtlasBuffer: ByteBuffer,
+    ): Boolean = handle != 0L && nativeCopyGlAtlas(handle, outQuads, dstAtlasBuffer)
+
+    fun drainLogs(handle: Long): Array<String>? =
+        if (handle != 0L) nativeDrainLogs(handle) else null
+
+    fun destroy(handle: Long) {
+        if (handle != 0L) nativeDestroy(handle)
+    }
+
+    /** 将 Android ARGB (`0xAARRGGBB`) 转为 libass `ASS_Style` 颜色格式 (`0xRRGGBBAA`，其中 AA=0x00 不透明、0xFF 全透明)。 */
+    internal fun argbToLibAssColor(argb: Int): Int {
+        val a = (argb ushr 24) and 0xFF
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val invA = 255 - a
+        return (r shl 24) or (g shl 16) or (b shl 8) or invA
+    }
+
+    @JvmStatic private external fun nativeIsAvailable(): Boolean
+    @JvmStatic private external fun nativeCreate(
+        fontsDir: String?,
+        fontConfigPath: String?,
+        defaultFontPath: String?,
+        defaultFontFamily: String?,
+        glyphCacheMax: Int,
+        bitmapCacheMb: Int,
+    ): Long
+    @JvmStatic private external fun nativeReloadFonts(
+        handle: Long,
+        fontConfigPath: String?,
+        defaultFontPath: String?,
+        defaultFontFamily: String?,
+    )
+    @JvmStatic private external fun nativeAddFont(handle: Long, name: String, data: ByteArray)
+    @JvmStatic private external fun nativeClearFonts(handle: Long)
+    @JvmStatic private external fun nativeSetFrameGeometry(
+        handle: Long,
+        frameW: Int,
+        frameH: Int,
+        storageW: Int,
+        storageH: Int,
+        marginT: Int,
+        marginB: Int,
+        marginL: Int,
+        marginR: Int,
+        useMargins: Boolean,
+        par: Double,
+    )
+    @JvmStatic private external fun nativeSetStyleOverride(
+        handle: Long,
+        mode: Int,
+        fontScale: Double,
+        fontName: String?,
+        fontSize: Double,
+        primaryColorRgba: Int,
+        outlineColorRgba: Int,
+        backColorRgba: Int,
+        bold: Boolean,
+        outline: Double,
+        shadow: Double,
+        borderStyle: Int,
+        marginV: Int,
+        linePosition: Double,
+    )
+    @JvmStatic private external fun nativeOpenStreamingTrack(
+        handle: Long,
+        codecPrivate: ByteArray,
+        pruneDelayMs: Long,
+    ): Boolean
+    @JvmStatic private external fun nativeProcessChunk(
+        handle: Long,
+        chunk: ByteArray,
+        startMs: Long,
+        durationMs: Long,
+    )
+    @JvmStatic private external fun nativeOpenMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean
+    @JvmStatic private external fun nativeFlushEvents(handle: Long)
+    @JvmStatic private external fun nativeClearTrack(handle: Long)
+    @JvmStatic private external fun nativeRenderToBitmap(
+        handle: Long,
+        timeMs: Long,
+        bitmap: Bitmap,
+        hdrDimmer: Float,
+        outDirtyRect: IntArray?,
+    ): Int
+    @JvmStatic private external fun nativePrepareGlAtlas(
+        handle: Long,
+        timeMs: Long,
+        hdrDimmer: Float,
+        outMeta: IntArray,
+    ): Int
+    @JvmStatic private external fun nativeCopyGlAtlas(
+        handle: Long,
+        outQuads: IntArray,
+        dstAtlasBuffer: ByteBuffer,
+    ): Boolean
+    @JvmStatic private external fun nativeDrainLogs(handle: Long): Array<String>?
+    @JvmStatic private external fun nativeDestroy(handle: Long)
+}
