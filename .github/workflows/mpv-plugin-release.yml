@@ -30,6 +30,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: desktop-mpv-plugin/daemon/go.mod
+          cache: false
 
       - name: Assemble clean standalone mirror tree (source + spec/fixtures, zero binaries)
         run: |
@@ -91,11 +92,15 @@ jobs:
           (cd dist/archives && sha256sum * > SHA256SUMS.txt)
 
       - name: Push clean source mirror to uvu-mpv-plugin (if token configured)
-        if: ${{ secrets.UVU_MPV_MIRROR_TOKEN != '' && (github.event_name == 'push' || inputs.push_mirror) }}
+        if: ${{ github.event_name == 'push' || inputs.push_mirror }}
         env:
           MIRROR_TOKEN: ${{ secrets.UVU_MPV_MIRROR_TOKEN }}
           MIRROR_REPO: ${{ vars.UVU_MPV_MIRROR_REPO || 'BeingNoAbility/uvu-mpv-plugin' }}
         run: |
+          if [[ -z "${MIRROR_TOKEN}" ]]; then
+            echo "UVU_MPV_MIRROR_TOKEN not configured; skipping mirror push."
+            exit 0
+          fi
           cd dist/mirror
           git init -b main
           git config user.name "github-actions[bot]"
