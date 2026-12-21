@@ -30,6 +30,7 @@ import kotlin.math.ln
 
 /** 可测原生 mpv 句柄抽象（生产实现包装 libmpv-android [MPVLib]，JVM 契约测试可注入模拟实现）。 */
 internal interface NativeMpv {
+    fun requestLogMessages(minLevel: String): Int
     fun setOptionString(name: String, value: String)
     fun init()
     fun attachBridges(sink: NativeMpvEventSink)
@@ -55,6 +56,7 @@ internal fun interface NativeMpvFactory {
 
 internal interface NativeMpvEventSink {
     fun onNativeEvent(owner: NativeMpv, eventId: Int)
+    fun onNativeEndFile(owner: NativeMpv, reason: Int, error: Int)
     fun onNativeProperty(owner: NativeMpv, name: String, value: Any?)
     fun onFastTimePos(owner: NativeMpv, positionMs: Long)
     fun onNativeErrorLog(owner: NativeMpv, prefix: String, level: Int, text: String)
@@ -114,12 +116,20 @@ internal data class ActiveLoad(
  * - [MpvLaunchProfile.DV5_TONEMAP]：`vo=gpu-next` + `opengl`（`libplacebo` MMR 色彩重塑）。
  */
 internal object MpvConfigSpec {
+    private val ALLOWED_LOG_LEVELS = setOf("no", "fatal", "error", "warn", "info", "v", "debug", "trace")
+
+    /** 白名单归一化 mpv 日志级别：默认关闭诊断日志时恒返回 `"no"`（严格执行 CR-017）。 */
+    fun resolveLogLevel(enableLogs: Boolean, rawLogLevel: String): String {
+        if (!enableLogs) return "no"
+        val normalized = rawLogLevel.trim().lowercase()
+        return if (normalized in ALLOWED_LOG_LEVELS) normalized else "info"
+    }
+
     fun initOptions(
         config: PlayerConfig,
         profile: MpvLaunchProfile,
         isConstrainedMemory: Boolean,
-        hasLogger: Boolean,
-    ): List<Pair<String, String>> = buildList(28) {
+    ): List<Pair<String, String>> = buildList(26) {
         val vo = if (profile == MpvLaunchProfile.DV5_TONEMAP) "gpu-next" else "gpu"
         add("vo" to vo)
         add("gpu-context" to "android")
@@ -133,7 +143,6 @@ internal object MpvConfigSpec {
         add("audio-pitch-correction" to "yes")
         add("cache" to "yes")
         add("demuxer-seekable-cache" to "yes")
-        add("demuxer-seekable-cache-min" to "75%")
         add("cache-on-disk" to "no")
         add("vd-lavc-threads" to "0")
         add("framedrop" to "vo")
@@ -147,7 +156,6 @@ internal object MpvConfigSpec {
         add("keep-open" to "yes")
         add("pause" to "yes")
         add("network-timeout" to "30")
-        add("log-level" to if (hasLogger) config.logLevel else "error")
 
         val effectiveCacheMb = if (isConstrainedMemory) config.cacheSize.coerceAtMost(24) else config.cacheSize
         add("demuxer-max-bytes" to "${effectiveCacheMb}MiB")
@@ -224,6 +232,7 @@ internal sealed interface EngineCmd {
     sealed interface Native : EngineCmd {
         val owner: NativeMpv
         data class Event(override val owner: NativeMpv, val eventId: Int) : Native
+        data class EndFile(override val owner: NativeMpv, val reason: Int, val error: Int) : Native
         data class Property(override val owner: NativeMpv, val name: String, val value: Any?) : Native
         data class ErrorLog(override val owner: NativeMpv, val prefix: String, val level: Int, val text: String) : Native
         data class PositionConfirmed(override val owner: NativeMpv, val positionMs: Long) : Native
@@ -274,9 +283,12 @@ internal class MpvEngineActor(
 
     @Volatile var released: Boolean = false
         private set
+    @Volatile var logsEnabled: Boolean = false
+        private set
     @Volatile private var phaseSnapshot: EnginePhaseSnapshot = EnginePhaseSnapshot.IDLE
     @Volatile private var activeNativeOwner: NativeMpv? = null
     @Volatile private var hasUnconfirmedSeek: Boolean = false
+    private var lastDiagDecoderKey: String = ""
 
     // 仅由 mpv-actor-<id> 单线程访问
     private var surface: SurfaceSlot = SurfaceSlot()
@@ -406,6 +418,11 @@ internal class MpvEngineActor(
         nativeEvents.trySend(EngineCmd.Native.Event(owner, eventId))
     }
 
+    override fun onNativeEndFile(owner: NativeMpv, reason: Int, error: Int) {
+        if (released || owner !== activeNativeOwner) return
+        nativeEvents.trySend(EngineCmd.Native.EndFile(owner, reason, error))
+    }
+
     override fun onNativeProperty(owner: NativeMpv, name: String, value: Any?) {
         if (released || owner !== activeNativeOwner) return
         nativeEvents.trySend(EngineCmd.Native.Property(owner, name, value))
@@ -487,11 +504,19 @@ internal class MpvEngineActor(
         }
 
         try {
+            // CR-017 严格顺序：紧跟 create() 之后、任何 setOptionString() 与 init() 之前立即设置日志级别。
+            // v1.1.0 在 init() 之前不启动 event_thread，提前设为 "no" 可 100% 阻断默认 Release 原始 logcat 泄漏。
+            logsEnabled = config.enableLogs
+            val effectiveLogLevel = MpvConfigSpec.resolveLogLevel(config.enableLogs, config.logLevel)
+            val logRc = runCatching { mpv.requestLogMessages(effectiveLogLevel) }.getOrDefault(-1)
+            if (logRc != 0 && config.enableLogs) {
+                logger?.appEvent("MpvActor", "requestLogMessages failed (rc=$logRc)", LogLevel.WARN)
+            }
+
             val options = MpvConfigSpec.initOptions(
                 config = config,
                 profile = profile,
                 isConstrainedMemory = isConstrainedMemory(),
-                hasLogger = logger != null,
             )
             for ((k, v) in options) {
                 runCatching { mpv.setOptionString(k, v) }
@@ -544,6 +569,14 @@ internal class MpvEngineActor(
 
     private fun applyRuntimeConfigOnActor(config: PlayerConfig) {
         val ready = phase as? EnginePhase.Ready ?: return
+        if (ready.config.enableLogs != config.enableLogs || ready.config.logLevel != config.logLevel) {
+            logsEnabled = config.enableLogs
+            val effectiveLogLevel = MpvConfigSpec.resolveLogLevel(config.enableLogs, config.logLevel)
+            val logRc = runCatching { ready.mpv.requestLogMessages(effectiveLogLevel) }.getOrDefault(-1)
+            if (logRc != 0 && config.enableLogs) {
+                logger?.appEvent("MpvActor", "runtime requestLogMessages failed (rc=$logRc)", LogLevel.WARN)
+            }
+        }
         val props = MpvConfigSpec.runtimeProperties(config, ready.config, isConstrainedMemory())
         for ((k, v) in props) {
             runCatching { ready.mpv.setPropertyString(k, v) }
@@ -897,6 +930,7 @@ internal class MpvEngineActor(
 
         when (cmd) {
             is EngineCmd.Native.Event -> handleMpvEvent(ready, cmd.eventId)
+            is EngineCmd.Native.EndFile -> handleMpvEndFile(ready, cmd.reason, cmd.error)
             is EngineCmd.Native.Property -> handleMpvProperty(ready, cmd.name, cmd.value)
             is EngineCmd.Native.ErrorLog -> {
                 val active = ready.activeLoad ?: return
@@ -947,24 +981,12 @@ internal class MpvEngineActor(
                 }
             }
             MPVLib.MpvEvent.MPV_EVENT_END_FILE -> {
-                val wasReplaced = ready.nativeFileSlots.onEndFile()
-                if (wasReplaced) return
-                val err = resolveMpvEndFileError(
-                    recentLoadError = active?.recentMpvLoadError,
-                    awaitingFileLoad = active?.awaitingFileLoad == true,
-                    replacingFile = false,
-                    released = released,
+                // 兼容旧单测或旧版事件路径；libmpv 1.1.0 实际独占走 eventEndFile(reason, error)
+                handleMpvEndFile(
+                    ready = ready,
+                    reason = MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF,
+                    error = 0,
                 )
-                if (err != null) {
-                    active?.let { finishPendingInitialStarts(it, false) }
-                    loadReadyGate.publishError {
-                        _state.update {
-                            it.copy(status = PlaybackStatus.ERROR, error = err, paused = true, buffering = false)
-                        }
-                    }
-                } else if (loadReadyGate.shouldPublishTerminalEvent()) {
-                    _state.update { it.copy(status = PlaybackStatus.ENDED, eof = true, paused = true, buffering = false) }
-                }
             }
             MPVLib.MpvEvent.MPV_EVENT_SEEK -> {
                 hasUnconfirmedSeek = true
@@ -977,6 +999,56 @@ internal class MpvEngineActor(
             MPVLib.MpvEvent.MPV_EVENT_VIDEO_RECONFIG -> {
                 refreshMediaInfoOnActor(ready)
             }
+        }
+    }
+
+    private fun handleMpvEndFile(ready: EnginePhase.Ready, reason: Int, error: Int) {
+        // 1. 播放列表/重定向由 mpv 自动切向下一条目，绝不可扣减 nativeFileSlots 槽位计数
+        if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_REDIRECT) {
+            return
+        }
+        // 2. 吸收换源/切集主动替换触发的旧文件结束事件
+        val wasReplaced = ready.nativeFileSlots.onEndFile()
+        if (wasReplaced) return
+
+        val active = ready.activeLoad
+        // 3. 显式停止/退出：不误报错误或播完，但若仍在等待首帧启动必须解除挂起
+        if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_STOP ||
+            reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_QUIT
+        ) {
+            if (active != null && active.awaitingFileLoad) {
+                active.awaitingFileLoad = false
+                finishPendingInitialStarts(active, false)
+            }
+            return
+        }
+
+        // 4. 结构化错误回调（即使 requestLogMessages("no") 静默也能准确报告原因）
+        val isStructuredError = reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR || error < 0
+        val err = if (isStructuredError) {
+            active?.recentMpvLoadError?.trim()?.takeIf { it.isNotEmpty() }
+                ?: describeMpvErrorCode(error)
+        } else {
+            resolveMpvEndFileError(
+                recentLoadError = active?.recentMpvLoadError,
+                awaitingFileLoad = active?.awaitingFileLoad == true,
+                replacingFile = false,
+                released = released,
+            )
+        }
+
+        if (err != null) {
+            if (active != null) {
+                active.awaitingFileLoad = false
+                finishPendingInitialStarts(active, false)
+            }
+            loadReadyGate.publishError {
+                _state.update {
+                    it.copy(status = PlaybackStatus.ERROR, error = err, paused = true, buffering = false)
+                }
+            }
+        } else if (loadReadyGate.shouldPublishTerminalEvent()) {
+            _state.update { it.copy(status = PlaybackStatus.ENDED, eof = true, paused = true, buffering = false) }
         }
     }
 
@@ -1079,6 +1151,30 @@ internal class MpvEngineActor(
             isHardwareDecoded = isHw,
             audioPassthroughActive = false,
         )
+        if (PlaybackDiagLog.isEnabled() && w > 0 && h > 0) {
+            val hdrLabel = when {
+                hdr?.colormatrix.equals("dolbyvision", ignoreCase = true) -> "dv5"
+                hdr?.gamma == "pq" -> "hdr10"
+                hdr?.gamma == "hlg" -> "hlg"
+                else -> "sdr"
+            }
+            val diagKey = "$voName|$hwdec|$vCodec|$aCodec|$w|$h|$hdrLabel"
+            if (diagKey != lastDiagDecoderKey) {
+                lastDiagDecoderKey = diagKey
+                PlaybackDiagLog.decoder(
+                    engine = PlaybackEngineKind.MPV,
+                    videoCodec = vCodec,
+                    videoDecoder = if (isHw) "mpv-$hwdec" else "mpv-sw",
+                    isHw = isHw,
+                    audioMode = "mpv_pcm",
+                    audioCodec = aCodec,
+                    width = w,
+                    height = h,
+                    fps = fps,
+                    hdr = hdrLabel,
+                )
+            }
+        }
     }
 
     private fun refreshTracksOnActor(mpv: NativeMpv) {
@@ -1122,4 +1218,17 @@ internal class MpvEngineActor(
     companion object {
         private val nextActorId = AtomicLong(0L)
     }
+}
+
+/** 将 libmpv 1.1.0 `eventEndFile` 负错误码映射为清晰可读的中文用户提示（严禁硬编码魔数）。 */
+internal fun describeMpvErrorCode(error: Int): String = when (error) {
+    MPVLib.MpvError.MPV_ERROR_LOADING_FAILED -> "媒体打开或解封装失败"
+    MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED -> "音频输出初始化失败"
+    MPVLib.MpvError.MPV_ERROR_VO_INIT_FAILED -> "视频渲染初始化失败"
+    MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> "未找到可播放的音视频流"
+    MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT -> "无法识别的媒体格式"
+    MPVLib.MpvError.MPV_ERROR_UNSUPPORTED -> "当前媒体格式不受支持"
+    MPVLib.MpvError.MPV_ERROR_NOMEM -> "内存不足，无法继续播放"
+    MPVLib.MpvError.MPV_ERROR_GENERIC -> "兼容内核播放失败"
+    else -> if (error < 0) "兼容内核播放失败 (code=$error)" else "媒体打开失败"
 }

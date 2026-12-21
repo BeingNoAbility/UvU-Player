@@ -8,8 +8,8 @@ UvU-Player — 第三方组件与许可证 (THIRD-PARTY LICENSES)
 - Apache License 2.0 组件：其许可证全文见本文件下方「Apache License 2.0 全文」一节。
 - GPL / LGPL 组件（mpv、FFmpeg、JNA）：其许可证全文见随本程序附带的 LICENSE
   （GNU GPLv3）副本，以及 GNU 官网 https://www.gnu.org/licenses/ （GPLv2 / LGPLv2.1 全文）。
-- mpv 的各构建仓库（libmpv-android / mpv-android / mpv-winbuild）自身为 MIT 许可，
-  但其构建/分发的 mpv 二进制为 GPL-2.0+。
+- mpv 的各构建仓库（libmpv-android / mpv-android / mpv-winbuild）脚本通常为 MIT 许可，
+  但其构建/分发的 mpv 二进制产物为 GPL-2.0+ / GPL-3.0-or-later（libmpv-android 1.1.0 POM 声明 GPL-3.0）。
 - 弹弹play：弹幕匹配数据来源（免费 API 服务），非开源软件库。
   本程序为组合作品，整体按 GNU GPLv3（或更高版本）分发。
 
@@ -244,7 +244,7 @@ Ktor                      Apache-2.0   https://github.com/ktorio/ktor
 OkHttp                    Apache-2.0   https://github.com/square/okhttp
 SQLDelight                Apache-2.0   https://github.com/cashapp/sqldelight
 Coil                      Apache-2.0   https://github.com/coil-kt/coil
-OpenSSL (3.x)             Apache-2.0   https://www.openssl.org/
+Mbed TLS                  Apache-2.0   https://github.com/Mbed-TLS/mbedtls
 
 --------------------------------------------------------------------------------
 MIT 组件
@@ -255,7 +255,7 @@ libdovi (dovi_tool)       MIT          https://github.com/quietvoid/dovi_tool
 GPL / LGPL 组件（全文见随包 LICENSE 及 https://www.gnu.org/licenses/）
 --------------------------------------------------------------------------------
 mpv                       GPL-2.0-or-later                      https://github.com/mpv-player/mpv
-libmpv-android            MIT(构建仓库) / GPL-2.0+(mpv 产物)     https://github.com/jarnedemeulemeester/libmpv-android
+libmpv-android (1.1.0)    GPL-3.0-or-later (Maven Central 产物)  https://github.com/jarnedemeulemeester/libmpv-android
 mpv-android               MIT(应用代码) / GPL-2.0+(mpv)          https://github.com/mpv-android/mpv-android
 mpv-winbuild (zhongfly)   MIT(构建脚本) / GPL-2.0+(mpv 产物)     https://github.com/zhongfly/mpv-winbuild
 FFmpeg                    LGPL-2.1+ / GPL-2.0+                  https://ffmpeg.org/
@@ -266,6 +266,6 @@ JNA                       LGPL-2.1 / Apache-2.0                 https://github.c
 --------------------------------------------------------------------------------
 弹弹play                  免费弹幕 API 服务(弹幕匹配数据来源)    https://www.dandanplay.com/
 
-注：GNU GPL 没有 2.1 版，2.1 只属于 LGPL；mpv 本体为 GPL-2.0-or-later。
-mpv 的各构建仓库(libmpv-android / mpv-android / mpv-winbuild)自身为 MIT 许可，
-但其构建/分发的 mpv 二进制为 GPL-2.0+。本组合作品整体按 GNU GPLv3(或更高版本)分发。
+注：GNU GPL 没有 2.1 版，2.1 只属于 LGPL；mpv 本体为 GPL-2.0-or-later（libmpv-android 1.1.0 产物为 GPL-3.0）。
+mpv 的各构建仓库(libmpv-android / mpv-android / mpv-winbuild)构建脚本为 MIT 许可，
+但其构建/分发的 mpv 二进制为 GPL-2.0+ / GPL-3.0。本组合作品整体按 GNU GPLv3(或更高版本)分发。

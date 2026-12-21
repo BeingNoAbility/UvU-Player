@@ -293,6 +293,8 @@ class MpvPlayerEngine internal constructor(
         private var eventBridge: MpvEventBridge? = null
         private var logBridge: MpvLogBridge? = null
 
+        override fun requestLogMessages(minLevel: String): Int = raw.requestLogMessages(minLevel)
+
         override fun setOptionString(name: String, value: String) {
             raw.setOptionString(name, value)
         }
@@ -336,6 +338,11 @@ class MpvPlayerEngine internal constructor(
             sink.onNativeEvent(owner, eventId)
         }
 
+        override fun eventEndFile(reason: Int, error: Int) {
+            if (!active || actor.released) return
+            sink.onNativeEndFile(owner, reason, error)
+        }
+
         override fun eventProperty(property: String) = Unit
 
         override fun eventProperty(property: String, value: Long) {
@@ -370,7 +377,8 @@ class MpvPlayerEngine internal constructor(
         @Volatile var active: Boolean = true
 
         override fun logMessage(prefix: String, level: Int, text: String) {
-            if (active && !actor.released && level <= MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR) {
+            if (!active || actor.released || !actor.logsEnabled) return
+            if (level <= MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR) {
                 sink.onNativeErrorLog(owner, prefix, level, text)
             }
             val levelStr = when (level) {

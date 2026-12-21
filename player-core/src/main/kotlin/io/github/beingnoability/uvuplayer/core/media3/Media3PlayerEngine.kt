@@ -54,6 +54,7 @@ import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
+import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
@@ -165,7 +166,9 @@ internal class Media3PlayerEngine(
     @Volatile private var hasRenderedFirstFrame: Boolean = false
     @Volatile private var currentVideoDecoderName: String? = null
     @Volatile private var currentVideoIsHw: Boolean = true
+    @Volatile private var currentAudioDecoderName: String? = null
     @Volatile private var currentAudioPassthrough: Boolean = false
+    @Volatile private var lastDiagDecoderKey: String = ""
     @Volatile private var currentAudioCodecName: String? = null
     @Volatile private var currentAudioSampleRate: Int = 0
     @Volatile private var currentAudioChannels: Int = 0
@@ -245,6 +248,7 @@ internal class Media3PlayerEngine(
             initializedTimestampMs: Long,
             initializationDurationMs: Long,
         ) {
+            currentAudioDecoderName = decoderName
             currentAudioPassthrough = false
             publishMediaInfoSnapshot()
         }
@@ -344,6 +348,7 @@ internal class Media3PlayerEngine(
 
         override fun onRenderedFirstFrame() {
             hasRenderedFirstFrame = true
+            emitDecoderDiagIfChanged()
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1144,6 +1149,7 @@ internal class Media3PlayerEngine(
     private fun startPositionHeartbeatLocked() {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
+            var lastHealthAtMs = SystemClock.elapsedRealtime()
             while (isActive && !released) {
                 val p = player
                 if (p != null) {
@@ -1151,10 +1157,54 @@ internal class Media3PlayerEngine(
                     if (pos != _position.value) {
                         _position.value = pos
                     }
+                    if (PlaybackDiagLog.isEnabled() && p.isPlaying) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastHealthAtMs >= 10_000L) {
+                            lastHealthAtMs = now
+                            val bufMs = (p.bufferedPosition - pos).coerceAtLeast(0L)
+                            PlaybackDiagLog.health(
+                                engine = PlaybackEngineKind.MEDIA3,
+                                posMs = pos,
+                                dropped = droppedFramesTotal,
+                                bufMs = bufMs,
+                            )
+                        }
+                    }
                 }
                 delay(40L)
             }
         }
+    }
+
+    private fun emitDecoderDiagIfChanged() {
+        if (!PlaybackDiagLog.isEnabled() || !hasRenderedFirstFrame) return
+        val hdr = buildHdrInfo()
+        val hdrLabel = when {
+            hdr?.dolbyVisionProfile != null -> "dv${hdr.dolbyVisionProfile}"
+            hdr?.gamma == "pq" -> "hdr10"
+            hdr?.gamma == "hlg" -> "hlg"
+            else -> "sdr"
+        }
+        val audioMode = when {
+            currentAudioPassthrough -> "passthrough"
+            currentAudioDecoderName?.contains("ffmpeg", ignoreCase = true) == true -> "ffmpeg_sw"
+            else -> "pcm_hw"
+        }
+        val key = "$currentVideoDecoderName|$currentVideoIsHw|$audioMode|$currentAudioCodecName|$currentVideoW|$currentVideoH|$hdrLabel"
+        if (key == lastDiagDecoderKey) return
+        lastDiagDecoderKey = key
+        PlaybackDiagLog.decoder(
+            engine = PlaybackEngineKind.MEDIA3,
+            videoCodec = currentVideoCodec,
+            videoDecoder = currentVideoDecoderName,
+            isHw = currentVideoIsHw,
+            audioMode = audioMode,
+            audioCodec = currentAudioCodecName,
+            width = currentVideoW,
+            height = currentVideoH,
+            fps = currentVideoFps,
+            hdr = hdrLabel,
+        )
     }
 
     private fun resolveFrameRateStrategy(): Int = when (tvRefreshRateModeProvider()) {
@@ -1245,6 +1295,7 @@ internal class Media3PlayerEngine(
             isHardwareDecoded = currentVideoIsHw,
             audioPassthroughActive = currentAudioPassthrough,
         )
+        emitDecoderDiagIfChanged()
     }
 
     private fun applyEffectiveVolume() {

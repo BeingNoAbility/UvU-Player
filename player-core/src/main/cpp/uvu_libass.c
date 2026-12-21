@@ -85,8 +85,11 @@ static void init_ass_api_once(void) {
     }
 
     LOAD_ASS_SYM(ass_library_version);
-    if (g_ass.ass_library_version() == 0) {
-        LOGE("ass_library_version() returned 0");
+    int ver = g_ass.ass_library_version();
+    /* libass BCD layout: 0x[M:4][mm:8][pp:8][rev:12] -> Major+Minor in bits 20..31 (>> 20).
+     * Require same 0.17.x minor series AND >= 0.17.4 (ass_configure_prune). */
+    if ((ver >> 20) != (LIBASS_VERSION >> 20) || ver < 0x01704000) {
+        LOGE("libass ABI mismatch: runtime=0x%08x expected=0x%08x", ver, LIBASS_VERSION);
         return;
     }
 

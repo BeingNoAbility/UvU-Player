@@ -1,3 +1,14 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.compose.compiler)
@@ -5,9 +16,51 @@ plugins {
     alias(libs.plugins.sqldelight)
 }
 
+abstract class VerifyLibmpvArtifactSha256Task : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val aarFile: RegularFileProperty
+
+    @get:Input
+    abstract val expectedSha256: Property<String>
+
+    @get:OutputFile
+    abstract val stampFile: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val file = aarFile.get().asFile
+        require(file.isFile) { "Resolved libmpv AAR does not exist: ${file.absolutePath}" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        val expected = expectedSha256.get().lowercase()
+        if (actual != expected) {
+            error("libmpv AAR SHA-256 mismatch!\n  file:     ${file.absolutePath}\n  expected: $expected\n  actual:   $actual")
+        }
+        val stamp = stampFile.get().asFile
+        stamp.parentFile.mkdirs()
+        stamp.writeText("$actual  ${file.name}\n")
+    }
+}
+
+val libmpvAarVerification by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 android {
     namespace = "io.github.beingnoability.uvuplayer.core"
-    compileSdk = 36
+    // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（targetSdk 仍为 35，minSdk 仍为 26）
+    compileSdk = 37
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
@@ -83,6 +136,7 @@ dependencies {
     implementation(libs.media3.extractor)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.libmpv)
+    libmpvAarVerification(libs.libmpv)
 
     implementation(libs.sqldelight.android.driver)
     implementation(libs.sqldelight.coroutines)
@@ -99,4 +153,29 @@ sqldelight {
             packageName.set("io.github.beingnoability.uvuplayer.playback")
         }
     }
+}
+
+val verifyLibmpvArtifactSha256 = tasks.register<VerifyLibmpvArtifactSha256Task>("verifyLibmpvArtifactSha256") {
+    group = "verification"
+    description = "Verifies exact SHA-256 of resolved Maven Central dev.jdtech.mpv:libmpv:1.1.0 AAR."
+    aarFile.set(
+        project.layout.file(
+            libmpvAarVerification.elements.map { it.single().asFile },
+        ),
+    )
+    expectedSha256.set("20fd972e70d8e73bf8900d911f3ae0eeae354606baeb0fe58caa1a6380e196aa")
+    stampFile.set(layout.buildDirectory.file("verification/libmpv-1.1.0.sha256"))
+}
+
+tasks.register("printLibmpvAarPath") {
+    group = "verification"
+    description = "Prints the resolved path of the dev.jdtech.mpv:libmpv AAR for scripts/verify-libmpv-aar.sh."
+    val aarProvider = libmpvAarVerification.elements.map { it.single().asFile.absolutePath }
+    doLast {
+        println(aarProvider.get())
+    }
+}
+
+tasks.matching { it.name == "preBuild" || it.name == "check" }.configureEach {
+    dependsOn(verifyLibmpvArtifactSha256)
 }

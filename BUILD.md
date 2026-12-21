@@ -7,7 +7,7 @@
 ## 环境要求
 
 - **JDK 21**（Android Gradle 构建与 `:plugin-anime-core` 单测必需）
-- **Android SDK**（`compileSdk = 36`，含 NDK `29.0.14206865` / CMake `3.22.1` / Build Tools `37.0.0`，用于 `:player-core` C11 JNI 桥编译与 `libmpv` AAR 重编）
+- **Android SDK**（`compileSdk = 37`，含 `platforms;android-37.0` / NDK `29.0.14206865` / CMake `3.22.1` / Build Tools `37.0.0`，用于 `:player-core` C11 JNI 桥编译与消费 Maven Central `libmpv:1.1.0`）
 - **Rust + `aarch64-linux-android` / `armv7-linux-androideabi`**（仅在需要重新交叉编译 `tools/libdovi/` 时需要）
 - **Go 1.22+**（编译 `desktop-mpv-plugin/daemon`）
 - **Python 3 + `mpv`（`>= 0.37`）+ `ffmpeg`**（运行桌面端插件与 `scripts/test-mpv-integration.py` 集成测试）
@@ -16,24 +16,14 @@
 
 ---
 
-## 1. Android `libmpv` 双 ABI 内核（AAR）
+## 1. Android `libmpv` 双 ABI 内核与原生制品校验
 
-Android 端消费本地 Maven 仓库 `tools/libmpv/maven/dev/jdtech/mpv/libmpv/1.0.0/` 中的预编译产物：
+Android 端兼容内核与共享 FFmpeg `9.0.2` / `libass 0.17.5` 原生库直接从 **Maven Central** 解析不可变制品 `dev.jdtech.mpv:libmpv:1.1.0`（上游 [`jarnedemeulemeester/libmpv-android`](https://github.com/jarnedemeulemeester/libmpv-android) `v1.1.0`，含 `mpv 0.42.0`、`FFmpeg 9.0.2`、`libass 0.17.5`、`libplacebo 7.387.0`、`dav1d 1.5.4` 与 `Mbed TLS`，双 ABI 16 KB 对齐、无闲置 Vulkan/OpenSSL 包袱），无需在 Git 仓库提交大型二进制 AAR。
 
-- `libmpv-1.0.0.aar`（包含 `jni/arm64-v8a/` 与 `jni/armeabi-v7a/` 双架构，启用 Vulkan HDR、`OpenSSL 3.5.0`、AAudio 以及 CR-017 禁止原始 logcat 隐私补丁）
-- `libmpv-1.0.0.pom`（最小 Maven POM 描述文件）
-
-如需在本地从源码重新编译双 ABI AAR，可执行根目录脚本 `./build-libmpv.sh`（默认从 `../libmpv-android` 编译并在脚本中应用 32 位 ARM `aesv8-armx.pl` OpenSSL 汇编修复与 CR-017 校验）：
-
-```bash
-./build-libmpv.sh            # 自动复用已有 ../libmpv-android 或克隆 custom-r10
-./build-libmpv.sh --existing # 仅使用现有 ../libmpv-android 编译输出 AAR
-./build-libmpv.sh --help     # 查看全部选项（--clean / --clone / --latest / --upstream）
-```
-
-> 若更新了本地 Maven 仓库中的 `libmpv-1.0.0.aar`，请向 Gradle 传入 `--refresh-dependencies` 以确保消费到最新 `.so` 产物。
->
-> 如需重新交叉编译 MIT 许可的 `tools/libdovi/{arm64-v8a,armeabi-v7a}/libdovi.so`（Dolby Vision Profile 7 → 8.1 RPU 转换库），可执行 `./scripts/build-libdovi.sh`。
+- 每次 `:player-core` 构建自动执行纯 JVM 任务 `verifyLibmpvArtifactSha256` 校验精确 SHA-256。
+- CI 与本地发版前可执行 `./scripts/verify-libmpv-aar.sh`，一次性校验 `libmpv-1.1.0.aar` 的 SHA-256、全部 31 个 `ass_*` + `ass_fontconfig_add_provider`、29 个 FFmpeg `63/61/7` 符号、`pl_shader_dovi_reshape` / `pl_opengl_create`、`arm64-v8a` 全量 16 KB 对齐及无 `libvulkan.so` 依赖。
+- 若未来上游升级隐藏 `libass` 符号或破坏 ABI，可随时启用兜底预案：基于官方 `mpv-android` / `libmpv-android` 构建精简版 CI AAR 并发布至 GitHub Releases。
+- 如需重新交叉编译 MIT 许可的 `tools/libdovi/{arm64-v8a,armeabi-v7a}/libdovi.so`（Dolby Vision Profile 7 → 8.1 RPU 转换库），可执行 `./scripts/build-libdovi.sh`。
 
 ---
 
@@ -127,8 +117,9 @@ python3 scripts/test-mpv-integration.py
 
 | 路径 | 用途 | 入库 |
 |---|---|---|
-| `tools/libmpv/maven/` | 自建双 ABI `libmpv` AAR 与 POM | ✅ |
 | `tools/libdovi/` | 交叉编译双 ABI MIT `libdovi.so`（16KB 对齐） | ✅ |
+| `scripts/verify-libmpv-aar.sh` | Maven Central `libmpv:1.1.0` SHA-256 / 符号 / 16KB 门禁脚本 | ✅ |
+| `scripts/adb-debug.py` | Android / Android TV 真机调试与量化体检 CLI（不入 APK） | ✅ |
 | `desktop-mpv-plugin/uvu-mpv-daemon` | 桌面守护进程编译产物 | ❌ |
 | `tools/downloads/`、`tools/tmp/` | 本地临时下载与测试目录（用完清理） | ❌ |
 | `spec/` | 跨端黄金测试夹具、Schema 与对等矩阵 | ✅ |

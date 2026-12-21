@@ -25,6 +25,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge
 import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
+import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.core.subtitle.ActiveSubtitleMode
 import io.github.beingnoability.uvuplayer.core.subtitle.BitmapSubtitleFrame
@@ -188,6 +189,7 @@ private class SubtitleOverlayContainer(
     private var glAtlasScratch: ByteBuffer? = null
     private var lastPgsPtsMs: Long = Long.MIN_VALUE
     private var lastPgsDimmer: Float = Float.NaN
+    private var lastSubDiagKey: String = ""
 
     private var vsyncRunning = false
     private var released = false
@@ -381,6 +383,25 @@ private class SubtitleOverlayContainer(
         }
         val glActive = wantGl && glTv.isGlReady
         canvasView.visibility = if (glActive) GONE else VISIBLE
+        if (PlaybackDiagLog.isEnabled()) {
+            val surfaceLabel = when {
+                mode == ActiveSubtitleMode.NONE -> "none"
+                glActive -> "gl_atlas"
+                else -> "canvas_dirty"
+            }
+            val fonts = subtitleEngine.embeddedFontCount
+            val dim = subtitleEngine.currentHdrDimmer
+            val diagKey = "$mode|$surfaceLabel|$fonts|${(dim * 100).roundToInt()}"
+            if (diagKey != lastSubDiagKey) {
+                lastSubDiagKey = diagKey
+                PlaybackDiagLog.subtitle(
+                    mode = mode.name.lowercase(),
+                    surface = surfaceLabel,
+                    fonts = fonts,
+                    hdrDim = dim,
+                )
+            }
+        }
     }
 
     private fun renderOneTick(force: Boolean) {

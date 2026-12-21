@@ -1,9 +1,5 @@
 # ===== 本地工具链 / 内核二进制 / SDK / 缓存(全部不公开) =====
 tools/*
-!tools/libmpv/
-tools/libmpv/*
-!tools/libmpv/maven/
-!tools/libmpv/patches/
 !tools/libdovi/
 !tools/libdovi/**
 sdk/
@@ -23,6 +19,8 @@ build/
 *.ap_
 *.dex
 *.class
+__pycache__/
+*.pyc
 captures/
 local.properties
 

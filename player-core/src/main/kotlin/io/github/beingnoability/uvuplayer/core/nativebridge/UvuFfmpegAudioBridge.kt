@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 复用 `libmpv-1.0.0.aar` 内已有 FFmpeg 8.1.2 (`libavcodec`/`libswresample`/`libavutil`) 的音频解码 JNI 桥。
+ * 复用 Maven Central `dev.jdtech.mpv:libmpv:1.1.0` 内已有 FFmpeg 9.0.2 (`libavcodec`/`libswresample`/`libavutil`) 的音频解码 JNI 桥。
  * 所有 native 方法名受 `player-core/consumer-rules.pro` 保护。
  */
 internal object UvuFfmpegAudioBridge {

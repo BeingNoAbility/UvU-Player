@@ -205,6 +205,11 @@ class PlayerSessionViewModel(
         appLogger = logger
         _uiState.update { it.syncFromSettings(previous, effective) }
         subtitleTrackCoordinator.applySubtitleStyleUpdates(previous, effective, engine)
+        if (!engine.needsInit() &&
+            (previous.enableLogs != effective.enableLogs || previous.logLevel != effective.logLevel)
+        ) {
+            engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(effective))
+        }
         applyDefaultTrackSelectionIfNeeded(engine.tracks.value)
     }
 

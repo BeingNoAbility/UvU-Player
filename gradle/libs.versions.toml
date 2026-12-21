@@ -33,9 +33,9 @@ re2j = "1.8"
 smbj = "0.14.0"
 slf4j = "2.0.17"
 
-# === 播放内核(AndroidX Media3 主核 + 本地 libmpv 兼容核) ===
+# === 播放内核(AndroidX Media3 主核 + Maven Central libmpv 兼容核) ===
 media3 = "1.11.2"
-# libmpv = "1.0.0"  # dev.jdtech.mpv:libmpv, 从 tools/libmpv 本地仓库引入
+libmpv = "1.1.0"
 
 [libraries]
 # === Kotlin 生态 ===
@@ -83,12 +83,12 @@ slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 coil3 = { module = "io.coil-kt.coil3:coil-compose", version = "3.5.0" }
 coil3-gif = { module = "io.coil-kt.coil3:coil-gif", version = "3.5.0" }
 
-# === 播放内核(AndroidX Media3 + 本地 libmpv 兼容核) ===
+# === 播放内核(AndroidX Media3 + Maven Central libmpv 兼容核) ===
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 media3-extractor = { module = "androidx.media3:media3-extractor", version.ref = "media3" }
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
-libmpv = { module = "dev.jdtech.mpv:libmpv", version = "1.0.0" }
+libmpv = { module = "dev.jdtech.mpv:libmpv", version.ref = "libmpv" }
 
 # === SQLDelight(播放记录数据库) ===
 sqldelight-android-driver = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }

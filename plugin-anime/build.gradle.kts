@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "io.github.beingnoability.uvuplayer.plugin.anime"
-    compileSdk = 36
+    // 对齐 :player-core 传递依赖 dev.jdtech.mpv:libmpv:1.1.0 的 minCompileSdk=37 要求（无代码与 SPI 改动）
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 26

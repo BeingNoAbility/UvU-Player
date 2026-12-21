@@ -19,7 +19,7 @@ internal object UvuNativeLoader {
 
     private val lock = Any()
 
-    /** 加载 FFmpeg 8.1.2 音频解码/重采样所需最小集合（不含 libmpv / libavformat / libavfilter）。 */
+    /** 加载 FFmpeg 9.0.2 音频解码/重采样所需最小集合（不含 libmpv / libavformat / libavfilter）。 */
     fun ensureFfmpegAudioLoaded(): Boolean {
         if (ffmpegAudioLoaded) return true
         return synchronized(lock) {

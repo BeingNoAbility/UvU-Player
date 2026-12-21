@@ -19,7 +19,9 @@ data class PlayerConfig(
     /** HTTP 30x 策略。媒体服务器 token 头与 WebDAV Basic 头必须使用 DENY, 避免 FFmpeg 把
      *  自定义认证头(Authorization: Basic / MediaBrowser token)转发到跨源重定向地址。 */
     val httpRedirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
-    /** mpv log-level(error/warn/info/v/debug/trace), 仅日志开启时生效。 */
+    /** 是否启用诊断日志（默认 false -> libmpv 1.1.0 设为 requestLogMessages("no") 严守 CR-017）。 */
+    val enableLogs: Boolean = false,
+    /** mpv log-level(error/warn/info/v/debug/trace), 仅 enableLogs=true 时生效。 */
     val logLevel: String = "info",
     /** 允许 TLS 降级: 系统 CA 不可用时是否回退 tls-verify=no。默认 false(宁可播放失败)。
      *  init-only, 改了需重进播放器。 */
@@ -48,7 +50,7 @@ data class PlayerConfig(
     override fun toString(): String =
         "PlayerConfig(hwdec=$hwdec, audioOutput=$audioOutput, hdrMode=$hdrMode, cacheSize=$cacheSize, " +
             "cacheSecs=$cacheSecs, vo=$vo, httpHeaders=<redacted>, httpRedirectPolicy=$httpRedirectPolicy, " +
-            "logLevel=$logLevel, allowTlsInsecure=$allowTlsInsecure)"
+            "enableLogs=$enableLogs, logLevel=$logLevel, allowTlsInsecure=$allowTlsInsecure)"
 }
 
 enum class HttpRedirectPolicy {

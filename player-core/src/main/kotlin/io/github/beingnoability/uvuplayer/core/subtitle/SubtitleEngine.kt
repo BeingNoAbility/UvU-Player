@@ -231,6 +231,7 @@ internal class SubtitleEngine(
     val currentDelayMs: Long get() = subtitleDelayMs
     val currentHdrDimmer: Float get() = hdrDimmer
     val activeExternalTrackId: Int? get() = selectedExternalTrackId
+    val embeddedFontCount: Int get() = synchronized(lock) { embeddedFonts.size }
 
     /** 列出已注册的外挂合成字幕轨（供 `Media3PlayerEngine` 与内封轨合并输出）。 */
     fun externalTrackInfos(): List<TrackInfo> = synchronized(lock) {

@@ -51,6 +51,8 @@ class MpvEngineActorConcurrencyContractTest {
         private val onPropertyReadHook: ((String) -> Double?)? = null,
     ) : NativeMpv {
         val options = linkedMapOf<String, String>()
+        val requestedLogLevels = CopyOnWriteArrayList<String>()
+        val callOrder = CopyOnWriteArrayList<String>()
         val properties = CopyOnWriteArrayList<Pair<String, Any?>>()
         val commands = CopyOnWriteArrayList<List<String>>()
         val attachedSurfaces = CopyOnWriteArrayList<Any>()
@@ -68,13 +70,22 @@ class MpvEngineActorConcurrencyContractTest {
             observedThreads += Thread.currentThread().name
         }
 
+        override fun requestLogMessages(minLevel: String): Int {
+            recordThread()
+            requestedLogLevels += minLevel
+            callOrder += "requestLogMessages:$minLevel"
+            return 0
+        }
+
         override fun setOptionString(name: String, value: String) {
             recordThread()
             options[name] = value
+            callOrder += "setOptionString:$name"
         }
 
         override fun init() {
             recordThread()
+            callOrder += "init"
             if (failInit) throw IllegalStateException("simulated native init failure")
         }
 
@@ -173,6 +184,10 @@ class MpvEngineActorConcurrencyContractTest {
 
         fun emitEvent(eventId: Int) {
             if (bridgesActive) sink?.onNativeEvent(this, eventId)
+        }
+
+        fun emitEndFile(reason: Int, error: Int = 0) {
+            if (bridgesActive) sink?.onNativeEndFile(this, reason, error)
         }
 
         fun emitProperty(name: String, value: Any?) {
@@ -564,5 +579,89 @@ class MpvEngineActorConcurrencyContractTest {
 
         switchable.releaseAndAwait()
         assertEquals("MPV:release", events.last())
+    }
+
+    @Test
+    fun `contract 8 - CR-017 requestLogMessages runs before setOptionString and init, validates whitelist, and hot-toggles`() = runBlocking {
+        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
+        val engine = createEngine(instances)
+
+        // Default enableLogs=false -> requestLogMessages("no") MUST be the very first native call
+        engine.init(PlayerConfig(enableLogs = false, logLevel = "v"), MpvLaunchProfile.COMPAT_SW)
+        waitUntil { instances.size == 1 && instances[0].callOrder.contains("init") }
+        val mpv = instances[0]
+
+        val reqIdx = mpv.callOrder.indexOf("requestLogMessages:no")
+        val firstOptIdx = mpv.callOrder.indexOfFirst { it.startsWith("setOptionString:") }
+        val initIdx = mpv.callOrder.indexOf("init")
+        assertTrue(reqIdx == 0, "requestLogMessages('no') must run BEFORE setOptionString and init, got ${mpv.callOrder.take(5)}")
+        assertTrue(firstOptIdx > reqIdx && initIdx > firstOptIdx)
+        // Verify removed invalid mpv 0.42 options are absent
+        assertFalse(mpv.options.containsKey("log-level"))
+        assertFalse(mpv.options.containsKey("demuxer-seekable-cache-min"))
+
+        // Runtime toggle enableLogs=true with invalid level -> safely normalized to "info"
+        engine.applyRuntimeConfig(PlayerConfig(enableLogs = true, logLevel = "bogus_level"))
+        waitUntil { mpv.requestedLogLevels.size == 2 }
+        assertEquals("info", mpv.requestedLogLevels[1])
+
+        // Runtime toggle to valid "warn" and back to disabled "no"
+        engine.applyRuntimeConfig(PlayerConfig(enableLogs = true, logLevel = "warn"))
+        waitUntil { mpv.requestedLogLevels.size == 3 }
+        assertEquals("warn", mpv.requestedLogLevels[2])
+
+        engine.applyRuntimeConfig(PlayerConfig(enableLogs = false, logLevel = "warn"))
+        waitUntil { mpv.requestedLogLevels.size == 4 }
+        assertEquals("no", mpv.requestedLogLevels[3])
+
+        engine.releaseAndAwait()
+    }
+
+    @Test
+    fun `contract 9 - libmpv 1_1_0 eventEndFile state machine handles REDIRECT, STOP, ERROR and EOF accurately`() = runBlocking {
+        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
+        val engine = createEngine(instances)
+
+        engine.init(PlayerConfig(enableLogs = false), MpvLaunchProfile.COMPAT_SW)
+        waitUntil { instances.size == 1 && instances[0].callOrder.contains("init") }
+        val mpv = instances[0]
+
+        // (a) REDIRECT during load must NOT decrement nativeFileSlots or emit ERROR/ENDED
+        engine.load("http://127.0.0.1/tok/main_1.mkv")
+        waitUntil { mpv.commands.any { it.firstOrNull() == "loadfile" } }
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_REDIRECT, 0)
+        mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+        assertEquals(PlaybackStatus.READY, engine.awaitCurrentLoadTerminal())
+
+        // (b) Replacing file absorbs old STOP event cleanly without publishing ERROR/ENDED
+        engine.load("http://127.0.0.1/tok/main_2.mkv")
+        waitUntil { mpv.commands.count { it.firstOrNull() == "loadfile" } == 2 }
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_STOP, 0)
+        mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+        assertEquals(PlaybackStatus.READY, engine.awaitCurrentLoadTerminal())
+
+        // (c) Normal playback EOF transitions to ENDED
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF, 0)
+        engine.state.first { it.status == PlaybackStatus.ENDED && it.eof }
+
+        // (d) Structured ERROR with enableLogs=false (no error log text) publishes clear error via MpvError code
+        engine.load("http://127.0.0.1/tok/broken.mkv")
+        waitUntil { mpv.commands.count { it.firstOrNull() == "loadfile" } == 3 }
+        mpv.emitEndFile(
+            MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR,
+            MPVLib.MpvError.MPV_ERROR_UNSUPPORTED,
+        )
+        assertEquals(PlaybackStatus.ERROR, engine.awaitCurrentLoadTerminal())
+        assertEquals("当前媒体格式不受支持", engine.state.value.error)
+
+        // (e) Unexpected STOP while awaitingFileLoad unblocks startPlaybackAt() cleanly instead of hanging
+        engine.load("http://127.0.0.1/tok/aborted.mkv")
+        waitUntil { mpv.commands.count { it.firstOrNull() == "loadfile" } == 4 }
+        val startDeferred = async { engine.startPlaybackAt(0L, autoUnpause = true) }
+        delay(50)
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_STOP, 0)
+        assertFalse(withTimeout(3_000) { startDeferred.await() })
+
+        engine.releaseAndAwait()
     }
 }

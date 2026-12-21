@@ -24,6 +24,7 @@ import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
+import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineRouter
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
@@ -391,6 +392,13 @@ internal class EpisodeLoader(
                 displayName = prepared.playTitle.ifBlank { prepared.recordTitle },
             )
             logger?.appEvent("Router", "Routed '${prepared.playTitle}' -> ${decision.engineKind} (${decision.mpvProfile}): ${decision.reason}", LogLevel.INFO)
+            PlaybackDiagLog.route(
+                engine = decision.engineKind,
+                mpvProfile = decision.mpvProfile,
+                container = prepared.playTitle.substringAfterLast('.', "unknown").lowercase(),
+                hdr = probe.dolbyVisionProfile?.let { "dv$it" } ?: "probe",
+                reasonCode = if (settings.enginePreference == EnginePreference.AUTO) "auto" else settings.enginePreference.name.lowercase(),
+            )
 
             val mediaSource = baseSource.copy(mpvProfile = decision.mpvProfile)
             engine.ensureEngine(decision.engineKind, playerConfig, decision.mpvProfile)
@@ -429,6 +437,12 @@ internal class EpisodeLoader(
         if (shouldFallbackToMpv) {
             val fallbackProfile = runtimeFallbackProfile ?: MpvLaunchProfile.COMPAT_SW
             logger?.appEvent("Router", "Auto in-app fallback Media3 -> MPV ($fallbackProfile): ${engine.state.value.error}", LogLevel.WARN)
+            PlaybackDiagLog.fallback(
+                from = PlaybackEngineKind.MEDIA3,
+                to = PlaybackEngineKind.MPV,
+                stage = if (runtimeFallbackProfile != null) "tracks" else "preparing",
+                profile = fallbackProfile,
+            )
             onShowToast("已自动切换兼容内核播放")
             val playerConfig = buildPlayerConfig(settings, prepared)
             val fallbackSource = mediaSource.copy(mpvProfile = fallbackProfile)
@@ -745,18 +759,14 @@ internal class EpisodeLoader(
         return if (started && isRequestActive()) episodeSnapshot to prepared else null
     }
 
-    private fun buildPlayerConfig(
-        settings: PlayerSessionSettings,
-        prepared: PreparedEpisodeInfo,
-    ): PlayerConfig = PlayerConfig(
+    internal fun buildRuntimePlayerConfig(settings: PlayerSessionSettings): PlayerConfig = PlayerConfig(
         hwdec = settings.hwdec,
         audioOutput = settings.audioOutput,
         hdrMode = settings.hdrMode,
         cacheSize = if (platformInfo.isConstrainedMemoryDevice) settings.cacheSize.coerceAtMost(24) else settings.cacheSize,
         cacheSecs = settings.cacheSecs,
         allowTlsInsecure = settings.allowTlsInsecure,
-        httpHeaders = prepared.headers,
-        httpRedirectPolicy = prepared.httpRedirectPolicy,
+        enableLogs = settings.enableLogs,
         logLevel = settings.logLevel,
         subtitleFont = settings.subtitleFont,
         subtitleFontDir = settings.subtitleFontDir,
@@ -765,5 +775,13 @@ internal class EpisodeLoader(
         subtitleBorderSize = settings.subtitleBorderSize,
         subtitleBold = settings.subtitleBold,
         subtitleStyleOverride = settings.subtitleStyleOverride,
+    )
+
+    private fun buildPlayerConfig(
+        settings: PlayerSessionSettings,
+        prepared: PreparedEpisodeInfo,
+    ): PlayerConfig = buildRuntimePlayerConfig(settings).copy(
+        httpHeaders = prepared.headers,
+        httpRedirectPolicy = prepared.httpRedirectPolicy,
     )
 }
