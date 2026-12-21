@@ -28,7 +28,10 @@ import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
+import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
+import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
@@ -277,11 +280,7 @@ class WebDavMediaSourceProvider(
         val client = clientFactory(conn)
         val entries = runSuspendCatching { client.listDirectoryAll(dirPath) }.getOrDefault(emptyList())
         return SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
-            .map { entry ->
-                SiblingSubtitleCandidate(entry.name) { dest ->
-                    client.downloadTo(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
-                }
-            }
+            .map { entry -> buildWebDavSubtitleCandidate(client, entry, entries) }
     }
 
     internal suspend fun listAllSiblingSubtitlesWithRepo(
@@ -296,11 +295,32 @@ class WebDavMediaSourceProvider(
         val client = clientFactory(conn)
         val entries = runSuspendCatching { client.listDirectoryAll(dirPath) }.getOrDefault(emptyList())
         return SiblingSubtitleMatcher.allSubtitles(entries)
-            .map { entry ->
-                SiblingSubtitleCandidate(entry.name) { dest ->
-                    client.downloadTo(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
-                }
-            }
+            .map { entry -> buildWebDavSubtitleCandidate(client, entry, entries) }
+    }
+
+    private fun buildWebDavSubtitleCandidate(
+        client: WebDavClient,
+        entry: io.github.beingnoability.uvuplayer.core.media.MediaEntry,
+        allEntries: List<io.github.beingnoability.uvuplayer.core.media.MediaEntry>,
+    ): SiblingSubtitleCandidate {
+        val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
+        val headers = client.playHeaders()
+        fun rangeFactory(path: String, size: Long): () -> MediaByteSource = {
+            val url = client.resolvePlayUrl(path)
+            HttpRangeByteSource(
+                url = url,
+                headers = headers,
+                client = PlaybackOkHttpFactory.createPlaybackClient(url, HttpRedirectPolicy.FOLLOW),
+                knownLength = if (size > 0L) size else -1L,
+            )
+        }
+        return SiblingSubtitleCandidate(
+            displayName = entry.name,
+            byteSourceFactory = rangeFactory(entry.path, entry.size),
+            companionByteSourceFactory = companion?.let { rangeFactory(it.path, it.size) },
+        ) { dest ->
+            client.downloadTo(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+        }
     }
 
     private suspend fun resolveConnectionAndDir(

@@ -2,9 +2,6 @@ package io.github.beingnoability.uvuplayer.ui.player
 
 import android.view.KeyEvent
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
-import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
-import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
-import io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccessSession
 import io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon
 import io.github.beingnoability.uvuplayer.extension.ExtensionControlAction
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
@@ -91,64 +88,6 @@ class PlayerSessionAndOverlayPolicyTest {
             ),
         )
         assertNull(repo.getByMediaKey(ep3.recordKey))
-    }
-
-    @Test
-    fun `DelegatingMpvRemoteFdAccess switches dynamically from WebDAV to SMB and retires old session cleanly`() = runBlocking {
-        val events = mutableListOf<String>()
-        var smbSessionClosed = false
-        var smbSessionAborted = false
-        val smbSession = object : MpvRemoteFdAccessSession {
-            override suspend fun prepare(target: PreparedPlaybackTarget) {
-                events += "smb:prepare:${target.url}"
-            }
-            override fun openReadOnly(url: String): Int? = if (url.startsWith("smbfd://")) 42 else null
-            override fun abortActive() {
-                smbSessionAborted = true
-                events += "smb:abort"
-            }
-            override fun close() {
-                smbSessionClosed = true
-                events += "smb:close"
-            }
-        }
-
-        val delegate = DelegatingMpvRemoteFdAccess { providerId ->
-            when (providerId) {
-                "SMB" -> smbSession
-                else -> null
-            }
-        }
-
-        // Start with WebDAV (no remote FD delegate needed)
-        assertNull(delegate.switchProvider("WEBDAV"))
-        assertFalse(delegate.hasActiveDelegate())
-        assertNull(delegate.openReadOnly("https://dav.example.test/ep1.mkv"))
-
-        // Switch via onNewIntent to SMB on the SAME engine -> SMB delegate activates dynamically
-        assertNull(delegate.switchProvider("SMB"))
-        assertTrue(delegate.hasActiveDelegate())
-        delegate.prepare(
-            PreparedPlaybackTarget(
-                url = "smbfd://conn1/anime/ep1.mkv",
-                providerId = "SMB",
-                sourceKind = MediaSourceKind.SMB,
-            ),
-        )
-        assertEquals(listOf("smb:prepare:smbfd://conn1/anime/ep1.mkv"), events)
-        assertEquals(42, delegate.openReadOnly("smbfd://conn1/anime/ep1.mkv"))
-        // Switching SMB -> SMB reuses the active delegate without retiring it
-        assertNull(delegate.switchProvider("SMB"))
-        assertFalse(smbSessionClosed)
-
-        // Switch SMB -> LOCAL returns the previous SMB delegate for controlled abort + close
-        val retired = delegate.switchProvider("LOCAL")
-        assertEquals(smbSession, retired)
-        delegate.abortActive()
-        assertTrue(smbSessionAborted)
-        delegate.finishRetire(retired)
-        assertTrue(smbSessionClosed)
-        assertNull(delegate.openReadOnly("smbfd://conn1/anime/ep1.mkv"))
     }
 
     @Test

@@ -8,7 +8,6 @@ import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
 import io.github.beingnoability.uvuplayer.core.platform.publishAndroidImage
-import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -22,8 +21,8 @@ import kotlin.coroutines.resume
 
 internal suspend fun captureAndroidVideoScreenshot(
     context: Context,
-    engine: MpvPlayerEngine,
     surfaceView: SurfaceView,
+    isConstrainedMemory: Boolean = false,
 ): String =
     withContext(Dispatchers.IO) {
         val cacheDirectory = File(context.cacheDir, "video-screenshots").apply {
@@ -34,15 +33,7 @@ internal suspend fun captureAndroidVideoScreenshot(
         if (temporary.exists() && !temporary.delete()) error("无法清理旧截图缓存")
 
         try {
-            val overlayState = engine.prepareCleanVideoScreenshot()
-                ?: error("播放器尚未准备好视频画面")
-            val bitmap = try {
-                // 属性变化需要至少一次视频重绘；暂停状态下 mpv 也会因属性变化刷新当前帧。
-                delay(80)
-                copyVideoSurface(surfaceView)
-            } finally {
-                engine.restoreAfterCleanVideoScreenshot(overlayState)
-            }
+            val bitmap = copyVideoSurface(surfaceView, maxPixels = if (isConstrainedMemory) MAX_FALLBACK_PIXELS else 3840L * 2160L)
             try {
                 temporary.outputStream().buffered().use { output ->
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法编码视频截图" }
@@ -57,13 +48,19 @@ internal suspend fun captureAndroidVideoScreenshot(
         }
     }
 
-private suspend fun copyVideoSurface(surfaceView: SurfaceView): Bitmap {
+private suspend fun copyVideoSurface(surfaceView: SurfaceView, maxPixels: Long): Bitmap {
     val dimensions = withContext(Dispatchers.Main.immediate) {
         check(surfaceView.isAttachedToWindow && surfaceView.holder.surface.isValid) { "视频画面尚未连接" }
         val width = surfaceView.width
         val height = surfaceView.height
         check(width > 0 && height > 0) { "视频画面尺寸无效" }
-        width to height
+        val pixels = width.toLong() * height.toLong()
+        if (pixels > maxPixels && maxPixels > 0L) {
+            val scale = kotlin.math.sqrt(maxPixels.toDouble() / pixels.toDouble())
+            (width * scale).toInt().coerceAtLeast(1) to (height * scale).toInt().coerceAtLeast(1)
+        } else {
+            width to height
+        }
     }
     val bitmap = withContext(Dispatchers.IO) {
         Bitmap.createBitmap(dimensions.first, dimensions.second, Bitmap.Config.ARGB_8888)

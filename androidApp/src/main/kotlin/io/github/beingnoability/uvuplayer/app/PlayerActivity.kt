@@ -231,6 +231,14 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun finish() {
+        // 退出播放器时重置 TV 显示模式，避免刷新率切换状态遗留到桌面或主界面
+        runCatching {
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != 0) {
+                lp.preferredDisplayModeId = 0
+                window.attributes = lp
+            }
+        }
         if (::sessionViewModel.isInitialized) {
             sessionViewModel.prepareForExit()
         }
@@ -439,6 +447,9 @@ class PlayerActivity : ComponentActivity() {
 }
 
 private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = PlayerSessionSettings(
+    enginePreference = enginePreference,
+    audioPassthroughMode = audioPassthroughMode,
+    tvRefreshRateMode = tvRefreshRateMode,
     hdrMode = hdrMode,
     hwdec = hwdec,
     audioOutput = audioOutput,
@@ -454,6 +465,8 @@ private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = Pla
     subtitleBorderSize = subtitleBorderSize,
     subtitleBold = subtitleBold,
     subtitleStyleOverride = subtitleStyleOverride,
+    hdrOverlayBrightness = hdrOverlayBrightness,
+    danmakuAboveSubtitles = danmakuAboveSubtitles,
     defaultSubtitleTrackPattern = defaultSubtitleTrackPattern,
     defaultAudioTrackPattern = defaultAudioTrackPattern,
     autoLoadSiblingSubtitle = autoLoadSiblingSubtitle,

@@ -45,8 +45,14 @@ class WebDavConnectionRepository(
     suspend fun playbackHeaders(connectionId: String, playUrl: String): Map<String, String> =
         createClientForPlayback(connectionId, playUrl).playHeaders()
 
-    suspend fun preparePlayback(connectionId: String, playUrl: String): WebDavPlaybackRequest =
-        createClientForPlayback(connectionId, playUrl).resolvePlaybackRequest(playUrl)
+    suspend fun preparePlayback(connectionId: String, playUrl: String): WebDavPlaybackRequest {
+        val client = createClientForPlayback(connectionId, playUrl)
+        return WebDavPlaybackRequest(
+            url = client.resolvePlayUrl(playUrl),
+            headers = client.playHeaders(),
+            redirectPolicy = io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy.FOLLOW,
+        )
+    }
 
     private suspend fun createClientForPlayback(connectionId: String, playUrl: String): WebDavClient {
         val connection = loadAll().firstOrNull { it.id == connectionId }

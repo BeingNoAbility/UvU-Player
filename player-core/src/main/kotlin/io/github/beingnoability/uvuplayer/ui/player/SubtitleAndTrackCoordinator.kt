@@ -8,7 +8,8 @@ import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
-import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.TrackInfo
 import io.github.beingnoability.uvuplayer.core.player.TrackList
@@ -140,7 +141,7 @@ internal class SubtitleAndTrackCoordinator(
         episodeGeneration: Long,
         userPickedAudio: Boolean,
         userPickedSubtitle: Boolean,
-        engine: MpvPlayerEngine,
+        engine: PlaybackEngine,
     ) {
         if (!preparedPresent || episodeGeneration <= 0L) return
         val audioAlreadyDone = autoAudioAppliedEpisodeGen == episodeGeneration
@@ -166,20 +167,19 @@ internal class SubtitleAndTrackCoordinator(
     fun applySubtitleStyleUpdates(
         previous: PlayerSessionSettings,
         effective: PlayerSessionSettings,
-        engine: MpvPlayerEngine,
+        engine: PlaybackEngine,
     ) {
         if (engine.needsInit()) return
-        if (previous.subtitleScale != effective.subtitleScale) {
-            engine.setPropertyString("sub-scale", effective.subtitleScale.toString())
-        }
-        if (previous.subtitleBorderSize != effective.subtitleBorderSize) {
-            engine.setPropertyString("sub-border-size", effective.subtitleBorderSize.toString())
-        }
-        if (previous.subtitleBold != effective.subtitleBold) {
-            engine.setPropertyString("sub-bold", if (effective.subtitleBold) "yes" else "no")
-        }
-        if (previous.subtitleStyleOverride != effective.subtitleStyleOverride) {
-            engine.setPropertyString("sub-ass-override", effective.subtitleStyleOverride)
+        if (previous.subtitleFont != effective.subtitleFont ||
+            previous.subtitleFontDir != effective.subtitleFontDir ||
+            previous.subtitleScale != effective.subtitleScale ||
+            previous.subtitleColor != effective.subtitleColor ||
+            previous.subtitleBorderSize != effective.subtitleBorderSize ||
+            previous.subtitleBold != effective.subtitleBold ||
+            previous.subtitleStyleOverride != effective.subtitleStyleOverride ||
+            previous.hdrOverlayBrightness != effective.hdrOverlayBrightness
+        ) {
+            engine.applySubtitleStyle(effective.toSubtitleStyleConfig())
         }
     }
 
@@ -188,7 +188,7 @@ internal class SubtitleAndTrackCoordinator(
         episodeGeneration: Long,
         settings: PlayerSessionSettings,
         isRequestActive: () -> Boolean,
-        engine: MpvPlayerEngine,
+        engine: PlaybackEngine,
     ) {
         if (!settings.autoLoadSiblingSubtitle) return
         awaitMediaMetadataReady(
@@ -212,10 +212,31 @@ internal class SubtitleAndTrackCoordinator(
         }
         if (!isRequestActive() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
         val first = candidates.firstOrNull() ?: return
-        val file = downloadSiblingSubtitle(first) ?: return
+        val source = buildExternalSubtitleSource(first) ?: return
         if (!isRequestActive()) return
         markSubtitleAutoSelectionDone(episodeGeneration)
-        engine.addExternalSubtitle(file.absolutePath, title = first.displayName.substringBeforeLast('.'))
+        engine.addExternalSubtitle(source)
+    }
+
+    /**
+     * 将同目录候选字幕构造为 [ExternalSubtitleSource]：
+     * - 对 `.sup` 与 `.idx`（带伴随 `.sub`）直接透传零落盘随机读 [MediaByteSource]（避免 200 MiB 全量下载）；
+     * - 对小型文本字幕（`.ass`/`.ssa`/`.srt`/`.vtt`）下载到会话临时文件。
+     */
+    suspend fun buildExternalSubtitleSource(picked: SiblingSubtitleLoader.Candidate): ExternalSubtitleSource? {
+        val ext = picked.displayName.substringAfterLast('.', "").lowercase()
+        if ((ext == "sup" || ext == "idx") && picked.byteSourceFactory != null) {
+            return ExternalSubtitleSource(
+                displayName = picked.displayName,
+                byteSourceFactory = picked.byteSourceFactory,
+                companionByteSourceFactory = picked.companionByteSourceFactory,
+            )
+        }
+        val file = downloadSiblingSubtitle(picked) ?: return null
+        return ExternalSubtitleSource(
+            displayName = picked.displayName,
+            localPath = file.absolutePath,
+        )
     }
 
     suspend fun listAllSiblingSubtitles(prepared: PreparedEpisodeInfo): List<SiblingSubtitleLoader.Candidate> =

@@ -75,6 +75,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
+import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
+import io.github.beingnoability.uvuplayer.core.player.EnginePreference
+import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
@@ -638,12 +641,56 @@ private fun PlaybackSubtitleContent(
     var showSubRegexDialog by remember { mutableStateOf(false) }
     var showAudioRegexDialog by remember { mutableStateOf(false) }
 
+    UvUSegmentedRow(
+        title = "播放引擎",
+        options = remember {
+            listOf(
+                UvUSegmentedOption(EnginePreference.AUTO, "自动推荐"),
+                UvUSegmentedOption(EnginePreference.MEDIA3, "Media3"),
+                UvUSegmentedOption(EnginePreference.MPV, "兼容内核"),
+            )
+        },
+        selectedValue = state.enginePreference,
+        onSelect = { pref -> scope.launch { repository.update { it.copy(enginePreference = pref) } } },
+        isTv = isTv,
+        firstOptionFocusRequester = firstFocusRequester,
+    )
+    UvUSettingDivider()
+    UvUSegmentedRow(
+        title = "HDMI 音频直通",
+        options = remember {
+            listOf(
+                UvUSegmentedOption(AudioPassthroughMode.AUTO, "自动"),
+                UvUSegmentedOption(AudioPassthroughMode.FORCE, "强制"),
+                UvUSegmentedOption(AudioPassthroughMode.OFF, "关闭"),
+            )
+        },
+        selectedValue = state.audioPassthroughMode,
+        onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
+        isTv = isTv,
+    )
+    if (isTv) {
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = "TV 刷新率匹配",
+            options = remember {
+                listOf(
+                    UvUSegmentedOption(TvRefreshRateMode.SEAMLESS_ONLY, "仅无黑屏"),
+                    UvUSegmentedOption(TvRefreshRateMode.ALWAYS, "强制匹配"),
+                    UvUSegmentedOption(TvRefreshRateMode.OFF, "关闭"),
+                )
+            },
+            selectedValue = state.tvRefreshRateMode,
+            onSelect = { mode -> scope.launch { repository.update { it.copy(tvRefreshRateMode = mode) } } },
+            isTv = true,
+        )
+    }
+    UvUSettingDivider()
     UvUSwitchRow(
         title = "自动加载同目录字幕",
         subtitle = "播放时自动扫描并挂载同目录匹配字幕",
         checked = state.autoLoadSiblingSubtitle,
         onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLoadSiblingSubtitle = v) } } },
-        modifier = if (firstFocusRequester != null) Modifier.focusRequester(firstFocusRequester) else Modifier,
     )
 
     if (state.autoLoadSiblingSubtitle) {
@@ -703,6 +750,22 @@ private fun PlaybackSubtitleContent(
         selectedValue = state.subtitleStyleOverride,
         onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
         isTv = isTv,
+    )
+    UvUSettingDivider()
+    UvUAdaptiveSliderRow(
+        title = "HDR 字幕与弹幕亮度",
+        valueLabel = "${"%.0f%%".format(state.hdrOverlayBrightness * 100)}",
+        value = state.hdrOverlayBrightness,
+        valueRange = 0.4f..1.0f,
+        onValueChange = { v -> scope.launch { repository.update { it.copy(hdrOverlayBrightness = v.coerceIn(0.4f, 1.0f)) } } },
+        isTv = isTv,
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = "弹幕显示在字幕之上",
+        subtitle = "关闭则字幕优先显示在弹幕上方",
+        checked = state.danmakuAboveSubtitles,
+        onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
     )
     UvUSettingDivider()
     SubtitleFontsSlot(repository = repository, isTv = isTv)

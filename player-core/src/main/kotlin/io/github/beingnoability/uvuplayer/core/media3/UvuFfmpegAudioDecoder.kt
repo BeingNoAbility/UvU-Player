@@ -11,6 +11,7 @@ import androidx.media3.decoder.SimpleDecoder
 import androidx.media3.decoder.SimpleDecoderOutputBuffer
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge
 
+@OptIn(UnstableApi::class)
 internal class UvuFfmpegAudioDecoderException(
     message: String,
     cause: Throwable? = null,

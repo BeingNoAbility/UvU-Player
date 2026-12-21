@@ -79,10 +79,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify tracked libmpv local Maven artifact
+      - name: Verify tracked libmpv & libdovi native artifacts
         run: |
           test -f tools/libmpv/maven/dev/jdtech/mpv/libmpv/1.0.0/libmpv-1.0.0.aar
           test -f tools/libmpv/maven/dev/jdtech/mpv/libmpv/1.0.0/libmpv-1.0.0.pom
+          test -f tools/libdovi/arm64-v8a/libdovi.so
+          test -f tools/libdovi/armeabi-v7a/libdovi.so
+
+      - name: Install Android NDK 29 and CMake 3.22.1
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1" >/dev/null
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -117,9 +125,17 @@ jobs:
           SEEDS="androidApp/build/outputs/mapping/fullRelease/seeds.txt"
           test -f "$SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.plugin.AnimePlayerExtension" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.media3.UvuFfmpegAudioRenderer" "$SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvEventBridge" "$SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvLogBridge" "$SEEDS"
           grep -q "dev.jdtech.mpv.MPVLib" "$SEEDS"
+          test -f androidApp/build/outputs/apk/full/release/androidApp-full-arm64-v8a-release.apk
+          test -f androidApp/build/outputs/apk/full/release/androidApp-full-armeabi-v7a-release.apk
+          test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-arm64-v8a-release.apk
+          test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-armeabi-v7a-release.apk
 
       - name: Upload R8 Release APKs
         uses: actions/upload-artifact@v4

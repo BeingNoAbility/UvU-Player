@@ -27,8 +27,12 @@
 -keep class io.github.beingnoability.uvuplayer.core.media.AddSourceChoice { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate { *; }
--keep interface io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccess { *; }
--keep interface io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccessSession { *; }
+
+# Keep zero-duplication C11 JNI bridges & Media3 FFmpeg audio renderer across R8 optimization
+-keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge { *; }
+-keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge { *; }
+-keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge { *; }
+-keep class io.github.beingnoability.uvuplayer.core.media3.UvuFfmpegAudioRenderer { *; }
 
 # libmpv-android: native 通过 JNI 按名引用类/方法/常量, 整包 keep。
 # 覆盖 MPVLib + 嵌套 MpvFormat/MpvEvent/MpvLogLevel + EventObserver/LogObserver 接口。

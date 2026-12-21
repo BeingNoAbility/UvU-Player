@@ -63,7 +63,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -117,7 +117,7 @@ import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreser
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
-import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.TrackInfo
 import io.github.beingnoability.uvuplayer.core.player.TrackList
@@ -537,7 +537,7 @@ internal fun PlayerTopBar(
                     if (uiModel.chapters.isNotEmpty()) {
                         DropdownMenuItem(
                             text = { Text("章节列表 (${uiModel.chapters.size})") },
-                            leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
                             onClick = {
                                 moreMenuExpanded = false
                                 callbacks.onExtensionMenuExpandedChange(false)
@@ -1099,15 +1099,14 @@ internal fun TechInfoPanel(
     mediaInfo: MediaInfo,
     state: PlayerState,
     systemVolumePct: Int,
-    engine: MpvPlayerEngine,
+    engine: PlaybackEngine,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     drawerPanelModifier: Modifier = Modifier,
     isTv: Boolean = false,
 ) {
     val overlay = UvUDesignTokens.overlay
-    var videoBitrate by remember { mutableIntStateOf(mediaInfo.videoBitrate) }
-    var audioBitrate by remember { mutableIntStateOf(mediaInfo.audioBitrate) }
+    var liveStats by remember { mutableStateOf(io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats()) }
     val closeFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isTv) {
@@ -1119,10 +1118,7 @@ internal fun TechInfoPanel(
     }
     LaunchedEffect(engine) {
         while (true) {
-            val v = engine.getPropertyDouble("video-bitrate")?.toInt() ?: 0
-            val a = engine.getPropertyDouble("audio-bitrate")?.toInt() ?: 0
-            if (v > 0) videoBitrate = v
-            if (a > 0) audioBitrate = a
+            liveStats = runCatching { engine.readLiveStats() }.getOrDefault(liveStats)
             delay(1000)
         }
     }
@@ -1157,26 +1153,31 @@ internal fun TechInfoPanel(
                 }
             }
             InfoGroup("视频", isTv) {
+                InfoRow("内核", mediaInfo.engineKind.displayName, isTv)
                 InfoRow("编码", mediaInfo.videoCodec, isTv)
                 InfoRow("分辨率", "${mediaInfo.width}x${mediaInfo.height}", isTv)
-                InfoRow("帧率", "%.2f".format(mediaInfo.fps), isTv)
-                InfoRow("码率", "${videoBitrate / 1000} kbps", isTv)
+                val fpsVal = liveStats.fps ?: mediaInfo.fps
+                if (fpsVal > 0.0) InfoRow("帧率", "%.2f".format(fpsVal), isTv)
+                if (mediaInfo.videoBitrate > 0) InfoRow("码率", "${mediaInfo.videoBitrate / 1000} kbps", isTv)
+                liveStats.droppedFrames?.let { if (it > 0) InfoRow("掉帧", "$it", isTv) }
                 if (mediaInfo.rotation != 0) InfoRow("旋转", "${mediaInfo.rotation}°", isTv)
                 mediaInfo.hdrInfo?.let { InfoRow("HDR", it.displayBadgeLabel, isTv) }
             }
             InfoGroup("音频", isTv) {
                 InfoRow("编码", mediaInfo.audioCodec, isTv)
-                InfoRow("采样率", "${mediaInfo.audioSampleRate} Hz", isTv)
-                InfoRow("声道", "${mediaInfo.audioChannels}", isTv)
-                if (audioBitrate > 0) InfoRow("码率", "${audioBitrate / 1000} kbps", isTv)
+                if (mediaInfo.audioSampleRate > 0) InfoRow("采样率", "${mediaInfo.audioSampleRate} Hz", isTv)
+                if (mediaInfo.audioChannels > 0) InfoRow("声道", "${mediaInfo.audioChannels}", isTv)
+                if (mediaInfo.audioBitrate > 0) InfoRow("码率", "${mediaInfo.audioBitrate / 1000} kbps", isTv)
+                InfoRow("直通", if (mediaInfo.audioPassthroughActive) "HDMI 直通" else "PCM 解码", isTv)
             }
             InfoGroup("解码", isTv) {
-                InfoRow("解码器", mediaInfo.hwdecCurrent ?: "—", isTv)
-                InfoRow("请求", mediaInfo.requestedHwdec ?: "—", isTv)
+                InfoRow("解码器", mediaInfo.decoderName ?: mediaInfo.hwdecCurrent ?: "—", isTv)
+                InfoRow("模式", if (mediaInfo.isHardwareDecoded) "硬件加速" else "软件解码", isTv)
             }
             InfoGroup("渲染", isTv) {
                 InfoRow("渲染器", mediaInfo.vo ?: "—", isTv)
                 InfoRow("图形API", mediaInfo.gpuApi ?: "—", isTv)
+                liveStats.cacheSeconds?.let { InfoRow("缓冲", "%.1f s".format(it), isTv) }
             }
             InfoGroup("状态", isTv) {
                 InfoRow("速度", "${state.rate}x", isTv)

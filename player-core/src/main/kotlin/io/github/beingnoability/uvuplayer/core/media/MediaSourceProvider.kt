@@ -5,15 +5,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
-import io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccessSession
+import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import java.io.File
 
-/** 候选外挂字幕：展示名与流式下载到目标文件的动作。 */
+/** 候选外挂字幕：展示名、下载到临时文件动作，以及可选的零落盘随机读源（用于 200 MiB `.sup` 与 VobSub `.idx+.sub`）。 */
 data class SiblingSubtitleCandidate(
     val displayName: String,
+    val byteSourceFactory: (() -> MediaByteSource)? = null,
+    val companionByteSourceFactory: (() -> MediaByteSource)? = null,
     val fetch: suspend (dest: File) -> Boolean,
 )
 
@@ -34,7 +37,7 @@ data class PlaybackPrepareRequest(
     val metadataBag: PlaybackMetadataBag? = null,
 )
 
-/** 准备完成的播放目标（包含脱敏后的记录 URL、鉴权头、重定向策略及可选的已解析远程 FD 句柄）。 */
+/** 准备完成的播放目标（包含脱敏后的记录 URL、鉴权头、重定向策略及 SMB 直连元数据）。 */
 data class PreparedPlaybackTarget(
     val url: String,
     val recordUrl: String = url,
@@ -46,7 +49,8 @@ data class PreparedPlaybackTarget(
     val sourceKind: MediaSourceKind = MediaSourceKind.EXTERNAL,
     val fileSizeBytes: Long? = null,
     val metadataBag: PlaybackMetadataBag? = null,
-    val remoteFdContext: Any? = null,
+    val smbConnection: SmbConnection? = null,
+    val smbRelativePath: String? = null,
 ) {
     override fun toString(): String =
         "PreparedPlaybackTarget(url=<redacted>, headers=<redacted>, providerId=$providerId, mediaKey=$mediaKey)"
@@ -76,7 +80,6 @@ data class AddSourceChoice(
 interface MediaSourceProvider {
     val providerId: String
     val displayName: String
-    val remoteFdScheme: String? get() = null
     val supportedProviderIds: Set<String> get() = setOf(providerId)
     val addChoices: List<AddSourceChoice> get() = emptyList()
     val settingsCategoryTitle: String? get() = null
@@ -111,8 +114,6 @@ interface MediaSourceProvider {
 
     fun isValidLaunchLocator(request: PlaybackPrepareRequest): Boolean =
         request.url.isNotBlank()
-
-    fun createRemoteFdAccessSession(context: Context): MpvRemoteFdAccessSession? = null
 
     /**
      * 从「继续观看」点击启动前的零网络预校验：

@@ -6,16 +6,19 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
+import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
 import io.github.beingnoability.uvuplayer.core.player.AudioFocusController
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
+import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
+import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
@@ -38,12 +41,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * 薄协调器 ViewModel：暴露统一 UI 状态，并将加载、进度、轨道/字幕分别委托给
- * [EpisodeLoader]、[PlaybackProgressCoordinator]、[SubtitleAndTrackCoordinator]；
- * 起播/暂停/后台返回/音频焦点仲裁统一由声明式 [PlaybackIntent] + [reconcile] 驱动。
+ * 统一播放会话协调器 ViewModel（非对称双核终局架构）：
+ * - 持有 [SwitchablePlaybackEngine]（默认惰性创建 `Media3PlayerEngine`，按需惰性创建瘦身 `MpvPlayerEngine`）；
+ * - 播前轻探测路由、播前错误应用内自动回退、进度落盘与同目录流式字幕由 [EpisodeLoader]、[PlaybackProgressCoordinator]、[SubtitleAndTrackCoordinator] 分工协作。
  */
 class PlayerSessionViewModel(
     appContext: Context,
@@ -59,33 +63,51 @@ class PlayerSessionViewModel(
 
     private val progressCoordinator = PlaybackProgressCoordinator(recordRepo, progressWriter)
     private val subtitleTrackCoordinator = SubtitleAndTrackCoordinator(appContext, tempFileSession, siblingSubtitleLoader)
-    private val remoteFdDelegate = DelegatingMpvRemoteFdAccess { providerId ->
-        MediaSourceRegistry.find(providerId)?.createRemoteFdAccessSession(appContext)
-    }
 
     @Volatile private var appLogger: AppLogger? = initialLogger
+    @Volatile private var latestSettings = PlayerSessionSettings()
+    private var lastObservedGlobalSettings: PlayerSessionSettings? = null
 
-    val engine: MpvPlayerEngine = MpvPlayerEngine(
-        context = appContext,
-        platformInfo = platformInfo,
-        logger = initialLogger,
-        remoteFdAccess = remoteFdDelegate,
-        remoteFdSchemes = MediaSourceRegistry.registeredRemoteFdSchemes(),
+    @Volatile private var episodeLoaderRef: EpisodeLoader? = null
+
+    val engine: SwitchablePlaybackEngine = SwitchablePlaybackEngine(
+        createMedia3 = {
+            Media3PlayerEngine(
+                context = appContext.applicationContext,
+                platformInfo = platformInfo,
+                appLogger = appLogger,
+                passthroughModeProvider = { latestSettings.audioPassthroughMode },
+                tvRefreshRateModeProvider = { latestSettings.tvRefreshRateMode },
+                hdrOverlayBrightnessProvider = { latestSettings.hdrOverlayBrightness },
+                onCompatibilityFallbackRequired = { _, profile ->
+                    episodeLoaderRef?.notifyRuntimeFallbackNeeded(profile)
+                },
+            )
+        },
+        createMpv = {
+            MpvPlayerEngine(
+                context = appContext.applicationContext,
+                platformInfo = platformInfo,
+                logger = appLogger,
+            )
+        },
+        initialKind = PlaybackEngineKind.MEDIA3,
     )
 
-    private val episodeLoader = EpisodeLoader(
+    private val episodeLoader: EpisodeLoader = EpisodeLoader(
         appContext = appContext,
         engine = engine,
-        remoteFdDelegate = remoteFdDelegate,
+        platformInfo = platformInfo,
         progressCoordinator = progressCoordinator,
-        isLowRamDevice = { platformInfo.isLowRamDevice },
-    )
+    ).also { episodeLoaderRef = it }
 
     val engineState: StateFlow<PlayerState> = engine.state
     val positionMs: StateFlow<Long> = engine.position
     val mediaInfo: StateFlow<MediaInfo?> = engine.mediaInfo
     val tracks: StateFlow<TrackList> = engine.tracks
     val chapters: StateFlow<List<ChapterInfo>> = engine.chapters
+    val activeEngineKind: StateFlow<PlaybackEngineKind> = engine.activeEngineKind
+    val engineGeneration: StateFlow<Long> = engine.engineGeneration
 
     private val _playbackIntent = MutableStateFlow(PlaybackIntent(foreground = true))
     internal val playbackIntent: StateFlow<PlaybackIntent> = _playbackIntent.asStateFlow()
@@ -116,8 +138,6 @@ class PlayerSessionViewModel(
         },
     )
 
-    private var latestSettings = PlayerSessionSettings()
-    private var lastObservedGlobalSettings: PlayerSessionSettings? = null
     private val loadRequestSeq = AtomicLong(0L)
     @Volatile private var activeLoadRequestId: Long = 0L
     @Volatile private var eofHandledForLoadId: Long = -1L
@@ -129,10 +149,7 @@ class PlayerSessionViewModel(
     private var extensionAttachJob: Job? = null
     private var toastClearJob: Job? = null
 
-    /** 由 PlayerActivity 注册，用于在原地切集时同步更新 PlaybackQueueRegistry 与 intent（零 recreate）。 */
     var onQueueSelectionCommitted: ((index: Int, updatedQueue: PlaybackQueue) -> Unit)? = null
-
-    /** 由 PlayerScreen 注册（主线程执行），在切集前、ON_STOP 与退出前触发非阻塞缩略图抓取。 */
     var onRequestThumbnailCapture: ((recordKey: String, positionMs: Long, force: Boolean) -> Unit)? = null
 
     init {
@@ -289,10 +306,10 @@ class PlayerSessionViewModel(
         engine.pause()
     }
 
-    fun performSeekTo(targetMs: Long) {
+    fun performSeekTo(targetMs: Long, exact: Boolean = true) {
         val duration = engine.state.value.durationMs
         val clamped = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
-        engine.seekTo(clamped)
+        engine.seekTo(clamped, exact = exact)
         _seekEvents.tryEmit(clamped)
     }
 
@@ -310,15 +327,9 @@ class PlayerSessionViewModel(
     }
 
     fun onLifecycleStart() {
-        // 仅更新前台意图：若后台销毁了 Surface，reconcile 将等待 surfaceAttached == true（新 wid 绑定）后才 play。
         _playbackIntent.update { it.onForegroundChanged(true) }
     }
 
-    /**
-     * 在 PlayerActivity.finish() / isFinishing 时同步调用（早于底层 MainActivity.onResume）：
-     * 立即暂停并向 PlaybackProgressWriter 同步入队最终进度且关闭后续写入，
-     * 确保退出后 <300ms 秒重开 Read-Your-Own-Writes 与退后秒删历史绝不复活。
-     */
     fun prepareForExit() {
         _playbackIntent.update { it.onForegroundChanged(false) }
         periodicSaveJob?.cancel()
@@ -341,19 +352,22 @@ class PlayerSessionViewModel(
 
     fun applyPinchZoomFactor(zoomFactor: Float) {
         zoomThrottle.onZoomFactor(zoomFactor, SystemClock.uptimeMillis())?.let {
-            engine.setPropertyString("video-zoom", it)
+            engine.setVideoZoom(zoomFactor)
             _uiState.update { state -> state.copy(activeVideoZoom = zoomFactor) }
         }
     }
 
     fun finishPinchZoom() {
-        zoomThrottle.flushPending()?.let { engine.setPropertyString("video-zoom", it) }
-        _uiState.update { state -> state.copy(activeVideoZoom = Math.pow(2.0, zoomThrottle.currentZoom.toDouble()).toFloat()) }
+        zoomThrottle.flushPending()?.let {
+            val factor = 2.0.pow(zoomThrottle.currentZoom.toDouble()).toFloat()
+            engine.setVideoZoom(factor)
+        }
+        _uiState.update { state -> state.copy(activeVideoZoom = 2.0.pow(zoomThrottle.currentZoom.toDouble()).toFloat()) }
     }
 
     fun resetPinchZoom() {
         zoomThrottle.reset()
-        engine.setPropertyString("video-zoom", "0.000")
+        engine.setVideoZoom(1.0f)
         _uiState.update { it.copy(activeVideoZoom = 1f) }
     }
 
@@ -367,12 +381,12 @@ class PlayerSessionViewModel(
     fun adjustSubDelay(deltaSec: Double) {
         val next = stepSubDelaySec(_uiState.value.subDelaySec, deltaSec)
         _uiState.update { it.copy(subDelaySec = next) }
-        engine.setSubDelay(next)
+        engine.setSubtitleDelayMs((next * 1000.0).toLong())
     }
 
     fun resetSubDelay() {
         _uiState.update { it.copy(subDelaySec = 0.0) }
-        engine.setSubDelay(0.0)
+        engine.setSubtitleDelayMs(0L)
     }
 
     fun seekToChapter(chapter: ChapterInfo) {
@@ -403,26 +417,36 @@ class PlayerSessionViewModel(
     }
 
     fun selectHwdec(mode: String) =
-        applyRuntimeSetting({ it.copy(hwdec = mode) }, { it.copy(currentHwdec = mode) }) { engine.setHardwareDecoding(mode) }
+        applyRuntimeSetting({ it.copy(hwdec = mode) }, { it.copy(currentHwdec = mode) }) {
+            // 仅兼容核 MPV 生效，下一次加载应用
+        }
 
     fun selectHdrMode(mode: HdrMode) =
         applyRuntimeSetting({ it.copy(hdrMode = mode) }, { it.copy(currentHdrMode = mode) }) { engine.setHdrMode(mode) }
 
     fun selectAudioOutput(ao: String) =
-        applyRuntimeSetting({ it.copy(audioOutput = ao) }, { it.copy(currentAudioOutput = ao) }) { engine.setAudioOutput(ao) }
+        applyRuntimeSetting({ it.copy(audioOutput = ao) }, { it.copy(currentAudioOutput = ao) }) {
+            // 仅兼容核 MPV 生效
+        }
 
     fun updateSubScale(value: Float) =
-        applyRuntimeSetting({ it.copy(subtitleScale = value) }, { it.copy(subScale = value) }) { engine.setPropertyString("sub-scale", value.toString()) }
+        applyRuntimeSetting({ it.copy(subtitleScale = value) }, { it.copy(subScale = value) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+        }
 
     fun updateSubBorder(value: Float) =
-        applyRuntimeSetting({ it.copy(subtitleBorderSize = value) }, { it.copy(subBorder = value) }) { engine.setPropertyString("sub-border-size", value.toString()) }
+        applyRuntimeSetting({ it.copy(subtitleBorderSize = value) }, { it.copy(subBorder = value) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+        }
 
     fun updateSubBold(value: Boolean) =
-        applyRuntimeSetting({ it.copy(subtitleBold = value) }, { it.copy(subBold = value) }) { engine.setPropertyString("sub-bold", if (value) "yes" else "no") }
+        applyRuntimeSetting({ it.copy(subtitleBold = value) }, { it.copy(subBold = value) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+        }
 
     fun updateSubStyleOverride(mode: String) =
         applyRuntimeSetting({ it.copy(subtitleStyleOverride = mode) }, { it.copy(subStyleOverride = mode) }) {
-            engine.setPropertyString("sub-ass-override", mode)
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
         }
 
     fun setShowEpisodeSheet(visible: Boolean) = _uiState.update { it.copy(showEpisodeSheet = visible) }
@@ -446,7 +470,12 @@ class PlayerSessionViewModel(
             subtitleTrackCoordinator.importExternalSubtitle(uri).fold(
                 onSuccess = { subFile ->
                     if (activeLoadRequestId != requestId) return@fold
-                    engine.addExternalSubtitle(subFile.absolutePath)
+                    engine.addExternalSubtitle(
+                        ExternalSubtitleSource(
+                            displayName = subFile.name,
+                            localPath = subFile.absolutePath,
+                        ),
+                    )
                     _uiState.update { it.copy(userPickedSubtitle = true) }
                     showToast("已加载外挂字幕")
                 },
@@ -481,15 +510,12 @@ class PlayerSessionViewModel(
         val requestId = activeLoadRequestId
         manualSubJob?.cancel()
         manualSubJob = viewModelScope.launch {
-            if (picked.displayName.endsWith(".sup", ignoreCase = true)) {
-                showToast("正在加载蓝光字幕：${picked.displayName}")
-            }
-            val file = subtitleTrackCoordinator.downloadSiblingSubtitle(picked) ?: run {
-                if (activeLoadRequestId == requestId) showToast("字幕下载失败：${picked.displayName}")
+            val source = subtitleTrackCoordinator.buildExternalSubtitleSource(picked) ?: run {
+                if (activeLoadRequestId == requestId) showToast("字幕加载失败：${picked.displayName}")
                 return@launch
             }
             if (activeLoadRequestId != requestId) return@launch
-            engine.addExternalSubtitle(file.absolutePath, title = picked.displayName.substringBeforeLast('.'))
+            engine.addExternalSubtitle(source)
             _uiState.update { it.copy(userPickedSubtitle = true) }
             showToast("已加载字幕：${picked.displayName}")
         }

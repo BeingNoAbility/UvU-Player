@@ -56,20 +56,6 @@ class MediaSourceRegistryStore(
             ?: find(ExternalMediaSourceProvider.PROVIDER_ID)
     }
 
-    fun registeredRemoteFdSchemes(): Set<String> = synchronized(lock) {
-        ensureDefaultsLocked()
-        buildSet {
-            add("content")
-            registered.values.forEach { provider ->
-                provider.remoteFdScheme
-                    ?.trim()
-                    ?.lowercase()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let(::add)
-            }
-        }
-    }
-
     fun managedProviders(): List<MediaSourceProvider> =
         allProviders().filter { it.addChoices.isNotEmpty() }
 
@@ -140,8 +126,6 @@ object MediaSourceRegistry {
         contentUri: String?,
         providerId: String? = null,
     ): MediaSourceProvider? = defaultStore.findByMediaLocator(mediaKey, contentUri, providerId)
-
-    fun registeredRemoteFdSchemes(): Set<String> = defaultStore.registeredRemoteFdSchemes()
 
     fun managedProviders(): List<MediaSourceProvider> = defaultStore.managedProviders()
 

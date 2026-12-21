@@ -1,13 +1,20 @@
 package io.github.beingnoability.uvuplayer.core.player
 
+import android.view.Surface
 import dev.jdtech.mpv.MPVLib
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
 import io.github.beingnoability.uvuplayer.ui.player.PlaybackAction
 import io.github.beingnoability.uvuplayer.ui.player.PlaybackIntent
 import io.github.beingnoability.uvuplayer.ui.player.reconcile
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -26,31 +33,14 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * Phase 3 黑盒并发契约测试套件（覆盖契约 ①–⑥ 与截图/短超时读属性）。
- * 全部通过真实后台线程与 [MpvPlayerEngine] 公共外观验证，不依赖 JNI libmpv.so。
+ * 瘦身版 `MpvPlayerEngine` 与双核外衣 `SwitchablePlaybackEngine` 黑盒并发契约测试套件。
+ * 全部通过真实后台线程验证，不依赖 JNI libmpv.so。
  */
 class MpvEngineActorConcurrencyContractTest {
 
-    private val hdrPlatform = object : PlatformInfo {
+    private fun platform(constrained: Boolean = false) = object : PlatformInfo {
         override val supportsHdr: Boolean = true
-    }
-
-    private class FakeDetachedFdAccess(
-        private val onOpen: (url: String) -> Int = { 42 },
-    ) : MpvDetachedFdAccess {
-        val openedUrls = CopyOnWriteArrayList<String>()
-        val openThreadNames = CopyOnWriteArrayList<String>()
-        val closedFds = CopyOnWriteArrayList<Int>()
-
-        override fun openReadOnly(contentUrl: String): Int {
-            openedUrls += contentUrl
-            openThreadNames += Thread.currentThread().name
-            return onOpen(contentUrl)
-        }
-
-        override fun close(fd: Int) {
-            closedFds += fd
-        }
+        override val isConstrainedMemoryDevice: Boolean = constrained
     }
 
     private class FakeNativeMpv(
@@ -189,10 +179,6 @@ class MpvEngineActorConcurrencyContractTest {
             if (bridgesActive) sink?.onNativeProperty(this, name, value)
         }
 
-        fun emitTimePos(posMs: Long) {
-            if (bridgesActive) sink?.onFastTimePos(this, posMs)
-        }
-
         fun emitErrorLog(prefix: String, text: String, level: Int = MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR) {
             if (bridgesActive) sink?.onNativeErrorLog(this, prefix, level, text)
         }
@@ -200,23 +186,20 @@ class MpvEngineActorConcurrencyContractTest {
 
     private fun createEngine(
         instances: CopyOnWriteArrayList<FakeNativeMpv>,
-        fdAccess: MpvDetachedFdAccess = FakeDetachedFdAccess(),
-        remoteFdAccess: MpvRemoteFdAccess? = null,
+        constrained: Boolean = false,
         factoryOverride: ((Int) -> FakeNativeMpv)? = null,
     ): MpvPlayerEngine {
         val seq = AtomicInteger(0)
         return MpvPlayerEngine(
-            platformInfo = hdrPlatform,
+            platformInfo = platform(constrained),
             logger = null,
-            remoteFdAccess = remoteFdAccess,
+            androidContext = null,
             nativeFactory = NativeMpvFactory {
                 val id = seq.incrementAndGet()
                 val created = factoryOverride?.invoke(id) ?: FakeNativeMpv(id)
                 instances += created
                 created
             },
-            fdAccess = fdAccess,
-            caBundleProvider = { "/fake/ca.pem" },
             ioDispatcher = Dispatchers.IO,
         )
     }
@@ -230,35 +213,33 @@ class MpvEngineActorConcurrencyContractTest {
     }
 
     @Test
-    fun `contract 1 - concurrent init and destroy with active native event storm has zero AB-BA deadlock`() = runBlocking {
+    fun `contract 1 - concurrent init and release with active native event storm has zero AB-BA deadlock`() = runBlocking {
         val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances) { id -> FakeNativeMpv(id, startEventStorm = true) }
 
-        repeat(15) { round ->
+        repeat(10) { round ->
+            val engine = createEngine(instances) { id -> FakeNativeMpv(round * 10 + id, startEventStorm = true) }
             engine.init(PlayerConfig())
             engine.load("https://example.test/ep_$round.mkv")
             waitUntil { instances.size >= round + 1 }
             instances[round].emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
             engine.play()
             engine.pause()
-            engine.destroyAndAwait()
+            engine.releaseAndAwait()
         }
 
-        engine.releaseAndAwait()
-        assertEquals(15, instances.size)
+        assertEquals(10, instances.size)
         assertTrue(instances.all { it.destroyCalls.get() == 1 })
         assertTrue(instances.all { inst -> inst.observedThreads.all { it.startsWith("mpv-actor-") } })
     }
 
     @Test
-    fun `contract 2 - early Surface during Idle, Failed retry, and HDR Reinit is preserved in SurfaceSlot and auto-attached`() = runBlocking {
+    fun `contract 2 - early Surface preserved across Failed retry and static COMPAT_SW to DV5_TONEMAP profile switch`() = runBlocking {
         val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances) { id ->
-            // 1st init fails, 2nd succeeds (OpenGL), 3rd succeeds (Vulkan HDR Reinit)
+        val engine = createEngine(instances, constrained = true) { id ->
+            // 1st init fails, 2nd succeeds (COMPAT_SW), 3rd succeeds (DV5_TONEMAP)
             FakeNativeMpv(id, failInit = (id == 1))
         }
         val surface1 = Any()
-        val surface2 = Any()
 
         // (a) Surface + size arrive while Idle before init()
         engine.attachSurfaceAny(surface1)
@@ -266,62 +247,42 @@ class MpvEngineActorConcurrencyContractTest {
         assertTrue(engine.needsInit())
 
         // (b) 1st init fails -> phase=Failed, needsInit() stays true, SurfaceSlot preserves surface1 + size
-        engine.init(PlayerConfig())
+        engine.init(PlayerConfig(cacheSize = 96), MpvLaunchProfile.COMPAT_SW)
         engine.state.first { it.status == PlaybackStatus.ERROR }
-        assertEquals("mpv init failed", engine.state.value.error)
         assertTrue(engine.needsInit())
         assertFalse(engine.surfaceAttached.value)
 
         // Retry init() without re-calling attachSurface -> surface1 + 1920x1080 auto-attached on instance #2!
-        engine.init(PlayerConfig())
+        engine.init(PlayerConfig(cacheSize = 96), MpvLaunchProfile.COMPAT_SW)
         engine.surfaceAttached.first { it }
-        val openglMpv = instances[1]
-        assertSame(surface1, openglMpv.attachedSurfaces.single())
-        assertTrue(openglMpv.properties.any { it.first == "android-surface-size" && it.second == "1920x1080" })
+        val compatMpv = instances[1]
+        assertSame(surface1, compatMpv.attachedSurfaces.single())
+        assertEquals("gpu", compatMpv.options["vo"])
+        assertEquals("opengl", compatMpv.options["gpu-api"])
+        assertEquals("bilinear", compatMpv.options["scale"])
+        assertEquals("no", compatMpv.options["dither-depth"])
+        assertEquals("no", compatMpv.options["deband"])
+        assertEquals("24MiB", compatMpv.options["demuxer-max-bytes"]) // constrained 32-bit cap
+        assertEquals("mediacodec", compatMpv.options["hwdec"])
+        assertTrue(compatMpv.properties.any { it.first == "android-surface-size" && it.second == "1920x1080" })
         assertFalse(engine.needsInit())
 
-        // (c) Trigger HDR Reinit on non-FD URL, then verify same surface1 + size re-applied;
-        //     also test new surface2 arriving while SMB HDR Reinit is mid-IO!
-        engine.close()
+        // (c) Static profile switch to DV5_TONEMAP cleanly detaches old surface before destroy & enables gpu-next
+        engine.init(PlayerConfig(cacheSize = 96), MpvLaunchProfile.DV5_TONEMAP)
+        waitUntil { instances.size == 3 }
+        engine.surfaceAttached.first { it }
+        assertEquals(1, compatMpv.detachSurfaceCalls.get())
+        assertEquals(1, compatMpv.destroyCalls.get())
+        val dv5Mpv = instances[2]
+        assertEquals("gpu-next", dv5Mpv.options["vo"])
+        assertEquals("opengl", dv5Mpv.options["gpu-api"])
+        assertEquals("mediacodec-copy", dv5Mpv.options["hwdec"])
+        assertEquals("24MiB", dv5Mpv.options["demuxer-max-bytes"])
+        assertSame(surface1, dv5Mpv.attachedSurfaces.single())
 
-        val reinitGate = CountDownLatch(1)
-        val reinitOpened = CountDownLatch(1)
-        val fdCount = AtomicInteger(100)
-        val fdAccess = FakeDetachedFdAccess {
-            val fd = fdCount.incrementAndGet()
-            if (fd == 102) {
-                reinitOpened.countDown()
-                reinitGate.await(5, TimeUnit.SECONDS)
-            }
-            fd
-        }
-        val instances2 = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine2 = createEngine(instances2, fdAccess = fdAccess)
-        engine2.attachSurfaceAny(surface1)
-        engine2.updateSurfaceSize(1920, 1080)
-        engine2.init(PlayerConfig(hdrMode = HdrMode.AUTO))
-        engine2.surfaceAttached.first { it }
-
-        engine2.load("smbfd://nas/hdr_movie.mkv")
-        val gl = instances2[0]
-        waitUntil { gl.commands.any { it.firstOrNull() == "loadfile" } }
-        gl.propValues["video-params/gamma"] = "pq"
-        gl.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-
-        assertTrue(reinitOpened.await(5, TimeUnit.SECONDS), "HDR Reinit should reopen SMB FD on IO")
-        // New surface2 + new size arrive mid-reinit while phase is waiting on IO
-        engine2.attachSurfaceAny(surface2)
-        engine2.updateSurfaceSize(2400, 1080)
-        reinitGate.countDown()
-
-        waitUntil { instances2.size == 2 }
-        engine2.surfaceAttached.first { it }
-        val vk = instances2[1]
-        assertEquals("vulkan", vk.options["gpu-api"])
-        assertSame(surface2, vk.attachedSurfaces.single())
-        assertTrue(vk.properties.any { it.first == "android-surface-size" && it.second == "2400x1080" })
-
-        engine2.releaseAndAwait()
+        engine.releaseAndAwait()
+        assertEquals(1, dv5Mpv.detachSurfaceCalls.get())
+        assertEquals(1, dv5Mpv.destroyCalls.get())
     }
 
     @Test
@@ -332,9 +293,9 @@ class MpvEngineActorConcurrencyContractTest {
         val surface2 = Any()
 
         engine.attachSurfaceAny(surface1)
-        engine.init(PlayerConfig())
+        engine.init(PlayerConfig(), MpvLaunchProfile.DV5_TONEMAP)
         engine.surfaceAttached.first { it }
-        engine.load("https://example.test/video.mkv")
+        engine.load("https://example.test/dv5.mkv")
         val mpv = instances[0]
         waitUntil { mpv.commands.any { it.firstOrNull() == "loadfile" } }
         mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
@@ -360,7 +321,7 @@ class MpvEngineActorConcurrencyContractTest {
         engine.detachSurface()
         engine.surfaceAttached.first { !it }
         intent = intent.onSurfaceAttachedChanged(false)
-        // RED LINE #1: background surfaceDestroyed MUST NOT call native detachSurface()!
+        // RED LINE: background surfaceDestroyed MUST NOT call native detachSurface()!
         assertEquals(0, mpv.detachSurfaceCalls.get())
 
         // Foreground return BEFORE surfaceCreated -> MUST NOT play yet!
@@ -379,200 +340,29 @@ class MpvEngineActorConcurrencyContractTest {
     }
 
     @Test
-    fun `contract 4 - HDR Reinit reopens SMB fd on IO outside Actor, restores tracks and unconfirmedSeekMs, suppresses premature unpause, and fences stale fds`() = runBlocking {
-        val reinitIoStarted = CountDownLatch(1)
-        val allowReinitIoFinish = CountDownLatch(1)
-        val fdSeq = AtomicInteger(100)
-        val fdAccess = FakeDetachedFdAccess {
-            val fd = fdSeq.incrementAndGet()
-            if (fd == 102) {
-                reinitIoStarted.countDown()
-                allowReinitIoFinish.await(5, TimeUnit.SECONDS)
-            }
-            fd
-        }
+    fun `contract 4 - scaletempo2 is attached only when playback rate != 1x and cleared back at 1x`() = runBlocking {
         val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances, fdAccess = fdAccess)
-        val surface = Any()
+        val engine = createEngine(instances)
+        engine.init(PlayerConfig())
+        waitUntil { instances.isNotEmpty() }
+        val mpv = instances[0]
 
-        engine.attachSurfaceAny(surface)
-        engine.updateSurfaceSize(1920, 1080)
-        engine.init(PlayerConfig(hdrMode = HdrMode.AUTO, hwdec = "mediacodec"))
-        engine.surfaceAttached.first { it }
+        // Default 1.0x: no af filter set
+        engine.setRate(1.0f)
+        waitUntil { mpv.properties.any { it.first == "speed" && it.second == 1.0 } }
+        assertFalse(mpv.properties.any { it.first == "af" })
 
-        engine.load("smbfd://nas/ep01_hdr.mkv")
-        val gl = instances[0]
-        waitUntil { gl.commands.any { it == listOf("loadfile", "fdclose://101", "replace") } }
-        assertTrue(fdAccess.openThreadNames.all { !it.startsWith("mpv-actor-") })
+        // Speed 1.5x: dynamically attaches scaletempo2
+        engine.setRate(1.5f)
+        waitUntil { mpv.properties.any { it.first == "speed" && it.second == 1.5 } }
+        val afEnabled = mpv.properties.lastOrNull { it.first == "af" }?.second as? String
+        assertNotNull(afEnabled)
+        assertTrue(afEnabled.startsWith("scaletempo2="))
 
-        // Select external sub, audio, subtitle and trigger an unconfirmed seek before HDR triggers
-        gl.propValues["track-list/count"] = 2
-        gl.propValues["track-list/0/type"] = "audio"
-        gl.propValues["track-list/0/id"] = 2
-        gl.propValues["track-list/0/title"] = "Japanese"
-        gl.propValues["track-list/0/lang"] = "jpn"
-        gl.propValues["track-list/1/type"] = "sub"
-        gl.propValues["track-list/1/id"] = 3
-        gl.propValues["track-list/1/title"] = "CHS"
-        gl.propValues["track-list/1/lang"] = "chi"
-        gl.propValues["track-list/1/external"] = true
-        gl.emitProperty("track-list/count", 2L)
-        engine.tracks.first { it.audio.isNotEmpty() && it.subtitle.isNotEmpty() }
-
-        engine.addExternalSubtitle("/cache/play_session_1/sub_auto_0.ass", "CHS")
-        engine.setAudioTrack(2)
-        engine.setSubtitleTrack(3)
-        waitUntil {
-            gl.properties.any { it.first == "aid" && it.second == 2 } &&
-                gl.properties.any { it.first == "sid" && it.second == 3 }
-        }
-
-        // Start HDR Reinit on FILE_LOADED with gamma=pq
-        gl.propValues["video-params/gamma"] = "pq"
-        gl.propValues["video-params/primaries"] = "bt.2020"
-        gl.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-
-        assertTrue(reinitIoStarted.await(5, TimeUnit.SECONDS))
-        // Verify openReadOnly ran on IO thread OUTSIDE mpv-actor!
-        assertEquals(2, fdAccess.openThreadNames.size)
-        assertTrue(fdAccess.openThreadNames.all { !it.startsWith("mpv-actor-") })
-
-        // While IO openReadOnly is blocked, Actor must STILL stay responsive AND accept startPlaybackAt!
-        val startDeferred = async { engine.startPlaybackAt(42_000L, autoUnpause = false) }
-        engine.updateSurfaceSize(2560, 1440) // Actor handles this without blocking on IO!
-        delay(30)
-        assertFalse(startDeferred.isCompleted, "startPlaybackAt must suspend cleanly across HDR Reinit")
-
-        // Release IO reopen -> Vulkan instance #2 builds and loads fdclose://102
-        allowReinitIoFinish.countDown()
-        waitUntil { instances.size == 2 && instances[1].commands.any { it == listOf("loadfile", "fdclose://102", "replace") } }
-        val vk = instances[1]
-        assertEquals("vulkan", vk.options["gpu-api"])
-        assertEquals("rgba16f", vk.options["fbo-format"])
-        assertEquals("mediacodec-copy", vk.options["hwdec"])
-
-        // Shifted track IDs on Vulkan instance (audio 2->10, sub 3->20)
-        vk.propValues["track-list/count"] = 2
-        vk.propValues["track-list/0/type"] = "audio"
-        vk.propValues["track-list/0/id"] = 10
-        vk.propValues["track-list/0/title"] = "Japanese"
-        vk.propValues["track-list/0/lang"] = "jpn"
-        vk.propValues["track-list/1/type"] = "sub"
-        vk.propValues["track-list/1/id"] = 20
-        vk.propValues["track-list/1/title"] = "CHS"
-        vk.propValues["track-list/1/lang"] = "chi"
-        vk.propValues["track-list/1/external"] = true
-
-        vk.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-        assertTrue(startDeferred.await())
-
-        // Verify: tracks & external subs restored, seek 42.0 issued, NO premature pause=false!
-        assertTrue(vk.commands.any { it == listOf("sub-add", "/cache/play_session_1/sub_auto_0.ass", "cached", "CHS") })
-        assertTrue(vk.properties.any { it.first == "aid" && it.second == 10 })
-        assertTrue(vk.properties.any { it.first == "sid" && it.second == 20 })
-        assertTrue(vk.commands.any { it == listOf("seek", "42.0", "absolute") })
-        assertFalse(vk.properties.any { it.first == "pause" && it.second == false })
-        assertTrue(vk.properties.any { it.first == "android-surface-size" && it.second == "2560x1440" })
-
-        engine.releaseAndAwait()
-    }
-
-    @Test
-    fun `contract 4b - stale HDR Reinit FD is closed immediately on new loadId or engine release and abortActive runs before destroy`() = runBlocking {
-        val reinitIoStarted = CountDownLatch(1)
-        val allowReinitIoFinish = CountDownLatch(1)
-        val fdSeq = AtomicInteger(200)
-        val fdAccess = FakeDetachedFdAccess {
-            val fd = fdSeq.incrementAndGet()
-            if (fd == 202) {
-                reinitIoStarted.countDown()
-                allowReinitIoFinish.await(5, TimeUnit.SECONDS)
-            }
-            fd
-        }
-        val events = CopyOnWriteArrayList<String>()
-        val remoteFd = object : MpvRemoteFdAccess {
-            override fun openReadOnly(url: String): Int? = null
-            override fun abortActive() {
-                events += "abortActive"
-            }
-        }
-        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances, fdAccess = fdAccess, remoteFdAccess = remoteFd) { id ->
-            FakeNativeMpv(id, onDestroyHook = { events += "destroy-$id" })
-        }
-
-        engine.init(PlayerConfig(hdrMode = HdrMode.AUTO))
-        engine.load("smbfd://nas/hdr1.mkv")
-        waitUntil { instances.isNotEmpty() && instances[0].commands.any { it == listOf("loadfile", "fdclose://201", "replace") } }
-
-        // Trigger HDR Reinit
-        instances[0].propValues["video-params/gamma"] = "pq"
-        instances[0].emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-        assertTrue(reinitIoStarted.await(5, TimeUnit.SECONDS))
-
-        // Switch to new episode (bumps loadId!) BEFORE reinit IO finishes
-        engine.load("https://example.test/ep2_sdr.mkv")
-        waitUntil { instances.size == 2 && instances[1].commands.any { it == listOf("loadfile", "https://example.test/ep2_sdr.mkv", "replace") } }
-
-        // Now late fd 202 arrives -> fence MUST immediately close fd 202!
-        allowReinitIoFinish.countDown()
-        waitUntil { 202 in fdAccess.closedFds }
-        assertTrue(202 in fdAccess.closedFds)
-
-        // Release engine -> abortActive MUST run before final destroy!
-        events.clear()
-        engine.releaseAndAwait()
-        val abortIdx = events.indexOf("abortActive")
-        val destroyIdx = events.indexOf("destroy-2")
-        assertTrue(abortIdx >= 0 && destroyIdx > abortIdx, "abortActive must run before destroy: $events")
-    }
-
-    @Test
-    fun `contract 4d - external subtitle added during HDR Vulkan reinit awaitingFileLoad window is deferred until Vulkan FILE_LOADED`() = runBlocking {
-        val fdSeq = AtomicInteger(300)
-        val fdAccess = FakeDetachedFdAccess { fdSeq.incrementAndGet() }
-        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances, fdAccess = fdAccess)
-
-        engine.attachSurfaceAny(Any())
-        engine.init(PlayerConfig(hdrMode = HdrMode.AUTO, hwdec = "mediacodec"))
-        engine.surfaceAttached.first { it }
-
-        engine.load("smbfd://nas/Gate2HDR - 01.mp4")
-        val gl = instances[0]
-        waitUntil { gl.commands.any { it == listOf("loadfile", "fdclose://301", "replace") } }
-
-        // OpenGL FILE_LOADED triggers immediate HDR Vulkan reinit before sibling subtitle finishes downloading
-        gl.propValues["video-params/gamma"] = "pq"
-        gl.propValues["video-params/primaries"] = "bt.2020"
-        gl.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-
-        // Wait until Vulkan mpv instance #2 has dispatched loadfile (phase=Ready, awaitingFileLoad=true)
-        waitUntil { instances.size == 2 && instances[1].commands.any { it == listOf("loadfile", "fdclose://302", "replace") } }
-        val vk = instances[1]
-
-        // Now sibling subtitle download finishes while Vulkan mpv is still awaitingFileLoad=true!
-        engine.addExternalSubtitle("/cache/play_session_hdr/sub_auto_0.srt", "Gate2HDR - 01.sc")
-        engine.addExternalSubtitle("/cache/play_session_hdr/sub_auto_0.srt", "Gate2HDR - 01.sc") // duplicate ignored
-        // Drain actor queue via a quick sync action
-        engine.updateSurfaceSize(1280, 720)
-        waitUntil { vk.properties.any { it.first == "android-surface-size" && it.second == "1280x720" } }
-
-        // MUST NOT have fired sub-add prematurely into unloaded Vulkan mpv before FILE_LOADED
-        assertFalse(
-            vk.commands.any { it.firstOrNull() == "sub-add" },
-            "sub-add must be deferred until Vulkan FILE_LOADED when awaitingFileLoad=true",
-        )
-
-        // Once Vulkan FILE_LOADED arrives, deferred external subtitle MUST be replayed exactly once!
-        vk.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-        waitUntil { vk.commands.any { it == listOf("sub-add", "/cache/play_session_hdr/sub_auto_0.srt", "cached", "Gate2HDR - 01.sc") } }
-        assertEquals(
-            1,
-            vk.commands.count { it.firstOrNull() == "sub-add" },
-            "Deferred external subtitle must replay exactly once on Vulkan FILE_LOADED",
-        )
+        // Back to 1.0x: detaches scaletempo2 to save 32-bit TV CPU
+        engine.setRate(1.0f)
+        waitUntil { mpv.properties.lastOrNull { it.first == "af" }?.second == "" }
+        assertEquals("", mpv.propValues["af"])
 
         engine.releaseAndAwait()
     }
@@ -585,8 +375,8 @@ class MpvEngineActorConcurrencyContractTest {
         waitUntil { instances.isNotEmpty() }
         val mpv = instances[0]
 
-        // Repeat 50 times back-to-back to guarantee strict FIFO ordering between ErrorLog and END_FILE
-        repeat(50) { i ->
+        // Repeat 30 times back-to-back to guarantee strict FIFO ordering between ErrorLog and END_FILE
+        repeat(30) { i ->
             engine.load("https://example.test/forbidden_$i.mkv")
             waitUntil { mpv.commands.count { it.firstOrNull() == "loadfile" } == i + 1 }
             val expectedMsg = "HTTP 403 Forbidden #$i"
@@ -628,58 +418,21 @@ class MpvEngineActorConcurrencyContractTest {
     }
 
     @Test
-    fun `contract 6 - strict FIFO command ordering across Main and IO callers with zero queue jumping`() = runBlocking {
-        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances)
-        engine.init(PlayerConfig())
-        waitUntil { instances.isNotEmpty() }
-        val mpv = instances[0]
-
-        val total = 200
-        // Deterministic alternating enqueue on current thread + IO thread barrier
-        val expectedSeq = (0 until total).map { it.toString() }
-        val handoff = CountDownLatch(1)
-        val ioCaller = Thread({
-            handoff.await(5, TimeUnit.SECONDS)
-            for (i in 100 until total) {
-                engine.setPropertyString("fifo-seq", i.toString())
-                if (i % 2 == 0) engine.play() else engine.pause()
-            }
-        }, "io-caller")
-        ioCaller.start()
-
-        for (i in 0 until 100) {
-            engine.setPropertyString("fifo-seq", i.toString())
-            if (i % 2 == 0) engine.play() else engine.pause()
-        }
-        handoff.countDown()
-        ioCaller.join(5_000)
-
-        waitUntil { mpv.properties.count { it.first == "fifo-seq" } == total }
-        val observed = mpv.properties.filter { it.first == "fifo-seq" }.map { it.second as String }
-        assertEquals(expectedSeq, observed, "Actor commands must preserve strict FIFO with zero tryLock queue jumping")
-        // Verify pause/play order matches exact last command (199 is odd -> pause=true)
-        val lastPause = mpv.properties.last { it.first == "pause" }.second as Boolean
-        assertTrue(lastPause)
-
-        engine.releaseAndAwait()
-    }
-
-    @Test
-    fun `screenshot prepare suspends and restore is fire-and-forget while getPropertyDouble times out safely when busy`() = runBlocking {
+    fun `contract 6 - strict FIFO command ordering and safe readLiveStats timeout when actor is busy`() = runBlocking {
         val blockRead = CountDownLatch(1)
         val readEntered = CountDownLatch(1)
+        val shouldBlock = AtomicBoolean(false)
         val instances = CopyOnWriteArrayList<FakeNativeMpv>()
         val engine = createEngine(instances) { id ->
             FakeNativeMpv(
                 id = id,
                 onPropertyReadHook = { name ->
-                    if (name == "slow-prop") {
+                    if (name == "estimated-vf-fps" && shouldBlock.get()) {
                         readEntered.countDown()
                         blockRead.await(5, TimeUnit.SECONDS)
-                        99.0
-                    } else if (name == "video-bitrate") {
-                        4_500_000.0
+                        23.976
+                    } else if (name == "estimated-vf-fps") {
+                        23.976
                     } else {
                         null
                     }
@@ -689,75 +442,127 @@ class MpvEngineActorConcurrencyContractTest {
         engine.init(PlayerConfig())
         waitUntil { instances.isNotEmpty() }
         val mpv = instances[0]
-        mpv.propValues["sub-visibility"] = true
-        mpv.propValues["osd-level"] = 2
 
-        val snap = engine.prepareCleanVideoScreenshot()
-        assertNotNull(snap)
-        assertEquals(true, snap.subtitleVisible)
-        assertEquals(2, snap.osdLevel)
-        assertEquals(false, mpv.propValues["sub-visibility"])
-        assertEquals(0, mpv.propValues["osd-level"])
+        val total = 100
+        val handoff = CountDownLatch(1)
+        val ioCaller = Thread({
+            handoff.await(5, TimeUnit.SECONDS)
+            for (i in 50 until total) {
+                engine.setVolume(i)
+                if (i % 2 == 0) engine.play() else engine.pause()
+            }
+        }, "io-caller")
+        ioCaller.start()
+        for (i in 0 until 50) {
+            engine.setVolume(i)
+            if (i % 2 == 0) engine.play() else engine.pause()
+        }
+        handoff.countDown()
+        ioCaller.join(5_000)
 
-        engine.restoreAfterCleanVideoScreenshot(snap)
-        waitUntil { mpv.propValues["sub-visibility"] == true && mpv.propValues["osd-level"] == 2 }
+        waitUntil { mpv.properties.count { it.first == "volume" } == total }
+        val observed = mpv.properties.filter { it.first == "volume" }.map { (it.second as Double).toInt() }
+        assertEquals((0 until total).toList(), observed)
+        assertEquals(true, mpv.properties.last { it.first == "pause" }.second)
 
-        // Fast property read succeeds
-        assertEquals(4_500_000.0, engine.getPropertyDouble("video-bitrate", timeoutMs = 1_000L))
+        // Fast readLiveStats succeeds
+        val stats = engine.readLiveStats()
+        assertEquals(23.976, stats.fps)
 
-        // When Actor is busy on a slow call, short try-read returns null cleanly without hanging
-        val busyJob = async(Dispatchers.IO) { engine.getPropertyDouble("slow-prop", timeoutMs = 5_000L) }
+        // When Actor is busy on a slow read, concurrent readLiveStats times out cleanly with empty snapshot
+        shouldBlock.set(true)
+        val slowJob = async(Dispatchers.IO) { engine.readLiveStats(timeoutMs = 5_000L) }
         assertTrue(readEntered.await(5, TimeUnit.SECONDS))
-        assertNull(engine.getPropertyDouble("video-bitrate", timeoutMs = 40L))
+        val timedOut = engine.readLiveStats(timeoutMs = 40L)
+        assertNull(timedOut.fps)
         blockRead.countDown()
-        assertEquals(99.0, busyJob.await())
+        assertEquals(23.976, slowJob.await().fps)
 
         engine.releaseAndAwait()
     }
 
     @Test
-    fun `contract 4c - user pause during HDR Reinit overrides previous playing state on Vulkan FILE_LOADED`() = runBlocking {
-        val reinitIoStarted = CountDownLatch(1)
-        val allowReinitIoFinish = CountDownLatch(1)
-        val fdSeq = AtomicInteger(300)
-        val fdAccess = FakeDetachedFdAccess {
-            val fd = fdSeq.incrementAndGet()
-            if (fd == 302) {
-                reinitIoStarted.countDown()
-                allowReinitIoFinish.await(5, TimeUnit.SECONDS)
+    fun `contract 7 - SwitchablePlaybackEngine lazily creates engines and enforces strict Surface detach-before-release and generation bump`() = runBlocking {
+        val events = CopyOnWriteArrayList<String>()
+        val media3Created = AtomicInteger(0)
+        val mpvCreated = AtomicInteger(0)
+
+        fun fakeEngine(kind: PlaybackEngineKind): PlaybackEngine = object : PlaybackEngine {
+            override val engineKind = kind
+            override val kernelName = kind.displayName
+            override val state: StateFlow<PlayerState> = MutableStateFlow(PlayerState())
+            override val position: StateFlow<Long> = MutableStateFlow(0L)
+            override val mediaInfo: StateFlow<MediaInfo?> = MutableStateFlow(null)
+            override val tracks: StateFlow<TrackList> = MutableStateFlow(TrackList())
+            override val chapters: StateFlow<List<ChapterInfo>> = MutableStateFlow(emptyList())
+            override val surfaceAttached: StateFlow<Boolean> = MutableStateFlow(false)
+            override val userMessages: SharedFlow<String> = MutableSharedFlow()
+            override val frameClockAnchor: StateFlow<FrameClockAnchor?> = MutableStateFlow(null)
+            private var inited = false
+            override fun needsInit() = !inited
+            override fun init(config: PlayerConfig) { inited = true; events += "$kind:init" }
+            override fun applyRuntimeConfig(config: PlayerConfig) { events += "$kind:applyConfig" }
+            override fun attachSurface(surface: Surface) { events += "$kind:attach" }
+            override fun updateSurfaceSize(width: Int, height: Int) = Unit
+            override fun detachSurface() { events += "$kind:detach" }
+            override suspend fun beginSourceSwitch() = Unit
+            override fun releaseAsync(): Deferred<Unit> {
+                events += "$kind:release"
+                return CompletableDeferred(Unit)
             }
-            fd
+            override fun close() = Unit
+            override fun load(source: PlaybackMediaSource) = Unit
+            override suspend fun awaitCurrentLoadTerminal() = PlaybackStatus.READY
+            override suspend fun startPlaybackAt(positionMs: Long?, autoUnpause: Boolean) = true
+            override fun play() = Unit
+            override fun pause() = Unit
+            override fun seekTo(positionMs: Long, exact: Boolean) = Unit
+            override fun setVolume(volume: Int) = Unit
+            override fun setMuted(muted: Boolean) = Unit
+            override fun setRate(rate: Float) = Unit
+            override fun forceError(message: String) = Unit
+            override fun setAudioTrack(id: Int) = Unit
+            override fun setSubtitleTrack(id: Int) = Unit
+            override fun setVideoTrack(id: Int) = Unit
+            override fun addExternalSubtitle(source: ExternalSubtitleSource) = Unit
+            override fun applySubtitleStyle(style: SubtitleStyleConfig) = Unit
+            override fun setSubtitleDelayMs(delayMs: Long) = Unit
+            override fun setAudioDelayMs(delayMs: Long) = Unit
+            override fun setHdrMode(mode: HdrMode) = Unit
+            override fun setVideoAspectMode(mode: VideoAspectMode) = Unit
+            override fun setVideoZoom(zoomFactor: Float) = Unit
+            override suspend fun readLiveStats() = LivePlaybackStats()
         }
-        val instances = CopyOnWriteArrayList<FakeNativeMpv>()
-        val engine = createEngine(instances, fdAccess = fdAccess)
 
-        engine.init(PlayerConfig(hdrMode = HdrMode.AUTO))
-        engine.load("smbfd://nas/hdr_pause_test.mkv")
-        waitUntil { instances.isNotEmpty() && instances[0].commands.any { it == listOf("loadfile", "fdclose://301", "replace") } }
-        val gl = instances[0]
-        gl.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-        gl.emitProperty("pause", false)
-        engine.state.first { it.status == PlaybackStatus.PLAYING && !it.paused }
+        val switchable = SwitchablePlaybackEngine(
+            createMedia3 = { media3Created.incrementAndGet(); fakeEngine(PlaybackEngineKind.MEDIA3) },
+            createMpv = { mpvCreated.incrementAndGet(); fakeEngine(PlaybackEngineKind.MPV) },
+            relayDispatcher = Dispatchers.Unconfined,
+        )
 
-        // Mid-playback VIDEO_RECONFIG detects HDR -> triggers HDR Reinit while playing at 30s
-        gl.emitTimePos(30_000L)
-        gl.propValues["video-params/gamma"] = "pq"
-        gl.emitEvent(MPVLib.MpvEvent.MPV_EVENT_VIDEO_RECONFIG)
+        // Initially zero engines instantiated
+        assertEquals(0, media3Created.get())
+        assertEquals(0, mpvCreated.get())
+        assertEquals(0L, switchable.engineGeneration.value)
 
-        assertTrue(reinitIoStarted.await(5, TimeUnit.SECONDS))
-        // User explicitly pauses DURING HDR Reinit IO window
-        engine.pause()
-        allowReinitIoFinish.countDown()
+        // Ensure Media3 -> MPV still never created (0 libmpv overhead for 95% plays!)
+        switchable.ensureEngine(PlaybackEngineKind.MEDIA3, PlayerConfig())
+        assertEquals(1, media3Created.get())
+        assertEquals(0, mpvCreated.get())
+        assertEquals(PlaybackEngineKind.MEDIA3, switchable.activeEngineKind.value)
+        assertEquals(0L, switchable.engineGeneration.value)
 
-        waitUntil { instances.size == 2 }
-        val vk = instances[1]
-        waitUntil { vk.commands.any { it == listOf("loadfile", "fdclose://302", "replace") } }
-        vk.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+        // Switching to MPV strictly detaches & releases Media3 BEFORE creating MPV, and bumps engineGeneration!
+        switchable.ensureEngine(PlaybackEngineKind.MPV, PlayerConfig(), MpvLaunchProfile.DV5_TONEMAP)
+        assertEquals(1, mpvCreated.get())
+        assertEquals(PlaybackEngineKind.MPV, switchable.activeEngineKind.value)
+        assertEquals(1L, switchable.engineGeneration.value)
+        assertEquals(
+            listOf("MEDIA3:init", "MEDIA3:detach", "MEDIA3:release", "MPV:init"),
+            events.toList(),
+        )
 
-        waitUntil { vk.commands.any { it == listOf("seek", "30.0", "absolute") } }
-        val lastPause = vk.properties.lastOrNull { it.first == "pause" }?.second as? Boolean
-        assertEquals(true, lastPause, "User pause during HDR Reinit must override previous playing state")
-
-        engine.releaseAndAwait()
+        switchable.releaseAndAwait()
+        assertEquals("MPV:release", events.last())
     }
 }

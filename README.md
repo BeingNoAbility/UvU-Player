@@ -33,9 +33,9 @@
 - **继续观看与大目录浏览**：
   - 自动记录播放进度并保存观看位置的视频画面，点一下即可续播。
   - 遵循系统语言自然排序；遇到上百上千个文件夹的大目录时，手机端右侧会自动出现 `# A-Z` 索引条或可拖拽滚动轴，TV 端按遥控器**右键**即可呼出字母网格快速跳转。
-- **高规格画质与字幕**：
-  - 基于 `mpv` 播放内核，日常 SDR 省电硬解，HDR 自动切至 Vulkan 渲染并在不兼容设备上自动回退；Dolby Vision Profile 5 自动软解以防绿屏/紫屏。
-  - 支持内封多音轨/字幕与同目录外挂字幕，保留 ASS 特效，支持大体积蓝光 `.sup` 图形字幕与自定义字体目录。
+- **高规格画质与全格式字幕**：
+  - **非对称双核架构（100% 应用内播放，零外部播放器跳转）**：日常 95%+ 播放由增强型 **AndroidX Media3** 主核承接，`MediaCodec -> SurfaceView -> HWC` 零拷贝直出 4K HDR10 / HLG / 杜比视界（支持 DV Profile 7 经 MIT `libdovi` 实时转 8.1 或安全回退 HDR10），支持 HDMI 音频直通与 FFmpeg 音频软解、TV 无黑屏刷新率匹配；非 DV 设备上的 DV Profile 5、H.264 Hi10P、VC-1/RealVideo、RMVB/WMV/ASF/FLV 与有序章节 MKV 自动切换内置瘦身 **`libmpv`** 兼容核。
+  - **独立字幕引擎**：内嵌/外挂 ASS 特效字幕（含并行 MKV 内嵌字体提取）、大体积蓝光 `.sup` PGS（按需二分流式读取不落盘）、DVD VobSub（`.idx+.sub`）与 SRT/VTT 均独立于视频解码管线，支持播放中无重启切换与 HDR 字幕/弹幕统一亮度压暗。
 - **面向电视大屏的交互**：全站支持遥控器方向键，设置页分为清晰的 5 大类；对于精简掉系统文件选择器的电视盒子，也能直接添加并浏览本地路径。
 
 ### 两个 Android 构建版本
@@ -118,7 +118,7 @@ mpv --script=desktop-mpv-plugin/uvu_plugin.lua /path/to/video.mkv
 
 | 目录 | 职责 |
 |---|---|
-| `player-core/` | 纯净播放器内核：基于双 ABI `libmpv` AAR 的播放引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
+| `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、零重复 C11 JNI 桥（复用 AAR 内 FFmpeg 8.1.2 / `libass` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
 | `plugin-anime-core/` | 纯 JVM 插件核心：弹弹 play 匹配签名、结构化媒体身份提取、Bangumi 归因与 BBCode 解析、弹幕防碰撞布局 |
 | `plugin-anime/` | Android 扩展插件：通过 `ServiceLoader` 动态注入的弹幕（Atlas 渲染）与 Bangumi 评论抽屉 |
 | `androidApp/` | Android & Android TV 应用壳工程（`full` / `pure` 双构建变体，`minSdk = 26`，`arm64-v8a` + `armeabi-v7a`） |
@@ -145,4 +145,4 @@ Copyright (C) 2026  weiyongzenqi
 ```
 
 - 二进制发行版包含 GPL 组件（`mpv`、`FFmpeg`），整体遵循 GPLv3；第三方依赖许可清单见应用内「设置 → 存储、诊断与关于 → 关于」及 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)。
-- 特别感谢上游项目 [UnU-Player](https://github.com/weiyongzenqi/UnU-Player)（`weiyongzenqi`）以及开源项目与服务：[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[OpenSSL](https://www.openssl.org/)、[libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android)、[mpv-android](https://github.com/mpv-android/mpv-android)、[弹弹 play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose)、[OkHttp](https://square.github.io/okhttp/)、[Ktor](https://ktor.io/)、[SQLDelight](https://sqldelight.github.io/sqldelight/)、[Coil](https://coil-kt.github.io/coil/)、[JNA](https://github.com/java-native-access/jna)。部分前期弹幕设计参考了 [NipaPlay-Reload](https://github.com/AimesSoft/NipaPlay-Reload)。
+- 特别感谢上游项目 [UnU-Player](https://github.com/weiyongzenqi/UnU-Player)（`weiyongzenqi`）以及开源项目与服务：[AndroidX Media3](https://github.com/androidx/media)、[libdovi / dovi_tool](https://github.com/quietvoid/dovi_tool)、[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/)、[OpenSSL](https://www.openssl.org/)、[libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android)、[mpv-android](https://github.com/mpv-android/mpv-android)、[弹弹 play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose)、[OkHttp](https://square.github.io/okhttp/)、[Ktor](https://ktor.io/)、[SQLDelight](https://sqldelight.github.io/sqldelight/)、[Coil](https://coil-kt.github.io/coil/)、[JNA](https://github.com/java-native-access/jna)。部分前期弹幕设计参考了 [NipaPlay-Reload](https://github.com/AimesSoft/NipaPlay-Reload)。

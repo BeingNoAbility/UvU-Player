@@ -67,7 +67,7 @@ import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
  * 1. 匹配组件圆角的 2.5dp 亮环（内缩 `strokeWidth / 2f` 防止裁切）；
  * 2. 柔和容器底色提亮（`focusedContainerAlpha`）；
  * 3. 可选微缩放 + `zIndex` 浮层（仅当 `scaleOnFocus != 1f` 时走 `placeWithLayer`，
- *    默认 `1f` 走零图层 `place(0, 0)`，绝不对 `MpvVideoSurface` 任何祖先套 `graphicsLayer`）。
+ *    默认 `1f` 走零图层 `place(0, 0)`，绝不对 `PlayerVideoSurface` 任何祖先套 `graphicsLayer`）。
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(10.dp),

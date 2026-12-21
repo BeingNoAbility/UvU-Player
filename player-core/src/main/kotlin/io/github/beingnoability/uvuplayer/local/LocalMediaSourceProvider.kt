@@ -16,6 +16,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.documentfile.provider.DocumentFile
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.io.LocalFileByteSource
+import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
+import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
@@ -108,12 +111,12 @@ internal object LocalMediaSourceSupport {
         if (isDirectFileUri(contentUri)) {
             val entries = listDirectSiblingEntries(contentUri)
             return@withContext SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
-                .map { entry -> directFileCandidate(entry) }
+                .map { entry -> directFileCandidate(entry, entries) }
         }
         val appContext = context ?: return@withContext emptyList()
         val entries = listSafSiblingEntries(appContext, contentUri)
         SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
-            .map { entry -> safCandidate(appContext, entry) }
+            .map { entry -> safCandidate(appContext, entry, entries) }
     }
 
     suspend fun listAllSiblingSubtitles(
@@ -123,12 +126,12 @@ internal object LocalMediaSourceSupport {
         if (isDirectFileUri(contentUri)) {
             val entries = listDirectSiblingEntries(contentUri)
             return@withContext SiblingSubtitleMatcher.allSubtitles(entries)
-                .map { entry -> directFileCandidate(entry) }
+                .map { entry -> directFileCandidate(entry, entries) }
         }
         val appContext = context ?: return@withContext emptyList()
         val entries = listSafSiblingEntries(appContext, contentUri)
         SiblingSubtitleMatcher.allSubtitles(entries)
-            .map { entry -> safCandidate(appContext, entry) }
+            .map { entry -> safCandidate(appContext, entry, entries) }
     }
 
     private fun isDirectFileUri(raw: String): Boolean =
@@ -209,8 +212,13 @@ internal object LocalMediaSourceSupport {
         return treeDocId
     }
 
-    private fun directFileCandidate(entry: MediaEntry): SiblingSubtitleCandidate =
-        SiblingSubtitleCandidate(entry.name) { dest ->
+    private fun directFileCandidate(entry: MediaEntry, allEntries: List<MediaEntry>): SiblingSubtitleCandidate {
+        val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
+        return SiblingSubtitleCandidate(
+            displayName = entry.name,
+            byteSourceFactory = { LocalFileByteSource(File(entry.path)) },
+            companionByteSourceFactory = companion?.let { c -> { LocalFileByteSource(File(c.path)) } },
+        ) { dest ->
             val maxBytes = maxExternalSubtitleBytesFor(entry.name)
             runSuspendCatching {
                 File(entry.path).inputStream().use { input ->
@@ -219,9 +227,21 @@ internal object LocalMediaSourceSupport {
                 true
             }.getOrDefault(false)
         }
+    }
 
-    private fun safCandidate(context: Context, entry: MediaEntry): SiblingSubtitleCandidate =
-        SiblingSubtitleCandidate(entry.name) { dest ->
+    private fun safCandidate(context: Context, entry: MediaEntry, allEntries: List<MediaEntry>): SiblingSubtitleCandidate {
+        val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
+        fun safSource(uriStr: String, size: Long): () -> MediaByteSource = {
+            val pfd = checkNotNull(context.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")) {
+                "无法打开 SAF 字幕文件"
+            }
+            SafParcelFdByteSource(pfd, if (size > 0L) size else pfd.statSize)
+        }
+        return SiblingSubtitleCandidate(
+            displayName = entry.name,
+            byteSourceFactory = safSource(entry.path, entry.size),
+            companionByteSourceFactory = companion?.let { safSource(it.path, it.size) },
+        ) { dest ->
             val maxBytes = maxExternalSubtitleBytesFor(entry.name)
             runSuspendCatching {
                 context.contentResolver.openInputStream(Uri.parse(entry.path))?.use { input ->
@@ -229,6 +249,7 @@ internal object LocalMediaSourceSupport {
                 } != null
             }.getOrDefault(false)
         }
+    }
 }
 
 class LocalMediaSourceProvider(
@@ -237,7 +258,6 @@ class LocalMediaSourceProvider(
 
     override val providerId: String = "LOCAL"
     override val displayName: String = "本地"
-    override val remoteFdScheme: String = "content"
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.LOCAL
     override val supportedProviderIds: Set<String> = setOf("LOCAL", "CONTENT_URI")
     override val addChoices: List<AddSourceChoice> = listOf(

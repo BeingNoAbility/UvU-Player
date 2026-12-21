@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
@@ -23,7 +24,6 @@ import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
-import io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccessSession
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
@@ -50,7 +50,6 @@ class SmbMediaSourceProvider internal constructor(
 
     override val providerId: String = "SMB"
     override val displayName: String = "SMB"
-    override val remoteFdScheme: String = "smbfd"
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.SMB
     override val addChoices: List<AddSourceChoice> = listOf(
         AddSourceChoice(CHOICE_ADD_SMB, "SMB 网络共享 (SMB2/3)"),
@@ -71,7 +70,7 @@ class SmbMediaSourceProvider internal constructor(
     override fun resolveLogicalPath(target: PreparedPlaybackTarget): String {
         val locator = SmbPlaybackLocator.parse(target.recordUrl.ifBlank { target.url }) ?: return ""
         val relPath = locator.path.replace('\\', '/').replace(Regex("/+"), "/").trim('/')
-        val share = (target.remoteFdContext as? SmbConnection)?.share
+        val share = target.smbConnection?.share
             ?.replace('\\', '/')
             ?.trim('/')
             .orEmpty()
@@ -93,11 +92,6 @@ class SmbMediaSourceProvider internal constructor(
 
     override fun isValidLaunchLocator(request: PlaybackPrepareRequest): Boolean =
         request.url.isNotBlank() && SmbPlaybackLocator.parse(request.url) != null
-
-    override fun createRemoteFdAccessSession(context: Context): MpvRemoteFdAccessSession {
-        val appContext = context.applicationContext
-        return SmbProxyFileDescriptorAccess(appContext, repositoryProvider(appContext))
-    }
 
     override suspend fun validateRecentLaunch(
         context: Context,
@@ -135,7 +129,8 @@ class SmbMediaSourceProvider internal constructor(
             sourceKind = MediaSourceKind.SMB,
             fileSizeBytes = request.fileSizeBytes,
             metadataBag = request.metadataBag,
-            remoteFdContext = connection,
+            smbConnection = connection,
+            smbRelativePath = locator.path,
         )
     }
 
@@ -201,13 +196,7 @@ class SmbMediaSourceProvider internal constructor(
             sourceFactory(conn).use { it.listFolderAll(dirPath) }
         }.getOrDefault(emptyList())
         SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
-            .map { entry ->
-                SiblingSubtitleCandidate(entry.name) { dest ->
-                    sourceFactory(conn).use {
-                        it.downloadToFile(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
-                    }
-                }
-            }
+            .map { entry -> buildSmbSubtitleCandidate(conn, entry, entries) }
     }
 
     internal suspend fun listAllSiblingSubtitlesWithRepo(
@@ -220,13 +209,36 @@ class SmbMediaSourceProvider internal constructor(
             sourceFactory(conn).use { it.listFolderAll(dirPath) }
         }.getOrDefault(emptyList())
         SiblingSubtitleMatcher.allSubtitles(entries)
-            .map { entry ->
-                SiblingSubtitleCandidate(entry.name) { dest ->
-                    sourceFactory(conn).use {
-                        it.downloadToFile(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+            .map { entry -> buildSmbSubtitleCandidate(conn, entry, entries) }
+    }
+
+    private fun buildSmbSubtitleCandidate(
+        conn: SmbConnection,
+        entry: io.github.beingnoability.uvuplayer.core.media.MediaEntry,
+        allEntries: List<io.github.beingnoability.uvuplayer.core.media.MediaEntry>,
+    ): SiblingSubtitleCandidate {
+        val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
+        val openSource: (String) -> () -> MediaByteSource = { relPath ->
+            {
+                val session = SmbPlaybackSession(conn)
+                val inner = session.openByteSource(relPath)
+                object : MediaByteSource by inner {
+                    override fun close() {
+                        runCatching { inner.close() }
+                        runCatching { session.close() }
                     }
                 }
             }
+        }
+        return SiblingSubtitleCandidate(
+            displayName = entry.name,
+            byteSourceFactory = openSource(entry.path),
+            companionByteSourceFactory = companion?.let { openSource(it.path) },
+        ) { dest ->
+            sourceFactory(conn).use {
+                it.downloadToFile(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+            }
+        }
     }
 
     private suspend fun resolveConnectionAndDir(

@@ -54,7 +54,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
-import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.shouldKeepScreenOn
@@ -180,7 +180,7 @@ internal fun BoxScope.PlayerGlobalOverlays(
     sessionState: PlayerSessionUiState,
     state: PlayerState,
     mediaInfo: MediaInfo?,
-    engine: MpvPlayerEngine,
+    engine: PlaybackEngine,
     controllers: Map<String, ExtensionSessionController>,
     effectiveError: String?,
     showInfoPanel: Boolean,

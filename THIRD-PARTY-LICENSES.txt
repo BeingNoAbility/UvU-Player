@@ -239,11 +239,17 @@ Material Icons            Apache-2.0   https://github.com/google/material-design
 Navigation Compose        Apache-2.0   https://github.com/JetBrains/compose-multiplatform-core
 Lifecycle                 Apache-2.0   https://github.com/JetBrains/compose-multiplatform-core
 AndroidX Jetpack          Apache-2.0   https://developer.android.com/jetpack/androidx
+AndroidX Media3           Apache-2.0   https://github.com/androidx/media
 Ktor                      Apache-2.0   https://github.com/ktorio/ktor
 OkHttp                    Apache-2.0   https://github.com/square/okhttp
 SQLDelight                Apache-2.0   https://github.com/cashapp/sqldelight
 Coil                      Apache-2.0   https://github.com/coil-kt/coil
 OpenSSL (3.x)             Apache-2.0   https://www.openssl.org/
+
+--------------------------------------------------------------------------------
+MIT 组件
+--------------------------------------------------------------------------------
+libdovi (dovi_tool)       MIT          https://github.com/quietvoid/dovi_tool
 
 --------------------------------------------------------------------------------
 GPL / LGPL 组件（全文见随包 LICENSE 及 https://www.gnu.org/licenses/）

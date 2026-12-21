@@ -2,6 +2,7 @@ package io.github.beingnoability.uvuplayer.core.player
 
 import android.view.Surface
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -25,13 +26,20 @@ import kotlinx.coroutines.sync.withLock
  *   再递增 [engineGeneration] 触发 Compose `key(activeEngineKind, engineGeneration)` 重建干净 `SurfaceView`，
  *   彻底杜绝 `Surface was already connected` 与 `EGL_BAD_ALLOC`。
  */
-class SwitchablePlaybackEngine(
+class SwitchablePlaybackEngine internal constructor(
     private val createMedia3: () -> PlaybackEngine,
     private val createMpv: () -> PlaybackEngine,
     initialKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
+    relayDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : PlaybackEngine {
 
-    private val relayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    constructor(
+        createMedia3: () -> PlaybackEngine,
+        createMpv: () -> PlaybackEngine,
+        initialKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
+    ) : this(createMedia3, createMpv, initialKind, Dispatchers.Main.immediate)
+
+    private val relayScope = CoroutineScope(SupervisorJob() + relayDispatcher)
     private val switchMutex = Mutex()
 
     @Volatile private var current: PlaybackEngine? = null
@@ -80,18 +88,27 @@ class SwitchablePlaybackEngine(
     /** 返回当前活跃实例（仅供媒体3字幕叠层等宿主机内部协作查询）。 */
     fun activeDelegate(): PlaybackEngine? = current
 
+    /** 当前活跃为 Media3 主核时返回其独立字幕引擎；兼容核 MPV 内部自渲染字幕时返回 null。 */
+    internal fun activeMedia3SubtitleEngine(): io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine? =
+        (current as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
+
     /**
      * 确保活跃引擎为 [targetKind]：
      * - 若相同且未释放，零开销直接复用；
      * - 若不同，严格排空释放旧引擎（释放旧 Surface Producer），再惰性创建并初始化新引擎。
      */
-    suspend fun ensureEngine(targetKind: PlaybackEngineKind, config: PlayerConfig): PlaybackEngine =
+    suspend fun ensureEngine(
+        targetKind: PlaybackEngineKind,
+        config: PlayerConfig,
+        mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
+    ): PlaybackEngine =
         switchMutex.withLock {
             currentConfig = config
             val existing = current
-            if (existing != null && existing.engineKind == targetKind) {
+            val sameProfile = existing !is MpvPlayerEngine || existing.currentProfile() == mpvProfile
+            if (existing != null && existing.engineKind == targetKind && sameProfile) {
                 if (existing.needsInit()) {
-                    existing.init(config)
+                    if (existing is MpvPlayerEngine) existing.init(config, mpvProfile) else existing.init(config)
                 } else {
                     existing.applyRuntimeConfig(config)
                 }
@@ -115,7 +132,11 @@ class SwitchablePlaybackEngine(
                 PlaybackEngineKind.MEDIA3 -> createMedia3()
                 PlaybackEngineKind.MPV -> createMpv()
             }
-            created.init(config)
+            if (created is MpvPlayerEngine) {
+                created.init(config, mpvProfile)
+            } else {
+                created.init(config)
+            }
             current = created
             startRelays(created)
             val changedKind = _activeEngineKind.value != targetKind || existing != null

@@ -232,7 +232,9 @@ private data class OpenSourceLibrary(
 
 private val ABOUT_LIBRARIES = listOf(
     OpenSourceLibrary("UnU-Player (上游项目)", "GPL-3.0", "本项目衍生来源与早期架构（weiyongzenqi）", UPSTREAM_REPO_URL),
-    OpenSourceLibrary("mpv", "GPL-2.0-or-later", "媒体播放器内核 (上游 C 库)", "https://github.com/mpv-player/mpv"),
+    OpenSourceLibrary("AndroidX Media3 (ExoPlayer)", "Apache-2.0", "Android / TV 零拷贝硬件视频播放主内核", "https://github.com/androidx/media"),
+    OpenSourceLibrary("libdovi (dovi_tool)", "MIT", "Dolby Vision Profile 7 → 8.1 实时 RPU 转换库", "https://github.com/quietvoid/dovi_tool"),
+    OpenSourceLibrary("mpv", "GPL-2.0-or-later", "媒体播放器兼容内核与 libass 渲染库 (上游 C 库)", "https://github.com/mpv-player/mpv"),
     OpenSourceLibrary("FFmpeg", "LGPL-2.1+ / GPL-2.0+", "音视频解码 (随 mpv 构建)", "https://ffmpeg.org/"),
     OpenSourceLibrary("OpenSSL", "Apache-2.0", "TLS 安全传输 (经 libmpv 引入)", "https://www.openssl.org/"),
     OpenSourceLibrary("libmpv-android", "MIT / GPL-2.0+", "Android 端 libmpv 构建项目", "https://github.com/weiyongzenqi/libmpv-android"),

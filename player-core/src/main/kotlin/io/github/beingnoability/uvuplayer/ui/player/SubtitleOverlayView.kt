@@ -159,6 +159,7 @@ internal fun SubtitleOverlayView(
     )
 }
 
+@android.annotation.SuppressLint("ViewConstructor")
 private class SubtitleOverlayContainer(
     context: Context,
     private val subtitleEngine: SubtitleEngine,
@@ -536,6 +537,7 @@ private class SubtitleCanvasView(context: Context) : View(context) {
  * API 29+ 64 位设备专用 GLES2 `ALPHA_8` 纹理图集 `TextureView`（零软件混合 CPU 开销）；
  * 任意 EGL / Shader 异常时自动通知容器无缝回退至 [SubtitleCanvasView]。
  */
+@android.annotation.SuppressLint("ViewConstructor")
 private class AssGlTextureView(
     context: Context,
     private val onGlFailure: () -> Unit,

@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,18 +38,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
+import kotlin.math.roundToInt
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
@@ -85,12 +96,16 @@ fun PlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val engine = viewModel.engine
+    val activeEngineKind by viewModel.activeEngineKind.collectAsStateWithLifecycle()
+    val engineGeneration by viewModel.engineGeneration.collectAsStateWithLifecycle()
     val sessionState by viewModel.uiState.collectAsStateWithLifecycle()
     val state by viewModel.engineState.collectAsStateWithLifecycle()
     val mediaInfo by viewModel.mediaInfo.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
+    val media3SubEngine = remember(activeEngineKind, engineGeneration) { engine.activeMedia3SubtitleEngine() }
+    val subContentVersion = media3SubEngine?.contentVersion?.collectAsStateWithLifecycle()?.value ?: 0L
 
     val playTitle = sessionState.prepared?.playTitle ?: sessionState.currentRequest?.title.orEmpty()
     val playbackQueue = sessionState.queue
@@ -417,8 +432,8 @@ fun PlayerScreen(
                 val result = runSuspendCatching {
                     captureAndroidVideoScreenshot(
                         context = context,
-                        engine = engine,
                         surfaceView = videoSurfaceView ?: error("视频画面尚未创建"),
+                        isConstrainedMemory = viewModel.platformInfo.isConstrainedMemoryDevice,
                     )
                 }
                 viewModel.showToast(
@@ -594,14 +609,63 @@ fun PlayerScreen(
                 onRenewControlsDeadline = { renewControlsDeadline() },
                 modifier = videoContainerModifier,
             ) {
-                // SurfaceView 硬件层打洞不变量：不加 clip / alpha<1 / Offscreen
-                MpvVideoSurface(
-                    engine = engine,
-                    modifier = Modifier.fillMaxSize(),
-                    onSurfaceViewChanged = { videoSurfaceView = it },
-                )
-                controllers.values.forEach { ctrl ->
-                    ctrl.VideoOverlayContent(Modifier.fillMaxSize())
+                // Plane 0: SurfaceView 硬件层打洞不变量（不加 clip / alpha<1 / Offscreen），
+                // 切引擎时通过 key(activeEngineKind, engineGeneration) 重建全新 SurfaceView 杜绝 EGL_BAD_ALLOC。
+                key(activeEngineKind, engineGeneration) {
+                    val surfaceModifier = if (activeEngineKind == PlaybackEngineKind.MEDIA3) {
+                        Modifier.media3VideoAspectLayout(
+                            mediaInfo = mediaInfo,
+                            aspectMode = sessionState.videoAspectMode,
+                            zoomFactor = sessionState.activeVideoZoom,
+                        )
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    PlayerVideoSurface(
+                        engine = engine,
+                        modifier = surfaceModifier,
+                        onSurfaceViewChanged = { videoSurfaceView = it },
+                    )
+                }
+
+                // Plane 1: 字幕层 + 弹幕扩展层（HDR 时宿主统一对 RGB 施加亮度压暗、绝不压 Alpha，且 :plugin-anime 零改动）
+                val effectiveHdrDimmer = if (mediaInfo?.hdrInfo?.isHDR == true) {
+                    sessionState.hdrOverlayBrightness.coerceIn(0.4f, 1.0f)
+                } else {
+                    1.0f
+                }
+                val danmakuModifier = Modifier
+                    .fillMaxSize()
+                    .hdrRgbBrightnessDimmer(effectiveHdrDimmer)
+                val renderSubtitleLayer: @Composable () -> Unit = {
+                    if (activeEngineKind == PlaybackEngineKind.MEDIA3 && media3SubEngine != null) {
+                        SubtitleOverlayView(
+                            subtitleEngine = media3SubEngine,
+                            mediaInfo = mediaInfo,
+                            aspectMode = sessionState.videoAspectMode,
+                            zoomFactor = sessionState.activeVideoZoom,
+                            isPlaying = !state.paused && state.status == PlaybackStatus.PLAYING,
+                            isConstrainedMemory = viewModel.platformInfo.isConstrainedMemoryDevice,
+                            frameClockAnchorProvider = { engine.frameClockAnchor.value },
+                            fallbackPositionMsProvider = { engine.position.value },
+                            contentVersion = subContentVersion,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                val renderExtensionOverlayLayer: @Composable () -> Unit = {
+                    Box(modifier = danmakuModifier) {
+                        controllers.values.forEach { ctrl ->
+                            ctrl.VideoOverlayContent(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+                if (sessionState.danmakuAboveSubtitles) {
+                    renderSubtitleLayer()
+                    renderExtensionOverlayLayer()
+                } else {
+                    renderExtensionOverlayLayer()
+                    renderSubtitleLayer()
                 }
                 PlayerControlsLayer(
                     uiModel = controlsUiModel,
@@ -679,5 +743,54 @@ fun PlayerScreen(
             },
             isTv = isTv,
         )
+    }
+}
+
+/** Media3 SurfaceView 零图层精确宽高比/裁剪/缩放布局（严禁使用 graphicsLayer/clip 破坏 SurfaceView 硬件打洞）。 */
+private fun Modifier.media3VideoAspectLayout(
+    mediaInfo: io.github.beingnoability.uvuplayer.core.player.MediaInfo?,
+    aspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode,
+    zoomFactor: Float,
+): Modifier = layout { measurable, constraints ->
+    val cw = constraints.maxWidth.coerceAtLeast(1)
+    val ch = constraints.maxHeight.coerceAtLeast(1)
+    val rect = computeVideoContentRect(
+        containerWidth = cw,
+        containerHeight = ch,
+        videoWidth = mediaInfo?.width ?: 0,
+        videoHeight = mediaInfo?.height ?: 0,
+        pixelWidthHeightRatio = mediaInfo?.pixelWidthHeightRatio ?: 1.0f,
+        rotationDegrees = mediaInfo?.rotation ?: 0,
+        aspectMode = aspectMode,
+        zoomFactor = zoomFactor,
+    )
+    val targetW = rect.width.roundToInt().coerceAtLeast(1)
+    val targetH = rect.height.roundToInt().coerceAtLeast(1)
+    val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+    layout(cw, ch) {
+        placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
+    }
+}
+
+/** 宿主持有的统一 HDR 叠层亮度压暗（仅按比例缩放 RGB、保持 Alpha=1.0 不透明语义，`:plugin-anime` 零改动）。 */
+private fun Modifier.hdrRgbBrightnessDimmer(dimmer: Float): Modifier {
+    val d = dimmer.coerceIn(0.4f, 1.0f)
+    if (d >= 0.995f) return this
+    val matrix = ColorMatrix(
+        floatArrayOf(
+            d, 0f, 0f, 0f, 0f,
+            0f, d, 0f, 0f, 0f,
+            0f, 0f, d, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    )
+    val filter = ColorFilter.colorMatrix(matrix)
+    return drawWithContent {
+        drawIntoCanvas { canvas ->
+            val paint = Paint().apply { colorFilter = filter }
+            canvas.saveLayer(Rect(0f, 0f, size.width, size.height), paint)
+            drawContent()
+            canvas.restore()
+        }
     }
 }

@@ -3,9 +3,6 @@ package io.github.beingnoability.uvuplayer.core.media
 import android.content.Context
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
-import io.github.beingnoability.uvuplayer.core.player.MpvDetachedFdAccess
-import io.github.beingnoability.uvuplayer.core.player.MpvLoadTargetCoordinator
-import io.github.beingnoability.uvuplayer.core.player.MpvRemoteFdAccessSession
 import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.PROTECTED_CREDENTIAL_PREFIX
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
@@ -58,48 +55,20 @@ class MediaSourceRegistryAndProvidersTest {
         assertNotNull(registry.find("CONTENT_URI"))
         assertNotNull(registry.find("EXTERNAL"))
         assertNull(registry.find("EMBY_UNINSTALLED"))
-
-        assertEquals(setOf("content", "smbfd"), registry.registeredRemoteFdSchemes())
     }
 
     @Test
-    fun `MediaSourceRegistry 注册第三方 remoteFdScheme 后 MpvLoadTargetCoordinator 自动放行`() {
+    fun `MediaSourceRegistry 注册第三方 MediaSourceProvider 后可按 providerId 查询`() {
         val registry = MediaSourceRegistryStore()
         val pluginProvider = object : MediaSourceProvider {
             override val providerId: String = "PLUGIN_FS"
             override val displayName: String = "插件盘"
-            override val remoteFdScheme: String = "pluginfd"
             override suspend fun preparePlayback(context: Context, request: PlaybackPrepareRequest): PreparedPlaybackTarget =
                 error("not used")
         }
         registry.register(pluginProvider)
-        val schemes = registry.registeredRemoteFdSchemes()
-        assertTrue("pluginfd" in schemes)
-
-        val opened = mutableListOf<String>()
-        val closed = mutableListOf<Int>()
-        val session = object : MpvRemoteFdAccessSession {
-            override fun openReadOnly(url: String): Int? = if (url.startsWith("pluginfd://")) 77 else null
-            override fun close() = Unit
-        }
-        val coordinator = MpvLoadTargetCoordinator(
-            fdAccess = object : MpvDetachedFdAccess {
-                override fun openReadOnly(contentUrl: String): Int {
-                    opened += contentUrl
-                    return requireNotNull(session.openReadOnly(contentUrl))
-                }
-                override fun close(fd: Int) {
-                    closed += fd
-                }
-            },
-            registeredFdSchemes = schemes,
-        )
-
-        var targetPassedToMpv = ""
-        coordinator.load("pluginfd://srv1/video.mkv") { targetPassedToMpv = it }
-        assertEquals("fdclose://77", targetPassedToMpv)
-        assertEquals(listOf("pluginfd://srv1/video.mkv"), opened)
-        assertTrue(closed.isEmpty())
+        assertEquals(pluginProvider, registry.find("PLUGIN_FS"))
+        assertEquals("插件盘", registry.find("PLUGIN_FS")?.displayName)
     }
 
     @Test
@@ -216,7 +185,7 @@ class MediaSourceRegistryAndProvidersTest {
             assertEquals("$baseUrl/Anime/01.mkv", ok.url)
             assertTrue(ok.headers["Authorization"]?.startsWith("Basic ") == true)
             assertEquals("WEBDAV", ok.providerId)
-            assertEquals(HttpRedirectPolicy.DENY, ok.httpRedirectPolicy)
+            assertEquals(HttpRedirectPolicy.FOLLOW, ok.httpRedirectPolicy)
 
             // 跨源 URL（不同主机/端口）即使挂着新 connId 也必须被拒绝
             assertFailsWith<IllegalStateException> {
@@ -303,7 +272,7 @@ class MediaSourceRegistryAndProvidersTest {
             assertEquals(0, davHits.get(), "validateRecentLaunch 不应发起任何网络探测")
             assertEquals(0, signedHits.get())
 
-            // 2. 进入播放器后 EpisodeLoader 唯一一次调用 preparePlayback -> 仅 1 次 /dav 302 探测
+            // 2. 进入播放器后 preparePlayback 零预探测、返回规范 URL + FOLLOW 策略（由 PlaybackOkHttpFactory 播时透明跟随 302）
             val prepared = provider.preparePlaybackWithRepository(
                 repo,
                 PlaybackPrepareRequest(
@@ -313,9 +282,11 @@ class MediaSourceRegistryAndProvidersTest {
                     title = ready.media.title,
                 ),
             )
-            assertEquals(1, davHits.get())
-            assertTrue(prepared.url.contains("/openlist/p/Anime/01.mkv?sign=fresh-token-123"))
+            assertEquals(0, davHits.get(), "preparePlayback 零播前预探测")
+            assertEquals(canonicalUrl, prepared.url)
             assertEquals(canonicalUrl, prepared.recordUrl)
+            assertEquals(HttpRedirectPolicy.FOLLOW, prepared.httpRedirectPolicy)
+            assertTrue(prepared.headers["Authorization"]?.startsWith("Basic ") == true)
 
             // 3. 历史脏记录（同源但带过期 ?sign= 与 /openlist/p 路径）自动按 mediaKey 自愈回规范路径
             val healedLaunch = provider.validateRecentLaunchWithRepository(
@@ -328,7 +299,7 @@ class MediaSourceRegistryAndProvidersTest {
             )
             assertEquals(canonicalUrl, healedLaunch.url)
             assertEquals(canonicalUrl, healedLaunch.recordUrl)
-            assertEquals(1, davHits.get(), "自愈预校验仍不发网络请求")
+            assertEquals(0, davHits.get(), "自愈预校验仍不发网络请求")
 
             val healedPrepare = provider.preparePlaybackWithRepository(
                 repo,
@@ -338,9 +309,10 @@ class MediaSourceRegistryAndProvidersTest {
                     mediaKey = mediaKey,
                 ),
             )
-            assertEquals(2, davHits.get())
+            assertEquals(0, davHits.get())
             assertEquals(canonicalUrl, healedPrepare.recordUrl)
-            assertTrue(healedPrepare.url.contains("sign=fresh-token-123"))
+            assertEquals(canonicalUrl, healedPrepare.url)
+            assertEquals(HttpRedirectPolicy.FOLLOW, healedPrepare.httpRedirectPolicy)
 
             // 4. 跨源脏记录即使 mediaKey 指向有效 connId 也必须严格拒绝，严禁自愈放行
             assertFailsWith<IllegalStateException> {
@@ -560,7 +532,7 @@ class MediaSourceRegistryAndProvidersTest {
                 url = smbUrl,
                 recordUrl = smbUrl,
                 providerId = "SMB",
-                remoteFdContext = SmbConnection(
+                smbConnection = SmbConnection(
                     id = "smb-1",
                     name = "NAS",
                     host = "10.0.0.5",

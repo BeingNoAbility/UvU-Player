@@ -7,7 +7,8 @@
 ## 环境要求
 
 - **JDK 21**（Android Gradle 构建与 `:plugin-anime-core` 单测必需）
-- **Android SDK**（`compileSdk = 36`，含 NDK `29.0.14206865` / CMake `4.1.2` / Build Tools `37.0.0`，用于 Gradle 与 `libmpv` AAR 重编）
+- **Android SDK**（`compileSdk = 36`，含 NDK `29.0.14206865` / CMake `3.22.1` / Build Tools `37.0.0`，用于 `:player-core` C11 JNI 桥编译与 `libmpv` AAR 重编）
+- **Rust + `aarch64-linux-android` / `armv7-linux-androideabi`**（仅在需要重新交叉编译 `tools/libdovi/` 时需要）
 - **Go 1.22+**（编译 `desktop-mpv-plugin/daemon`）
 - **Python 3 + `mpv`（`>= 0.37`）+ `ffmpeg`**（运行桌面端插件与 `scripts/test-mpv-integration.py` 集成测试）
 
@@ -31,6 +32,8 @@ Android 端消费本地 Maven 仓库 `tools/libmpv/maven/dev/jdtech/mpv/libmpv/1
 ```
 
 > 若更新了本地 Maven 仓库中的 `libmpv-1.0.0.aar`，请向 Gradle 传入 `--refresh-dependencies` 以确保消费到最新 `.so` 产物。
+>
+> 如需重新交叉编译 MIT 许可的 `tools/libdovi/{arm64-v8a,armeabi-v7a}/libdovi.so`（Dolby Vision Profile 7 → 8.1 RPU 转换库），可执行 `./scripts/build-libdovi.sh`。
 
 ---
 
@@ -60,9 +63,11 @@ Android 端消费本地 Maven 仓库 `tools/libmpv/maven/dev/jdtech/mpv/libmpv/1
 ./gradlew --no-daemon :androidApp:assembleFullDebug :androidApp:assemblePureDebug
 ```
 
-输出路径：
-- `androidApp/build/outputs/apk/full/debug/androidApp-full-debug.apk`
-- `androidApp/build/outputs/apk/pure/debug/androidApp-pure-debug.apk`
+输出路径（按 ABI 分包以大幅减小单机安装包体积）：
+- `androidApp/build/outputs/apk/full/debug/androidApp-full-arm64-v8a-debug.apk`
+- `androidApp/build/outputs/apk/full/debug/androidApp-full-armeabi-v7a-debug.apk`
+- `androidApp/build/outputs/apk/pure/debug/androidApp-pure-arm64-v8a-debug.apk`
+- `androidApp/build/outputs/apk/pure/debug/androidApp-pure-armeabi-v7a-debug.apk`
 
 ### Release APK（R8 压缩与混淆）
 
@@ -123,6 +128,7 @@ python3 scripts/test-mpv-integration.py
 | 路径 | 用途 | 入库 |
 |---|---|---|
 | `tools/libmpv/maven/` | 自建双 ABI `libmpv` AAR 与 POM | ✅ |
+| `tools/libdovi/` | 交叉编译双 ABI MIT `libdovi.so`（16KB 对齐） | ✅ |
 | `desktop-mpv-plugin/uvu-mpv-daemon` | 桌面守护进程编译产物 | ❌ |
 | `tools/downloads/`、`tools/tmp/` | 本地临时下载与测试目录（用完清理） | ❌ |
 | `spec/` | 跨端黄金测试夹具、Schema 与对等矩阵 | ✅ |

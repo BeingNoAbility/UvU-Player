@@ -1,6 +1,9 @@
 package io.github.beingnoability.uvuplayer.domain
 
+import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
+import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
+import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import kotlinx.coroutines.flow.StateFlow
 
 internal const val DEFAULT_AUDIO_TRACK_PATTERN = "ja-Jpan-JP|Japanese|日本語|日语|日文|\\bja\\b|\\bjpn\\b"
@@ -42,6 +45,9 @@ enum class ThemeMode(val label: String) {
  */
 data class SettingsState(
     // === 播放 ===
+    val enginePreference: EnginePreference = EnginePreference.AUTO,
+    val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
+    val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
     val hwdec: String = defaultHwdec(),
     val audioOutput: String = defaultAudioOutput(),
     val hdrMode: HdrMode = HdrMode.AUTO,
@@ -55,7 +61,7 @@ data class SettingsState(
     val speedPresets: List<Float> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f),
     val longPressSpeed: Float = 2f,
 
-    // === 字幕 ===
+    // === 字幕与 HDR 叠层 ===
     val subtitleFont: String = "",
     val subtitleFontDir: String? = null,
     val subtitleScale: Float = 1.0f,
@@ -63,6 +69,8 @@ data class SettingsState(
     val subtitleBorderSize: Float = 2.0f,
     val subtitleBold: Boolean = false,
     val subtitleStyleOverride: String = "no",
+    val hdrOverlayBrightness: Float = 0.72f,
+    val danmakuAboveSubtitles: Boolean = true,
     val autoLoadSiblingSubtitle: Boolean = true,
     val subtitleLanguagePreference: String = "sc",
     val defaultSubtitleTrackPattern: String = DEFAULT_SUBTITLE_TRACK_PATTERN,

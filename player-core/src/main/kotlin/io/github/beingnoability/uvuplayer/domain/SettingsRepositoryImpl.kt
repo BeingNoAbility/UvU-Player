@@ -3,7 +3,10 @@ package io.github.beingnoability.uvuplayer.domain
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
 import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
+import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
+import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.HdrMode
+import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -140,6 +143,15 @@ class SettingsRepositoryImpl(
             if (snapshot != null) snapshot.getInt(key, default) else storage.getInt(key, default)
 
         return SettingsState(
+            enginePreference = readString("enginePreference", EnginePreference.AUTO.name)
+                ?.let { runCatching { EnginePreference.valueOf(it) }.getOrNull() }
+                ?: EnginePreference.AUTO,
+            audioPassthroughMode = readString("audioPassthroughMode", AudioPassthroughMode.AUTO.name)
+                ?.let { runCatching { AudioPassthroughMode.valueOf(it) }.getOrNull() }
+                ?: AudioPassthroughMode.AUTO,
+            tvRefreshRateMode = readString("tvRefreshRateMode", TvRefreshRateMode.SEAMLESS_ONLY.name)
+                ?.let { runCatching { TvRefreshRateMode.valueOf(it) }.getOrNull() }
+                ?: TvRefreshRateMode.SEAMLESS_ONLY,
             hwdec = readString("hwdec", defaultHwdec()) ?: defaultHwdec(),
             audioOutput = readString("audioOutput", defaultAudioOutput()) ?: defaultAudioOutput(),
             hdrMode = readString("hdrMode", HdrMode.AUTO.name).let { stored ->
@@ -156,6 +168,9 @@ class SettingsRepositoryImpl(
             subtitleBorderSize = readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f,
             subtitleBold = readBoolean("subtitleBold", false),
             subtitleStyleOverride = readString("subtitleStyleOverride", "no") ?: "no",
+            hdrOverlayBrightness = (readString("hdrOverlayBrightness", "0.72")?.toFloatOrNull() ?: 0.72f)
+                .coerceIn(0.4f, 1.0f),
+            danmakuAboveSubtitles = readBoolean("danmakuAboveSubtitles", true),
             autoLoadSiblingSubtitle = readBoolean("autoLoadSiblingSubtitle", true),
             subtitleLanguagePreference = readString("subtitleLanguagePreference", "sc") ?: "sc",
             defaultSubtitleTrackPattern = readString("defaultSubtitleTrackPattern", DEFAULT_SUBTITLE_TRACK_PATTERN)
@@ -178,6 +193,9 @@ class SettingsRepositoryImpl(
     }
 
     private fun StorageBatch.writeSettingsToBatch(s: SettingsState) {
+        putString("enginePreference", s.enginePreference.name)
+        putString("audioPassthroughMode", s.audioPassthroughMode.name)
+        putString("tvRefreshRateMode", s.tvRefreshRateMode.name)
         putString("hwdec", s.hwdec)
         putString("audioOutput", s.audioOutput)
         putString("hdrMode", s.hdrMode.name)
@@ -193,6 +211,8 @@ class SettingsRepositoryImpl(
         putString("subtitleBorderSize", s.subtitleBorderSize.toString())
         putBoolean("subtitleBold", s.subtitleBold)
         putString("subtitleStyleOverride", s.subtitleStyleOverride)
+        putString("hdrOverlayBrightness", s.hdrOverlayBrightness.toString())
+        putBoolean("danmakuAboveSubtitles", s.danmakuAboveSubtitles)
         putBoolean("autoLoadSiblingSubtitle", s.autoLoadSiblingSubtitle)
         putString("subtitleLanguagePreference", s.subtitleLanguagePreference)
         putString("defaultSubtitleTrackPattern", s.defaultSubtitleTrackPattern)

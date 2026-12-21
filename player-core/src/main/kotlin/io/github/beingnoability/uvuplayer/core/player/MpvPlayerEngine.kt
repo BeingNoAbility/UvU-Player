@@ -1,73 +1,68 @@
 package io.github.beingnoability.uvuplayer.core.player
 
 import android.content.Context
+import android.net.Uri
 import android.view.Surface
 import dev.jdtech.mpv.MPVLib
+import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
+import io.github.beingnoability.uvuplayer.core.io.LoopbackRangeBridge
+import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
+import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
+import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
+import io.github.beingnoability.uvuplayer.core.nativebridge.UvuNativeLoader
+import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
-import io.github.beingnoability.uvuplayer.platform.SystemCaBundle
+import io.github.beingnoability.uvuplayer.smb.SmbPlaybackSession
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.runBlocking
-import java.util.concurrent.atomic.AtomicBoolean
+import java.io.File
 
 /**
- * Android 端 libmpv 播放引擎外观：
- * 将全部状态与原生调用委托给单线程双通道 [MpvEngineActor]，0 内部锁、0 `synchronized`、0 主线程 JNI 阻塞。
- *
- * 保留 `MpvPlayerEngine$MpvEventBridge` 与 `MpvPlayerEngine$MpvLogBridge` 类名与 R8 规则严格对齐。
+ * 瘦身版内置 `libmpv` 兼容播放内核（实现统一 [PlaybackEngine] SPI）：
+ * - 专职承接 Media3 不适合的 ~3–5% 兼容边界（非 DV 设备 DV5 `libplacebo` 重塑、Hi10P、VC-1/RealVideo/无硬解 AV1、
+ *   RMVB/WMV/ASF/FLV/有序章节 MKV、Media3 播前异常透明回退）；
+ * - 通过统一 [LoopbackRangeBridge] 消费 `MediaByteSource`（SMB / WebDAV / SAF），零 `SystemCaBundle`、零 `SmbProxyFileDescriptorAccess`；
+ * - 保留 `MpvPlayerEngine$MpvEventBridge` 与 `MpvPlayerEngine$MpvLogBridge` 类名与 R8 规则严格对齐。
  */
 class MpvPlayerEngine internal constructor(
     private val platformInfo: PlatformInfo,
     private val logger: AppLogger? = null,
-    remoteFdAccess: MpvRemoteFdAccess? = null,
-    remoteFdSchemes: Set<String> = DEFAULT_REMOTE_FD_SCHEMES,
     private val androidContext: Context? = null,
     nativeFactory: NativeMpvFactory? = null,
-    fdAccess: MpvDetachedFdAccess,
-    caBundleProvider: (PlayerConfig) -> String?,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    vulkanUnavailableFuse: AtomicBoolean = AtomicBoolean(false),
-    vulkanVoWatchdogTimeoutMs: Long = MpvEngineActor.DEFAULT_VULKAN_VO_WATCHDOG_TIMEOUT_MS,
-) : AutoCloseable {
+) : PlaybackEngine {
 
     constructor(
         context: Context,
         platformInfo: PlatformInfo,
         logger: AppLogger? = null,
-        remoteFdAccess: MpvRemoteFdAccess? = null,
-        remoteFdSchemes: Set<String> = DEFAULT_REMOTE_FD_SCHEMES,
     ) : this(
         platformInfo = platformInfo,
         logger = logger,
-        remoteFdAccess = remoteFdAccess,
-        remoteFdSchemes = remoteFdSchemes,
         androidContext = context.applicationContext,
         nativeFactory = null,
-        fdAccess = AndroidMpvDetachedFdAccess(context.applicationContext, remoteFdAccess),
-        caBundleProvider = { cfg -> if (cfg.allowTlsInsecure) null else SystemCaBundle.ensureBundle(context.applicationContext) },
-        vulkanUnavailableFuse = processVulkanUnavailableFuse,
     )
 
-    internal data class CleanVideoScreenshotState(
-        val subtitleVisible: Boolean,
-        val osdLevel: Int,
-    )
+    override val engineKind: PlaybackEngineKind = PlaybackEngineKind.MPV
+    override val kernelName: String = "MPV"
 
-    val kernelName: String = "MPV"
-
-    private val loadTargetCoordinator = MpvLoadTargetCoordinator(
-        fdAccess = fdAccess,
-        registeredFdSchemes = (remoteFdSchemes + "content").filter { it.isNotBlank() }.toSet(),
-    )
+    private val bridgeLock = Any()
+    private val loopbackEntrySeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var loopbackBridge: LoopbackRangeBridge? = null
+    private var activeSmbSession: SmbPlaybackSession? = null
+    private var activePlaylistFile: File? = null
 
     private val actor: MpvEngineActor = MpvEngineActor(
         nativeFactory = NativeMpvFactory {
@@ -76,111 +71,219 @@ class MpvPlayerEngine internal constructor(
                 customFactory.create()
             } else {
                 val ctx = requireNotNull(androidContext) { "Android Context 未提供" }
+                UvuNativeLoader.ensureMpvLoaded()
                 MPVLib.create(ctx)?.let(::AndroidNativeMpv)
             }
         },
-        fdAccess = fdAccess,
-        loadTargetCoordinator = loadTargetCoordinator,
-        remoteFdAccess = remoteFdAccess,
-        caBundleProvider = caBundleProvider,
-        hdrCapable = { platformInfo.supportsHdr },
+        isConstrainedMemory = { platformInfo.isConstrainedMemoryDevice },
         logger = logger,
         ioDispatcher = ioDispatcher,
-        vulkanUnavailableFuse = vulkanUnavailableFuse,
-        vulkanVoWatchdogTimeoutMs = vulkanVoWatchdogTimeoutMs,
     )
 
-    val state: StateFlow<PlayerState> = actor.state
-    val position: StateFlow<Long> = actor.position
-    val mediaInfo: StateFlow<MediaInfo?> = actor.mediaInfo
-    val tracks: StateFlow<TrackList> = actor.tracks
-    val chapters: StateFlow<List<ChapterInfo>> = actor.chapters
-    val surfaceAttached: StateFlow<Boolean> = actor.surfaceAttached
-    val userMessages: SharedFlow<String> = actor.userMessages
+    override val state: StateFlow<PlayerState> = actor.state
+    override val position: StateFlow<Long> = actor.position
+    override val mediaInfo: StateFlow<MediaInfo?> = actor.mediaInfo
+    override val tracks: StateFlow<TrackList> = actor.tracks
+    override val chapters: StateFlow<List<ChapterInfo>> = actor.chapters
+    override val surfaceAttached: StateFlow<Boolean> = actor.surfaceAttached
+    override val userMessages: SharedFlow<String> = actor.userMessages
+    override val frameClockAnchor: StateFlow<FrameClockAnchor?> = MutableStateFlow(null).asStateFlow()
 
-    // === 生命周期 ===
+    override fun needsInit(): Boolean = actor.needsInit()
 
-    /** 读 @Volatile 阶段快照零阻塞返回。 */
-    fun needsInit(): Boolean = actor.needsInit()
+    internal fun currentProfile(): MpvLaunchProfile = actor.currentProfile()
 
-    fun init(config: PlayerConfig) = actor.submitInit(config)
+    override fun init(config: PlayerConfig) = actor.submitInit(config, MpvLaunchProfile.COMPAT_SW)
 
-    fun applyRuntimeConfig(config: PlayerConfig) = actor.submitApplyRuntimeConfig(config)
+    fun init(config: PlayerConfig, profile: MpvLaunchProfile) = actor.submitInit(config, profile)
 
-    internal suspend fun beginSourceSwitch() = actor.beginSourceSwitch()
+    override fun applyRuntimeConfig(config: PlayerConfig) = actor.submitApplyRuntimeConfig(config)
 
-    suspend fun destroyAndAwait() = actor.destroyAndAwait()
+    override suspend fun beginSourceSwitch() {
+        abortAndCloseLoopbackAndSmb()
+        actor.beginSourceSwitch()
+    }
 
-    fun destroy() = runBlocking { actor.destroyAndAwait() }
+    override fun releaseAsync(): Deferred<Unit> {
+        abortAndCloseLoopbackAndSmb()
+        return actor.releaseAsync()
+    }
 
-    /** 非阻塞触发异步释放：立即短路事件桥、无锁中止远端 FD、Actor 排空销毁并停线程。 */
-    fun releaseAsync(): Deferred<Unit> = actor.releaseAsync()
-
-    suspend fun releaseAndAwait() {
+    override suspend fun releaseAndAwait() {
+        abortAndCloseLoopbackAndSmb()
         actor.releaseAsync().await()
     }
 
     override fun close() = runBlocking {
-        actor.releaseAsync().await()
+        releaseAndAwait()
     }
 
-    // === Surface ===
-
-    fun attachSurface(surface: Surface) { actor.postAction { onSurfaceAvailable(surface) } }
+    override fun attachSurface(surface: Surface) { actor.postAction { onSurfaceAvailable(surface) } }
     internal fun attachSurfaceAny(surface: Any) { actor.postAction { onSurfaceAvailable(surface) } }
-    fun updateSurfaceSize(width: Int, height: Int) { actor.postAction { onSurfaceSizeChanged(width, height) } }
-    fun detachSurface() { actor.postAction { onSurfaceDestroyed() } }
+    override fun updateSurfaceSize(width: Int, height: Int) { actor.postAction { onSurfaceSizeChanged(width, height) } }
+    override fun detachSurface() { actor.postAction { onSurfaceDestroyed() } }
 
-    // === 播放控制 ===
-
-    fun load(url: String) { actor.submitLoad(url) }
-    fun play() { actor.postAction { playOnActor() } }
-    fun pause() { actor.postAction { pauseOnActor() } }
-    fun seekTo(positionMs: Long) { actor.postAction { seekOnActor(positionMs) } }
-    suspend fun startPlaybackAt(positionMs: Long?, autoUnpause: Boolean = true): Boolean =
-        actor.startPlaybackAt(positionMs, autoUnpause)
-    fun setVolume(volume: Int) { actor.postAction { setVolumeOnActor(volume) } }
-    fun setRate(rate: Float) { actor.postAction { setRateOnActor(rate) } }
-    fun setMuted(muted: Boolean) { actor.postAction { setMutedOnActor(muted) } }
-    fun forceError(message: String) = actor.forceError(message)
-    suspend fun awaitCurrentLoadTerminal(): PlaybackStatus = actor.awaitCurrentLoadTerminal()
-
-    // === 轨道与字幕 ===
-
-    fun setAudioTrack(id: Int) { actor.postAction { setAudioTrackOnActor(id) } }
-    fun setSubtitleTrack(id: Int) { actor.postAction { setSubtitleTrackOnActor(id) } }
-    fun setVideoTrack(id: Int) { actor.postAction { setVideoTrackOnActor(id) } }
-    fun addExternalSubtitle(path: String, title: String? = null) { actor.postAction { addExternalSubtitleOnActor(path, title) } }
-    fun applySubtitleStyle(
-        font: String,
-        fontDir: String?,
-        scale: Float,
-        color: String,
-        borderSize: Float,
-        bold: Boolean,
-        styleOverride: String,
-    ) {
-        actor.postAction { applySubtitleStyleOnActor(font, fontDir, scale, color, borderSize, bold, styleOverride) }
+    override fun load(source: PlaybackMediaSource) {
+        abortAndCloseLoopbackAndSmb()
+        val (resolvedUrl, playlistPath) = resolvePlayableUrlForMpv(source)
+        actor.submitLoad(
+            url = resolvedUrl,
+            orderedChaptersPlaylistPath = playlistPath,
+            profile = source.mpvProfile,
+        )
     }
 
-    // === 运行时热切换与透传 ===
+    /** 供纯 JVM 契约测试直接加载 URL。 */
+    internal fun load(url: String) {
+        actor.submitLoad(url)
+    }
 
-    fun setHardwareDecoding(mode: String) { actor.postAction { setHwdecOnActor(mode) } }
-    fun setAudioOutput(ao: String) { actor.postAction { setAudioOutputOnActor(ao) } }
-    fun setHdrMode(mode: HdrMode) { actor.postAction { setHdrModeOnActor(mode) } }
-    fun setSubDelay(delaySec: Double) { actor.postAction { setSubDelayOnActor(delaySec) } }
-    fun setVideoAspectMode(mode: VideoAspectMode) { actor.postAction { setVideoAspectModeOnActor(mode) } }
-    fun setPropertyString(name: String, value: String) { actor.postAction { setPropertyStringOnActor(name, value) } }
+    override suspend fun awaitCurrentLoadTerminal(): PlaybackStatus = actor.awaitCurrentLoadTerminal()
+    override suspend fun startPlaybackAt(positionMs: Long?, autoUnpause: Boolean): Boolean =
+        actor.startPlaybackAt(positionMs, autoUnpause)
+    override fun play() { actor.postAction { playOnActor() } }
+    override fun pause() { actor.postAction { pauseOnActor() } }
+    override fun seekTo(positionMs: Long, exact: Boolean) { actor.postAction { seekOnActor(positionMs, exact) } }
+    override fun setVolume(volume: Int) { actor.postAction { setVolumeOnActor(volume) } }
+    override fun setMuted(muted: Boolean) { actor.postAction { setMutedOnActor(muted) } }
+    override fun setRate(rate: Float) { actor.postAction { setRateOnActor(rate) } }
+    override fun forceError(message: String) = actor.forceError(message)
 
-    /** 技术信息面板短超时 try-read；Actor 忙于 init/reinit 时返回 null 不堆积请求。 */
-    suspend fun getPropertyDouble(name: String, timeoutMs: Long = 150L): Double? =
-        actor.tryReadDoubleProperty(name, timeoutMs)
+    override fun setAudioTrack(id: Int) { actor.postAction { setAudioTrackOnActor(id) } }
+    override fun setSubtitleTrack(id: Int) { actor.postAction { setSubtitleTrackOnActor(id) } }
+    override fun setVideoTrack(id: Int) { actor.postAction { setVideoTrackOnActor(id) } }
 
-    internal suspend fun prepareCleanVideoScreenshot(): CleanVideoScreenshotState? =
-        actor.prepareCleanVideoScreenshot()
+    override fun addExternalSubtitle(source: ExternalSubtitleSource) {
+        val target = when {
+            !source.localPath.isNullOrBlank() -> source.localPath
+            source.byteSourceFactory != null -> {
+                val bridge = ensureLoopbackBridge()
+                val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                val entryId = "sub_${loopbackEntrySeq.incrementAndGet()}" + if (ext.isNotEmpty()) ".$ext" else ""
+                bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
+            }
+            else -> null
+        } ?: return
+        actor.postAction { addExternalSubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+    }
 
-    internal fun restoreAfterCleanVideoScreenshot(snapshot: CleanVideoScreenshotState) =
-        actor.restoreAfterCleanVideoScreenshot(snapshot)
+    override fun applySubtitleStyle(style: SubtitleStyleConfig) {
+        actor.postAction { applySubtitleStyleOnActor(style) }
+    }
+
+    override fun setSubtitleDelayMs(delayMs: Long) {
+        actor.postAction { setSubDelayMsOnActor(delayMs) }
+    }
+
+    override fun setAudioDelayMs(delayMs: Long) {
+        actor.postAction { setAudioDelayMsOnActor(delayMs) }
+    }
+
+    override fun setHdrMode(mode: HdrMode) {
+        // 瘦身 MPV 仅负责兼容软解与非 DV 设备的 DV5 libplacebo 重塑，固定稳定 SDR/tone-map 输出，零冷重建
+    }
+
+    override fun setVideoAspectMode(mode: VideoAspectMode) {
+        actor.postAction { setVideoAspectModeOnActor(mode) }
+    }
+
+    override fun setVideoZoom(zoomFactor: Float) {
+        actor.postAction { setVideoZoomOnActor(zoomFactor) }
+    }
+
+    override suspend fun readLiveStats(): LivePlaybackStats = actor.readLiveStats()
+    internal suspend fun readLiveStats(timeoutMs: Long): LivePlaybackStats = actor.readLiveStats(timeoutMs)
+
+    // ==================== LoopbackRangeBridge Resolution ====================
+
+    private fun ensureLoopbackBridge(): LoopbackRangeBridge? = synchronized(bridgeLock) {
+        val existing = loopbackBridge
+        if (existing != null) return@synchronized existing
+        runCatching { LoopbackRangeBridge().also { loopbackBridge = it } }.getOrNull()
+    }
+
+    private fun resolvePlayableUrlForMpv(source: PlaybackMediaSource): Pair<String, String?> {
+        // 本地直接文件路径直接给 libmpv（零回环拷贝，且原生支持同目录有序章节 MKV）
+        if (source.sourceKind == MediaSourceKind.LOCAL && source.contentUri.isNullOrBlank()) {
+            val raw = source.url
+            if (raw.startsWith("/") || raw.startsWith("file://", ignoreCase = true)) {
+                return raw to null
+            }
+        }
+
+        val bridge = ensureLoopbackBridge() ?: return source.url to null
+        val factory: (() -> MediaByteSource)? = when {
+            source.sourceKind == MediaSourceKind.SMB && source.smbConnection != null && source.smbRelativePath != null -> {
+                val session = SmbPlaybackSession(source.smbConnection)
+                synchronized(bridgeLock) { activeSmbSession = session }
+                val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) 2 * 1024 * 1024 else 4 * 1024 * 1024
+                val relPath = source.smbRelativePath
+                { PrefetchingMediaByteSource(session.openByteSource(relPath), prefetchBytes) }
+            }
+            source.url.startsWith("http://", ignoreCase = true) ||
+                source.url.startsWith("https://", ignoreCase = true) -> {
+                val client = PlaybackOkHttpFactory.createPlaybackClient(source.url, source.redirectPolicy)
+                val u = source.url
+                val hdrs = source.headers
+                val knownLen = source.fileSizeBytes ?: -1L
+                { HttpRangeByteSource(url = u, headers = hdrs, client = client, knownLength = knownLen) }
+            }
+            !source.contentUri.isNullOrBlank() && androidContext != null -> {
+                val ctx = androidContext
+                val uri = Uri.parse(source.contentUri)
+                val knownLen = source.fileSizeBytes ?: -1L
+                {
+                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) { "无法打开 SAF 文件" }
+                    SafParcelFdByteSource(pfd, if (knownLen > 0L) knownLen else pfd.statSize)
+                }
+            }
+            else -> null
+        }
+
+        if (factory == null) return source.url to null
+        val mainExt = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+        val mainEntryId = "main_${loopbackEntrySeq.incrementAndGet()}" + if (mainExt.isNotEmpty()) ".$mainExt" else ".mkv"
+        val mainLoopbackUrl = bridge.registerEntry(mainEntryId, sourceFactory = factory)
+
+        // 远程有序章节 / 片段链接 MKV：注册同目录 .mkv 兄弟文件并写入临时 .m3u 交给 --ordered-chapters-files
+        var playlistPath: String? = null
+        val opener = source.siblingByteSourceOpener
+        val cacheDir = androidContext?.cacheDir
+        if (opener != null && cacheDir != null && source.siblingNamesInDir.isNotEmpty()) {
+            val entryIds = mutableListOf(mainEntryId)
+            for (sibName in source.siblingNamesInDir) {
+                if (sibName == source.displayName) continue
+                if (!sibName.endsWith(".mkv", ignoreCase = true) && !sibName.endsWith(".mka", ignoreCase = true)) continue
+                val sibExt = sibName.substringAfterLast('.', "mkv").lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "mkv" }
+                val sibEntryId = "sib_${loopbackEntrySeq.incrementAndGet()}.$sibExt"
+                bridge.registerEntry(sibEntryId) {
+                    opener(sibName) ?: throw java.io.IOException("无法打开关联章节文件 $sibName")
+                }
+                entryIds += sibEntryId
+            }
+            if (entryIds.size > 1) {
+                runCatching {
+                    val m3u = bridge.writeOrderedChaptersPlaylist(cacheDir, entryIds)
+                    synchronized(bridgeLock) { activePlaylistFile = m3u }
+                    playlistPath = m3u.absolutePath
+                }
+            }
+        }
+        return mainLoopbackUrl to playlistPath
+    }
+
+    private fun abortAndCloseLoopbackAndSmb() {
+        val (oldBridge, oldSmb, oldM3u) = synchronized(bridgeLock) {
+            val b = loopbackBridge; loopbackBridge = null
+            val s = activeSmbSession; activeSmbSession = null
+            val m = activePlaylistFile; activePlaylistFile = null
+            Triple(b, s, m)
+        }
+        runCatching { oldSmb?.abortSession() }
+        runCatching { oldBridge?.close() }
+        runCatching { oldSmb?.close() }
+        runCatching { oldM3u?.delete() }
+    }
 
     // === Android 原生桥（保持 MpvPlayerEngine$MpvEventBridge / MpvLogBridge 类名与 consumer-rules.pro 严格一致） ===
 
@@ -193,7 +296,6 @@ class MpvPlayerEngine internal constructor(
         override fun setOptionString(name: String, value: String) {
             raw.setOptionString(name, value)
         }
-
         override fun init() = raw.init()
 
         override fun attachBridges(sink: NativeMpvEventSink) {
@@ -223,7 +325,6 @@ class MpvPlayerEngine internal constructor(
         override fun getPropertyBoolean(name: String): Boolean? = raw.getPropertyBoolean(name)
     }
 
-    /** libmpv EventObserver 原生入口：严禁阻塞或持锁，仅非阻塞入队或旁路写 time-pos。 */
     private inner class MpvEventBridge(
         private val owner: NativeMpv,
         private val sink: NativeMpvEventSink,
@@ -262,7 +363,6 @@ class MpvPlayerEngine internal constructor(
         }
     }
 
-    /** libmpv LogObserver 原生入口：ERROR 级别与事件同入 unbounded nativeEvents 严格保序，日志直转 AppLogger。 */
     private inner class MpvLogBridge(
         private val owner: NativeMpv,
         private val sink: NativeMpvEventSink,
@@ -285,11 +385,6 @@ class MpvPlayerEngine internal constructor(
             }
             logger?.log(levelStr, prefix, text)
         }
-    }
-
-    companion object {
-        /** 进程级 Vulkan 不可用熔断标志（仅由 Android 生产构造函数注入，单测默认隔离）。 */
-        internal val processVulkanUnavailableFuse = AtomicBoolean(false)
     }
 }
 
@@ -323,8 +418,6 @@ internal class MpvLoadReadyGate {
         return state.updateAndGet { it.copy(terminalStatus = PlaybackStatus.ERROR) }.generation
     }
 
-    fun currentGeneration(): Long = state.value.generation
-
     fun tryPublishReady(action: () -> Unit = {}): Boolean {
         while (true) {
             val current = state.value
@@ -349,14 +442,6 @@ internal class MpvLoadReadyGate {
             it.generation == targetGeneration && it.terminalStatus != null
         }.terminalStatus!!
     }
-}
-
-internal enum class RenderBackend { OPENGL, VULKAN }
-
-internal enum class BackendSwitchDecision {
-    NONE,
-    SWITCH_TO_VULKAN,
-    SWITCH_TO_OPENGL,
 }
 
 internal fun resolveUpdatedHdrInfo(
@@ -385,78 +470,6 @@ internal fun resolveUpdatedHdrInfo(
     }
 }
 
-internal fun decideBackendSwitch(
-    currentBackend: RenderBackend,
-    reinitDone: Boolean,
-    reiniting: Boolean,
-    hdrMode: HdrMode,
-    displaySupportsHdr: Boolean,
-    gamma: String?,
-    isHdr: Boolean,
-    fromVideoReconfig: Boolean,
-    vulkanAvailable: Boolean = true,
-): BackendSwitchDecision {
-    if (reiniting || reinitDone) return BackendSwitchDecision.NONE
-    val wantPassthrough = hdrMode == HdrMode.HDR_PASSTHROUGH ||
-        (hdrMode == HdrMode.AUTO && displaySupportsHdr)
-    return when (currentBackend) {
-        RenderBackend.OPENGL ->
-            if (wantPassthrough && isHdr && vulkanAvailable) BackendSwitchDecision.SWITCH_TO_VULKAN
-            else BackendSwitchDecision.NONE
-        RenderBackend.VULKAN -> {
-            val hdrDisabled = hdrMode == HdrMode.OFF || hdrMode == HdrMode.TONE_MAP_SDR
-            val explicitSdrConfirmed = fromVideoReconfig && !gamma.isNullOrBlank() && !isHdr
-            if (hdrDisabled || explicitSdrConfirmed) BackendSwitchDecision.SWITCH_TO_OPENGL
-            else BackendSwitchDecision.NONE
-        }
-    }
-}
-
-private val NON_VO_ERROR_HINTS = listOf(
-    "401", "403", "404", "unauthorized", "forbidden", "not found",
-    "timed out", "timeout", "enoent", "no such file", "connection refused",
-    "network unreachable", "http error",
-)
-
-private val VULKAN_VO_ERROR_HINTS = listOf(
-    "vo/gpu-next", "androidvk", "vulkan", "libplacebo", "placebo",
-    "failed to initialize vo", "error opening/initializing the selected video_out",
-    "could not initialize video output", "error creating surface", "gpu-context",
-    "vkcreate", "vk_", "gpu-next",
-)
-
-/** 判定 mpv 错误日志是否属于 Vulkan/VO 初始化失败（严格排除 401/403/404/超时/ENOENT 等网络与文件错误）。 */
-internal fun isVulkanVoErrorLog(prefix: String, text: String): Boolean {
-    val combined = "$prefix $text".lowercase()
-    if (NON_VO_ERROR_HINTS.any { it in combined }) return false
-    return VULKAN_VO_ERROR_HINTS.any { it in combined }
-}
-
-internal data class MpvReinitRestoreTransaction(
-    val seekMs: Long?,
-    val targetPaused: Boolean?,
-) {
-    val hasActions: Boolean
-        get() = seekMs != null || targetPaused != null
-}
-
-internal fun resolveMpvReinitRestoreTransaction(
-    pendingSeekMs: Long?,
-    pendingFallbackPaused: Boolean?,
-    resolvePauseTarget: (Boolean) -> Boolean?,
-): MpvReinitRestoreTransaction = MpvReinitRestoreTransaction(
-    seekMs = pendingSeekMs?.takeIf { it > 500L },
-    targetPaused = pendingFallbackPaused?.let(resolvePauseTarget),
-)
-
-internal fun resolveHdrPropertyTriple(mode: HdrMode, hdrCapable: Boolean): Triple<String, String, String> = when (mode) {
-    HdrMode.AUTO -> if (hdrCapable) Triple("yes", "auto", "auto") else Triple("no", "auto", "auto")
-    HdrMode.TONE_MAP_SDR -> Triple("no", "auto", "auto")
-    HdrMode.OFF -> Triple("no", "clip", "no")
-    HdrMode.HDR_PASSTHROUGH -> Triple("yes", "clip", "no")
-}
-
-/** 精确跟踪 libmpv 原生文件槽位数与待吸收的旧文件 END_FILE 数（仅在 Actor 单线程内访问，0 锁）。 */
 internal class MpvNativeFileReplaceTracker {
     private var activeNativeFiles: Int = 0
     private var pendingReplacedEndFiles: Int = 0
@@ -465,19 +478,8 @@ internal class MpvNativeFileReplaceTracker {
     val isReplacingActive: Boolean
         get() = pendingReplacedEndFiles > 0 || abortingOldSource
 
-    val hasActiveNativeFile: Boolean
-        get() = activeNativeFiles > 0
-
-    fun reset() {
-        activeNativeFiles = 0
-        pendingReplacedEndFiles = 0
-        abortingOldSource = false
-    }
-
     fun onBeginSourceSwitch() {
-        if (activeNativeFiles > 0) {
-            abortingOldSource = true
-        }
+        if (activeNativeFiles > 0) abortingOldSource = true
     }
 
     fun onNativeLoadDispatched(): Boolean {
@@ -510,20 +512,6 @@ internal class MpvNativeFileReplaceTracker {
     }
 }
 
-internal fun buildMpvRuntimeConfigProperties(
-    config: PlayerConfig,
-    previousConfig: PlayerConfig? = null,
-    caBundlePath: String?,
-    currentBackend: RenderBackend,
-    hdrCapable: Boolean,
-): List<Pair<String, String>> = MpvConfigSpec.runtimeProperties(
-    config = config,
-    previousConfig = previousConfig,
-    caBundlePath = caBundlePath,
-    backend = currentBackend,
-    hdrCapable = hdrCapable,
-)
-
 internal fun extractMpvLoadLogError(
     prefix: String,
     level: Int,
@@ -541,182 +529,4 @@ internal fun extractMpvLoadLogError(
         return null
     }
     return if (prefix.isNotBlank()) "$prefix: $trimmed" else trimmed
-}
-
-internal data class MpvTrackMatch(val title: String?, val lang: String?, val external: Boolean)
-internal data class MpvExternalSubtitleEntry(val path: String, val title: String?)
-internal data class MpvTrackRestoreSnapshot(
-    val sourceUrl: String?,
-    val audioId: Int?,
-    val audioMatch: MpvTrackMatch?,
-    val audioSelectionGeneration: Long,
-    val subtitleId: Int?,
-    val subtitleMatch: MpvTrackMatch?,
-    val subtitleSelectionGeneration: Long,
-    val externalSubtitles: List<MpvExternalSubtitleEntry>,
-    var externalReadded: Boolean = false,
-    var audioRestored: Boolean = false,
-    var subtitleRestored: Boolean = false,
-    var attempts: Int = 0,
-)
-
-internal data class MpvTrackRestoreActions(
-    val externalSubtitlesToAdd: List<MpvExternalSubtitleEntry> = emptyList(),
-    val audioTrackIdToApply: Int? = null,
-    val subtitleTrackIdToApply: Int? = null,
-)
-
-/** HDR reinit 轨道与外挂字幕快照（仅在 Actor 单线程内读写，0 锁）。 */
-internal class MpvTrackRestoreState {
-    private var audioSelectionGeneration: Long = 0L
-    private var subtitleSelectionGeneration: Long = 0L
-    var pickedAudioId: Int? = null
-        private set
-    var pickedAudioMatch: MpvTrackMatch? = null
-        private set
-    var pickedSubtitleId: Int? = null
-        private set
-    var pickedSubtitleMatch: MpvTrackMatch? = null
-        private set
-    private val externalSubtitles = mutableListOf<MpvExternalSubtitleEntry>()
-    private var pendingSnapshot: MpvTrackRestoreSnapshot? = null
-
-    fun currentExternalSubtitles(): List<MpvExternalSubtitleEntry> = externalSubtitles.toList()
-
-    fun recordAudioSelection(id: Int, track: TrackInfo?) {
-        audioSelectionGeneration++
-        pickedAudioId = id
-        pickedAudioMatch = track?.let { MpvTrackMatch(it.title, it.lang, it.external) }
-    }
-
-    fun recordSubtitleSelection(id: Int, track: TrackInfo?) {
-        subtitleSelectionGeneration++
-        pickedSubtitleId = id
-        pickedSubtitleMatch = track?.let { MpvTrackMatch(it.title, it.lang, it.external) }
-    }
-
-    fun recordExternalSubtitle(path: String, title: String?, clearPickedSubtitle: Boolean = false) {
-        val entry = MpvExternalSubtitleEntry(path, title)
-        if (entry !in externalSubtitles) {
-            externalSubtitles.add(entry)
-        }
-        if (clearPickedSubtitle && pickedSubtitleId != null) {
-            subtitleSelectionGeneration++
-            pickedSubtitleId = null
-            pickedSubtitleMatch = null
-        }
-    }
-
-    fun onNewFileLoad() {
-        pickedAudioId = null
-        pickedAudioMatch = null
-        pickedSubtitleId = null
-        pickedSubtitleMatch = null
-        externalSubtitles.clear()
-        pendingSnapshot = null
-    }
-
-    fun captureForReinit(sourceUrl: String?): MpvTrackRestoreSnapshot? {
-        if (pickedAudioId == null && pickedSubtitleId == null && externalSubtitles.isEmpty()) return null
-        val snapshot = MpvTrackRestoreSnapshot(
-            sourceUrl = sourceUrl,
-            audioId = pickedAudioId,
-            audioMatch = pickedAudioMatch,
-            audioSelectionGeneration = audioSelectionGeneration,
-            subtitleId = pickedSubtitleId,
-            subtitleMatch = pickedSubtitleMatch,
-            subtitleSelectionGeneration = subtitleSelectionGeneration,
-            externalSubtitles = externalSubtitles.toList(),
-        )
-        pendingSnapshot = snapshot
-        return snapshot
-    }
-
-    fun nextRestoreActions(
-        currentUrl: String?,
-        tracks: TrackList,
-        maxAttempts: Int = 5,
-        onLog: (String, LogLevel) -> Unit = { _, _ -> },
-    ): MpvTrackRestoreActions {
-        val snapshot = pendingSnapshot ?: return MpvTrackRestoreActions()
-        if (snapshot.sourceUrl != currentUrl) {
-            pendingSnapshot = null
-            return MpvTrackRestoreActions()
-        }
-        snapshot.attempts++
-        val externalToAdd = if (!snapshot.externalReadded) {
-            snapshot.externalReadded = true
-            snapshot.externalSubtitles
-        } else {
-            emptyList()
-        }
-        var audioToApply: Int? = null
-        if (!snapshot.audioRestored) {
-            val target = snapshot.audioId
-            if (target == null) {
-                snapshot.audioRestored = true
-            } else if (audioSelectionGeneration != snapshot.audioSelectionGeneration) {
-                onLog("reinit 期间用户已改音轨, 放弃快照重放 aid=$target", LogLevel.INFO)
-                snapshot.audioRestored = true
-            } else {
-                val found = tracks.audio.firstOrNull { it.id == target }
-                    ?: snapshot.audioMatch?.let { match ->
-                        tracks.audio.firstOrNull {
-                            it.external == match.external && it.title == match.title && it.lang == match.lang
-                        }
-                    }
-                if (found != null) {
-                    pickedAudioId = found.id
-                    pickedAudioMatch = MpvTrackMatch(found.title, found.lang, found.external)
-                    audioToApply = found.id
-                    snapshot.audioRestored = true
-                } else if (tracks.audio.isNotEmpty() || snapshot.attempts >= maxAttempts) {
-                    onLog("reinit 未匹配到音轨 aid=$target, 保留 mpv 默认", LogLevel.WARN)
-                    snapshot.audioRestored = true
-                }
-            }
-        }
-        var subtitleToApply: Int? = null
-        if (!snapshot.subtitleRestored) {
-            val target = snapshot.subtitleId
-            when {
-                target == null -> snapshot.subtitleRestored = true
-                subtitleSelectionGeneration != snapshot.subtitleSelectionGeneration -> {
-                    onLog("reinit 期间用户已改字幕轨, 放弃快照重放 sid=$target", LogLevel.INFO)
-                    snapshot.subtitleRestored = true
-                }
-                target == 0 -> {
-                    pickedSubtitleId = 0
-                    pickedSubtitleMatch = null
-                    subtitleToApply = 0
-                    snapshot.subtitleRestored = true
-                }
-                else -> {
-                    val found = tracks.subtitle.firstOrNull { it.id == target }
-                        ?: snapshot.subtitleMatch?.let { match ->
-                            tracks.subtitle.firstOrNull {
-                                it.external == match.external && it.title == match.title && it.lang == match.lang
-                            }
-                        }
-                    if (found != null) {
-                        pickedSubtitleId = found.id
-                        pickedSubtitleMatch = MpvTrackMatch(found.title, found.lang, found.external)
-                        subtitleToApply = found.id
-                        snapshot.subtitleRestored = true
-                    } else if (snapshot.attempts >= maxAttempts) {
-                        onLog("reinit 未匹配到字幕轨 sid=$target, 保留 mpv 默认", LogLevel.WARN)
-                        snapshot.subtitleRestored = true
-                    }
-                }
-            }
-        }
-        if (snapshot.audioRestored && snapshot.subtitleRestored) {
-            pendingSnapshot = null
-        }
-        return MpvTrackRestoreActions(
-            externalSubtitlesToAdd = externalToAdd,
-            audioTrackIdToApply = audioToApply,
-            subtitleTrackIdToApply = subtitleToApply,
-        )
-    }
 }

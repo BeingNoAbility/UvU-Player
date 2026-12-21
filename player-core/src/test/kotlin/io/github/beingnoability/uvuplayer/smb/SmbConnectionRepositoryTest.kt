@@ -101,30 +101,13 @@ class SmbConnectionRepositoryTest {
     }
 
     @Test
-    fun `SmbProxyFileDescriptorAccess prepare 复用 PreparedPlaybackTarget 预解析句柄零二次查库`() = runBlocking {
-        var loadCount = 0
-        val cipher = PurposeAwareCipher()
-        val store = object : SmbConnectionStore {
-            private var items = mutableListOf(sample("c1", cipher.protect("smb:c1:password", "secret-pass")))
-            override suspend fun loadAll(): List<SmbConnection> {
-                loadCount++
-                return items.toList()
-            }
-            override suspend fun replaceAll(connections: List<SmbConnection>) {
-                items = connections.toMutableList()
-            }
-        }
-        val repo = SmbConnectionRepository(store, cipher)
-        val access = SmbProxyFileDescriptorAccess(
-            storageManagerProvider = { error("StorageManager should not be touched during prepare") },
-            repository = repo,
-        )
+    fun `PreparedPlaybackTarget 携带预解析 SmbConnection 且 toString 严格脱敏`() {
         val preResolved = sample("c1", "secret-pass")
         val target = PreparedPlaybackTarget(
             url = SmbPlaybackLocator("c1", "Anime/Ep01.mkv").toUrl(),
             providerId = "SMB",
             sourceKind = MediaSourceKind.SMB,
-            remoteFdContext = preResolved,
+            smbConnection = preResolved,
         )
 
         // toString 严格脱敏，绝不打印预解析句柄中的凭据或主机信息
@@ -132,16 +115,7 @@ class SmbConnectionRepositoryTest {
         assertFalse(rendered.contains("secret-pass"))
         assertFalse(rendered.contains("viewer"))
         assertFalse(rendered.contains("192.0.2.1"))
-
-        access.prepare(target)
-        assertEquals(0, loadCount)
-        assertEquals(preResolved, access.resolveCachedConnection("c1"))
-
-        // 缺少预解析句柄时仍可兜底查库
-        access.clearResolvedCache()
-        access.prepare(target.copy(remoteFdContext = null))
-        assertEquals(1, loadCount)
-        assertEquals("secret-pass", access.resolveCachedConnection("c1")?.password)
+        assertEquals(preResolved, target.smbConnection)
     }
 
     private fun sample(id: String, password: String) = SmbConnection(

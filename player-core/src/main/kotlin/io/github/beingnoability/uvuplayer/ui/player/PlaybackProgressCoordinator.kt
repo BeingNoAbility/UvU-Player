@@ -1,7 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
-import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.isTerminalPlaybackState
 import io.github.beingnoability.uvuplayer.core.player.shouldPersistPeriodicPlayback
 import io.github.beingnoability.uvuplayer.platform.AppLogger
@@ -168,7 +168,7 @@ internal class PlaybackProgressCoordinator(
         scope: CoroutineScope,
         episode: ActiveEpisodeSnapshot,
         isRequestActive: () -> Boolean,
-        engine: MpvPlayerEngine,
+        engine: PlaybackEngine,
         logger: AppLogger?,
     ): Job = scope.launch {
         val existingResult = runSuspendCatching {
