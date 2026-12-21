@@ -12,8 +12,15 @@ import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
 import io.github.beingnoability.uvuplayer.core.io.LoopbackRangeBridge
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
+import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
+import io.github.beingnoability.uvuplayer.smb.SmbPlaybackLocator
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import io.github.beingnoability.uvuplayer.core.media3.DelayAudioProcessor
 import io.github.beingnoability.uvuplayer.core.media3.Dv7TransformMode
 import io.github.beingnoability.uvuplayer.core.media3.Dv7VideoTrackOutput
@@ -575,14 +582,30 @@ class AuditRemediationRegressionTest {
         assertEquals("mkv", EpisodeLoader.resolveDiagContainerLabel(ProbedContainerKind.UNKNOWN, "Episode 01.mkv"))
         assertEquals("matroska", EpisodeLoader.resolveDiagContainerLabel(ProbedContainerKind.MATROSKA, "Dr. Stone - Ep 01"))
 
-        // P1 #16 real filename extraction for remote ordered-chapters
-        val smbItem = PlayableMedia(
-            url = "smb://nas/share/Anime/Ep01.mkv",
+        // P1 #16 real filename extraction for remote ordered-chapters using real SmbPlaybackLocator & MediaKeys formats
+        val smbLocatorItem = PlayableMedia(
+            url = SmbPlaybackLocator("conn-1", "Anime/Season 1/NCOP_01.mkv").toUrl(),
             title = "第一话",
             sourceKind = MediaSourceKind.SMB,
-            mediaKey = "smb::conn1::Anime/NCOP_01.mkv",
+            mediaKey = MediaKeys.smb("conn-1", "Anime/Season 1/NCOP_01.mkv"),
         )
-        assertEquals("NCOP_01.mkv", EpisodeLoader.extractRealMediaFileName(smbItem))
+        assertEquals("NCOP_01.mkv", EpisodeLoader.extractRealMediaFileName(smbLocatorItem))
+
+        val smbKeyOnlyItem = PlayableMedia(
+            url = "smbfd://invalid",
+            title = "第二话",
+            sourceKind = MediaSourceKind.SMB,
+            mediaKey = MediaKeys.smb("conn-1", "Anime/Season 1/Ep02.mkv"),
+        )
+        assertEquals("Ep02.mkv", EpisodeLoader.extractRealMediaFileName(smbKeyOnlyItem))
+
+        val webDavItem = PlayableMedia(
+            url = "https://example.invalid/dav/stream?id=42",
+            title = "片尾曲",
+            sourceKind = MediaSourceKind.WEBDAV,
+            mediaKey = MediaKeys.webDav("wd-1", "/Anime/NCED_01.mkv"),
+        )
+        assertEquals("NCED_01.mkv", EpisodeLoader.extractRealMediaFileName(webDavItem))
 
         // P2 #3 loopback URL token redaction
         assertEquals(
@@ -635,6 +658,89 @@ class AuditRemediationRegressionTest {
         assertEquals(ProbedContainerKind.MATROSKA, mkvRes.containerKind)
         assertEquals("V_MPEG4/ISO/AVC", mkvRes.videoCodec)
         assertTrue("Must skip V_MJPEG cover track and detect Hi10P on main track", mkvRes.isHi10P)
+    }
+
+    @Test
+    fun `MpvPlayerEngine async load advances MpvLoadReadyGate synchronously and releaseAsync is idempotent`() = runBlocking {
+        val ioExec = Executors.newSingleThreadExecutor()
+        val ioDispatcher = ioExec.asCoroutineDispatcher()
+        lateinit var eventSink: NativeMpvEventSink
+        val loadedUrls = mutableListOf<String>()
+        lateinit var fakeMpv: NativeMpv
+        fakeMpv = object : NativeMpv {
+            override fun requestLogMessages(minLevel: String): Int = 0
+            override fun setOptionString(name: String, value: String) = Unit
+            override fun init() = Unit
+            override fun attachBridges(sink: NativeMpvEventSink) { eventSink = sink }
+            override fun deactivateBridges() = Unit
+            override fun observeProperty(name: String, format: Int) = Unit
+            override fun attachSurface(surface: Any) = Unit
+            override fun detachSurface() = Unit
+            override fun command(args: Array<String>) {
+                if (args.firstOrNull() == "loadfile") {
+                    loadedUrls += args.getOrElse(1) { "" }
+                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_START_FILE)
+                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+                }
+            }
+            override fun setPropertyString(name: String, value: String) = Unit
+            override fun setPropertyBoolean(name: String, value: Boolean) = Unit
+            override fun setPropertyInt(name: String, value: Int) = Unit
+            override fun setPropertyDouble(name: String, value: Double) = Unit
+            override fun getPropertyString(name: String): String? = null
+            override fun getPropertyInt(name: String): Int? = null
+            override fun getPropertyDouble(name: String): Double? = null
+            override fun getPropertyBoolean(name: String): Boolean? = null
+            override fun destroy() = Unit
+        }
+
+        val engine = MpvPlayerEngine(
+            platformInfo = object : PlatformInfo { override val supportsHdr: Boolean = false },
+            nativeFactory = NativeMpvFactory { fakeMpv },
+            ioDispatcher = ioDispatcher,
+        )
+        try {
+            engine.init(PlayerConfig())
+            // Episode 1 completes to READY
+            engine.load(PlaybackMediaSource(url = "/ep1.mkv", displayName = "ep1.mkv", sourceKind = MediaSourceKind.LOCAL))
+            assertEquals(PlaybackStatus.READY, withTimeout(3000) { engine.awaitCurrentLoadTerminal() })
+            assertTrue(withTimeout(3000) { engine.startPlaybackAt(0L, true) })
+
+            // Switch to Episode 2 while ioDispatcher is temporarily stalled
+            engine.beginSourceSwitch()
+            val ioBlocker = CountDownLatch(1)
+            val ioEntered = CountDownLatch(1)
+            ioExec.execute {
+                ioEntered.countDown()
+                ioBlocker.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(ioEntered.await(2, TimeUnit.SECONDS))
+
+            engine.load(PlaybackMediaSource(url = "/ep2.mkv", displayName = "ep2.mkv", sourceKind = MediaSourceKind.LOCAL))
+
+            // Immediately after load() returns, awaitCurrentLoadTerminal() and startPlaybackAt() MUST wait on Ep2,
+            // never returning Ep1's stale READY or failing startPlaybackAt() with activeLoad == null.
+            val ep2Terminal = async { engine.awaitCurrentLoadTerminal() }
+            val ep2Start = async { engine.startPlaybackAt(5_000L, true) }
+            delay(80)
+            assertFalse("awaitCurrentLoadTerminal must not return Ep1 stale READY", ep2Terminal.isCompleted)
+            assertFalse("startPlaybackAt must stay queued while Ep2 ioScope resolves", ep2Start.isCompleted)
+
+            ioBlocker.countDown()
+            assertEquals(PlaybackStatus.READY, withTimeout(3000) { ep2Terminal.await() })
+            assertTrue("Queued startPlaybackAt must succeed once Ep2 loads", withTimeout(3000) { ep2Start.await() })
+            assertEquals(listOf("/ep1.mkv", "/ep2.mkv"), loadedUrls)
+
+            // Double releaseAsync() must be idempotent and never hang
+            val r1 = engine.releaseAsync()
+            val r2 = engine.releaseAsync()
+            withTimeout(3000) {
+                r1.await()
+                r2.await()
+            }
+        } finally {
+            ioExec.shutdownNow()
+        }
     }
 
     private class ByteArrayMediaSource(private val bytes: ByteArray) : MediaByteSource {

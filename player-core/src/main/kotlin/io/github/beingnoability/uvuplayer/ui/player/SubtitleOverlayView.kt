@@ -438,8 +438,24 @@ private class SubtitleOverlayContainer(
     private fun renderLibAss(ptsMs: Long) {
         val glTv = glTextureView
         if (useGlForAss && !glFailed && glTv != null && glTv.isGlReady) {
-            val status = subtitleEngine.prepareAssGlAtlas(ptsMs, glMetaBuf)
+            val status = subtitleEngine.renderAssGlAtlasAtomic(ptsMs, glMetaBuf) { quadCount, bytesNeeded ->
+                if (glQuadsScratch.size < quadCount * 7) {
+                    glQuadsScratch = IntArray(quadCount * 7)
+                }
+                var atlasBuf = glAtlasScratch
+                if (atlasBuf == null || atlasBuf.capacity() < bytesNeeded) {
+                    atlasBuf = ByteBuffer.allocateDirect(bytesNeeded)
+                    glAtlasScratch = atlasBuf
+                }
+                atlasBuf.clear()
+                glQuadsScratch to atlasBuf
+            }
             when (status) {
+                SubtitleEngine.RENDER_LOCK_BUSY -> {
+                    // 后台字体注入/样本写入短暂持锁：绝不跌落到隐藏的 Bitmap 路径分配 8 MiB 堆；暂停态补一次重绘
+                    if (!isPlaying) post { if (!released) renderOneTick(force = true) }
+                    return
+                }
                 UvuLibAssBridge.RENDER_UNCHANGED -> return
                 UvuLibAssBridge.RENDER_CLEARED -> {
                     glTv.clearFrame()
@@ -449,26 +465,15 @@ private class SubtitleOverlayContainer(
                     val quadCount = glMetaBuf[0]
                     val atlasW = glMetaBuf[1]
                     val atlasH = glMetaBuf[2]
-                    if (quadCount > 0 && atlasW > 0 && atlasH > 0) {
-                        if (glQuadsScratch.size < quadCount * 7) {
-                            glQuadsScratch = IntArray(quadCount * 7)
-                        }
-                        val bytesNeeded = atlasW * atlasH
-                        var atlasBuf = glAtlasScratch
-                        if (atlasBuf == null || atlasBuf.capacity() < bytesNeeded) {
-                            atlasBuf = ByteBuffer.allocateDirect(bytesNeeded)
-                            glAtlasScratch = atlasBuf
-                        }
-                        atlasBuf.clear()
-                        if (subtitleEngine.copyAssGlAtlas(glQuadsScratch, atlasBuf)) {
-                            if (glTv.drawAtlasFrame(quadCount, glQuadsScratch, atlasW, atlasH, atlasBuf)) {
-                                return
-                            }
-                            glFailed = true
-                            switchVisibleLayer(ActiveSubtitleMode.LIBASS)
-                            subtitleEngine.forceAssRedraw()
-                        }
+                    val atlasBuf = glAtlasScratch
+                    if (quadCount > 0 && atlasW > 0 && atlasH > 0 && atlasBuf != null &&
+                        glTv.drawAtlasFrame(quadCount, glQuadsScratch, atlasW, atlasH, atlasBuf)
+                    ) {
+                        return
                     }
+                    glFailed = true
+                    switchVisibleLayer(ActiveSubtitleMode.LIBASS)
+                    subtitleEngine.forceAssRedraw()
                 }
                 else -> {
                     // Pathological atlas overflow -> transparently fall back to Bitmap path for this session
@@ -497,6 +502,9 @@ private class SubtitleOverlayContainer(
 
         val status = subtitleEngine.renderAssToBitmap(ptsMs, bmp, dirtyRectBuf)
         when (status) {
+            SubtitleEngine.RENDER_LOCK_BUSY -> {
+                if (!isPlaying) post { if (!released) renderOneTick(force = true) }
+            }
             UvuLibAssBridge.RENDER_UNCHANGED -> Unit
             UvuLibAssBridge.RENDER_CLEARED -> canvasView.setAssBitmap(null)
             UvuLibAssBridge.RENDER_RENDERED -> canvasView.setAssBitmap(bmp)

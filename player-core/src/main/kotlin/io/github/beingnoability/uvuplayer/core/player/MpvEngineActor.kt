@@ -361,6 +361,42 @@ internal class MpvEngineActor(
         }
     }
 
+    /**
+     * 供异步准备 URL/Loopback 的调用方同步推进 [loadReadyGate] 与占位 [ActiveLoad]：
+     * 保证 `MpvPlayerEngine.load()` 返回瞬间 `awaitCurrentLoadTerminal()` 已等待新代次、
+     * 且早到的 `startPlaybackAt()` 排队挂起而非撞上上一集残余状态或 `activeLoad == null`。
+     */
+    fun prepareAsyncLoad(): Long {
+        if (releaseRequested.get()) return -1L
+        val newLoadId = loadIdCounter.incrementAndGet()
+        loadReadyGate.onLoadStarted()
+        postAction {
+            if (newLoadId != loadIdCounter.get()) return@postAction
+            val ready = phase as? EnginePhase.Ready ?: return@postAction
+            ready.activeLoad?.let { finishPendingInitialStarts(it, false) }
+            ready.activeLoad = ActiveLoad(loadId = newLoadId, url = "", awaitingFileLoad = true)
+        }
+        return newLoadId
+    }
+
+    fun dispatchPreparedLoad(
+        loadId: Long,
+        url: String,
+        orderedChaptersPlaylistPath: String? = null,
+        profile: MpvLaunchProfile? = null,
+    ) {
+        if (releaseRequested.get()) return
+        postAction {
+            if (loadId != loadIdCounter.get()) return@postAction
+            loadOnActor(loadId, url, orderedChaptersPlaylistPath, profile)
+        }
+    }
+
+    fun failPreparedLoad(loadId: Long, message: String) {
+        if (releaseRequested.get() || loadId != loadIdCounter.get()) return
+        forceError(message)
+    }
+
     suspend fun beginSourceSwitch() {
         if (releaseRequested.get()) return
         val done = CompletableDeferred<Unit>()
@@ -615,20 +651,33 @@ internal class MpvEngineActor(
         requestedProfile: MpvLaunchProfile?,
     ) {
         var ready = phase as? EnginePhase.Ready
+        // 保留在 prepareAsyncLoad() 占位期间已提前排队的 startPlaybackAt() 等待者，防止切 profile 重建或替换 ActiveLoad 时误 fail
+        val preservedPendingStarts = if (ready?.activeLoad?.loadId == loadId) {
+            ready.activeLoad?.pendingInitialStarts?.let { list ->
+                val copy = list.toMutableList()
+                list.clear()
+                copy
+            } ?: mutableListOf()
+        } else {
+            mutableListOf()
+        }
         if (ready != null && requestedProfile != null && ready.profile != requestedProfile) {
             val savedCfg = ready.config
             initOnActor(savedCfg, requestedProfile)
             ready = phase as? EnginePhase.Ready
         }
         if (ready == null) {
+            preservedPendingStarts.forEach { it.completion.complete(false) }
             loadReadyGate.publishError {
                 _state.update { it.copy(status = PlaybackStatus.ERROR, error = "兼容内核尚未初始化", buffering = false) }
             }
             return
         }
 
-        ready.activeLoad?.let { finishPendingInitialStarts(it, false) }
-        val active = ActiveLoad(loadId = loadId, url = url)
+        if (ready.activeLoad?.loadId != loadId) {
+            ready.activeLoad?.let { finishPendingInitialStarts(it, false) }
+        }
+        val active = ActiveLoad(loadId = loadId, url = url, pendingInitialStarts = preservedPendingStarts)
         ready.activeLoad = active
         hasUnconfirmedSeek = false
         lastDiagDecoderKey = ""

@@ -529,6 +529,7 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     memcpy(ctx->pkt->data, in_base + inputOffset, (size_t) inputSize);
 
     int send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
+    int eagain_hit_boundary = 0;
     if (send_ret == AVERROR(EAGAIN)) {
         /* Drain pending frames first, then retry sending the packet so it is never dropped. */
         int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
@@ -536,6 +537,7 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
             g_api.av_packet_unref(ctx->pkt);
             return drain_err;
         }
+        eagain_hit_boundary = ctx->has_pending_frame;
         send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
     }
     g_api.av_packet_unref(ctx->pkt);
@@ -548,7 +550,9 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
         return UVU_AUDIO_ERR_RECOVERABLE;
     }
 
-    if (!ctx->has_pending_frame) {
+    /* 若 EAGAIN 预排空阶段因格式变化已产出旧格式 PCM 并停止，留待下次调用输出新格式；
+     * 正常 send_ret == 0 路径则必须排空（含上一次暂存的 pending_frame 与本次新解出的帧）。 */
+    if (!eagain_hit_boundary) {
         int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
         if (drain_err < 0) {
             return drain_err;

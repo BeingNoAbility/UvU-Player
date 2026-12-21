@@ -146,7 +146,8 @@ internal class AndroidSmbClient(
                 activeConnection = null
             }
         } catch (firstError: Throwable) {
-            if (aborted || startedSigned || !isSigningRequiredError(firstError)) {
+            // 若 connectShare() 内部已完成签名升级重试，则 shouldStartWithSigning(connection) 已为 true，不再做冗余第三次重试
+            if (aborted || startedSigned || shouldStartWithSigning(connection) || !isSigningRequiredError(firstError)) {
                 throw firstError
             }
             markConnectionRequiresSigning(connection)

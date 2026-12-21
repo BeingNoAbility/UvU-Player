@@ -194,6 +194,8 @@ internal class Media3PlayerEngine(
     @Volatile private var currentVideoH: Int = 0
     @Volatile private var droppedFramesTotal: Int = 0
     @Volatile private var released: Boolean = false
+    private val releaseRequested = AtomicBoolean(false)
+    private val releaseDone = CompletableDeferred<Unit>()
 
     private val loadGeneration = AtomicLong(0L)
     private val fallbackNotifiedForLoad = AtomicBoolean(false)
@@ -373,8 +375,12 @@ internal class Media3PlayerEngine(
         }
 
         override fun onCues(cueGroup: CueGroup) {
-            val lines = cueGroup.cues.mapNotNull { cue ->
-                cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
+            val lines = cueGroup.cues.flatMap { cue ->
+                cue.text?.toString()
+                    ?.split('\n')
+                    .orEmpty()
+                    .map(String::trim)
+                    .filter(String::isNotEmpty)
             }
             subtitleEngine.onFallbackTextCues(lines)
         }
@@ -489,7 +495,9 @@ internal class Media3PlayerEngine(
     }
 
     override fun releaseAsync(): Deferred<Unit> {
-        val done = CompletableDeferred<Unit>()
+        if (!releaseRequested.compareAndSet(false, true)) {
+            return releaseDone
+        }
         released = true
         loadGeneration.incrementAndGet()
         subSwitchSeq.incrementAndGet()
@@ -522,17 +530,17 @@ internal class Media3PlayerEngine(
                         try {
                             runCatching { oldSmb.close() }
                         } finally {
-                            done.complete(Unit)
+                            releaseDone.complete(Unit)
                             scope.cancel()
                         }
                     }
                 } else {
-                    done.complete(Unit)
+                    releaseDone.complete(Unit)
                     scope.cancel()
                 }
             }
         }
-        return done
+        return releaseDone
     }
 
     override fun close() {
@@ -625,10 +633,12 @@ internal class Media3PlayerEngine(
             }
 
             // 不依赖播前探测结果（覆盖 TS/M2TS/超时流，且非 DV7 轨在 format() 零拷贝直通）；
-            // 并严格校验 UvuDoviBridge.isAvailable()，不可用时安全降级为 STRIP_TO_HDR10
+            // 仅当设备支持 DV8.1 且不支持原生 DV7 硬解时才探测 libdovi 可用性（避免在非 DV8.1 设备上无谓加载 libdovi.so）
+            val hdrCaps = platformInfo.hdrCapabilities
+            val needsDovi = !hdrCaps.canDecodeDv7Hardware && hdrCaps.canDecodeDv81Hardware
             val dv7Mode = resolveDv7TransformMode(
-                hdrCaps = platformInfo.hdrCapabilities,
-                doviAvailable = UvuDoviBridge.isAvailable(),
+                hdrCaps = hdrCaps,
+                doviAvailable = if (needsDovi) UvuDoviBridge.isAvailable() else false,
             )
             if (probeResult?.dolbyVisionProfile == 7 && dv7Mode != Dv7TransformMode.NONE) {
                 appLogger?.appEvent("Media3", "DV Profile 7 detected -> transform mode=$dv7Mode", LogLevel.INFO)
@@ -641,7 +651,7 @@ internal class Media3PlayerEngine(
             }
 
             val exo = player ?: buildExoPlayerLocked()
-            val dataSourceFactory = buildDataSourceFactory(source, gen)
+            val dataSourceFactory = buildDataSourceFactory(source, gen) ?: return@launch
             val extractorsFactory = UvUExtractorsFactory(dv7TransformMode = dv7Mode)
             @Suppress("DEPRECATION")
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
@@ -1064,11 +1074,11 @@ internal class Media3PlayerEngine(
         }
     }
 
-    private fun buildDataSourceFactory(source: PlaybackMediaSource, gen: Long): DataSource.Factory {
+    private fun buildDataSourceFactory(source: PlaybackMediaSource, gen: Long): DataSource.Factory? {
         val smbConn = source.smbConnection
         val smbRelPath = source.smbRelativePath
         if (source.sourceKind == MediaSourceKind.SMB && smbConn != null && smbRelPath != null) {
-            val session = getOrCreateSmbSession(smbConn, gen) ?: SmbPlaybackSession(smbConn)
+            val session = getOrCreateSmbSession(smbConn, gen) ?: return null
             val prefetchBytes = if (isConstrained) {
                 PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
             } else {

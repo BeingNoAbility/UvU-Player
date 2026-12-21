@@ -228,6 +228,11 @@ class SmbMediaSourceProvider internal constructor(
                     throw t
                 }
                 object : MediaByteSource by inner {
+                    override fun abort() {
+                        runCatching { inner.abort() }
+                        runCatching { session.abortSession() }
+                    }
+
                     override fun close() {
                         runCatching { inner.close() }
                         runCatching { session.close() }

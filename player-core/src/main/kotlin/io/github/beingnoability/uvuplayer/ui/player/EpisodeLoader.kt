@@ -55,6 +55,7 @@ import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
 import io.github.beingnoability.uvuplayer.smb.AndroidSmbClient
+import io.github.beingnoability.uvuplayer.smb.SmbPlaybackLocator
 import io.github.beingnoability.uvuplayer.smb.SmbPlaybackSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -419,13 +420,16 @@ internal class EpisodeLoader(
             )
 
             // 远端有序章节 / 片段链接 MKV：按需扫描同目录真实 .mkv/.mka 文件名，覆盖队列外的 OP/ED 外部片段
-            val extraSmbSiblings = if (decision.engineKind == PlaybackEngineKind.MPV &&
-                (probe.hasOrderedChapters || probe.hasSegmentLinking) &&
-                prepared.smbConnection != null && prepared.smbRelativePath != null
-            ) {
+            // （同时兼容用户强制选择 MPV 跳过播前探测的 MKV 场景）
+            val shouldScanSmbSiblings = decision.engineKind == PlaybackEngineKind.MPV &&
+                prepared.smbConnection != null && prepared.smbRelativePath != null &&
+                (probe.hasOrderedChapters || probe.hasSegmentLinking ||
+                    (settings.enginePreference == EnginePreference.MPV &&
+                        prepared.smbRelativePath.endsWith(".mkv", ignoreCase = true)))
+            val extraSmbSiblings = if (shouldScanSmbSiblings) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
-                        listSmbOrderedChapterSiblings(prepared.smbConnection, prepared.smbRelativePath)
+                        listSmbOrderedChapterSiblings(prepared.smbConnection!!, prepared.smbRelativePath!!)
                     }
                 }.orEmpty()
             } else {
@@ -641,6 +645,11 @@ internal class EpisodeLoader(
                         throw t
                     }
                     object : MediaByteSource by inner {
+                        override fun abort() {
+                            runCatching { inner.abort() }
+                            runCatching { s.abortSession() }
+                        }
+
                         override fun close() {
                             runCatching { inner.close() }
                             runCatching { s.close() }
@@ -886,14 +895,26 @@ internal class EpisodeLoader(
             return "unknown"
         }
 
-        /** 为远端有序章节 MKV 从队列项提取真实文件名（优先 url / mediaKey 路径尾段，避免用清洗后的展示标题拼 SMB 路径）。 */
+        /** 为远端有序章节 MKV 从队列项提取真实文件名（优先解析 `smbfd://` 定位与真实单冒号 `MediaKeys`，避免用清洗标题拼路径）。 */
         internal fun extractRealMediaFileName(item: PlayableMedia): String? {
-            val fromMediaKey = item.mediaKey
-                ?.substringAfter("::", "")
-                ?.takeIf { it.isNotBlank() }
+            val fromSmbLocator = SmbPlaybackLocator.parse(item.url)
+                ?.path
                 ?.replace('\\', '/')
                 ?.substringAfterLast('/')
-                ?.takeIf { '.' in it }
+                ?.takeIf { it.isNotBlank() && '.' in it }
+            if (fromSmbLocator != null) return fromSmbLocator
+
+            val fromMediaKey = item.mediaKey?.let { key ->
+                val rawPath = when {
+                    key.startsWith("smb:") -> key.removePrefix("smb:").substringAfter(':', "")
+                    key.startsWith("webdav:") -> key.removePrefix("webdav:").substringAfter(':', "")
+                    else -> ""
+                }
+                rawPath.takeIf { it.isNotBlank() }
+                    ?.replace('\\', '/')
+                    ?.substringAfterLast('/')
+                    ?.takeIf { '.' in it }
+            }
             if (fromMediaKey != null) return fromMediaKey
 
             val fromUrl = item.url

@@ -33,7 +33,7 @@ interface MediaByteSource : AutoCloseable {
 
 /**
  * 有界滑动预读窗口包装器（主要用于 SMB2/3 随机读加速）：
- * - 受限设备（32 位 / <=3.2GB TV）建议窗口 2 MiB，64 位设备 4 MiB；
+ * - 受限设备（32 位 / <=3.2GB TV）建议窗口 512 KiB，64 位设备 1 MiB；
  * - Seek 命中 `[windowStart, windowEnd)` 时直接返回缓存，绝不误清（加速 EBML/Cues 往返探测）；
  * - 不应对已有 TCP 缓冲的 OkHttpDataSource 重复包裹。
  */

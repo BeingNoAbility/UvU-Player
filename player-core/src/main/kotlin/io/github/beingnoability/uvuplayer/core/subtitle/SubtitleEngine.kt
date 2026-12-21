@@ -49,6 +49,7 @@ internal class SubtitleEngine(
 
     companion object {
         const val EXTERNAL_TRACK_ID_BASE = 10_000
+        const val RENDER_LOCK_BUSY = -100
         private const val ASS_PRUNE_DELAY_MS = 60_000L
         private const val ASS_FLUSH_SEEK_THRESHOLD_MS = 60_000L
 
@@ -208,6 +209,7 @@ internal class SubtitleEngine(
         Thread(r, "uvu-sub-io").apply { isDaemon = true }
     }
     private val externalIoGen = AtomicLong(0L)
+    private val externalSelectionGen = AtomicLong(0L)
     private val scheduledPrefetchGen = AtomicLong(-1L)
     private val latestPrefetchPtsMs = AtomicLong(0L)
     @Volatile private var externalSeekPending = false
@@ -277,37 +279,31 @@ internal class SubtitleEngine(
     fun addExternalSubtitle(source: ExternalSubtitleSource, selectImmediately: Boolean = true): Int? {
         val ext = source.displayName.substringAfterLast('.', "").lowercase()
         val id = nextExternalTrackId.getAndIncrement()
+        val entry = ExternalTrackEntry(id, source, ext)
         lock.withLock {
-            externalTracks[id] = ExternalTrackEntry(id, source, ext)
+            externalTracks[id] = entry
         }
         if (selectImmediately) {
             if (!selectExternalTrack(id)) {
-                lock.withLock { externalTracks.remove(id) }
+                lock.withLock {
+                    if (externalTracks[id] === entry) externalTracks.remove(id)
+                }
                 return null
             }
         }
         return id
     }
 
-    /** 激活指定外挂字幕轨（同步切轨，不重启视频解码器）。 */
+    /** 激活指定外挂字幕轨（同步切轨，不重启视频解码器；带代次守卫防止并发切集/切轨提交陈旧句柄）。 */
     fun selectExternalTrack(trackId: Int): Boolean {
+        val selGen = externalSelectionGen.incrementAndGet()
         val entry = lock.withLock { externalTracks[trackId] } ?: return false
-        val opened = openExternalSource(entry)
-        if (opened) {
-            externalIoGen.incrementAndGet()
-            scheduledPrefetchGen.set(-1L)
-            externalSeekPending = false
-            lock.withLock {
-                selectedExternalTrackId = trackId
-                subtitleEnabled = true
-                bumpContentVersionLocked()
-            }
-        }
-        return opened
+        return openExternalSource(entry, selGen)
     }
 
     /** 切回内封字幕（取消当前外挂轨）或彻底关闭字幕。 */
     fun selectEmbeddedOrOff(enabled: Boolean) {
+        externalSelectionGen.incrementAndGet()
         externalIoGen.incrementAndGet()
         scheduledPrefetchGen.set(-1L)
         externalSeekPending = false
@@ -342,6 +338,7 @@ internal class SubtitleEngine(
 
     /** 清空单集状态（切集/加载新视频时调用，释放内嵌字体与轨道，保留原生 `libass` 上下文）。 */
     fun resetForNewMedia() {
+        externalSelectionGen.incrementAndGet()
         externalIoGen.incrementAndGet()
         scheduledPrefetchGen.set(-1L)
         externalSeekPending = false
@@ -641,9 +638,9 @@ internal class SubtitleEngine(
 
     // ==================== Rendering Calls (from SubtitleOverlayView) ====================
 
-    /** 渲染当前时刻 `libass` 帧到预乘 ARGB_8888 `Bitmap`（非阻塞 tryLock，避免后台 ass_set_fonts 阻塞主线程 UI）。 */
+    /** 渲染当前时刻 `libass` 帧到预乘 ARGB_8888 `Bitmap`（非阻塞 tryLock，锁竞争返回 [RENDER_LOCK_BUSY]）。 */
     fun renderAssToBitmap(videoPtsMs: Long, bitmap: Bitmap, outDirtyRect: IntArray?): Int {
-        if (!lock.tryLock()) return UvuLibAssBridge.RENDER_UNCHANGED
+        if (!lock.tryLock()) return RENDER_LOCK_BUSY
         try {
             if (!subtitleEnabled || activeMode != ActiveSubtitleMode.LIBASS || assHandle == 0L) {
                 return UvuLibAssBridge.RENDER_UNCHANGED
@@ -658,9 +655,17 @@ internal class SubtitleEngine(
         }
     }
 
-    /** 准备当前时刻 `libass` GLES `ALPHA_8` 字形图集（API 29+ 硬件合成路径，非阻塞 tryLock）。 */
-    fun prepareAssGlAtlas(videoPtsMs: Long, outMeta: IntArray): Int {
-        if (!lock.tryLock()) return UvuLibAssBridge.RENDER_UNCHANGED
+    /**
+     * 单次 `lock.tryLock()` 原子完成 GLES `ALPHA_8` 图集准备与拷贝：
+     * 彻底消除 prepare 与 copy 两次加锁间隙的锁竞争、native 缓冲区并发释放与误跌落 `GONE` Bitmap 路径。
+     * 锁竞争时返回 [RENDER_LOCK_BUSY]，由 UI 层决定延后重试而非回退 Bitmap。
+     */
+    fun renderAssGlAtlasAtomic(
+        videoPtsMs: Long,
+        outMeta: IntArray,
+        acquireBuffers: (quadCount: Int, atlasBytes: Int) -> Pair<IntArray, ByteBuffer>,
+    ): Int {
+        if (!lock.tryLock()) return RENDER_LOCK_BUSY
         try {
             if (!subtitleEnabled || activeMode != ActiveSubtitleMode.LIBASS || assHandle == 0L) {
                 return UvuLibAssBridge.RENDER_UNCHANGED
@@ -669,16 +674,20 @@ internal class SubtitleEngine(
             lastAssPositionMs = effectivePts
             val res = UvuLibAssBridge.prepareGlAtlas(assHandle, effectivePts, hdrDimmer, outMeta)
             drainAssLogsLocked()
-            return res
-        } finally {
-            lock.unlock()
-        }
-    }
-
-    fun copyAssGlAtlas(outQuads: IntArray, dstAtlas: ByteBuffer): Boolean {
-        if (!lock.tryLock()) return false
-        return try {
-            assHandle != 0L && UvuLibAssBridge.copyGlAtlas(assHandle, outQuads, dstAtlas)
+            if (res != UvuLibAssBridge.RENDER_RENDERED) return res
+            val quadCount = outMeta[0]
+            val atlasW = outMeta[1]
+            val atlasH = outMeta[2]
+            if (quadCount <= 0 || atlasW <= 0 || atlasH <= 0) {
+                return UvuLibAssBridge.RENDER_CLEARED
+            }
+            val (quadsBuf, atlasBuf) = acquireBuffers(quadCount, atlasW * atlasH)
+            return if (UvuLibAssBridge.copyGlAtlas(assHandle, quadsBuf, atlasBuf)) {
+                UvuLibAssBridge.RENDER_RENDERED
+            } else {
+                forceAssRedrawLocked()
+                UvuLibAssBridge.RENDER_ERROR
+            }
         } finally {
             lock.unlock()
         }
@@ -739,6 +748,7 @@ internal class SubtitleEngine(
     }
 
     override fun close() {
+        externalSelectionGen.incrementAndGet()
         externalIoGen.incrementAndGet()
         externalSeekPending = false
         scheduledPrefetchGen.set(-1L)
@@ -761,46 +771,81 @@ internal class SubtitleEngine(
 
     // ==================== Private Helpers ====================
 
-    private fun openExternalSource(entry: ExternalTrackEntry): Boolean {
+    private fun commitExternalSelectionLocked(entry: ExternalTrackEntry, expectedSelectionGen: Long): Boolean {
+        if (externalSelectionGen.get() != expectedSelectionGen || externalTracks[entry.trackId] !== entry) {
+            return false
+        }
+        externalIoGen.incrementAndGet()
+        scheduledPrefetchGen.set(-1L)
+        externalSeekPending = false
+        selectedExternalTrackId = entry.trackId
+        subtitleEnabled = true
+        bumpContentVersionLocked()
+        return true
+    }
+
+    private fun openExternalSource(entry: ExternalTrackEntry, expectedSelectionGen: Long): Boolean {
+        if (externalSelectionGen.get() != expectedSelectionGen) return false
         val src = entry.source
         val ext = entry.ext
         return when (ext) {
             "sup" -> {
                 val byteSource = openByteSource(src.localPath, src.byteSourceFactory) ?: return false
+                var committed = false
                 lock.withLock {
-                    vobsubRenderer.close()
-                    if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
-                    fallbackCueLines = emptyList()
-                    isConvertedPlainText = false
-                    pgsRenderer.attachExternalSup(byteSource)
-                    setActiveModeLocked(ActiveSubtitleMode.PGS)
+                    if (commitExternalSelectionLocked(entry, expectedSelectionGen)) {
+                        vobsubRenderer.close()
+                        if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
+                        fallbackCueLines = emptyList()
+                        isConvertedPlainText = false
+                        pgsRenderer.attachExternalSup(byteSource)
+                        setActiveModeLocked(ActiveSubtitleMode.PGS)
+                        committed = true
+                    }
                 }
-                true
+                if (!committed) {
+                    runCatching { byteSource.abort() }
+                    runCatching { byteSource.close() }
+                }
+                committed
             }
             "idx" -> {
                 val idxBytes = readSmallFileBytes(src.localPath, src.byteSourceFactory, maxBytes = 4 * 1024 * 1024)
                     ?: return false
+                if (externalSelectionGen.get() != expectedSelectionGen) return false
                 val subPath = src.companionLocalPath ?: src.localPath?.let { p ->
                     p.substringBeforeLast('.') + ".sub"
                 }?.takeIf { File(it).isFile }
                 val subSource = openByteSource(subPath, src.companionByteSourceFactory) ?: return false
                 val idxText = SrtToAssConverter.decodeTextBytes(idxBytes)
+                var committed = false
                 lock.withLock {
-                    pgsRenderer.close()
-                    if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
-                    fallbackCueLines = emptyList()
-                    isConvertedPlainText = false
-                    vobsubRenderer.openExternal(idxText, subSource)
-                    setActiveModeLocked(ActiveSubtitleMode.VOBSUB)
+                    if (commitExternalSelectionLocked(entry, expectedSelectionGen)) {
+                        pgsRenderer.close()
+                        if (assHandle != 0L) UvuLibAssBridge.clearTrack(assHandle)
+                        fallbackCueLines = emptyList()
+                        isConvertedPlainText = false
+                        vobsubRenderer.openExternal(idxText, subSource)
+                        setActiveModeLocked(ActiveSubtitleMode.VOBSUB)
+                        committed = true
+                    }
                 }
-                true
+                if (!committed) {
+                    runCatching { subSource.abort() }
+                    runCatching { subSource.close() }
+                }
+                committed
             }
             "ass", "ssa" -> {
                 val raw = readSmallFileBytes(src.localPath, src.byteSourceFactory, maxBytes = 32 * 1024 * 1024)
                     ?: return false
+                if (externalSelectionGen.get() != expectedSelectionGen) return false
                 val decodedUtf8 = SrtToAssConverter.decodeTextBytes(raw).toByteArray(StandardCharsets.UTF_8)
                 val preWarmedCfg = runCatching { UvuLibAssBridge.ensureFontConfigFile(context).absolutePath }.getOrNull()
                 lock.withLock {
+                    if (externalSelectionGen.get() != expectedSelectionGen || externalTracks[entry.trackId] !== entry) {
+                        return false
+                    }
                     if (preWarmedCfg != null) fontConfigPath = preWarmedCfg
                     val h = ensureAssHandleLocked() ?: return false
                     if (!UvuLibAssBridge.openMemoryTrack(h, decodedUtf8)) return false
@@ -810,16 +855,20 @@ internal class SubtitleEngine(
                     isConvertedPlainText = false
                     applyStyleLocked(h, styleConfig)
                     setActiveModeLocked(ActiveSubtitleMode.LIBASS)
+                    commitExternalSelectionLocked(entry, expectedSelectionGen)
                 }
-                true
             }
             "srt", "vtt" -> {
                 val raw = readSmallFileBytes(src.localPath, src.byteSourceFactory, maxBytes = 16 * 1024 * 1024)
                     ?: return false
+                if (externalSelectionGen.get() != expectedSelectionGen) return false
                 val text = SrtToAssConverter.decodeTextBytes(raw)
                 val assScript = SrtToAssConverter.convertFullScript(text, styleConfig).toByteArray(StandardCharsets.UTF_8)
                 val preWarmedCfg = runCatching { UvuLibAssBridge.ensureFontConfigFile(context).absolutePath }.getOrNull()
                 lock.withLock {
+                    if (externalSelectionGen.get() != expectedSelectionGen || externalTracks[entry.trackId] !== entry) {
+                        return false
+                    }
                     if (preWarmedCfg != null) fontConfigPath = preWarmedCfg
                     val h = ensureAssHandleLocked() ?: return false
                     if (!UvuLibAssBridge.openMemoryTrack(h, assScript)) return false
@@ -829,8 +878,8 @@ internal class SubtitleEngine(
                     isConvertedPlainText = true
                     applyStyleLocked(h, styleConfig)
                     setActiveModeLocked(ActiveSubtitleMode.LIBASS)
+                    commitExternalSelectionLocked(entry, expectedSelectionGen)
                 }
-                true
             }
             else -> false
         }
@@ -922,8 +971,8 @@ internal class SubtitleEngine(
             "scale" -> UvuLibAssBridge.OVERRIDE_MODE_SCALE
             else -> UvuLibAssBridge.OVERRIDE_MODE_NO
         }
-        // 纯文本 SRT/VTT 转换轨始终响应用户的实时字号/颜色/描边/粗体滑块（与 MPV 行为一致）
-        val mode = if (isConvertedPlainText && rawMode == UvuLibAssBridge.OVERRIDE_MODE_NO) {
+        // 纯文本 SRT/VTT 转换轨始终以 FORCE 模式响应用户的实时字号/颜色/描边/粗体/字体滑块（覆盖 no 与 scale）
+        val mode = if (isConvertedPlainText) {
             UvuLibAssBridge.OVERRIDE_MODE_FORCE
         } else {
             rawMode

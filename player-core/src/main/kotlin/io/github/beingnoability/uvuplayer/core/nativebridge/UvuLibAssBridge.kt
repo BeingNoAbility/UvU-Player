@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
  * - 支持脏区预乘 RGBA `Bitmap` 直写与 GLES `ALPHA_8` 纹理图集两种输出路径。
  */
 internal object UvuLibAssBridge {
+    const val RENDER_ERROR = -1
     const val RENDER_UNCHANGED = 0
     const val RENDER_RENDERED = 1
     const val RENDER_CLEARED = 2
@@ -53,7 +54,7 @@ internal object UvuLibAssBridge {
         val cfgFile = File(cfgDir, "fonts.conf")
         val existing = runCatching { if (cfgFile.isFile) cfgFile.readText(Charsets.UTF_8) else null }.getOrNull()
         if (existing != xml) {
-            val tmpFile = File(cfgDir, "fonts.conf.tmp.${Thread.currentThread().id}")
+            val tmpFile = File(cfgDir, "fonts.conf.tmp.${System.nanoTime()}")
             tmpFile.writeText(xml, Charsets.UTF_8)
             if (!tmpFile.renameTo(cfgFile)) {
                 cfgFile.writeText(xml, Charsets.UTF_8)

@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -68,8 +69,11 @@ class MpvPlayerEngine internal constructor(
     private val ioDispatcher: CoroutineDispatcher = ioDispatcher
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val loadSeq = AtomicLong(0L)
+    private val releaseRequested = AtomicBoolean(false)
+    private val releaseDone = CompletableDeferred<Unit>()
     private val bridgeLock = Any()
     private val loopbackEntrySeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var bridgeOwnerSeq: Long = -1L
     private var loopbackBridge: LoopbackRangeBridge? = null
     private var activeSmbSession: SmbPlaybackSession? = null
     private var activePlaylistFile: File? = null
@@ -116,21 +120,23 @@ class MpvPlayerEngine internal constructor(
     }
 
     override fun releaseAsync(): Deferred<Unit> {
+        if (!releaseRequested.compareAndSet(false, true)) {
+            return releaseDone
+        }
         loadSeq.incrementAndGet()
         val detached = detachLoopbackAndSmbLocked()
         runCatching { detached.second?.abortSession() }
         val actorDeferred = actor.releaseAsync()
-        val done = CompletableDeferred<Unit>()
         ioScope.launch {
             try {
                 closeDetachedLoopbackAndSmb(detached)
                 actorDeferred.await()
             } finally {
-                done.complete(Unit)
+                releaseDone.complete(Unit)
                 ioScope.cancel()
             }
         }
-        return done
+        return releaseDone
     }
 
     override suspend fun releaseAndAwait() {
@@ -147,21 +153,31 @@ class MpvPlayerEngine internal constructor(
     override fun detachSurface() { actor.postAction { onSurfaceDestroyed() } }
 
     override fun load(source: PlaybackMediaSource) {
+        if (releaseRequested.get()) return
         val seq = loadSeq.incrementAndGet()
+        // 同步推进 loadReadyGate 与占位 ActiveLoad，确保 awaitCurrentLoadTerminal()/startPlaybackAt() 绝不撞上上一集残余态
+        val loadId = actor.prepareAsyncLoad()
+        if (loadId < 0L) return
         val detached = detachLoopbackAndSmbLocked()
         runCatching { detached.second?.abortSession() }
         // 所有 ServerSocket 绑定、.m3u 落盘与旧 SMB/Loopback 释放全部在 ioDispatcher 执行，严禁阻塞主线程
         ioScope.launch {
             closeDetachedLoopbackAndSmb(detached)
-            if (seq != loadSeq.get()) return@launch
-            val (resolvedUrl, playlistPath) = resolvePlayableUrlForMpv(source)
-            if (seq != loadSeq.get()) {
-                abortAndCloseLoopbackAndSmb()
+            if (seq != loadSeq.get() || releaseRequested.get()) return@launch
+            val resolved = runCatching { resolvePlayableUrlForMpv(source, seq) }.getOrElse { err ->
+                if (seq == loadSeq.get() && !releaseRequested.get()) {
+                    actor.failPreparedLoad(loadId, "加载准备失败: ${err.message ?: err.javaClass.simpleName}")
+                }
+                return@launch
+            } ?: return@launch
+            if (seq != loadSeq.get() || releaseRequested.get()) {
+                closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked(expectedSeq = seq))
                 return@launch
             }
-            actor.submitLoad(
-                url = resolvedUrl,
-                orderedChaptersPlaylistPath = playlistPath,
+            actor.dispatchPreparedLoad(
+                loadId = loadId,
+                url = resolved.first,
+                orderedChaptersPlaylistPath = resolved.second,
                 profile = source.mpvProfile,
             )
         }
@@ -194,7 +210,7 @@ class MpvPlayerEngine internal constructor(
             val target = when {
                 !source.localPath.isNullOrBlank() -> source.localPath
                 source.byteSourceFactory != null -> {
-                    val bridge = ensureLoopbackBridge()
+                    val bridge = ensureLoopbackBridgeForSeq(seq)
                     val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
                     val stem = "sub_${loopbackEntrySeq.incrementAndGet()}"
                     val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ""
@@ -245,13 +261,22 @@ class MpvPlayerEngine internal constructor(
 
     // ==================== LoopbackRangeBridge Resolution ====================
 
-    private fun ensureLoopbackBridge(): LoopbackRangeBridge? = synchronized(bridgeLock) {
+    private fun ensureLoopbackBridgeForSeq(expectedSeq: Long): LoopbackRangeBridge? = synchronized(bridgeLock) {
+        if (expectedSeq != loadSeq.get() || releaseRequested.get()) return@synchronized null
         val existing = loopbackBridge
-        if (existing != null) return@synchronized existing
-        runCatching { LoopbackRangeBridge().also { loopbackBridge = it } }.getOrNull()
+        if (existing != null && bridgeOwnerSeq == expectedSeq) return@synchronized existing
+        runCatching { LoopbackRangeBridge() }.getOrNull()?.also { created ->
+            if (expectedSeq != loadSeq.get() || releaseRequested.get()) {
+                runCatching { created.close() }
+                return@synchronized null
+            }
+            loopbackBridge = created
+            bridgeOwnerSeq = expectedSeq
+        }
     }
 
-    private fun resolvePlayableUrlForMpv(source: PlaybackMediaSource): Pair<String, String?> {
+    private fun resolvePlayableUrlForMpv(source: PlaybackMediaSource, seq: Long): Pair<String, String?>? {
+        if (seq != loadSeq.get() || releaseRequested.get()) return null
         // 本地直接文件路径直接给 libmpv（零回环拷贝，且原生支持同目录有序章节 MKV）
         if (source.sourceKind == MediaSourceKind.LOCAL && source.contentUri.isNullOrBlank()) {
             val raw = source.url
@@ -260,11 +285,29 @@ class MpvPlayerEngine internal constructor(
             }
         }
 
-        val bridge = ensureLoopbackBridge() ?: return source.url to null
+        val bridge = ensureLoopbackBridgeForSeq(seq) ?: return if (seq == loadSeq.get() && !releaseRequested.get()) {
+            source.url to null
+        } else {
+            null
+        }
+        var createdSmb: SmbPlaybackSession? = null
         val factory: (() -> MediaByteSource)? = when {
             source.sourceKind == MediaSourceKind.SMB && source.smbConnection != null && source.smbRelativePath != null -> {
                 val session = SmbPlaybackSession(source.smbConnection)
-                synchronized(bridgeLock) { activeSmbSession = session }
+                val installed = synchronized(bridgeLock) {
+                    if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
+                        activeSmbSession = session
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!installed) {
+                    runCatching { session.abortSession() }
+                    runCatching { session.close() }
+                    return null
+                }
+                createdSmb = session
                 val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) {
                     PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
                 } else {
@@ -317,19 +360,40 @@ class MpvPlayerEngine internal constructor(
             if (entryIds.size > 1) {
                 runCatching {
                     val m3u = bridge.writeOrderedChaptersPlaylist(cacheDir, entryIds)
-                    synchronized(bridgeLock) { activePlaylistFile = m3u }
-                    playlistPath = m3u.absolutePath
+                    val kept = synchronized(bridgeLock) {
+                        if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
+                            activePlaylistFile = m3u
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (kept) {
+                        playlistPath = m3u.absolutePath
+                    } else {
+                        runCatching { m3u.delete() }
+                    }
                 }
             }
+        }
+        if (seq != loadSeq.get() || releaseRequested.get()) {
+            if (createdSmb != null) {
+                closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked(expectedSeq = seq))
+            }
+            return null
         }
         return mainLoopbackUrl to playlistPath
     }
 
-    private fun detachLoopbackAndSmbLocked(): Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?> =
+    private fun detachLoopbackAndSmbLocked(expectedSeq: Long? = null): Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?> =
         synchronized(bridgeLock) {
+            if (expectedSeq != null && bridgeOwnerSeq != expectedSeq) {
+                return@synchronized Triple(null, null, null)
+            }
             val b = loopbackBridge; loopbackBridge = null
             val s = activeSmbSession; activeSmbSession = null
             val m = activePlaylistFile; activePlaylistFile = null
+            bridgeOwnerSeq = -1L
             Triple(b, s, m)
         }
 

@@ -554,39 +554,44 @@ internal fun PlayerWindowSideEffects(
         onDispose {}
     }
 
-    // TV 端 TvRefreshRateMode.ALWAYS（强制匹配）：按当前物理分辨率选择与视频帧率精确匹配的 Display.Mode（1x 优先，其次 2x/3x 倍频），
-    // 退出或关闭时立即复位 preferredDisplayModeId = 0 避免影响系统桌面。
+    // TV 端 TvRefreshRateMode.ALWAYS（强制匹配）：按当前物理分辨率选择与视频帧率精确匹配的 Display.Mode（1x 优先，其次 2x/3x 倍频）。
+    // 使用 LaunchedEffect 响应模式/帧率更新，切集瞬间 videoFps == 0.0 时保持当前刷新率，避免 24Hz→60Hz→24Hz 双次 HDMI 黑屏；
+    // 独立的 DisposableEffect(activity, isTv) 仅在退出播放页时复位 preferredDisplayModeId = 0。
     val videoFps = mediaInfo?.fps ?: 0.0
-    DisposableEffect(activity, isTv, tvRefreshRateMode, videoFps) {
-        if (isTv && activity != null) {
-            runCatching {
-                val window = activity.window
-                val lp = window.attributes
-                if (tvRefreshRateMode == TvRefreshRateMode.ALWAYS && videoFps > 10.0) {
-                    @Suppress("DEPRECATION")
-                    val display = if (android.os.Build.VERSION.SDK_INT >= 30) activity.display else activity.windowManager.defaultDisplay
-                    val currentMode = display?.mode
-                    val supported = display?.supportedModes ?: emptyArray()
-                    val targetMode = if (currentMode != null) {
-                        selectBestDisplayModeForFps(
-                            videoFps = videoFps,
-                            currentWidth = currentMode.physicalWidth,
-                            currentHeight = currentMode.physicalHeight,
-                            modes = supported.map { it.modeId to Triple(it.physicalWidth, it.physicalHeight, it.refreshRate) },
-                        )
-                    } else {
-                        null
-                    }
-                    if (targetMode != null && lp.preferredDisplayModeId != targetMode) {
-                        lp.preferredDisplayModeId = targetMode
-                        window.attributes = lp
-                    }
-                } else if (lp.preferredDisplayModeId != 0) {
+    LaunchedEffect(activity, isTv, tvRefreshRateMode, videoFps) {
+        if (!isTv || activity == null) return@LaunchedEffect
+        runCatching {
+            val window = activity.window
+            val lp = window.attributes
+            if (tvRefreshRateMode != TvRefreshRateMode.ALWAYS) {
+                if (lp.preferredDisplayModeId != 0) {
                     lp.preferredDisplayModeId = 0
                     window.attributes = lp
                 }
+                return@runCatching
+            }
+            if (videoFps <= 10.0) return@runCatching
+            @Suppress("DEPRECATION")
+            val display = if (android.os.Build.VERSION.SDK_INT >= 30) activity.display else activity.windowManager.defaultDisplay
+            val currentMode = display?.mode
+            val supported = display?.supportedModes ?: emptyArray()
+            val targetMode = if (currentMode != null) {
+                selectBestDisplayModeForFps(
+                    videoFps = videoFps,
+                    currentWidth = currentMode.physicalWidth,
+                    currentHeight = currentMode.physicalHeight,
+                    modes = supported.map { it.modeId to Triple(it.physicalWidth, it.physicalHeight, it.refreshRate) },
+                )
+            } else {
+                null
+            }
+            if (targetMode != null && lp.preferredDisplayModeId != targetMode) {
+                lp.preferredDisplayModeId = targetMode
+                window.attributes = lp
             }
         }
+    }
+    DisposableEffect(activity, isTv) {
         onDispose {
             if (isTv && activity != null) {
                 runCatching {
