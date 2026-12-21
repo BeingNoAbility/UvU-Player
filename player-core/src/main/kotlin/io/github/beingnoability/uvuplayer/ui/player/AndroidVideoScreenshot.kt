@@ -113,6 +113,7 @@ private fun screenshotDisplayName(): String {
 }
 
 internal const val THUMBNAIL_MAX_WIDTH_PX = 480
+private const val MAX_FALLBACK_PIXELS = 1280L * 720L // 严禁在 4K Surface 上分配 33MB 全尺寸回退 Bitmap
 internal const val THUMBNAIL_MIN_INTERVAL_MS = 12_000L
 private const val THUMBNAIL_FORCE_MIN_GAP_MS = 1_500L
 private const val THUMBNAIL_POSITION_JUMP_MS = 15_000L
@@ -227,6 +228,7 @@ internal fun requestVideoThumbnailFrame(
                                 }, 150L)
                             }
                             !isFallbackFullSize && (targetW != srcWidth || targetH != srcHeight) &&
+                                srcWidth.toLong() * srcHeight.toLong() <= MAX_FALLBACK_PIXELS &&
                                 surfaceView.isAttachedToWindow && surfaceView.holder?.surface?.isValid == true -> {
                                 if (!submitCopy(srcWidth, srcHeight, 0, isFallbackFullSize = true)) {
                                     onFinished(false)

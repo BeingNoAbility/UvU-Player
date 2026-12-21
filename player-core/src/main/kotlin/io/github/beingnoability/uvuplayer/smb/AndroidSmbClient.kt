@@ -39,13 +39,16 @@ internal class AndroidSmbClient(
     private val shutdownSocketFactory = socketFactory as? ShutdownAwareSocketFactory
     @Volatile private var aborted = false
     @Volatile private var activeConnection: com.hierynomus.smbj.connection.Connection? = null
-    private val client = SMBClient(
+    @Volatile private var activeClient: SMBClient = createClient(signingEnabled = shouldStartWithSigning(connection))
+
+    private fun createClient(signingEnabled: Boolean): SMBClient = SMBClient(
         SmbConfig.builder()
             .withTimeout(30, TimeUnit.SECONDS)
             .withSoTimeout(30, TimeUnit.SECONDS)
             .withReadTimeout(30, TimeUnit.SECONDS)
             .withWriteTimeout(30, TimeUnit.SECONDS)
-            .withSigningEnabled(true)
+            .withBufferSize(SMB_IO_BUFFER_BYTES)
+            .withSigningEnabled(signingEnabled)
             .withEncryptData(connection.requireEncryption)
             .withSocketFactory(socketFactory)
             .build(),
@@ -111,7 +114,7 @@ internal class AndroidSmbClient(
         runCatching { activeConnection?.close(true) }
     }
 
-    override fun close() = client.close()
+    override fun close() = runCatching { activeClient.close() }.getOrDefault(Unit)
 
     private fun <T> withShare(block: (DiskShare) -> T): T {
         val connected = connectShare()
@@ -123,9 +126,26 @@ internal class AndroidSmbClient(
         }
     }
 
-    private fun connectShare(): ConnectedShare {
+    internal fun connectShare(): ConnectedShare {
+        val startedSigned = shouldStartWithSigning(connection)
+        return try {
+            connectShareOnce(activeClient)
+        } catch (firstError: Throwable) {
+            if (aborted || startedSigned || !isSigningRequiredError(firstError)) {
+                throw firstError
+            }
+            // 服务器强制要求 SMB2 签名（如 Windows 11 24H2 / 严格 NAS）：缓存标记并自动重试一次
+            markConnectionRequiresSigning(connection)
+            runCatching { activeClient.close() }
+            val signedClient = createClient(signingEnabled = true)
+            activeClient = signedClient
+            connectShareOnce(signedClient)
+        }
+    }
+
+    private fun connectShareOnce(smbClient: SMBClient): ConnectedShare {
         if (aborted) throw IOException("SMB 客户端已中止")
-        val tcp = client.connect(connection.host, connection.port)
+        val tcp = smbClient.connect(connection.host, connection.port)
         activeConnection = tcp
         if (aborted) {
             runCatching { tcp.close(true) }
@@ -149,7 +169,7 @@ internal class AndroidSmbClient(
         }
     }
 
-    private data class ConnectedShare(
+    internal data class ConnectedShare(
         val connection: com.hierynomus.smbj.connection.Connection,
         val session: com.hierynomus.smbj.session.Session,
         val share: DiskShare,
@@ -167,6 +187,43 @@ internal class AndroidSmbClient(
     }
 
     companion object {
+        private const val SMB_IO_BUFFER_BYTES = 1024 * 1024
+        private val signingRequiredCache = ConcurrentHashMap<String, Boolean>()
+
+        internal fun signingCacheKey(conn: SmbConnection): String =
+            "${conn.host.lowercase()}:${conn.port}:${conn.share.lowercase()}"
+
+        internal fun shouldStartWithSigning(conn: SmbConnection): Boolean =
+            conn.requireEncryption || signingRequiredCache[signingCacheKey(conn)] == true
+
+        internal fun markConnectionRequiresSigning(conn: SmbConnection) {
+            signingRequiredCache[signingCacheKey(conn)] = true
+        }
+
+        internal fun clearSigningCacheForTest() {
+            signingRequiredCache.clear()
+        }
+
+        internal fun isSigningRequiredError(error: Throwable): Boolean {
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 8) {
+                val msg = cur.message.orEmpty().lowercase()
+                val cls = cur::class.java.simpleName.lowercase()
+                if ("signing" in msg ||
+                    "signature" in msg ||
+                    "status_access_denied" in msg ||
+                    "invalid_signature" in msg ||
+                    "signing" in cls
+                ) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
+
         fun normalizePath(path: String): String = path.trim().trim('/', '\\').replace('/', '\\')
 
         fun joinPath(parent: String, child: String): String = listOf(

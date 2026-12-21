@@ -8,10 +8,32 @@ plugins {
 android {
     namespace = "io.github.beingnoability.uvuplayer.core"
     compileSdk = 36
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.directories.add("../tools/libdovi")
+        }
     }
 
     compileOptions {
@@ -56,6 +78,10 @@ dependencies {
     implementation(libs.smbj)
     implementation(libs.slf4j.nop)
 
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.common)
+    implementation(libs.media3.extractor)
+    implementation(libs.media3.datasource.okhttp)
     implementation(libs.libmpv)
 
     implementation(libs.sqldelight.android.driver)

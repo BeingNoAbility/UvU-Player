@@ -4,6 +4,8 @@
 // 注: AGP 9.0+ 内置 Kotlin 支持, 不再需要 org.jetbrains.kotlin.android 插件。
 // 见 https://kotl.in/gradle/agp-built-in-kotlin
 
+import com.android.build.api.variant.FilterConfiguration
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
@@ -37,8 +39,14 @@ android {
         targetSdk = 36
         versionCode = 14
         versionName = "0.2.3"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -99,6 +107,24 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+val abiVersionCodeOffsets = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+)
+
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .find { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
+            val base = output.versionCode.orNull ?: 14
+            output.versionCode.set(base * 10 + offset)
         }
     }
 }

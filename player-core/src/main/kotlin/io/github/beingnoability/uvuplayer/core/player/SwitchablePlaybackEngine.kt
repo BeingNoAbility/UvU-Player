@@ -1,0 +1,249 @@
+package io.github.beingnoability.uvuplayer.core.player
+
+import android.view.Surface
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * 可切换双核外衣（对上层 UI 与 ViewModel 暴露稳定不变的 StateFlow/SharedFlow）：
+ * - 惰性创建引擎：默认 95% 路径仅创建 `Media3PlayerEngine`，零 `MPVLib.create()` 开销；
+ * - 严格 Surface 互斥：切换引擎时先 `await` 旧引擎 `detachSurface()` + `releaseAsync()`，
+ *   再递增 [engineGeneration] 触发 Compose `key(activeEngineKind, engineGeneration)` 重建干净 `SurfaceView`，
+ *   彻底杜绝 `Surface was already connected` 与 `EGL_BAD_ALLOC`。
+ */
+class SwitchablePlaybackEngine(
+    private val createMedia3: () -> PlaybackEngine,
+    private val createMpv: () -> PlaybackEngine,
+    initialKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
+) : PlaybackEngine {
+
+    private val relayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val switchMutex = Mutex()
+
+    @Volatile private var current: PlaybackEngine? = null
+    @Volatile private var currentConfig: PlayerConfig? = null
+    @Volatile private var currentSurface: Surface? = null
+    @Volatile private var currentSurfaceSize: Pair<Int, Int>? = null
+    private var relayJobs: List<Job> = emptyList()
+
+    private val _activeEngineKind = MutableStateFlow(initialKind)
+    val activeEngineKind: StateFlow<PlaybackEngineKind> = _activeEngineKind.asStateFlow()
+
+    /** 每次真正切换底层引擎时自增，供 UI `key(activeEngineKind, engineGeneration)` 申请全新 SurfaceView。 */
+    private val _engineGeneration = MutableStateFlow(0L)
+    val engineGeneration: StateFlow<Long> = _engineGeneration.asStateFlow()
+
+    private val _state = MutableStateFlow(PlayerState())
+    override val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    private val _position = MutableStateFlow(0L)
+    override val position: StateFlow<Long> = _position.asStateFlow()
+
+    private val _mediaInfo = MutableStateFlow<MediaInfo?>(null)
+    override val mediaInfo: StateFlow<MediaInfo?> = _mediaInfo.asStateFlow()
+
+    private val _tracks = MutableStateFlow(TrackList())
+    override val tracks: StateFlow<TrackList> = _tracks.asStateFlow()
+
+    private val _chapters = MutableStateFlow<List<ChapterInfo>>(emptyList())
+    override val chapters: StateFlow<List<ChapterInfo>> = _chapters.asStateFlow()
+
+    private val _surfaceAttached = MutableStateFlow(false)
+    override val surfaceAttached: StateFlow<Boolean> = _surfaceAttached.asStateFlow()
+
+    private val _userMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val userMessages: SharedFlow<String> = _userMessages.asSharedFlow()
+
+    private val _frameClockAnchor = MutableStateFlow<FrameClockAnchor?>(null)
+    override val frameClockAnchor: StateFlow<FrameClockAnchor?> = _frameClockAnchor.asStateFlow()
+
+    override val engineKind: PlaybackEngineKind
+        get() = _activeEngineKind.value
+
+    override val kernelName: String
+        get() = current?.kernelName ?: engineKind.displayName
+
+    /** 返回当前活跃实例（仅供媒体3字幕叠层等宿主机内部协作查询）。 */
+    fun activeDelegate(): PlaybackEngine? = current
+
+    /**
+     * 确保活跃引擎为 [targetKind]：
+     * - 若相同且未释放，零开销直接复用；
+     * - 若不同，严格排空释放旧引擎（释放旧 Surface Producer），再惰性创建并初始化新引擎。
+     */
+    suspend fun ensureEngine(targetKind: PlaybackEngineKind, config: PlayerConfig): PlaybackEngine =
+        switchMutex.withLock {
+            currentConfig = config
+            val existing = current
+            if (existing != null && existing.engineKind == targetKind) {
+                if (existing.needsInit()) {
+                    existing.init(config)
+                } else {
+                    existing.applyRuntimeConfig(config)
+                }
+                return@withLock existing
+            }
+
+            if (existing != null) {
+                stopRelays()
+                runCatching { existing.detachSurface() }
+                runCatching { existing.releaseAndAwait() }
+                current = null
+                currentSurface = null
+                _surfaceAttached.value = false
+                _frameClockAnchor.value = null
+                _tracks.value = TrackList()
+                _chapters.value = emptyList()
+                _mediaInfo.value = null
+            }
+
+            val created = when (targetKind) {
+                PlaybackEngineKind.MEDIA3 -> createMedia3()
+                PlaybackEngineKind.MPV -> createMpv()
+            }
+            created.init(config)
+            current = created
+            startRelays(created)
+            val changedKind = _activeEngineKind.value != targetKind || existing != null
+            _activeEngineKind.value = targetKind
+            if (changedKind) {
+                // 通知 Compose 重建全新 SurfaceView，等待新 Surface 回调自动 attachSurface
+                _engineGeneration.value += 1L
+            } else {
+                currentSurface?.let { surf ->
+                    created.attachSurface(surf)
+                    currentSurfaceSize?.let { (w, h) -> created.updateSurfaceSize(w, h) }
+                }
+            }
+            created
+        }
+
+    private fun startRelays(delegate: PlaybackEngine) {
+        stopRelays()
+        relayJobs = listOf(
+            relayScope.launch { delegate.state.collect { _state.value = it } },
+            relayScope.launch { delegate.position.collect { _position.value = it } },
+            relayScope.launch { delegate.mediaInfo.collect { _mediaInfo.value = it } },
+            relayScope.launch { delegate.tracks.collect { _tracks.value = it } },
+            relayScope.launch { delegate.chapters.collect { _chapters.value = it } },
+            relayScope.launch { delegate.surfaceAttached.collect { _surfaceAttached.value = it } },
+            relayScope.launch { delegate.frameClockAnchor.collect { _frameClockAnchor.value = it } },
+            relayScope.launch { delegate.userMessages.collect { _userMessages.tryEmit(it) } },
+        )
+    }
+
+    private fun stopRelays() {
+        relayJobs.forEach { it.cancel() }
+        relayJobs = emptyList()
+    }
+
+    override fun needsInit(): Boolean = current?.needsInit() ?: true
+
+    override fun init(config: PlayerConfig) {
+        currentConfig = config
+        val delegate = current ?: when (_activeEngineKind.value) {
+            PlaybackEngineKind.MEDIA3 -> createMedia3()
+            PlaybackEngineKind.MPV -> createMpv()
+        }.also {
+            current = it
+            startRelays(it)
+        }
+        delegate.init(config)
+    }
+
+    override fun applyRuntimeConfig(config: PlayerConfig) {
+        currentConfig = config
+        current?.applyRuntimeConfig(config)
+    }
+
+    override fun attachSurface(surface: Surface) {
+        currentSurface = surface
+        current?.attachSurface(surface)
+    }
+
+    override fun updateSurfaceSize(width: Int, height: Int) {
+        currentSurfaceSize = width to height
+        current?.updateSurfaceSize(width, height)
+    }
+
+    override fun detachSurface() {
+        currentSurface = null
+        current?.detachSurface()
+    }
+
+    override suspend fun beginSourceSwitch() {
+        current?.beginSourceSwitch()
+    }
+
+    override fun releaseAsync(): Deferred<Unit> {
+        val done = CompletableDeferred<Unit>()
+        relayScope.launch {
+            try {
+                switchMutex.withLock {
+                    stopRelays()
+                    val active = current
+                    current = null
+                    currentSurface = null
+                    _surfaceAttached.value = false
+                    active?.releaseAndAwait()
+                }
+            } finally {
+                relayScope.cancel()
+                done.complete(Unit)
+            }
+        }
+        return done
+    }
+
+    override fun close() {
+        stopRelays()
+        val active = current
+        current = null
+        currentSurface = null
+        active?.close()
+        relayScope.cancel()
+    }
+
+    override fun load(source: PlaybackMediaSource) {
+        current?.load(source)
+    }
+
+    override suspend fun awaitCurrentLoadTerminal(): PlaybackStatus =
+        current?.awaitCurrentLoadTerminal() ?: PlaybackStatus.ERROR
+
+    override suspend fun startPlaybackAt(positionMs: Long?, autoUnpause: Boolean): Boolean =
+        current?.startPlaybackAt(positionMs, autoUnpause) ?: false
+
+    override fun play() { current?.play() }
+    override fun pause() { current?.pause() }
+    override fun seekTo(positionMs: Long, exact: Boolean) { current?.seekTo(positionMs, exact) }
+    override fun setVolume(volume: Int) { current?.setVolume(volume) }
+    override fun setMuted(muted: Boolean) { current?.setMuted(muted) }
+    override fun setRate(rate: Float) { current?.setRate(rate) }
+    override fun forceError(message: String) { current?.forceError(message) }
+    override fun setAudioTrack(id: Int) { current?.setAudioTrack(id) }
+    override fun setSubtitleTrack(id: Int) { current?.setSubtitleTrack(id) }
+    override fun setVideoTrack(id: Int) { current?.setVideoTrack(id) }
+    override fun addExternalSubtitle(source: ExternalSubtitleSource) { current?.addExternalSubtitle(source) }
+    override fun applySubtitleStyle(style: SubtitleStyleConfig) { current?.applySubtitleStyle(style) }
+    override fun setSubtitleDelayMs(delayMs: Long) { current?.setSubtitleDelayMs(delayMs) }
+    override fun setAudioDelayMs(delayMs: Long) { current?.setAudioDelayMs(delayMs) }
+    override fun setHdrMode(mode: HdrMode) { current?.setHdrMode(mode) }
+    override fun setVideoAspectMode(mode: VideoAspectMode) { current?.setVideoAspectMode(mode) }
+    override fun setVideoZoom(zoomFactor: Float) { current?.setVideoZoom(zoomFactor) }
+    override suspend fun readLiveStats(): LivePlaybackStats = current?.readLiveStats() ?: LivePlaybackStats()
+}

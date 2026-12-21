@@ -2,6 +2,7 @@ package io.github.beingnoability.uvuplayer.local
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -150,11 +151,62 @@ internal object LocalMediaSourceSupport {
     }
 
     private fun listSafSiblingEntries(context: Context, contentUri: String): List<MediaEntry> {
-        val doc = DocumentFile.fromSingleUri(context, Uri.parse(contentUri)) ?: return emptyList()
-        val parent = doc.parentFile ?: return emptyList()
-        return parent.listFiles()
-            .filter { it.isFile && !it.name.isNullOrBlank() }
-            .map { MediaEntry(name = it.name!!, path = it.uri.toString(), isDirectory = false) }
+        val uri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return emptyList()
+        val doc = DocumentFile.fromSingleUri(context, uri)
+        val directParent = doc?.parentFile
+        if (directParent != null) {
+            return directParent.listFiles()
+                .filter { it.isFile && !it.name.isNullOrBlank() }
+                .map { MediaEntry(name = it.name!!, path = it.uri.toString(), isDirectory = false, size = it.length()) }
+        }
+        // SingleDocumentFile.getParentFile() 恒返回 null；若为 SAF Tree 文档 URI，则按 parentDocId 直接查询同目录兄弟文件。
+        val parentDocId = resolveSafParentDocumentId(uri) ?: return emptyList()
+        val childrenUri = runCatching {
+            DocumentsContract.buildChildDocumentsUriUsingTree(uri, parentDocId)
+        }.getOrNull() ?: return emptyList()
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        val results = mutableListOf<MediaEntry>()
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val childId = cursor.getString(idIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(uri, childId)
+                    results += MediaEntry(name = name, path = childUri.toString(), isDirectory = false, size = size)
+                }
+            }
+        }
+        return results
+    }
+
+    private fun resolveSafParentDocumentId(uri: Uri): String? {
+        if (!DocumentsContract.isTreeUri(uri)) return null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        if (docId == treeDocId) return null
+        val lastSlash = docId.lastIndexOf('/')
+        if (lastSlash > 0) {
+            return docId.substring(0, lastSlash)
+        }
+        val colonIdx = docId.indexOf(':')
+        if (colonIdx >= 0 && colonIdx + 1 < docId.length) {
+            return docId.substring(0, colonIdx + 1)
+        }
+        return treeDocId
     }
 
     private fun directFileCandidate(entry: MediaEntry): SiblingSubtitleCandidate =

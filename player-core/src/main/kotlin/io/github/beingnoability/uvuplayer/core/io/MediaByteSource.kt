@@ -1,0 +1,321 @@
+package io.github.beingnoability.uvuplayer.core.io
+
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * 统一随机访问字节流抽象（供 Media3 DataSource、并行 EBML/MP4 探测器、
+ * MKV 字体提取器、流式 `.sup` PGS / VobSub 及按需 LoopbackRangeBridge 共用）。
+ */
+interface MediaByteSource : AutoCloseable {
+    /** 字节总长度；未知时返回 -1L。 */
+    val length: Long
+
+    /**
+     * 从 [offset] 处最多读取 [count] 字节写入 [buffer] 的 [dstOffset] 起；
+     * 返回实际读取字节数（`> 0`），到达 EOF 返回 `-1`。
+     */
+    @Throws(IOException::class)
+    fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int = 0, count: Int = buffer.size - dstOffset): Int
+
+    /** 无锁快速取消当前阻塞读（用于切集/退出）。 */
+    fun abort() {}
+}
+
+/**
+ * 有界滑动预读窗口包装器（主要用于 SMB2/3 随机读加速）：
+ * - 受限设备（32 位 / <=3.2GB TV）建议窗口 2 MiB，64 位设备 4 MiB；
+ * - Seek 命中 `[windowStart, windowEnd)` 时直接返回缓存，绝不误清（加速 EBML/Cues 往返探测）；
+ * - 不应对已有 TCP 缓冲的 OkHttpDataSource 重复包裹。
+ */
+class PrefetchingMediaByteSource(
+    private val delegate: MediaByteSource,
+    private val windowBytes: Int = DEFAULT_WINDOW_BYTES,
+    private val chunkBytes: Int = DEFAULT_CHUNK_BYTES,
+) : MediaByteSource {
+
+    private val lock = Any()
+    private val aborted = AtomicBoolean(false)
+    private var closed = false
+    private val window = ByteArray(windowBytes.coerceAtLeast(MIN_WINDOW_BYTES))
+    private var windowStart: Long = -1L
+    private var windowEnd: Long = -1L
+
+    override val length: Long
+        get() = delegate.length
+
+    override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
+        if (count <= 0) return 0
+        require(offset >= 0L && dstOffset >= 0 && dstOffset + count <= buffer.size) {
+            "Invalid readAt args: offset=$offset dstOffset=$dstOffset count=$count"
+        }
+        val total = length
+        if (total >= 0L && offset >= total) return -1
+        if (aborted.get()) throw IOException("PrefetchingMediaByteSource aborted")
+
+        synchronized(lock) {
+            if (closed || aborted.get()) throw IOException("PrefetchingMediaByteSource closed/aborted")
+            if (offset !in windowStart until windowEnd) {
+                refillLocked(offset)
+                if (windowEnd <= windowStart || offset !in windowStart until windowEnd) {
+                    return -1
+                }
+            }
+            val rel = (offset - windowStart).toInt()
+            val available = (windowEnd - offset).toInt()
+            val toCopy = minOf(count, available)
+            System.arraycopy(window, rel, buffer, dstOffset, toCopy)
+            return toCopy
+        }
+    }
+
+    private fun refillLocked(startOffset: Long) {
+        val total = length
+        val maxRead = if (total >= 0L) {
+            minOf(window.size.toLong(), (total - startOffset).coerceAtLeast(0L)).toInt()
+        } else {
+            window.size
+        }
+        if (maxRead <= 0) {
+            windowStart = startOffset
+            windowEnd = startOffset
+            return
+        }
+        val step = chunkBytes.coerceIn(64 * 1024, window.size)
+        var filled = 0
+        // 首块立刻满足请求，若窗口更大则连续读满至多 2 块（避免单次 seek 停顿过长）
+        val targetFill = minOf(maxRead, minOf(window.size, step * 2))
+        while (filled < targetFill && !aborted.get()) {
+            val want = minOf(step, targetFill - filled)
+            val n = delegate.readAt(startOffset + filled, window, filled, want)
+            if (n <= 0) break
+            filled += n
+            // 若底层返回远小于期望且已足够满足常规读，先返回避免多发一次慢 RTT
+            if (filled >= 64 * 1024 && n < want) break
+        }
+        windowStart = startOffset
+        windowEnd = startOffset + filled
+    }
+
+    override fun abort() {
+        aborted.set(true)
+        delegate.abort()
+    }
+
+    override fun close() {
+        aborted.set(true)
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            windowStart = -1L
+            windowEnd = -1L
+        }
+        delegate.close()
+    }
+
+    companion object {
+        const val MIN_WINDOW_BYTES = 128 * 1024
+        const val CONSTRAINED_WINDOW_BYTES = 2 * 1024 * 1024
+        const val DEFAULT_WINDOW_BYTES = 4 * 1024 * 1024
+        const val DEFAULT_CHUNK_BYTES = 256 * 1024
+    }
+}
+
+/** 本地文件随机读源（基于 FileChannel.read(pos) 无共享游标竞争）。 */
+class LocalFileByteSource(private val file: File) : MediaByteSource {
+    private val raf = RandomAccessFile(file, "r")
+    private val channel = raf.channel
+    private val closed = AtomicBoolean(false)
+
+    override val length: Long = file.length()
+
+    override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
+        if (count <= 0) return 0
+        if (offset >= length) return -1
+        val bb = java.nio.ByteBuffer.wrap(buffer, dstOffset, count)
+        val n = channel.read(bb, offset)
+        return if (n <= 0) -1 else n
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { channel.close() }
+            runCatching { raf.close() }
+        }
+    }
+}
+
+/** SAF ParcelFileDescriptor 随机读源（通过 Os.pread 线程安全读取）。 */
+class SafParcelFdByteSource(
+    private val pfd: ParcelFileDescriptor,
+    knownLength: Long = -1L,
+) : MediaByteSource {
+    private val closed = AtomicBoolean(false)
+
+    override val length: Long = knownLength.takeIf { it >= 0L }
+        ?: runCatching { Os.fstat(pfd.fileDescriptor).st_size }.getOrDefault(-1L)
+
+    override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
+        if (count <= 0) return 0
+        if (length >= 0L && offset >= length) return -1
+        val n = Os.pread(pfd.fileDescriptor, buffer, dstOffset, count, offset)
+        return if (n <= 0) -1 else n
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { pfd.close() }
+        }
+    }
+}
+
+/**
+ * 基于已配置安全策略的 OkHttpClient 的 HTTP Range 随机读源：
+ * - 首读自动带回 64 KiB 头部窗口并解析 `Content-Range` 总长度，供容器探测与 SeekHead 零额外 RTT 复用；
+ * - 供 WebDAV 的 MediaContainerProbe、并行 MKV 字体提取、流式 `.sup` 与 LoopbackRangeBridge 共用。
+ */
+class HttpRangeByteSource(
+    private val client: OkHttpClient,
+    private val url: String,
+    private val headers: Map<String, String> = emptyMap(),
+    knownLength: Long = -1L,
+) : MediaByteSource {
+
+    @Volatile private var totalLength: Long = knownLength
+    private val aborted = AtomicBoolean(false)
+    private val activeCall = AtomicReference<Call?>(null)
+    private val lock = Any()
+    private var cacheStart: Long = -1L
+    private var cacheData: ByteArray = ByteArray(0)
+
+    override val length: Long
+        get() {
+            if (totalLength >= 0L) return totalLength
+            runCatching { ensureProbed() }
+            return totalLength
+        }
+
+    private fun ensureProbed() {
+        if (totalLength >= 0L || aborted.get()) return
+        synchronized(lock) {
+            if (totalLength >= 0L || aborted.get()) return
+            fetchRangeLocked(0L, INITIAL_PROBE_BYTES)
+        }
+    }
+
+    override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
+        if (count <= 0) return 0
+        require(offset >= 0L && dstOffset >= 0 && dstOffset + count <= buffer.size)
+        if (aborted.get()) throw IOException("HttpRangeByteSource aborted")
+        if (totalLength >= 0L && offset >= totalLength) return -1
+
+        synchronized(lock) {
+            if (aborted.get()) throw IOException("HttpRangeByteSource aborted")
+            val cEnd = cacheStart + cacheData.size
+            if (cacheStart >= 0L && offset in cacheStart until cEnd) {
+                val rel = (offset - cacheStart).toInt()
+                val n = minOf(count, cacheData.size - rel)
+                System.arraycopy(cacheData, rel, buffer, dstOffset, n)
+                return n
+            }
+            val fetchLen = maxOf(count, MIN_RANGE_FETCH_BYTES).coerceAtMost(MAX_RANGE_FETCH_BYTES)
+            fetchRangeLocked(offset, fetchLen)
+            val newEnd = cacheStart + cacheData.size
+            if (cacheStart < 0L || offset !in cacheStart until newEnd) return -1
+            val rel = (offset - cacheStart).toInt()
+            val n = minOf(count, cacheData.size - rel)
+            System.arraycopy(cacheData, rel, buffer, dstOffset, n)
+            return n
+        }
+    }
+
+    private fun fetchRangeLocked(offset: Long, fetchLen: Int) {
+        val endInclusive = if (totalLength > 0L) {
+            minOf(offset + fetchLen.toLong() - 1L, totalLength - 1L)
+        } else {
+            offset + fetchLen.toLong() - 1L
+        }
+        if (endInclusive < offset) {
+            cacheStart = offset
+            cacheData = ByteArray(0)
+            return
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$offset-$endInclusive")
+        for ((k, v) in headers) {
+            if (!k.equals("Range", ignoreCase = true)) {
+                reqBuilder.header(k, v)
+            }
+        }
+        val call = client.newCall(reqBuilder.build())
+        activeCall.set(call)
+        try {
+            call.execute().use { resp ->
+                if (resp.code == 416) {
+                    StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))?.let {
+                        totalLength = it
+                    }
+                    cacheStart = offset
+                    cacheData = ByteArray(0)
+                    return
+                }
+                if (resp.code !in 200..299) {
+                    throw IOException("HTTP Range failed: status=${resp.code}")
+                }
+                val fromRange = StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))
+                if (fromRange != null && fromRange > 0L) {
+                    totalLength = fromRange
+                } else if (resp.code == 200 && offset == 0L) {
+                    resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }?.let {
+                        totalLength = it
+                    }
+                }
+                val bytes = resp.body.bytes()
+                if (resp.code == 200 && offset > 0L) {
+                    // 服务器忽略 Range 返回全量（极罕见）：切片取所需区间
+                    if (offset >= bytes.size) {
+                        cacheStart = offset
+                        cacheData = ByteArray(0)
+                    } else {
+                        cacheStart = offset
+                        cacheData = bytes.copyOfRange(offset.toInt(), bytes.size)
+                    }
+                } else {
+                    cacheStart = offset
+                    cacheData = bytes
+                }
+            }
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
+    override fun abort() {
+        aborted.set(true)
+        activeCall.getAndSet(null)?.cancel()
+    }
+
+    override fun close() {
+        abort()
+        synchronized(lock) {
+            cacheStart = -1L
+            cacheData = ByteArray(0)
+        }
+    }
+
+    companion object {
+        private const val INITIAL_PROBE_BYTES = 64 * 1024
+        private const val MIN_RANGE_FETCH_BYTES = 128 * 1024
+        private const val MAX_RANGE_FETCH_BYTES = 1024 * 1024
+    }
+}

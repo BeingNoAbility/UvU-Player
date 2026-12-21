@@ -19,9 +19,14 @@ data class MediaInfo(
     val hwdecCurrent: String? = null,          // 实际解码器("no"=软解)
     val requestedHwdec: String? = null,        // 用户请求的 hwdec(区分"选了直出实际软解")
     val effectiveHwdec: String? = null,        // 桌面实际提交给 mpv 的 copy-back 模式
-    val vo: String? = null,                    // 视频输出渲染器("gpu-next")
-    val gpuApi: String? = null,                // 图形 API("opengl"/"vulkan"), 渲染器跑在其上
+    val vo: String? = null,                    // 视频输出渲染器("SurfaceView" / "gpu" / "gpu-next")
+    val gpuApi: String? = null,                // 图形 API("hwc"/"opengl"/"vulkan")
     val rotation: Int = 0,                     // 视频旋转 metadata(0/90/180/270, 顺时针)
+    val pixelWidthHeightRatio: Float = 1.0f,   // SAR (Sample Aspect Ratio)，用于非方像素精准画面比例
+    val engineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
+    val decoderName: String? = null,           // 实际视频解码器名（如 OMX.MS.HEVC.Decoder）
+    val isHardwareDecoded: Boolean = true,
+    val audioPassthroughActive: Boolean = false,
 )
 
 /** HDR 信息。从 video-params/gamma + primaries + colormatrix + dolby-vision-profile 检测。 */
