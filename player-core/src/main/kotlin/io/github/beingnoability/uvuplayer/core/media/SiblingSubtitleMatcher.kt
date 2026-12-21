@@ -7,8 +7,29 @@ package io.github.beingnoability.uvuplayer.core.media
  * 即可保持严格同名、中文语言偏好与字幕后缀优先级一致。
  */
 object SiblingSubtitleMatcher {
-    /** 支持的字幕后缀，顺序同时表示同级候选的优先级（文本字幕优先于超大蓝光 PGS .sup）。 */
-    val extensions: List<String> = listOf("ass", "ssa", "srt", "vtt", "sup", "sub")
+    /** 支持的字幕后缀，顺序同时表示同级候选的优先级（文本字幕优先于超大蓝光 PGS .sup 与 VobSub .idx）。 */
+    val extensions: List<String> = listOf("ass", "ssa", "srt", "vtt", "sup", "idx", "sub")
+
+    /** 若存在 `.idx`，则过滤掉同 stem 的裸 `.sub`（VobSub `.sub` 作为 `.idx` 的伴随二进制数据文件加载，不单独展示）。 */
+    fun filterPairedVobsubEntries(entries: List<MediaEntry>): List<MediaEntry> {
+        val idxStems = entries.asSequence()
+            .filter { !it.isDirectory && it.name.substringAfterLast('.', "").equals("idx", ignoreCase = true) }
+            .map { it.name.substringBeforeLast('.').lowercase() }
+            .toSet()
+        if (idxStems.isEmpty()) return entries
+        return entries.filterNot { entry ->
+            !entry.isDirectory &&
+                entry.name.substringAfterLast('.', "").equals("sub", ignoreCase = true) &&
+                entry.name.substringBeforeLast('.').lowercase() in idxStems
+        }
+    }
+
+    /** 查找与指定 `.idx` 文件同 stem 的伴随 `.sub` 条目。 */
+    fun findCompanionSubEntry(entries: List<MediaEntry>, idxFileName: String): MediaEntry? {
+        if (!idxFileName.substringAfterLast('.', "").equals("idx", ignoreCase = true)) return null
+        val targetSubName = idxFileName.substringBeforeLast('.') + ".sub"
+        return entries.firstOrNull { !it.isDirectory && it.name.equals(targetSubName, ignoreCase = true) }
+    }
 
     private val scLangs = setOf(
         "zc", "sc", "chs", "zh-hans", "zh-hans-cn", "zh-cn", "zh_cn", "gb",
@@ -34,7 +55,8 @@ object SiblingSubtitleMatcher {
         if (baseName.isEmpty()) return emptyList()
         val normalizedPreference = preference.lowercase().takeIf { it == "sc" || it == "tc" } ?: "none"
 
-        return entries.asSequence()
+        val filtered = filterPairedVobsubEntries(entries)
+        return filtered.asSequence()
             .filterNot { it.isDirectory }
             .mapNotNull { entry ->
                 val language = matchLanguage(entry.name, baseName, normalizedPreference) ?: return@mapNotNull null
@@ -53,8 +75,8 @@ object SiblingSubtitleMatcher {
             .toList()
     }
 
-    /** 列出全部字幕文件（不限同名），排除目录并按小写文件名稳定排序。 */
-    fun allSubtitles(entries: List<MediaEntry>): List<MediaEntry> = entries.asSequence()
+    /** 列出全部字幕文件（不限同名），排除目录与已成对的 VobSub 裸 `.sub`，按小写文件名稳定排序。 */
+    fun allSubtitles(entries: List<MediaEntry>): List<MediaEntry> = filterPairedVobsubEntries(entries).asSequence()
         .filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in extensions }
         .sortedBy { it.name.lowercase() }
         .toList()

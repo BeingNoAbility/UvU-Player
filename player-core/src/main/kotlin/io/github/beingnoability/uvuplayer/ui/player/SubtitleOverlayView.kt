@@ -1,0 +1,860 @@
+package io.github.beingnoability.uvuplayer.ui.player
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES20
+import android.os.Build
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge
+import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
+import io.github.beingnoability.uvuplayer.core.player.MediaInfo
+import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
+import io.github.beingnoability.uvuplayer.core.subtitle.ActiveSubtitleMode
+import io.github.beingnoability.uvuplayer.core.subtitle.BitmapSubtitleFrame
+import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.roundToInt
+
+/**
+ * 精确视频内容显示矩形（相对于播放容器像素坐标，支持非方像素 SAR、90/270° 旋转、裁剪填充与缩放）：
+ * 用于将 `libass` 边距/裁切与 PGS/VobSub 位图字幕 1:1 精准锚定到视频实际画面。
+ */
+internal data class VideoContentRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(1f)
+    val height: Float get() = (bottom - top).coerceAtLeast(1f)
+}
+
+internal fun computeVideoContentRect(
+    containerWidth: Int,
+    containerHeight: Int,
+    videoWidth: Int,
+    videoHeight: Int,
+    pixelWidthHeightRatio: Float = 1.0f,
+    rotationDegrees: Int = 0,
+    aspectMode: VideoAspectMode = VideoAspectMode.FIT,
+    zoomFactor: Float = 1.0f,
+): VideoContentRect {
+    val cw = containerWidth.coerceAtLeast(1).toFloat()
+    val ch = containerHeight.coerceAtLeast(1).toFloat()
+    val zoom = zoomFactor.coerceIn(0.5f, 3.0f)
+
+    val rotated = (rotationDegrees % 180) != 0
+    val rawW = if (videoWidth > 0) videoWidth.toFloat() else cw
+    val rawH = if (videoHeight > 0) videoHeight.toFloat() else ch
+    val sar = if (pixelWidthHeightRatio > 0.01f) pixelWidthHeightRatio else 1.0f
+
+    val displayW = if (rotated) rawH else rawW * sar
+    val displayH = if (rotated) rawW * sar else rawH
+    val naturalAspect = (displayW / displayH.coerceAtLeast(1f)).coerceIn(0.1f, 10f)
+
+    val targetAspect = when (aspectMode) {
+        VideoAspectMode.FIT, VideoAspectMode.FILL -> naturalAspect
+        VideoAspectMode.STRETCH -> cw / ch
+        VideoAspectMode.RATIO_16_9 -> 16f / 9f
+        VideoAspectMode.RATIO_4_3 -> 4f / 3f
+    }
+
+    val containerAspect = cw / ch
+    val baseW: Float
+    val baseH: Float
+    when (aspectMode) {
+        VideoAspectMode.STRETCH -> {
+            baseW = cw
+            baseH = ch
+        }
+        VideoAspectMode.FILL -> {
+            if (containerAspect > targetAspect) {
+                baseW = cw
+                baseH = cw / targetAspect
+            } else {
+                baseH = ch
+                baseW = ch * targetAspect
+            }
+        }
+        else -> {
+            if (containerAspect > targetAspect) {
+                baseH = ch
+                baseW = ch * targetAspect
+            } else {
+                baseW = cw
+                baseH = cw / targetAspect
+            }
+        }
+    }
+
+    val finalW = baseW * zoom
+    val finalH = baseH * zoom
+    val left = (cw - finalW) * 0.5f
+    val top = (ch - finalH) * 0.5f
+    return VideoContentRect(left = left, top = top, right = left + finalW, bottom = top + finalH)
+}
+
+/**
+ * Plane 1 应用窗口内字幕叠加视图（独立于视频 `SurfaceView`）：
+ * - API 29+ 64 位设备在 `LIBASS` 模式下使用 `TextureView` GLES `ALPHA_8` 字形图集单次绘制；
+ * - API 26–28、受限 32 位电视（节省 15–24 MiB EGL 显存）、PGS/VobSub 位图字幕或 GL 异常时自动走零额外拷贝脏区 `Canvas` `View`；
+ * - 由 `VideoFrameMetadataListener` 写入的 [FrameClockAnchor] + `Choreographer` VSync 驱动，`detect_change == 0` 或暂停无变更时 0 FPS 零重绘。
+ */
+@Composable
+internal fun SubtitleOverlayView(
+    subtitleEngine: SubtitleEngine?,
+    mediaInfo: MediaInfo?,
+    aspectMode: VideoAspectMode,
+    zoomFactor: Float,
+    isPlaying: Boolean,
+    isConstrainedMemory: Boolean,
+    frameClockAnchorProvider: () -> FrameClockAnchor?,
+    fallbackPositionMsProvider: () -> Long,
+    contentVersion: Long,
+    modifier: Modifier = Modifier,
+) {
+    if (subtitleEngine == null) return
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SubtitleOverlayContainer(
+                context = ctx,
+                subtitleEngine = subtitleEngine,
+                isConstrainedMemory = isConstrainedMemory,
+                frameClockAnchorProvider = frameClockAnchorProvider,
+                fallbackPositionMsProvider = fallbackPositionMsProvider,
+            )
+        },
+        update = { container ->
+            container.updateState(
+                mediaInfo = mediaInfo,
+                aspectMode = aspectMode,
+                zoomFactor = zoomFactor,
+                isPlaying = isPlaying,
+                contentVersion = contentVersion,
+            )
+        },
+        onRelease = { container ->
+            container.release()
+        },
+    )
+}
+
+private class SubtitleOverlayContainer(
+    context: Context,
+    private val subtitleEngine: SubtitleEngine,
+    private val isConstrainedMemory: Boolean,
+    private val frameClockAnchorProvider: () -> FrameClockAnchor?,
+    private val fallbackPositionMsProvider: () -> Long,
+) : FrameLayout(context) {
+
+    private val useGlForAss: Boolean = Build.VERSION.SDK_INT >= 29 && !isConstrainedMemory
+    private var glFailed = false
+
+    private val canvasView = SubtitleCanvasView(context)
+    private var glTextureView: AssGlTextureView? = null
+
+    private var mediaInfo: MediaInfo? = null
+    private var aspectMode: VideoAspectMode = VideoAspectMode.FIT
+    private var zoomFactor: Float = 1.0f
+    private var isPlaying: Boolean = false
+    private var lastContentVersion: Long = -1L
+    private var lastGeometryKey: String = ""
+
+    private var assBitmap: Bitmap? = null
+    private val dirtyRectBuf = IntArray(4)
+    private val glMetaBuf = IntArray(3)
+    private var glQuadsScratch = IntArray(256 * 7)
+    private var glAtlasScratch: ByteBuffer? = null
+    private var lastPgsPtsMs: Long = Long.MIN_VALUE
+    private var lastPgsDimmer: Float = Float.NaN
+
+    private var vsyncRunning = false
+    private var released = false
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (released || !vsyncRunning) return
+            renderOneTick(force = false)
+            if (isPlaying && !released) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                vsyncRunning = false
+            }
+        }
+    }
+
+    init {
+        setWillNotDraw(true)
+        isClickable = false
+        isFocusable = false
+        addView(canvasView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (useGlForAss) {
+            val tv = AssGlTextureView(context) {
+                glFailed = true
+                post { switchVisibleLayer(ActiveSubtitleMode.LIBASS) }
+            }
+            glTextureView = tv
+            tv.visibility = GONE
+            addView(tv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    fun updateState(
+        mediaInfo: MediaInfo?,
+        aspectMode: VideoAspectMode,
+        zoomFactor: Float,
+        isPlaying: Boolean,
+        contentVersion: Long,
+    ) {
+        this.mediaInfo = mediaInfo
+        this.aspectMode = aspectMode
+        this.zoomFactor = zoomFactor
+        val playingChanged = this.isPlaying != isPlaying
+        this.isPlaying = isPlaying
+        val versionChanged = contentVersion != lastContentVersion
+        lastContentVersion = contentVersion
+
+        syncGeometryIfNeeded()
+        if (versionChanged || playingChanged) {
+            renderOneTick(force = versionChanged)
+        }
+        if (isPlaying && !vsyncRunning && isAttachedToWindow) {
+            startVsync()
+        } else if (!isPlaying && vsyncRunning) {
+            stopVsync()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        lastGeometryKey = ""
+        syncGeometryIfNeeded()
+        renderOneTick(force = true)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (isPlaying) startVsync()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopVsync()
+        super.onDetachedFromWindow()
+    }
+
+    fun release() {
+        released = true
+        stopVsync()
+        canvasView.clearAll()
+        glTextureView?.releaseGl()
+        assBitmap?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        assBitmap = null
+    }
+
+    private fun startVsync() {
+        if (vsyncRunning || released) return
+        vsyncRunning = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun stopVsync() {
+        if (!vsyncRunning) return
+        vsyncRunning = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+    }
+
+    private fun estimateCurrentVideoPtsMs(): Long {
+        val anchor = frameClockAnchorProvider()
+        if (anchor != null && isPlaying) {
+            val elapsedNs = (SystemClock.elapsedRealtimeNanos() - anchor.recordedMonoNs)
+                .coerceIn(0L, 500_000_000L)
+            val deltaUs = (elapsedNs / 1000L) * anchor.speed.toDouble()
+            return ((anchor.presentationTimeUs + deltaUs.toLong()) / 1000L).coerceAtLeast(0L)
+        }
+        return fallbackPositionMsProvider().coerceAtLeast(0L)
+    }
+
+    private fun syncGeometryIfNeeded() {
+        val cw = width
+        val ch = height
+        if (cw <= 0 || ch <= 0) return
+
+        val info = mediaInfo
+        val vidW = info?.width ?: 0
+        val vidH = info?.height ?: 0
+        val sar = info?.pixelWidthHeightRatio ?: 1.0f
+        val rot = info?.rotation ?: 0
+
+        val contentRect = computeVideoContentRect(
+            containerWidth = cw,
+            containerHeight = ch,
+            videoWidth = vidW,
+            videoHeight = vidH,
+            pixelWidthHeightRatio = sar,
+            rotationDegrees = rot,
+            aspectMode = aspectMode,
+            zoomFactor = zoomFactor,
+        )
+        canvasView.updateVideoContentRect(contentRect)
+
+        // Cap libass raster resolution: 720p on constrained 32-bit TV, 1080p on 64-bit
+        val maxRenderW = if (isConstrainedMemory) 1280 else 1920
+        val maxRenderH = if (isConstrainedMemory) 720 else 1080
+        val scale = minOf(1.0f, maxRenderW.toFloat() / cw.toFloat(), maxRenderH.toFloat() / ch.toFloat())
+        val frameW = (cw * scale).roundToInt().coerceAtLeast(64)
+        val frameH = (ch * scale).roundToInt().coerceAtLeast(64)
+
+        val marginL = (contentRect.left * scale).roundToInt()
+        val marginT = (contentRect.top * scale).roundToInt()
+        val marginR = ((cw - contentRect.right) * scale).roundToInt()
+        val marginB = ((ch - contentRect.bottom) * scale).roundToInt()
+
+        val key = "$frameW:$frameH:$vidW:$vidH:$marginT:$marginB:$marginL:$marginR:$sar"
+        if (key == lastGeometryKey) return
+        lastGeometryKey = key
+
+        subtitleEngine.setFrameGeometry(
+            frameW = frameW,
+            frameH = frameH,
+            storageW = vidW,
+            storageH = vidH,
+            marginT = marginT,
+            marginB = marginB,
+            marginL = marginL,
+            marginR = marginR,
+            useMargins = true,
+            par = sar.toDouble(),
+        )
+        glTextureView?.updateFrameSize(frameW, frameH)
+    }
+
+    private fun switchVisibleLayer(mode: ActiveSubtitleMode) {
+        val glTv = glTextureView
+        val shouldUseGl = mode == ActiveSubtitleMode.LIBASS && useGlForAss && !glFailed && glTv != null && glTv.isGlReady
+        if (glTv != null) {
+            glTv.visibility = if (shouldUseGl) VISIBLE else GONE
+        }
+        canvasView.visibility = if (shouldUseGl) GONE else VISIBLE
+    }
+
+    private fun renderOneTick(force: Boolean) {
+        if (released || width <= 0 || height <= 0) return
+        val mode = subtitleEngine.currentMode
+        switchVisibleLayer(mode)
+
+        if (mode == ActiveSubtitleMode.NONE) {
+            if (force || canvasView.hasContent) {
+                canvasView.clearAll()
+                glTextureView?.clearFrame()
+            }
+            return
+        }
+
+        val ptsMs = estimateCurrentVideoPtsMs()
+        when (mode) {
+            ActiveSubtitleMode.LIBASS -> renderLibAss(ptsMs)
+            ActiveSubtitleMode.PGS, ActiveSubtitleMode.VOBSUB -> renderBitmapSub(ptsMs, force)
+            ActiveSubtitleMode.NONE -> Unit
+        }
+    }
+
+    private fun renderLibAss(ptsMs: Long) {
+        val glTv = glTextureView
+        if (useGlForAss && !glFailed && glTv != null && glTv.isGlReady) {
+            val status = subtitleEngine.prepareAssGlAtlas(ptsMs, glMetaBuf)
+            when (status) {
+                UvuLibAssBridge.RENDER_UNCHANGED -> return
+                UvuLibAssBridge.RENDER_CLEARED -> {
+                    glTv.clearFrame()
+                    return
+                }
+                UvuLibAssBridge.RENDER_RENDERED -> {
+                    val quadCount = glMetaBuf[0]
+                    val atlasW = glMetaBuf[1]
+                    val atlasH = glMetaBuf[2]
+                    if (quadCount > 0 && atlasW > 0 && atlasH > 0) {
+                        if (glQuadsScratch.size < quadCount * 7) {
+                            glQuadsScratch = IntArray(quadCount * 7)
+                        }
+                        val bytesNeeded = atlasW * atlasH
+                        var atlasBuf = glAtlasScratch
+                        if (atlasBuf == null || atlasBuf.capacity() < bytesNeeded) {
+                            atlasBuf = ByteBuffer.allocateDirect(bytesNeeded)
+                            glAtlasScratch = atlasBuf
+                        }
+                        atlasBuf.clear()
+                        if (subtitleEngine.copyAssGlAtlas(glQuadsScratch, atlasBuf)) {
+                            glTv.drawAtlasFrame(quadCount, glQuadsScratch, atlasW, atlasH, atlasBuf)
+                            return
+                        }
+                    }
+                }
+                else -> {
+                    // Pathological atlas overflow -> transparently fall back to Bitmap path for this session
+                    glFailed = true
+                    switchVisibleLayer(ActiveSubtitleMode.LIBASS)
+                }
+            }
+        }
+
+        // Dirty-rect premultiplied Bitmap direct C write path
+        val maxRenderW = if (isConstrainedMemory) 1280 else 1920
+        val maxRenderH = if (isConstrainedMemory) 720 else 1080
+        val scale = minOf(1.0f, maxRenderW.toFloat() / width.toFloat(), maxRenderH.toFloat() / height.toFloat())
+        val targetW = (width * scale).roundToInt().coerceAtLeast(64)
+        val targetH = (height * scale).roundToInt().coerceAtLeast(64)
+
+        var bmp = assBitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != targetW || bmp.height != targetH) {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
+            bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            assBitmap = bmp
+        }
+
+        val status = subtitleEngine.renderAssToBitmap(ptsMs, bmp, dirtyRectBuf)
+        when (status) {
+            UvuLibAssBridge.RENDER_UNCHANGED -> Unit
+            UvuLibAssBridge.RENDER_CLEARED -> canvasView.setAssBitmap(null)
+            UvuLibAssBridge.RENDER_RENDERED -> canvasView.setAssBitmap(bmp)
+        }
+    }
+
+    private fun renderBitmapSub(ptsMs: Long, force: Boolean) {
+        val dimmer = subtitleEngine.currentHdrDimmer
+        val frame = subtitleEngine.renderBitmapSubtitleFrame(ptsMs)
+        val framePts = frame?.ptsMs ?: Long.MIN_VALUE
+        if (!force && framePts == lastPgsPtsMs && dimmer == lastPgsDimmer) return
+        lastPgsPtsMs = framePts
+        lastPgsDimmer = dimmer
+        canvasView.setBitmapFrame(frame)
+    }
+}
+
+private class SubtitleCanvasView(context: Context) : View(context) {
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var assBitmap: Bitmap? = null
+    private var bitmapFrame: BitmapSubtitleFrame? = null
+    private var videoRect = VideoContentRect(0f, 0f, 1f, 1f)
+    private val dstRectF = RectF()
+    private val fullDstRect = Rect()
+
+    val hasContent: Boolean
+        get() = assBitmap != null || (bitmapFrame?.items?.isNotEmpty() == true)
+
+    init {
+        isClickable = false
+        isFocusable = false
+    }
+
+    fun updateVideoContentRect(rect: VideoContentRect) {
+        videoRect = rect
+    }
+
+    fun setAssBitmap(bmp: Bitmap?) {
+        bitmapFrame = null
+        assBitmap = bmp
+        invalidate()
+    }
+
+    fun setBitmapFrame(frame: BitmapSubtitleFrame?) {
+        assBitmap = null
+        bitmapFrame = frame
+        invalidate()
+    }
+
+    fun clearAll() {
+        if (assBitmap != null || bitmapFrame != null) {
+            assBitmap = null
+            bitmapFrame = null
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val ass = assBitmap
+        if (ass != null && !ass.isRecycled) {
+            fullDstRect.set(0, 0, width, height)
+            canvas.drawBitmap(ass, null, fullDstRect, paint)
+            return
+        }
+
+        val frame = bitmapFrame ?: return
+        if (frame.items.isEmpty() || frame.canvasWidth <= 0 || frame.canvasHeight <= 0) return
+
+        val sx = videoRect.width / frame.canvasWidth.toFloat()
+        val sy = videoRect.height / frame.canvasHeight.toFloat()
+
+        for (item in frame.items) {
+            if (item.bitmap.isRecycled) continue
+            val srcW = item.srcRect?.width() ?: item.bitmap.width
+            val srcH = item.srcRect?.height() ?: item.bitmap.height
+            val dx = videoRect.left + item.destX * sx
+            val dy = videoRect.top + item.destY * sy
+            dstRectF.set(dx, dy, dx + srcW * sx, dy + srcH * sy)
+
+            val clip = item.clipRect
+            if (clip != null) {
+                canvas.save()
+                canvas.clipRect(
+                    videoRect.left + clip.left * sx,
+                    videoRect.top + clip.top * sy,
+                    videoRect.left + clip.right * sx,
+                    videoRect.top + clip.bottom * sy,
+                )
+                canvas.drawBitmap(item.bitmap, item.srcRect, dstRectF, paint)
+                canvas.restore()
+            } else {
+                canvas.drawBitmap(item.bitmap, item.srcRect, dstRectF, paint)
+            }
+        }
+    }
+}
+
+/**
+ * API 29+ 64 位设备专用 GLES2 `ALPHA_8` 纹理图集 `TextureView`（零软件混合 CPU 开销）；
+ * 任意 EGL / Shader 异常时自动通知容器无缝回退至 [SubtitleCanvasView]。
+ */
+private class AssGlTextureView(
+    context: Context,
+    private val onGlFailure: () -> Unit,
+) : TextureView(context), TextureView.SurfaceTextureListener {
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var program = 0
+    private var textureId = 0
+    private var aPosLoc = -1
+    private var aUvLoc = -1
+    private var aColorLoc = -1
+    private var uTexLoc = -1
+
+    private var surfaceW = 0
+    private var surfaceH = 0
+    private var assFrameW = 1920
+    private var assFrameH = 1080
+    private var vertexBuf: FloatBuffer? = null
+
+    @Volatile var isGlReady = false
+        private set
+
+    init {
+        isOpaque = false
+        isClickable = false
+        isFocusable = false
+        surfaceTextureListener = this
+    }
+
+    fun updateFrameSize(frameW: Int, frameH: Int) {
+        assFrameW = frameW.coerceAtLeast(1)
+        assFrameH = frameH.coerceAtLeast(1)
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        surfaceW = width
+        surfaceH = height
+        if (!initEglAndGl(surface)) {
+            releaseGl()
+            onGlFailure()
+        } else {
+            clearFrame()
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        surfaceW = width
+        surfaceH = height
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        releaseGl()
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    fun clearFrame() {
+        if (!isGlReady || eglSurface == EGL14.EGL_NO_SURFACE) return
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return
+        GLES20.glViewport(0, 0, surfaceW.coerceAtLeast(1), surfaceH.coerceAtLeast(1))
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    fun drawAtlasFrame(
+        quadCount: Int,
+        quads: IntArray,
+        atlasW: Int,
+        atlasH: Int,
+        atlasBuf: ByteBuffer,
+    ) {
+        if (!isGlReady || eglSurface == EGL14.EGL_NO_SURFACE || quadCount <= 0) return
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return
+
+        GLES20.glViewport(0, 0, surfaceW.coerceAtLeast(1), surfaceH.coerceAtLeast(1))
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        atlasBuf.position(0)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_ALPHA,
+            atlasW,
+            atlasH,
+            0,
+            GLES20.GL_ALPHA,
+            GLES20.GL_UNSIGNED_BYTE,
+            atlasBuf,
+        )
+
+        // 6 vertices per quad, 8 floats per vertex: (x, y, u, v, r, g, b, a)
+        val floatsNeeded = quadCount * 6 * 8
+        var vb = vertexBuf
+        if (vb == null || vb.capacity() < floatsNeeded) {
+            vb = ByteBuffer.allocateDirect(floatsNeeded * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            vertexBuf = vb
+        }
+        vb.clear()
+
+        val invFw = 2.0f / assFrameW.toFloat()
+        val invFh = 2.0f / assFrameH.toFloat()
+        val invAw = 1.0f / atlasW.toFloat()
+        val invAh = 1.0f / atlasH.toFloat()
+
+        for (i in 0 until quadCount) {
+            val base = i * 7
+            val x0 = quads[base].toFloat() * invFw - 1.0f
+            val y0 = 1.0f - quads[base + 1].toFloat() * invFh
+            val x1 = (quads[base] + quads[base + 2]).toFloat() * invFw - 1.0f
+            val y1 = 1.0f - (quads[base + 1] + quads[base + 3]).toFloat() * invFh
+
+            val u0 = quads[base + 4].toFloat() * invAw
+            val v0 = quads[base + 5].toFloat() * invAh
+            val u1 = (quads[base + 4] + quads[base + 2]).toFloat() * invAw
+            val v1 = (quads[base + 5] + quads[base + 3]).toFloat() * invAh
+
+            val rgba = quads[base + 6]
+            val r = ((rgba ushr 24) and 0xFF) / 255f
+            val g = ((rgba ushr 16) and 0xFF) / 255f
+            val b = ((rgba ushr 8) and 0xFF) / 255f
+            val a = (rgba and 0xFF) / 255f
+
+            // Triangle 1: (x0,y0) (x0,y1) (x1,y0)
+            putVertex(vb, x0, y0, u0, v0, r, g, b, a)
+            putVertex(vb, x0, y1, u0, v1, r, g, b, a)
+            putVertex(vb, x1, y0, u1, v0, r, g, b, a)
+            // Triangle 2: (x1,y0) (x0,y1) (x1,y1)
+            putVertex(vb, x1, y0, u1, v0, r, g, b, a)
+            putVertex(vb, x0, y1, u0, v1, r, g, b, a)
+            putVertex(vb, x1, y1, u1, v1, r, g, b, a)
+        }
+        vb.flip()
+
+        GLES20.glUseProgram(program)
+        GLES20.glUniform1i(uTexLoc, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        // Fragment outputs premultiplied (rgb * effA, effA) -> SRC_OVER blend
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        val strideBytes = 8 * 4
+        vb.position(0)
+        GLES20.glEnableVertexAttribArray(aPosLoc)
+        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, strideBytes, vb)
+
+        vb.position(2)
+        GLES20.glEnableVertexAttribArray(aUvLoc)
+        GLES20.glVertexAttribPointer(aUvLoc, 2, GLES20.GL_FLOAT, false, strideBytes, vb)
+
+        vb.position(4)
+        GLES20.glEnableVertexAttribArray(aColorLoc)
+        GLES20.glVertexAttribPointer(aColorLoc, 4, GLES20.GL_FLOAT, false, strideBytes, vb)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, quadCount * 6)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun putVertex(
+        vb: FloatBuffer,
+        x: Float,
+        y: Float,
+        u: Float,
+        v: Float,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float,
+    ) {
+        vb.put(x).put(y).put(u).put(v).put(r).put(g).put(b).put(a)
+    }
+
+    private fun initEglAndGl(surface: SurfaceTexture): Boolean {
+        return runCatching {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
+            val ver = IntArray(2)
+            if (!EGL14.eglInitialize(eglDisplay, ver, 0, ver, 1)) return false
+
+            val cfgAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            if (!EGL14.eglChooseConfig(eglDisplay, cfgAttribs, 0, configs, 0, 1, numConfigs, 0) ||
+                numConfigs[0] <= 0 || configs[0] == null
+            ) {
+                return false
+            }
+
+            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            if (eglContext == EGL14.EGL_NO_CONTEXT) return false
+
+            eglSurface = EGL14.eglCreateWindowSurface(
+                eglDisplay,
+                configs[0],
+                surface,
+                intArrayOf(EGL14.EGL_NONE),
+                0,
+            )
+            if (eglSurface == EGL14.EGL_NO_SURFACE) return false
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false
+
+            program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+            if (program == 0) return false
+            aPosLoc = GLES20.glGetAttribLocation(program, "aPos")
+            aUvLoc = GLES20.glGetAttribLocation(program, "aUv")
+            aColorLoc = GLES20.glGetAttribLocation(program, "aColor")
+            uTexLoc = GLES20.glGetUniformLocation(program, "uTex")
+
+            val tex = IntArray(1)
+            GLES20.glGenTextures(1, tex, 0)
+            textureId = tex[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            isGlReady = true
+            true
+        }.getOrDefault(false)
+    }
+
+    fun releaseGl() {
+        isGlReady = false
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (textureId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+                textureId = 0
+            }
+            if (program != 0) {
+                GLES20.glDeleteProgram(program)
+                program = 0
+            }
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                eglSurface = EGL14.EGL_NO_SURFACE
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                eglContext = EGL14.EGL_NO_CONTEXT
+            }
+            EGL14.eglTerminate(eglDisplay)
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+        }
+    }
+
+    private fun buildProgram(vs: String, fs: String): Int {
+        val v = compileShader(GLES20.GL_VERTEX_SHADER, vs)
+        val f = compileShader(GLES20.GL_FRAGMENT_SHADER, fs)
+        if (v == 0 || f == 0) return 0
+        val p = GLES20.glCreateProgram()
+        GLES20.glAttachShader(p, v)
+        GLES20.glAttachShader(p, f)
+        GLES20.glLinkProgram(p)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(v)
+        GLES20.glDeleteShader(f)
+        if (status[0] == 0) {
+            GLES20.glDeleteProgram(p)
+            return 0
+        }
+        return p
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val s = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(s, src)
+        GLES20.glCompileShader(s)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            GLES20.glDeleteShader(s)
+            return 0
+        }
+        return s
+    }
+
+    private companion object {
+        const val VERTEX_SHADER = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            attribute vec4 aColor;
+            varying vec2 vUv;
+            varying vec4 vColor;
+            void main() {
+                gl_Position = vec4(aPos, 0.0, 1.0);
+                vUv = aUv;
+                vColor = aColor;
+            }
+        """
+
+        const val FRAGMENT_SHADER = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            varying vec2 vUv;
+            varying vec4 vColor;
+            void main() {
+                float mask = texture2D(uTex, vUv).a;
+                float effA = vColor.a * mask;
+                gl_FragColor = vec4(vColor.rgb * effA, effA);
+            }
+        """
+    }
+}

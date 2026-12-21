@@ -4,6 +4,8 @@ tools/*
 tools/libmpv/*
 !tools/libmpv/maven/
 !tools/libmpv/patches/
+!tools/libdovi/
+!tools/libdovi/**
 sdk/
 android-sdk/
 ndk/
