@@ -4,7 +4,10 @@ import android.content.ComponentCallbacks2
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
+import io.github.beingnoability.uvuplayer.core.network.TlsAuthority
+import io.github.beingnoability.uvuplayer.core.network.parseHttpsAuthority
 import io.ktor.client.request.get
+import okhttp3.Request
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -70,17 +73,47 @@ class ExtensionRuntimeStage24Test {
     }
 
     @Test
-    fun `ExtensionHttpTlsRuntime isolates strict and custom TLS pools and keeps strict safe when insecure enabled`() {
+    fun `ExtensionHttpTlsRuntime isolates origin-scoped TLS by host and port and evictOrigin clears cache`() {
         val (strictPool, customPool) = ExtensionHttpTlsRuntime.inspectIsolationSnapshot()
         assertNotSame(strictPool, customPool)
         assertEquals(strictPool to customPool, AppHttpTlsRuntime.inspectIsolationSnapshot())
-        assertEquals(customPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
+        assertEquals(strictPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
 
         val tmpDir = createTempDirectory("uvu-tls-test-").toFile()
         val keystoreFile = File(tmpDir, "selfsigned.p12")
-        val initialAllowInsecure = ExtensionHttpTlsRuntime.isCustomInsecureEnabled()
-        var serverSocket: SSLServerSocket? = null
-        var acceptThread: Thread? = null
+        var serverSocketA: SSLServerSocket? = null
+        var serverSocketB: SSLServerSocket? = null
+        var acceptThreadA: Thread? = null
+        var acceptThreadB: Thread? = null
+        val keepRunning = AtomicBoolean(true)
+
+        fun startAcceptLoop(server: SSLServerSocket): Thread = thread(isDaemon = true) {
+            while (keepRunning.get() && !server.isClosed) {
+                try {
+                    val sock = server.accept()
+                    thread(isDaemon = true) {
+                        sock.use { s ->
+                            runCatching {
+                                s.soTimeout = 2000
+                                val reader = s.getInputStream().bufferedReader()
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isEmpty()) break
+                                }
+                                val body = "ok".toByteArray()
+                                val header = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()
+                                val outBuf = ByteArrayOutputStream().apply { write(header); write(body) }
+                                s.getOutputStream().write(outBuf.toByteArray())
+                                s.getOutputStream().flush()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }
+
         try {
             val keytoolBin = File(System.getProperty("java.home"), "bin/keytool").absolutePath
             val process = ProcessBuilder(
@@ -107,66 +140,60 @@ class ExtensionRuntimeStage24Test {
                 init(ks, "changeit".toCharArray())
             }
             val sslCtx = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
-            serverSocket = (sslCtx.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket)
-            val port = serverSocket.localPort
-            val keepRunning = AtomicBoolean(true)
-            acceptThread = thread(isDaemon = true) {
-                while (keepRunning.get() && !serverSocket.isClosed) {
-                    try {
-                        val sock = serverSocket.accept()
-                        thread(isDaemon = true) {
-                            sock.use { s ->
-                                runCatching {
-                                    s.soTimeout = 2000
-                                    val reader = s.getInputStream().bufferedReader()
-                                    while (true) {
-                                        val line = reader.readLine() ?: break
-                                        if (line.isEmpty()) break
-                                    }
-                                    val body = "ok".toByteArray()
-                                    val header = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()
-                                    val outBuf = ByteArrayOutputStream().apply { write(header); write(body) }
-                                    s.getOutputStream().write(outBuf.toByteArray())
-                                    s.getOutputStream().flush()
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {
-                        break
-                    }
-                }
-            }
+            serverSocketA = sslCtx.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+            serverSocketB = sslCtx.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+            val portA = serverSocketA.localPort
+            val portB = serverSocketB.localPort
+            val urlA = "https://127.0.0.1:$portA/"
+            val urlB = "https://127.0.0.1:$portB/"
+            val authA = parseHttpsAuthority(urlA)!!
+            acceptThreadA = startAcceptLoop(serverSocketA)
+            acceptThreadB = startAcceptLoop(serverSocketB)
 
             runBlocking {
-                // 1. Default strict: both strict and custom reject self-signed cert
-                ExtensionHttpTlsRuntime.onTlsPolicyChanged(false)
+                // 1. Default strict rejects both portA and portB
                 assertFailsWith<SSLException> {
-                    ExtensionHttpTlsRuntime.createStrictClient().get("https://127.0.0.1:$port/")
+                    ExtensionHttpTlsRuntime.createStrictClient().get(urlA)
                 }
                 assertFailsWith<SSLException> {
-                    ExtensionHttpTlsRuntime.createCustomTlsClient().get("https://127.0.0.1:$port/")
-                }
-
-                // 2. Enable insecure for custom domain: custom succeeds, strict STILL rejects!
-                ExtensionHttpTlsRuntime.onTlsPolicyChanged(true)
-                val customResp = ExtensionHttpTlsRuntime.createCustomTlsClient().get("https://127.0.0.1:$port/")
-                assertEquals(200, customResp.status.value)
-
-                assertFailsWith<SSLException> {
-                    ExtensionHttpTlsRuntime.createStrictClient().get("https://127.0.0.1:$port/")
+                    ExtensionHttpTlsRuntime.createOriginScopedTlsClient(emptySet()).get(urlA)
                 }
 
-                // 3. Turn insecure back off -> custom connection pool evicted & rejects again!
-                ExtensionHttpTlsRuntime.onTlsPolicyChanged(false)
+                // 2. Origin-scoped client authorizing ONLY portA succeeds on portA, strictly rejects portB (same host, different port)!
+                val scopedClient = ExtensionHttpTlsRuntime.createOriginScopedTlsClient(setOf(urlA))
+                val respA = scopedClient.get(urlA)
+                assertEquals(200, respA.status.value)
                 assertFailsWith<SSLException> {
-                    ExtensionHttpTlsRuntime.createCustomTlsClient().get("https://127.0.0.1:$port/")
+                    scopedClient.get(urlB)
                 }
+
+                // 3. Direct OkHttp origin-scoped client uses customPool and enforces strict (host, port) isolation
+                val okClientA = AppHttpTlsRuntime.okHttpClientForOrigin(urlA, allowInsecureTls = true)
+                assertEquals(customPool, okClientA.connectionPool)
+                okClientA.newCall(Request.Builder().url(urlA).build()).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                }
+                assertFailsWith<SSLException> {
+                    okClientA.newCall(Request.Builder().url(urlB).build()).execute().close()
+                }
+
+                // 4. Strict client STILL rejects portA even while portA is authorized in origin-scoped pool
+                assertFailsWith<SSLException> {
+                    ExtensionHttpTlsRuntime.createStrictClient().get(urlA)
+                }
+
+                // 5. evictOrigin removes pooled slot cleanly (new OkHttp instance created afterwards)
+                AppHttpTlsRuntime.evictOrigin(TlsAuthority("127.0.0.1", portA))
+                val okClientAfterEvict = AppHttpTlsRuntime.okHttpClientForOrigin(urlA, allowInsecureTls = true)
+                assertNotSame(okClientA, okClientAfterEvict)
+                AppHttpTlsRuntime.evictOrigin(authA)
             }
             keepRunning.set(false)
         } finally {
-            ExtensionHttpTlsRuntime.onTlsPolicyChanged(initialAllowInsecure)
-            runCatching { serverSocket?.close() }
-            runCatching { acceptThread?.join(500) }
+            runCatching { serverSocketA?.close() }
+            runCatching { serverSocketB?.close() }
+            runCatching { acceptThreadA?.join(500) }
+            runCatching { acceptThreadB?.join(500) }
             tmpDir.deleteRecursively()
         }
     }
@@ -205,10 +232,11 @@ class ExtensionRuntimeStage24Test {
     }
 
     @Test
-    fun `ExtensionSessionController defaults report inactive modal and empty controlActions`() {
+    fun `ExtensionSessionController defaults report inactive modal, expanded companion, and empty controlActions`() {
         val ctrl = dummyController()
         assertTrue(ctrl.controlActions.value.isEmpty())
         assertFalse(ctrl.hasActiveModal.value)
+        assertFalse(ctrl.isPortraitCompanionCollapsed.value)
         assertFalse(ctrl.requestCloseModal())
     }
 
@@ -241,7 +269,7 @@ class ExtensionRuntimeStage24Test {
         assertNotSame(proxyClient1, proxyClient2)
         // Host direct pools remain untouched
         val (strictPool, customPool) = AppHttpTlsRuntime.inspectIsolationSnapshot()
-        assertEquals(customPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
+        assertEquals(strictPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
         assertNotSame(strictPool, customPool)
     }
 

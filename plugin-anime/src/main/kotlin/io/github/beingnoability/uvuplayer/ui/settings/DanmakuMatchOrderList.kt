@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
 private data class DanmakuMatchMethodUi(
@@ -51,6 +52,7 @@ fun DanmakuMatchOrderList(
     current: List<DanmakuMatchMethod>,
     onChange: (List<DanmakuMatchMethod>) -> Unit,
     modifier: Modifier = Modifier,
+    isTv: Boolean = rememberIsTvDevice(),
 ) {
     val known = danmakuMatchMethodUis.map { it.method }
     val enabled = current.filter { it in known }
@@ -58,6 +60,8 @@ fun DanmakuMatchOrderList(
     Column(modifier = modifier.padding(horizontal = 16.dp).focusGroup()) {
         enabled.forEachIndexed { index, method ->
             val ui = danmakuMatchMethodUis.first { it.method == method }
+            val canMoveUp = index > 0
+            val canMoveDown = index < enabled.lastIndex
             Row(
                 modifier = Modifier.fillMaxWidth().focusGroup().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -70,9 +74,11 @@ fun DanmakuMatchOrderList(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // TV 端首尾保持 enabled = true 仅视觉弱化，避免排序到达顶/底端时焦点瞬间丢失
                 IconButton(
-                    enabled = index > 0,
+                    enabled = isTv || canMoveUp,
                     onClick = {
+                        if (!canMoveUp) return@IconButton
                         val reordered = enabled.toMutableList()
                         reordered[index] = reordered[index - 1]
                         reordered[index - 1] = method
@@ -80,11 +86,20 @@ fun DanmakuMatchOrderList(
                     },
                     modifier = Modifier.tvFocusHighlight(),
                 ) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "上移")
+                    Icon(
+                        Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "上移",
+                        tint = if (canMoveUp) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                        },
+                    )
                 }
                 IconButton(
-                    enabled = index < enabled.lastIndex,
+                    enabled = isTv || canMoveDown,
                     onClick = {
+                        if (!canMoveDown) return@IconButton
                         val reordered = enabled.toMutableList()
                         reordered[index] = reordered[index + 1]
                         reordered[index + 1] = method
@@ -92,7 +107,15 @@ fun DanmakuMatchOrderList(
                     },
                     modifier = Modifier.tvFocusHighlight(),
                 ) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "下移")
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "下移",
+                        tint = if (canMoveDown) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                        },
+                    )
                 }
                 Switch(
                     checked = true,

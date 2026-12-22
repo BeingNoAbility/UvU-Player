@@ -138,7 +138,6 @@ fun PlayerScreen(
         viewModel = viewModel,
         state = state,
         mediaInfo = mediaInfo,
-        hdrMode = sessionState.currentHdrMode,
         isTv = isTv,
         tvRefreshRateMode = sessionState.tvRefreshRateMode,
     )
@@ -209,6 +208,7 @@ fun PlayerScreen(
         activeSideDrawerExtId = sessionState.activeSideDrawerExtId,
         showInfoPanel = effectiveShowInfoPanel,
         hasExtensionModal = extUi.anyExtensionModal,
+        hasAutoNextCountdown = sessionState.autoNextCountdownSec != null,
         hasPlaybackError = effectiveError != null,
     )
 
@@ -255,6 +255,7 @@ fun PlayerScreen(
     }
 
     fun closeAllOtherDrawers(keepInfoPanel: Boolean = false) {
+        viewModel.cancelAutoNextCountdown()
         showSettingsSheet = false
         showMoreActionsDrawer = false
         if (!keepInfoPanel) showInfoPanel = false
@@ -273,6 +274,7 @@ fun PlayerScreen(
         onCloseEpisodeQueue = { viewModel.setShowEpisodeSheet(false) },
         onCloseSiblingSubs = { viewModel.setShowSiblingSubDialog(false) },
         onCloseMoreActions = { showMoreActionsDrawer = false },
+        onCloseAutoNextCountdown = { viewModel.cancelAutoNextCountdown() },
         onClosePlaybackError = onBack,
     )
 
@@ -449,6 +451,9 @@ fun PlayerScreen(
         }
     }
 
+    val queueIndex = playbackQueue?.currentIndex ?: -1
+    val queueSize = playbackQueue?.items?.size ?: 0
+    val hasEpisodeQueue = queueSize > 1
     val hasPreviousEpisode = playbackQueue != null && playbackQueue.currentIndex > 0
     val hasNextEpisode = playbackQueue != null && playbackQueue.currentIndex < playbackQueue.items.lastIndex
 
@@ -466,6 +471,8 @@ fun PlayerScreen(
         portraitFullscreenRequested = portraitFullscreenRequested,
         longPressSpeed = longPressSpeed,
         visibleExtensionActions = visibleDeclarativeExtensionActions,
+        queueIndex = queueIndex,
+        queueSize = queueSize,
         hasPreviousEpisode = hasPreviousEpisode,
         hasNextEpisode = hasNextEpisode,
         chapters = chapters,
@@ -510,18 +517,8 @@ fun PlayerScreen(
                 viewModel.setShowEpisodeSheet(true)
             }
         },
-        onPreviousEpisode = if (hasPreviousEpisode) {
-            {
-                if (playbackQueue.currentIndex > 0) viewModel.selectQueueIndex(playbackQueue.currentIndex - 1)
-            }
-        } else null,
-        onNextEpisode = if (hasNextEpisode) {
-            {
-                if (playbackQueue.currentIndex < playbackQueue.items.lastIndex) {
-                    viewModel.selectQueueIndex(playbackQueue.currentIndex + 1)
-                }
-            }
-        } else null,
+        onPreviousEpisode = if (hasEpisodeQueue) viewModel::selectPreviousEpisode else null,
+        onNextEpisode = if (hasEpisodeQueue) viewModel::selectNextEpisode else null,
         onToggleFullscreen = if (extUi.anyPortraitCompanion && (isPortraitOrientation || portraitFullscreenRequested)) {
             { if (portraitFullscreenRequested) orientationController.exitFullscreen() else orientationController.enterFullscreen() }
         } else null,
@@ -560,18 +557,7 @@ fun PlayerScreen(
     } else {
         Modifier
     }
-    val videoContainerModifier = if (isPortraitCompanion) {
-        Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(
-                WindowInsets.statusBars
-                    .union(WindowInsets.displayCutout)
-                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-            )
-            .aspectRatio(16f / 9f)
-    } else {
-        Modifier.fillMaxSize()
-    }
+    val activeCompanionCollapsed = isPortraitCompanion && extUi.activePortraitCompanionCollapsed
     val fallbackPreviewKeyModifier = if (onRegisterKeyEventHandler == null) {
         Modifier.onPreviewKeyEvent { composeKeyEvent -> handleHardwareKeyDown(composeKeyEvent.nativeKeyEvent) }
     } else {
@@ -589,6 +575,26 @@ fun PlayerScreen(
             .then(fallbackPreviewKeyModifier),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // Option 7A 离散一步切换（无高度动画，规避 SurfaceView 打洞撕裂与 libass 重绘抖动）
+            val videoContainerModifier = when {
+                activeCompanionCollapsed -> Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    )
+                    .weight(1f)
+                isPortraitCompanion -> Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    )
+                    .aspectRatio(16f / 9f)
+                else -> Modifier.fillMaxSize()
+            }
             PlayerGestureContainer(
                 isTv = isTv,
                 gestureState = gestureState,
@@ -641,9 +647,16 @@ fun PlayerScreen(
                 } else {
                     1.0f
                 }
-                val danmakuModifier = Modifier
-                    .fillMaxSize()
-                    .hdrRgbBrightnessDimmer(effectiveHdrDimmer)
+                val danmakuBaseModifier = if (isPortraitOrientation && !isTv) {
+                    Modifier.clampedVideoContentRectLayout(
+                        mediaInfo = mediaInfo,
+                        aspectMode = sessionState.videoAspectMode,
+                        zoomFactor = sessionState.activeVideoZoom,
+                    )
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                val danmakuModifier = danmakuBaseModifier.hdrRgbBrightnessDimmer(effectiveHdrDimmer)
                 val renderSubtitleLayer: @Composable () -> Unit = {
                     if (activeEngineKind == PlaybackEngineKind.MEDIA3 && media3SubEngine != null) {
                         SubtitleOverlayView(
@@ -702,6 +715,7 @@ fun PlayerScreen(
                     portraitCompanionExtIds = extUi.portraitCompanionExtIds,
                     activeCompanionId = extUi.activePortraitCompanionExtId,
                     onSelectCompanionExtId = viewModel::setSelectedPortraitCompanionExtId,
+                    collapsed = activeCompanionCollapsed,
                 )
             }
         }
@@ -716,10 +730,14 @@ fun PlayerScreen(
             showInfoPanel = effectiveShowInfoPanel,
             systemVolumePct = gestureState.systemVolumePct,
             perfMonitorOverlay = perfMonitorOverlay,
+            activeEngineKind = activeEngineKind,
             isTv = isTv,
             onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
             onCloseInfoPanel = { showInfoPanel = false },
             onRetry = { viewModel.retryCurrentPlayback() },
+            onSwitchEngineFromError = { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = true) },
+            onTriggerAutoNextNow = viewModel::triggerAutoNextNow,
+            onCancelAutoNext = { viewModel.cancelAutoNextCountdown() },
             onBack = onBack,
         )
 
@@ -743,11 +761,14 @@ fun PlayerScreen(
             onPickExternalSubtitle = {
                 safeLaunchOpenDocument(
                     pickSubLauncher,
-                    arrayOf("application/x-subrip", "text/plain", "application/octet-stream"),
+                    arrayOf("*/*"),
                 ) {
                     viewModel.showToast("当前设备无系统文件选择器，无法浏览字幕文件")
                 }
             },
+            mediaInfo = mediaInfo,
+            hasExtensions = extensions.isNotEmpty(),
+            onSwitchSessionEngine = { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = false) },
             activeEngineKind = activeEngineKind,
             isTv = isTv,
         )
@@ -777,6 +798,36 @@ private fun Modifier.media3VideoAspectLayout(
     val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
     layout(cw, ch) {
         placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
+    }
+}
+
+/** 竖屏模式下将弹幕等扩展覆盖层精准框定于实际视频内容区并与容器 `[0..cw, 0..ch]` 求交，防 FILL/缩放溢出。 */
+private fun Modifier.clampedVideoContentRectLayout(
+    mediaInfo: io.github.beingnoability.uvuplayer.core.player.MediaInfo?,
+    aspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode,
+    zoomFactor: Float,
+): Modifier = layout { measurable, constraints ->
+    val cw = constraints.maxWidth.coerceAtLeast(1)
+    val ch = constraints.maxHeight.coerceAtLeast(1)
+    val rect = computeVideoContentRect(
+        containerWidth = cw,
+        containerHeight = ch,
+        videoWidth = mediaInfo?.width ?: 0,
+        videoHeight = mediaInfo?.height ?: 0,
+        pixelWidthHeightRatio = mediaInfo?.pixelWidthHeightRatio ?: 1.0f,
+        rotationDegrees = mediaInfo?.rotation ?: 0,
+        aspectMode = aspectMode,
+        zoomFactor = zoomFactor,
+    )
+    val left = rect.left.roundToInt().coerceIn(0, cw)
+    val top = rect.top.roundToInt().coerceIn(0, ch)
+    val right = rect.right.roundToInt().coerceIn(left, cw)
+    val bottom = rect.bottom.roundToInt().coerceIn(top, ch)
+    val targetW = (right - left).coerceAtLeast(1)
+    val targetH = (bottom - top).coerceAtLeast(1)
+    val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+    layout(cw, ch) {
+        placeable.place(left, top)
     }
 }
 

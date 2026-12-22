@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,10 +88,12 @@ import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsState
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
+import io.github.beingnoability.uvuplayer.domain.formatBrowserSearchDepthLabel
 import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUActionRow
@@ -119,7 +122,7 @@ internal enum class ApplianceSettingsCategory(
     APPEARANCE_GENERAL("外观与通用", Icons.Rounded.Palette),
     PLAYBACK_SUBTITLE("播放与字幕", Icons.Rounded.PlayCircle),
     EXTENSIONS("弹幕与评论", Icons.Rounded.Subtitles),
-    BROWSE_NETWORK("浏览与网络", Icons.Rounded.Language),
+    BROWSE_NETWORK("文件浏览", Icons.Rounded.Language),
     STORAGE_DIAGNOSTICS("存储与诊断", Icons.Rounded.Storage),
 }
 
@@ -210,6 +213,11 @@ private fun PhoneCollapsibleSettings(
     var storageExpanded by rememberSaveable { mutableStateOf(false) }
     var storageTotalBytes by remember { mutableLongStateOf(-1L) }
 
+    val context = LocalContext.current.applicationContext
+    val browseSettingsStore = remember(context) { WebDavSettingsStoreProvider.get(context) }
+    val browseSettings by browseSettingsStore.state.collectAsStateWithLifecycle()
+    LaunchedEffect(browseSettingsStore) { browseSettingsStore.awaitLoaded() }
+
     val appearanceSummary = remember(state.themeMode, state.startupHome, state.playbackEndBehavior) {
         val homeLabel = if (state.startupHome == StartupHome.RECENT) "继续观看" else "媒体源"
         "${state.themeMode.label} · 启动进$homeLabel · ${state.playbackEndBehavior.label}"
@@ -219,8 +227,10 @@ private fun PhoneCollapsibleSettings(
         val font = state.subtitleFont.ifBlank { "系统默认字体" }
         "字幕 $scalePct · $font · ${resolveAudioTrackPresetLabel(state.defaultAudioTrackPattern)}"
     }
-    val browseSummary = remember(state.allowTlsInsecure) {
-        if (state.allowTlsInsecure) "WebDAV 浏览偏好 · 已允许自签 HTTPS" else "WebDAV 浏览偏好 · 标准 HTTPS 校验"
+    val browseSummary = remember(browseSettings.webdavSearchDepthLimit, browseSettings.webdavAutoEnterSeasonFolder) {
+        val depthLabel = formatBrowserSearchDepthLabel(browseSettings.webdavSearchDepthLimit)
+        val seasonLabel = if (browseSettings.webdavAutoEnterSeasonFolder) "自动进季开" else "自动进季关"
+        "搜索深度 $depthLabel · $seasonLabel"
     }
     val storageSummary = remember(storageTotalBytes, state.enableLogs) {
         val sizePart = if (storageTotalBytes >= 0L) "缓存 ${FileFormatUtil.formatSize(storageTotalBytes)}" else "缓存清理"
@@ -271,6 +281,7 @@ private fun PhoneCollapsibleSettings(
                         state = state,
                         repository = repository,
                         isTv = false,
+                        hasExtensions = extensions.isNotEmpty(),
                     )
                 }
             }
@@ -284,15 +295,13 @@ private fun PhoneCollapsibleSettings(
 
             item(key = "cat_browse") {
                 UvUCollapsibleCard(
-                    title = "浏览与网络",
+                    title = "文件浏览",
                     summary = browseSummary,
                     icon = Icons.Rounded.Language,
                     expanded = browseExpanded,
                     onToggle = { browseExpanded = !browseExpanded },
                 ) {
                     BrowseNetworkContent(
-                        state = state,
-                        repository = repository,
                         sourceProvidersWithSettings = sourceProvidersWithSettings,
                         isTv = false,
                         showMessage = showMessage,
@@ -313,6 +322,7 @@ private fun PhoneCollapsibleSettings(
                         repository = repository,
                         appLogger = appLogger,
                         isTv = false,
+                        showMessage = showMessage,
                         onTotalSizeChanged = { storageTotalBytes = it },
                         onOpenAbout = onOpenAbout,
                     )
@@ -490,6 +500,7 @@ private fun TvMasterDetailSettings(
                                                 state = state,
                                                 repository = repository,
                                                 isTv = true,
+                                                hasExtensions = extensions.isNotEmpty(),
                                                 firstFocusRequester = rightPaneFirstRequester,
                                             )
                                         }
@@ -504,16 +515,9 @@ private fun TvMasterDetailSettings(
                                     ApplianceSettingsCategory.BROWSE_NETWORK -> item(key = "tv_browse") {
                                         UvUSettingCard {
                                             BrowseNetworkContent(
-                                                state = state,
-                                                repository = repository,
                                                 sourceProvidersWithSettings = sourceProvidersWithSettings,
                                                 isTv = true,
                                                 showMessage = showMessage,
-                                                fallbackFirstFocusRequester = if (sourceProvidersWithSettings.isEmpty()) {
-                                                    rightPaneFirstRequester
-                                                } else {
-                                                    null
-                                                },
                                             )
                                         }
                                     }
@@ -524,6 +528,7 @@ private fun TvMasterDetailSettings(
                                                 repository = repository,
                                                 appLogger = appLogger,
                                                 isTv = true,
+                                                showMessage = showMessage,
                                                 firstFocusRequester = rightPaneFirstRequester,
                                                 onOpenAbout = onOpenAbout,
                                             )
@@ -630,6 +635,7 @@ private fun PlaybackSubtitleContent(
     state: SettingsState,
     repository: SettingsRepository,
     isTv: Boolean,
+    hasExtensions: Boolean = false,
     firstFocusRequester: FocusRequester? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -637,9 +643,21 @@ private fun PlaybackSubtitleContent(
     var showAudioPresetPicker by remember { mutableStateOf(false) }
     var showHwdecPicker by remember { mutableStateOf(false) }
     var showAudioOutPicker by remember { mutableStateOf(false) }
-    var showHdrPicker by remember { mutableStateOf(false) }
     var showSubRegexDialog by remember { mutableStateOf(false) }
     var showAudioRegexDialog by remember { mutableStateOf(false) }
+
+    val passthroughOptions = remember {
+        listOf(
+            UvUSegmentedOption(AudioPassthroughMode.AUTO, "自动"),
+            UvUSegmentedOption(AudioPassthroughMode.FORCE, "强制"),
+            UvUSegmentedOption(AudioPassthroughMode.OFF, "关闭"),
+        )
+    }
+    val assStyleOptions = remember {
+        PlaybackOptionDescriptors.subtitleStyleOverrideOptions.map {
+            UvUSegmentedOption(it.value, it.label)
+        }
+    }
 
     UvUSegmentedRow(
         title = "播放引擎",
@@ -655,21 +673,16 @@ private fun PlaybackSubtitleContent(
         isTv = isTv,
         firstOptionFocusRequester = firstFocusRequester,
     )
-    UvUSettingDivider()
-    UvUSegmentedRow(
-        title = "HDMI 音频直通",
-        options = remember {
-            listOf(
-                UvUSegmentedOption(AudioPassthroughMode.AUTO, "自动"),
-                UvUSegmentedOption(AudioPassthroughMode.FORCE, "强制"),
-                UvUSegmentedOption(AudioPassthroughMode.OFF, "关闭"),
-            )
-        },
-        selectedValue = state.audioPassthroughMode,
-        onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
-        isTv = isTv,
-    )
+    // TV 客厅高频直通留主区；手机端下沉至高级区瘦身主卡片
     if (isTv) {
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = "HDMI 音频直通",
+            options = passthroughOptions,
+            selectedValue = state.audioPassthroughMode,
+            onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
+            isTv = true,
+        )
         UvUSettingDivider()
         UvUSegmentedRow(
             title = "TV 刷新率匹配",
@@ -720,8 +733,8 @@ private fun PlaybackSubtitleContent(
         title = "字幕字号",
         valueLabel = "${"%.0f%%".format(state.subtitleScale * 100)}",
         value = state.subtitleScale,
-        valueRange = 0.5f..2.0f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleScale = v) } } },
+        valueRange = 0.5f..2.5f,
+        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleScale = v.coerceIn(0.5f, 2.5f)) } } },
         isTv = isTv,
     )
     UvUSettingDivider()
@@ -730,7 +743,7 @@ private fun PlaybackSubtitleContent(
         valueLabel = "${"%.1f".format(state.subtitleBorderSize)}",
         value = state.subtitleBorderSize,
         valueRange = 0f..5f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleBorderSize = v) } } },
+        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleBorderSize = v.coerceIn(0f, 5f)) } } },
         isTv = isTv,
     )
     UvUSettingDivider()
@@ -739,34 +752,34 @@ private fun PlaybackSubtitleContent(
         checked = state.subtitleBold,
         onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBold = v) } } },
     )
-    UvUSettingDivider()
-    UvUSegmentedRow(
-        title = "ASS 特效样式策略",
-        options = remember {
-            PlaybackOptionDescriptors.subtitleStyleOverrideOptions.map {
-                UvUSegmentedOption(it.value, it.label)
-            }
-        },
-        selectedValue = state.subtitleStyleOverride,
-        onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
-        isTv = isTv,
-    )
+    if (isTv) {
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = "ASS 特效样式策略",
+            options = assStyleOptions,
+            selectedValue = state.subtitleStyleOverride,
+            onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
+            isTv = true,
+        )
+    }
     UvUSettingDivider()
     UvUAdaptiveSliderRow(
-        title = "HDR 字幕与弹幕亮度",
+        title = if (hasExtensions) "HDR 字幕与弹幕亮度" else "HDR 字幕亮度",
         valueLabel = "${"%.0f%%".format(state.hdrOverlayBrightness * 100)}",
         value = state.hdrOverlayBrightness,
         valueRange = 0.4f..1.0f,
         onValueChange = { v -> scope.launch { repository.update { it.copy(hdrOverlayBrightness = v.coerceIn(0.4f, 1.0f)) } } },
         isTv = isTv,
     )
-    UvUSettingDivider()
-    UvUSwitchRow(
-        title = "弹幕显示在字幕之上",
-        subtitle = "关闭则字幕优先显示在弹幕上方",
-        checked = state.danmakuAboveSubtitles,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
-    )
+    if (isTv && hasExtensions) {
+        UvUSettingDivider()
+        UvUSwitchRow(
+            title = "弹幕显示在字幕之上",
+            subtitle = "关闭则字幕优先显示在弹幕上方",
+            checked = state.danmakuAboveSubtitles,
+            onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
+        )
+    }
     UvUSettingDivider()
     SubtitleFontsSlot(repository = repository, isTv = isTv)
 
@@ -779,14 +792,40 @@ private fun PlaybackSubtitleContent(
 
     val hwdecLabel = PlaybackOptionDescriptors.hwdecOptions.firstOrNull { it.value == state.hwdec }?.label ?: state.hwdec
     val audioOutLabel = PlaybackOptionDescriptors.audioOutputOptions.firstOrNull { it.value == state.audioOutput }?.label ?: state.audioOutput
-    val hdrLabel = PlaybackOptionDescriptors.hdrModeOptions.firstOrNull { it.value == state.hdrMode }?.label ?: state.hdrMode.name
 
     UvUAdvancedFoldout(
         title = "高级解码与选轨规则",
-        summary = "硬解 · 音频后端 · HDR · 预读缓冲 · 正则选轨",
+        summary = if (isTv) "硬解 · 音频后端 · 预读缓冲 · 正则选轨" else "HDMI 直通 · ASS 样式 · 硬解 · 预读缓冲 · 正则选轨",
         expanded = advancedExpanded,
         onToggle = { advancedExpanded = !advancedExpanded },
     ) {
+        if (!isTv) {
+            UvUSegmentedRow(
+                title = "HDMI 音频直通",
+                options = passthroughOptions,
+                selectedValue = state.audioPassthroughMode,
+                onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
+                isTv = false,
+            )
+            UvUSettingDivider()
+            UvUSegmentedRow(
+                title = "ASS 特效样式策略",
+                options = assStyleOptions,
+                selectedValue = state.subtitleStyleOverride,
+                onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
+                isTv = false,
+            )
+            if (hasExtensions) {
+                UvUSettingDivider()
+                UvUSwitchRow(
+                    title = "弹幕显示在字幕之上",
+                    subtitle = "关闭则字幕优先显示在弹幕上方",
+                    checked = state.danmakuAboveSubtitles,
+                    onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
+                )
+            }
+            UvUSettingDivider()
+        }
         UvUPickerRow(
             title = "硬件解码",
             valueLabel = hwdecLabel,
@@ -797,12 +836,6 @@ private fun PlaybackSubtitleContent(
             title = "音频输出",
             valueLabel = audioOutLabel,
             onClick = { showAudioOutPicker = true },
-        )
-        UvUSettingDivider()
-        UvUPickerRow(
-            title = "HDR 显示",
-            valueLabel = hdrLabel,
-            onClick = { showHdrPicker = true },
         )
         UvUSettingDivider()
         UvUAdaptiveSliderRow(
@@ -864,17 +897,6 @@ private fun PlaybackSubtitleContent(
             selectedValue = state.audioOutput,
             onSelect = { v -> scope.launch { repository.update { it.copy(audioOutput = v) } } },
             onDismiss = { showAudioOutPicker = false },
-            isTv = isTv,
-        )
-    }
-
-    if (showHdrPicker) {
-        UvUOptionPickerSheetOrDialog(
-            title = "HDR 显示模式",
-            options = PlaybackOptionDescriptors.hdrModeOptions.map { UvUPickerOption(it.value, it.label) },
-            selectedValue = state.hdrMode,
-            onSelect = { v -> scope.launch { repository.update { it.copy(hdrMode = v) } } },
-            onDismiss = { showHdrPicker = false },
             isTv = isTv,
         )
     }
@@ -944,16 +966,10 @@ private fun SubtitlePreviewStrip(
 
 @Composable
 private fun BrowseNetworkContent(
-    state: SettingsState,
-    repository: SettingsRepository,
     sourceProvidersWithSettings: List<MediaSourceProvider>,
     isTv: Boolean,
     showMessage: (String) -> Unit,
-    fallbackFirstFocusRequester: FocusRequester? = null,
 ) {
-    val scope = rememberCoroutineScope()
-    var showTlsWarning by remember { mutableStateOf(false) }
-
     sourceProvidersWithSettings.forEachIndexed { index, provider ->
         if (index > 0) UvUSettingDivider()
         if (index == 0) {
@@ -965,48 +981,6 @@ private fun BrowseNetworkContent(
             }
         }
     }
-
-    if (sourceProvidersWithSettings.isNotEmpty()) {
-        UvUSettingDivider()
-    }
-
-    UvUSwitchRow(
-        title = "允许个人 NAS 自签 HTTPS 证书",
-        subtitle = "仅当私有 WebDAV / NAS 使用自签证书时开启；默认严格校验",
-        checked = state.allowTlsInsecure,
-        onCheckedChange = { v ->
-            if (v) showTlsWarning = true
-            else scope.launch { repository.update { it.copy(allowTlsInsecure = false) } }
-        },
-        modifier = if (fallbackFirstFocusRequester != null) {
-            Modifier.focusRequester(fallbackFirstFocusRequester)
-        } else {
-            Modifier
-        },
-    )
-
-    if (showTlsWarning) {
-        AlertDialog(
-            onDismissRequest = { showTlsWarning = false },
-            title = { Text("安全警告") },
-            text = { Text("跳过 HTTPS 证书校验后，网络通信可能暴露于中间人劫持风险。确认仅为个人受信任服务端开启吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showTlsWarning = false
-                        scope.launch { repository.update { it.copy(allowTlsInsecure = true) } }
-                    },
-                    modifier = Modifier.tvFocusHighlight(),
-                ) { Text("确认开启") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showTlsWarning = false },
-                    modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
-            },
-        )
-    }
 }
 
 @Composable
@@ -1015,6 +989,7 @@ private fun StorageDiagnosticsAboutContent(
     repository: SettingsRepository,
     appLogger: AppLogger?,
     isTv: Boolean,
+    showMessage: (String) -> Unit,
     onTotalSizeChanged: ((Long) -> Unit)? = null,
     firstFocusRequester: FocusRequester? = null,
     onOpenAbout: () -> Unit,
@@ -1024,6 +999,8 @@ private fun StorageDiagnosticsAboutContent(
 
     StorageSectionSlot(
         appLogger = appLogger,
+        isTv = isTv,
+        showMessage = showMessage,
         onTotalSizeChanged = onTotalSizeChanged,
         firstActionFocusRequester = firstFocusRequester,
     )

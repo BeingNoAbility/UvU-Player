@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
@@ -51,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
@@ -75,6 +76,7 @@ internal data class PlayerExtensionUiState(
     val portraitCompanionExtIds: List<String>,
     val activePortraitCompanionExtId: String?,
     val anyPortraitCompanion: Boolean,
+    val activePortraitCompanionCollapsed: Boolean,
     val anyExtensionModal: Boolean,
     val declarativeExtensionActions: List<ControlBarActionSlotItem>,
 )
@@ -88,6 +90,9 @@ internal fun rememberPlayerExtensionUiState(
     var portraitCompanionMap by remember(controllers) {
         mutableStateOf(controllers.mapValues { it.value.hasPortraitCompanion.value })
     }
+    var portraitCompanionCollapsedMap by remember(controllers) {
+        mutableStateOf(controllers.mapValues { it.value.isPortraitCompanionCollapsed.value })
+    }
     var extensionModalMap by remember(controllers) {
         mutableStateOf(controllers.mapValues { it.value.hasActiveModal.value })
     }
@@ -96,12 +101,18 @@ internal fun rememberPlayerExtensionUiState(
     }
     LaunchedEffect(controllers) {
         portraitCompanionMap = controllers.mapValues { it.value.hasPortraitCompanion.value }
+        portraitCompanionCollapsedMap = controllers.mapValues { it.value.isPortraitCompanionCollapsed.value }
         extensionModalMap = controllers.mapValues { it.value.hasActiveModal.value }
         extensionActionsMap = controllers.mapValues { it.value.controlActions.value }
         controllers.forEach { (extId, ctrl) ->
             launch {
                 ctrl.hasPortraitCompanion.collect { enabled ->
                     portraitCompanionMap = portraitCompanionMap + (extId to enabled)
+                }
+            }
+            launch {
+                ctrl.isPortraitCompanionCollapsed.collect { collapsed ->
+                    portraitCompanionCollapsedMap = portraitCompanionCollapsedMap + (extId to collapsed)
                 }
             }
             launch {
@@ -123,6 +134,9 @@ internal fun rememberPlayerExtensionUiState(
     val activePortraitCompanionExtId = remember(selectedPortraitCompanionExtId, portraitCompanionExtIds) {
         resolveSelectedPortraitCompanionExtId(selectedPortraitCompanionExtId, portraitCompanionExtIds)
     }
+    val activePortraitCompanionCollapsed = activePortraitCompanionExtId?.let {
+        portraitCompanionCollapsedMap[it] == true
+    } ?: false
     val declarativeExtensionActions = remember(extensions, extensionActionsMap) {
         extensions.flatMap { ext ->
             extensionActionsMap[ext.id].orEmpty().map { action ->
@@ -134,12 +148,13 @@ internal fun rememberPlayerExtensionUiState(
         portraitCompanionExtIds = portraitCompanionExtIds,
         activePortraitCompanionExtId = activePortraitCompanionExtId,
         anyPortraitCompanion = portraitCompanionExtIds.isNotEmpty(),
+        activePortraitCompanionCollapsed = activePortraitCompanionCollapsed,
         anyExtensionModal = extensionModalMap.values.any { it },
         declarativeExtensionActions = declarativeExtensionActions,
     )
 }
 
-/** 竖屏伴生内容槽（如评论/番剧详情区），承载底部导航栏 inset。 */
+/** 竖屏伴生内容槽（如评论/番剧详情区），展开态占满剩余空间，折叠态贴底包裹 48dp 暗色停靠条。 */
 @Composable
 internal fun ColumnScope.PlayerPortraitCompanionPane(
     extensions: List<PlayerExtension>,
@@ -147,8 +162,15 @@ internal fun ColumnScope.PlayerPortraitCompanionPane(
     portraitCompanionExtIds: List<String>,
     activeCompanionId: String?,
     onSelectCompanionExtId: (String) -> Unit,
+    collapsed: Boolean = false,
 ) {
     val companionCtrl = activeCompanionId?.let { controllers[it] } ?: return
+    if (collapsed) {
+        Box(modifier = Modifier.fillMaxWidth().wrapContentHeight()) {
+            companionCtrl.PortraitCompanionContent(Modifier.fillMaxWidth())
+        }
+        return
+    }
     HorizontalDivider()
     Column(
         modifier = Modifier
@@ -187,10 +209,14 @@ internal fun BoxScope.PlayerGlobalOverlays(
     showInfoPanel: Boolean,
     systemVolumePct: Int,
     perfMonitorOverlay: Boolean,
+    activeEngineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
     isTv: Boolean,
     onCloseSideDrawer: () -> Unit,
     onCloseInfoPanel: () -> Unit,
     onRetry: () -> Unit,
+    onSwitchEngineFromError: ((PlaybackEngineKind) -> Unit)? = null,
+    onTriggerAutoNextNow: () -> Unit = {},
+    onCancelAutoNext: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     UvUPlayerOverlayTheme(isTv = isTv) {
@@ -273,11 +299,46 @@ internal fun BoxScope.PlayerGlobalOverlays(
             )
         }
 
+        val autoNextSec = sessionState.autoNextCountdownSec
+        if (autoNextSec != null &&
+            effectiveError == null &&
+            !showInfoPanel &&
+            sessionState.activeSideDrawerExtId == null
+        ) {
+            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            AutoNextCountdownPill(
+                secondsLeft = autoNextSec,
+                nextTitle = sessionState.autoNextTargetTitle.orEmpty(),
+                isTv = isTv,
+                onPlayNow = onTriggerAutoNextNow,
+                onCancel = onCancelAutoNext,
+                modifier = Modifier
+                    .align(if (isTv || isLandscape) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                    )
+                    .padding(
+                        horizontal = if (isTv) spacing.tvOverscanHorizontal else spacing.lg,
+                        vertical = if (isTv) spacing.tvOverscanVertical else spacing.lg,
+                    ),
+            )
+        }
+
         effectiveError?.let { err ->
+            val targetEngine = if (activeEngineKind == PlaybackEngineKind.MEDIA3) {
+                PlaybackEngineKind.MPV
+            } else {
+                PlaybackEngineKind.MEDIA3
+            }
+            val alternateLabel = if (targetEngine == PlaybackEngineKind.MPV) "兼容内核 (MPV)" else "Media3 主核"
             PlaybackErrorOverlay(
                 error = err,
                 onRetry = onRetry,
                 onBack = onBack,
+                alternateEngineLabel = if (onSwitchEngineFromError != null) alternateLabel else null,
+                onSwitchEngine = onSwitchEngineFromError?.let { switchFn -> { switchFn(targetEngine) } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -303,12 +364,17 @@ internal fun PlayerModalHost(
     controlsUiModel: PlayerControlsUiModel? = null,
     controlCallbacks: PlayerControlCallbacks? = null,
     onPickExternalSubtitle: () -> Unit,
+    mediaInfo: MediaInfo? = null,
+    hasExtensions: Boolean = false,
+    onSwitchSessionEngine: ((PlaybackEngineKind) -> Unit)? = null,
     activeEngineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
     isTv: Boolean,
 ) {
     UvUPlayerOverlayTheme(isTv = isTv) {
         val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         val useRightDrawer = isTv || isLandscape
+        val showHdrBrightnessSlider = mediaInfo?.hdrInfo?.isHDR == true &&
+            (activeEngineKind == PlaybackEngineKind.MEDIA3 || hasExtensions)
 
         if (useRightDrawer) {
             AnimatedVisibility(
@@ -322,7 +388,6 @@ internal fun PlayerModalHost(
                     currentSpeed = state.rate,
                     speedPresets = speedPresets,
                     hwdec = sessionState.currentHwdec,
-                    hdrMode = sessionState.currentHdrMode,
                     audioOutput = sessionState.currentAudioOutput,
                     onPickSubtitle = onPickExternalSubtitle,
                     onPickSiblingSubtitle = {
@@ -332,7 +397,6 @@ internal fun PlayerModalHost(
                     onSelectAudio = viewModel::selectAudioTrack,
                     onSelectSpeed = viewModel::selectSpeed,
                     onSelectHwdec = viewModel::selectHwdec,
-                    onSelectHdrMode = viewModel::selectHdrMode,
                     onSelectAudioOutput = viewModel::selectAudioOutput,
                     onDismiss = onDismissSettingsSheet,
                     scale = sessionState.subScale,
@@ -346,8 +410,16 @@ internal fun PlayerModalHost(
                     subDelaySec = sessionState.subDelaySec,
                     onAdjustSubDelay = viewModel::adjustSubDelay,
                     onResetSubDelay = viewModel::resetSubDelay,
+                    audioDelayMs = sessionState.audioDelayMs,
+                    onAdjustAudioDelayMs = viewModel::adjustAudioDelayMs,
+                    onResetAudioDelayMs = viewModel::resetAudioDelayMs,
+                    showHdrBrightnessSlider = showHdrBrightnessSlider,
+                    hdrOverlayBrightness = sessionState.hdrOverlayBrightness,
+                    onHdrOverlayBrightnessChange = viewModel::updateHdrOverlayBrightness,
+                    hasExtensions = hasExtensions,
                     videoAspectMode = sessionState.videoAspectMode,
                     onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                    onSwitchSessionEngine = onSwitchSessionEngine,
                     activeEngineKind = activeEngineKind,
                     isTv = isTv,
                     initialPane = settingsInitialPane,
@@ -364,7 +436,6 @@ internal fun PlayerModalHost(
                 currentSpeed = state.rate,
                 speedPresets = speedPresets,
                 hwdec = sessionState.currentHwdec,
-                hdrMode = sessionState.currentHdrMode,
                 audioOutput = sessionState.currentAudioOutput,
                 onPickSubtitle = onPickExternalSubtitle,
                 onPickSiblingSubtitle = {
@@ -374,7 +445,6 @@ internal fun PlayerModalHost(
                 onSelectAudio = viewModel::selectAudioTrack,
                 onSelectSpeed = viewModel::selectSpeed,
                 onSelectHwdec = viewModel::selectHwdec,
-                onSelectHdrMode = viewModel::selectHdrMode,
                 onSelectAudioOutput = viewModel::selectAudioOutput,
                 onDismiss = onDismissSettingsSheet,
                 scale = sessionState.subScale,
@@ -388,8 +458,16 @@ internal fun PlayerModalHost(
                 subDelaySec = sessionState.subDelaySec,
                 onAdjustSubDelay = viewModel::adjustSubDelay,
                 onResetSubDelay = viewModel::resetSubDelay,
+                audioDelayMs = sessionState.audioDelayMs,
+                onAdjustAudioDelayMs = viewModel::adjustAudioDelayMs,
+                onResetAudioDelayMs = viewModel::resetAudioDelayMs,
+                showHdrBrightnessSlider = showHdrBrightnessSlider,
+                hdrOverlayBrightness = sessionState.hdrOverlayBrightness,
+                onHdrOverlayBrightnessChange = viewModel::updateHdrOverlayBrightness,
+                hasExtensions = hasExtensions,
                 videoAspectMode = sessionState.videoAspectMode,
                 onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+                onSwitchSessionEngine = onSwitchSessionEngine,
                 activeEngineKind = activeEngineKind,
                 isTv = false,
                 initialPane = settingsInitialPane,
@@ -448,12 +526,31 @@ internal fun PlayerModalHost(
             } else {
                 emptyList()
             }
-            AnimatedVisibility(
-                visible = showMoreActionsDrawer,
-                enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            if (useRightDrawer) {
+                AnimatedVisibility(
+                    visible = showMoreActionsDrawer,
+                    enter = fadeIn(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    PlayerMoreActionsDrawer(
+                        uiModel = controlsUiModel,
+                        overflowExtensionActions = overflowExt,
+                        onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
+                        onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
+                        onSeekToChapter = controlCallbacks.onSeekToChapter,
+                        onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
+                        onToggleInfo = controlCallbacks.onToggleInfo,
+                        onDismiss = onDismissMoreActionsDrawer,
+                        isTv = isTv,
+                        modifier = Modifier.animateEnterExit(
+                            enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
+                            exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
+                        ),
+                    )
+                }
+            } else if (showMoreActionsDrawer) {
+                // 竖屏手机走原生 ModalBottomSheet 纵向动效，跳过外层横向滑入 AnimatedVisibility
                 PlayerMoreActionsDrawer(
                     uiModel = controlsUiModel,
                     overflowExtensionActions = overflowExt,
@@ -463,11 +560,7 @@ internal fun PlayerModalHost(
                     onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
                     onToggleInfo = controlCallbacks.onToggleInfo,
                     onDismiss = onDismissMoreActionsDrawer,
-                    isTv = isTv,
-                    modifier = Modifier.animateEnterExit(
-                        enter = slideInHorizontally(tween(UvUMotion.DRAWER_ENTER_MS, easing = FastOutSlowInEasing)) { it },
-                        exit = slideOutHorizontally(tween(UvUMotion.DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it },
-                    ),
+                    isTv = false,
                 )
             }
         }
@@ -539,7 +632,6 @@ internal fun PlayerWindowSideEffects(
     viewModel: PlayerSessionViewModel,
     state: PlayerState,
     mediaInfo: MediaInfo?,
-    hdrMode: HdrMode,
     isTv: Boolean = false,
     tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
 ) {
@@ -692,6 +784,7 @@ internal fun executeTopOverlayClose(
     onCloseEpisodeQueue: () -> Unit,
     onCloseSiblingSubs: () -> Unit,
     onCloseMoreActions: () -> Unit = {},
+    onCloseAutoNextCountdown: () -> Unit = {},
     onClosePlaybackError: () -> Unit,
 ): Boolean = when (resolveTopOverlayCloseAction(overlayState)) {
     TopOverlayCloseAction.CLOSE_EXTENSION_MODAL -> controllers.values.any { it.requestCloseModal() }
@@ -717,6 +810,10 @@ internal fun executeTopOverlayClose(
     }
     TopOverlayCloseAction.CLOSE_MORE_ACTIONS -> {
         onCloseMoreActions()
+        true
+    }
+    TopOverlayCloseAction.CLOSE_AUTO_NEXT_COUNTDOWN -> {
+        onCloseAutoNextCountdown()
         true
     }
     TopOverlayCloseAction.CLOSE_PLAYBACK_ERROR -> {
@@ -771,6 +868,17 @@ internal fun dispatchPlayerHardwareKeyDown(
             onRenewControlsDeadline(false)
             true
         }
+        TvRemoteKeyCommand.PREVIOUS_EPISODE -> {
+            viewModel.selectPreviousEpisode()
+            onRenewControlsDeadline(false)
+            true
+        }
+        TvRemoteKeyCommand.NEXT_EPISODE -> {
+            viewModel.selectNextEpisode()
+            onRenewControlsDeadline(false)
+            true
+        }
+        TvRemoteKeyCommand.CONSUME -> true
         TvRemoteKeyCommand.TOGGLE_HUD -> {
             val next = !showControls
             onSetShowControls(next)

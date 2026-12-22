@@ -5,7 +5,6 @@ import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
 import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -154,18 +153,15 @@ class SettingsRepositoryImpl(
                 ?: TvRefreshRateMode.SEAMLESS_ONLY,
             hwdec = readString("hwdec", defaultHwdec()) ?: defaultHwdec(),
             audioOutput = readString("audioOutput", defaultAudioOutput()) ?: defaultAudioOutput(),
-            hdrMode = readString("hdrMode", HdrMode.AUTO.name).let { stored ->
-                runCatching { HdrMode.valueOf(stored ?: HdrMode.AUTO.name) }.getOrDefault(HdrMode.AUTO)
-            },
             cacheSize = readInt("cacheSize", 64),
             cacheSecs = readInt("cacheSecs", 20),
             perfMonitorOverlay = readBoolean("perfMonitorOverlay", false),
             longPressSpeed = readString("longPressSpeed", "2")?.toFloatOrNull() ?: 2f,
             subtitleFont = readString("subtitleFont", "") ?: "",
             subtitleFontDir = readString("subtitleFontDir", null),
-            subtitleScale = readString("subtitleScale", "1.0")?.toFloatOrNull() ?: 1.0f,
+            subtitleScale = (readString("subtitleScale", "1.0")?.toFloatOrNull() ?: 1.0f).coerceIn(0.5f, 2.5f),
             subtitleColor = readString("subtitleColor", "#FFFFFFFF") ?: "#FFFFFFFF",
-            subtitleBorderSize = readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f,
+            subtitleBorderSize = (readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f).coerceIn(0f, 5f),
             subtitleBold = readBoolean("subtitleBold", false),
             subtitleStyleOverride = readString("subtitleStyleOverride", "no") ?: "no",
             hdrOverlayBrightness = (readString("hdrOverlayBrightness", "0.72")?.toFloatOrNull() ?: 0.72f)
@@ -187,7 +183,6 @@ class SettingsRepositoryImpl(
             logLevel = readString("logLevel", "info") ?: "info",
             appLogLevel = readString("appLogLevel", "info") ?: "info",
             logDirUri = readString("logDirUri", null),
-            allowTlsInsecure = readBoolean("allowTlsInsecure", false),
             disclaimerAccepted = readBoolean("disclaimerAccepted", false),
         )
     }
@@ -198,7 +193,6 @@ class SettingsRepositoryImpl(
         putString("tvRefreshRateMode", s.tvRefreshRateMode.name)
         putString("hwdec", s.hwdec)
         putString("audioOutput", s.audioOutput)
-        putString("hdrMode", s.hdrMode.name)
         putInt("cacheSize", s.cacheSize)
         putInt("cacheSecs", s.cacheSecs)
         putBoolean("perfMonitorOverlay", s.perfMonitorOverlay)
@@ -226,7 +220,6 @@ class SettingsRepositoryImpl(
         putString("appLogLevel", s.appLogLevel)
         val dir = s.logDirUri
         if (dir != null) putString("logDirUri", dir) else remove("logDirUri")
-        putBoolean("allowTlsInsecure", s.allowTlsInsecure)
         putBoolean("disclaimerAccepted", s.disclaimerAccepted)
     }
 }

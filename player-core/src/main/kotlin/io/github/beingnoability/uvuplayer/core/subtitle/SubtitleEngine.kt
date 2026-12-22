@@ -464,6 +464,7 @@ internal class SubtitleEngine(
                     useMargins = useMargins,
                     par = par,
                 )
+                forceAssRedrawLocked()
             }
         }
     }

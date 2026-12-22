@@ -115,6 +115,27 @@ internal fun computeVideoContentRect(
 }
 
 /**
+ * 方向自适应 `libass` 栅格化分辨率上限（横屏 1920x1080 / 1280x720，竖屏自动交换为 1080x1920 / 720x1280），
+ * 彻底杜绝竖屏容器被横屏高度上限压成 273p 模糊字幕；`syncGeometryIfNeeded` 与 Bitmap 回退路径统一复用。
+ */
+internal fun computeAssRenderSize(
+    containerW: Int,
+    containerH: Int,
+    isConstrainedMemory: Boolean,
+): Pair<Int, Int> {
+    val cw = containerW.coerceAtLeast(1)
+    val ch = containerH.coerceAtLeast(1)
+    val longLimit = if (isConstrainedMemory) 1280 else 1920
+    val shortLimit = if (isConstrainedMemory) 720 else 1080
+    val maxRenderW = if (cw >= ch) longLimit else shortLimit
+    val maxRenderH = if (cw >= ch) shortLimit else longLimit
+    val scale = minOf(1.0f, maxRenderW.toFloat() / cw.toFloat(), maxRenderH.toFloat() / ch.toFloat())
+    val frameW = (cw * scale).roundToInt().coerceAtLeast(64)
+    val frameH = (ch * scale).roundToInt().coerceAtLeast(64)
+    return frameW to frameH
+}
+
+/**
  * Plane 1 应用窗口内字幕叠加视图（独立于视频 `SurfaceView`）：
  * - API 29+ 64 位设备在 `LIBASS` 模式下使用 `TextureView` GLES `ALPHA_8` 字形图集单次绘制；
  * - API 26–28、受限 32 位电视（节省 15–24 MiB EGL 显存）、PGS/VobSub 位图字幕或 GL 异常时自动走零额外拷贝脏区 `Canvas` `View`；
@@ -235,6 +256,16 @@ private class SubtitleOverlayContainer(
                         }
                     }
                 },
+                onGlSizeChanged = {
+                    post {
+                        if (!released) {
+                            lastGeometryKey = ""
+                            syncGeometryIfNeeded()
+                            subtitleEngine.forceAssRedraw()
+                            renderOneTick(force = true)
+                        }
+                    }
+                },
             )
             glTextureView = tv
             tv.visibility = GONE
@@ -342,17 +373,14 @@ private class SubtitleOverlayContainer(
         )
         canvasView.updateVideoContentRect(contentRect)
 
-        // Cap libass raster resolution: 720p on constrained 32-bit TV, 1080p on 64-bit
-        val maxRenderW = if (isConstrainedMemory) 1280 else 1920
-        val maxRenderH = if (isConstrainedMemory) 720 else 1080
-        val scale = minOf(1.0f, maxRenderW.toFloat() / cw.toFloat(), maxRenderH.toFloat() / ch.toFloat())
-        val frameW = (cw * scale).roundToInt().coerceAtLeast(64)
-        val frameH = (ch * scale).roundToInt().coerceAtLeast(64)
+        val (frameW, frameH) = computeAssRenderSize(cw, ch, isConstrainedMemory)
+        val scaleX = frameW.toFloat() / cw.toFloat()
+        val scaleY = frameH.toFloat() / ch.toFloat()
 
-        val marginL = (contentRect.left * scale).roundToInt()
-        val marginT = (contentRect.top * scale).roundToInt()
-        val marginR = ((cw - contentRect.right) * scale).roundToInt()
-        val marginB = ((ch - contentRect.bottom) * scale).roundToInt()
+        val marginL = (contentRect.left * scaleX).roundToInt()
+        val marginT = (contentRect.top * scaleY).roundToInt()
+        val marginR = ((cw - contentRect.right) * scaleX).roundToInt()
+        val marginB = ((ch - contentRect.bottom) * scaleY).roundToInt()
 
         val key = "$frameW:$frameH:$vidW:$vidH:$marginT:$marginB:$marginL:$marginR:$sar"
         if (key == lastGeometryKey) return
@@ -484,12 +512,8 @@ private class SubtitleOverlayContainer(
             }
         }
 
-        // Dirty-rect premultiplied Bitmap direct C write path
-        val maxRenderW = if (isConstrainedMemory) 1280 else 1920
-        val maxRenderH = if (isConstrainedMemory) 720 else 1080
-        val scale = minOf(1.0f, maxRenderW.toFloat() / width.toFloat(), maxRenderH.toFloat() / height.toFloat())
-        val targetW = (width * scale).roundToInt().coerceAtLeast(64)
-        val targetH = (height * scale).roundToInt().coerceAtLeast(64)
+        // Dirty-rect premultiplied Bitmap direct C write path（与 syncGeometryIfNeeded 共用方向自适应分辨率计算）
+        val (targetW, targetH) = computeAssRenderSize(width, height, isConstrainedMemory)
 
         var bmp = assBitmap
         if (bmp == null || bmp.isRecycled || bmp.width != targetW || bmp.height != targetH) {
@@ -669,6 +693,7 @@ private class AssGlTextureView(
     context: Context,
     private val onGlReady: () -> Unit,
     private val onGlFailure: () -> Unit,
+    private val onGlSizeChanged: () -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -717,6 +742,7 @@ private class AssGlTextureView(
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         surfaceW = width
         surfaceH = height
+        onGlSizeChanged()
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {

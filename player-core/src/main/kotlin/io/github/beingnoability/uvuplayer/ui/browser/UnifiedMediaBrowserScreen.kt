@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -124,7 +126,6 @@ interface MediaBrowserAdapter {
     /** 当前排序形态，驱动大目录系统语言快速索引 / 比例滚动轴自适应切换。 */
     val indexOrder: BrowserIndexOrder get() = BrowserIndexOrder.DIRS_FIRST_NAME_ASC
     val initialStack: List<BrowserCrumb>
-    val showBreadcrumb: Boolean get() = true
     val credentialUnavailable: Boolean get() = false
     val credentialUnavailableMessage: String get() = "凭据已失效，请重新配置连接"
     val emptyTitle: String get() = "该目录没有视频或子目录"
@@ -155,7 +156,11 @@ interface MediaBrowserAdapter {
     fun onSearchBack() = Unit
 
     @Composable
-    fun TopBarTitleInSearch(currentPath: String) = Unit
+    fun TopBarTitleInSearch(
+        currentPath: String,
+        inputFocusRequester: FocusRequester,
+        downFocusRequester: FocusRequester,
+    ) = Unit
 
     @Composable
     fun TopBarActions(currentPath: String) = Unit
@@ -165,6 +170,7 @@ interface MediaBrowserAdapter {
         source: MediaSource,
         currentPath: String,
         navigator: BrowserNavigator,
+        firstActionFocusRequester: FocusRequester,
         onPlay: (PlayableMedia) -> Unit,
     ) = Unit
 
@@ -214,10 +220,14 @@ fun UnifiedMediaBrowserScreen(
     val firstEntryFocusRequester = remember { FocusRequester() }
     val jumpTargetFocusRequester = remember { FocusRequester() }
     val retryFocusRequester = remember { FocusRequester() }
+    val searchInputFocusRequester = remember { FocusRequester() }
+    val searchFirstActionFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var showTvJumpDialog by remember(adapter.saveKey) { mutableStateOf(false) }
     var lastTvFocusedIndex by remember(adapter.saveKey) { mutableIntStateOf(0) }
     var pendingTvFocusIndex by remember(adapter.saveKey) { mutableStateOf<Int?>(null) }
+    val savedIndexByPath = remember(adapter.saveKey) { mutableMapOf<String, Int>() }
+    var pullRefreshRequested by remember(adapter.saveKey) { mutableStateOf(false) }
 
     var pathStack by rememberSaveable(adapter.saveKey, stateSaver = BrowserCrumbListSaver) {
         mutableStateOf(adapter.initialStack)
@@ -265,12 +275,14 @@ fun UnifiedMediaBrowserScreen(
         }
     }
 
-    // 切换目录时归零滚动位置并关闭 TV 快速跳转浮层
+    // 切换目录时关闭 TV 快速跳转浮层；仅前进导航立即归零，返回导航等待加载后恢复上次行焦点/滚动位置
     LaunchedEffect(currentCrumb.path) {
         showTvJumpDialog = false
         pendingTvFocusIndex = null
         lastTvFocusedIndex = 0
-        listState.scrollToItem(0)
+        if (isForwardNavigation || !savedIndexByPath.containsKey(currentCrumb.path)) {
+            listState.scrollToItem(0)
+        }
     }
 
     // TV 端快速跳转/翻页后将 D-Pad 焦点精准落至目标行（等待浮层关闭与目标行挂载双帧）
@@ -322,10 +334,12 @@ fun UnifiedMediaBrowserScreen(
             progressMap = result.progress
             loadedProgressVersion = result.sorted to result.versionAtLoad
             loading = false
+            pullRefreshRequested = false
             currentAdapter.onEntriesLoaded(effectiveStack, result.sorted, isForwardNavigation, navigator)
         }.onFailure { err ->
             error = currentAdapter.formatLoadError(err)
             loading = false
+            pullRefreshRequested = false
         }
     }
 
@@ -366,19 +380,43 @@ fun UnifiedMediaBrowserScreen(
         loadedProgressVersion = current to playbackChangeVersion
     }
 
+    // TV 进入搜索覆盖层时自动将 D-Pad 焦点落至顶栏搜索框，下键直达首条结果或停止按钮
+    LaunchedEffect(isTv, adapter.searchOverlayActive) {
+        if (isTv && adapter.searchOverlayActive) {
+            withFrameNanos { }
+            runCatching { searchInputFocusRequester.requestFocus() }
+        }
+    }
+
     LaunchedEffect(isTv, loading, error, currentCrumb.path, entries?.size, adapter.searchOverlayActive) {
-        if (!isTv || loading || adapter.searchOverlayActive) return@LaunchedEffect
+        if (loading || adapter.searchOverlayActive) return@LaunchedEffect
+        val loadedEntries = entries
+        if (!isForwardNavigation && !loadedEntries.isNullOrEmpty()) {
+            val savedIdx = savedIndexByPath.remove(currentCrumb.path)
+            if (savedIdx != null && savedIdx > 0) {
+                val clamped = savedIdx.coerceIn(0, loadedEntries.lastIndex)
+                if (isTv) {
+                    lastTvFocusedIndex = clamped
+                    pendingTvFocusIndex = clamped
+                    return@LaunchedEffect
+                } else {
+                    listState.scrollToItem(clamped)
+                    return@LaunchedEffect
+                }
+            }
+        }
+        if (!isTv) return@LaunchedEffect
         // 等待 LazyColumn 首帧完成 Subcompose 布局后再请求首行焦点，避免未挂载时 requestFocus 被静默吞掉
         withFrameNanos { }
         when {
             error != null -> runCatching { retryFocusRequester.requestFocus() }
-            !entries.isNullOrEmpty() -> {
+            !loadedEntries.isNullOrEmpty() -> {
                 if (runCatching { firstEntryFocusRequester.requestFocus() }.isFailure) {
                     withFrameNanos { }
                     runCatching { firstEntryFocusRequester.requestFocus() }
                 }
             }
-            entries != null -> runCatching { backFocusRequester.requestFocus() }
+            loadedEntries != null -> runCatching { backFocusRequester.requestFocus() }
         }
     }
 
@@ -408,16 +446,16 @@ fun UnifiedMediaBrowserScreen(
                     Modifier
                 },
                 title = {
-                    when {
-                        adapter.searchOverlayActive -> adapter.TopBarTitleInSearch(currentCrumb.path)
-                        adapter.showBreadcrumb -> Breadcrumb(
+                    if (adapter.searchOverlayActive) {
+                        adapter.TopBarTitleInSearch(
+                            currentPath = currentCrumb.path,
+                            inputFocusRequester = searchInputFocusRequester,
+                            downFocusRequester = searchFirstActionFocusRequester,
+                        )
+                    } else {
+                        Breadcrumb(
                             names = effectiveStack.map { it.name },
                             onNavigate = navigator::navigateToIndex,
-                        )
-                        else -> Text(
-                            text = currentCrumb.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -469,6 +507,7 @@ fun UnifiedMediaBrowserScreen(
                         source = source,
                         currentPath = currentCrumb.path,
                         navigator = navigator,
+                        firstActionFocusRequester = searchFirstActionFocusRequester,
                         onPlay = onPlay,
                     )
                 }
@@ -528,98 +567,118 @@ fun UnifiedMediaBrowserScreen(
                                 )
                             }
                             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(
-                                            if (isTv && fastIndex.showFastNavigation) {
-                                                Modifier.onPreviewKeyEvent { keyEvent ->
-                                                    if (keyEvent.type != KeyEventType.KeyDown || showTvJumpDialog) {
-                                                        return@onPreviewKeyEvent false
+                                val renderEntriesList: @Composable () -> Unit = {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (isTv && fastIndex.showFastNavigation) {
+                                                    Modifier.onPreviewKeyEvent { keyEvent ->
+                                                        if (keyEvent.type != KeyEventType.KeyDown || showTvJumpDialog) {
+                                                            return@onPreviewKeyEvent false
+                                                        }
+                                                        when (keyEvent.key) {
+                                                            Key.DirectionRight -> if (fastIndex.useAlphabeticIndex) {
+                                                                showTvJumpDialog = true
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                            Key.PageDown, Key.ChannelDown -> {
+                                                                val baseIdx = pendingTvFocusIndex ?: lastTvFocusedIndex
+                                                                val next = (baseIdx + 10)
+                                                                    .coerceAtMost(visibleEntries.lastIndex)
+                                                                pendingTvFocusIndex = next
+                                                                true
+                                                            }
+                                                            Key.PageUp, Key.ChannelUp -> {
+                                                                val baseIdx = pendingTvFocusIndex ?: lastTvFocusedIndex
+                                                                val prev = (baseIdx - 10).coerceAtLeast(0)
+                                                                pendingTvFocusIndex = prev
+                                                                true
+                                                            }
+                                                            else -> false
+                                                        }
                                                     }
-                                                    when (keyEvent.key) {
-                                                        Key.DirectionRight -> if (fastIndex.useAlphabeticIndex) {
-                                                            showTvJumpDialog = true
-                                                            true
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        contentPadding = listContentPadding,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            visibleEntries,
+                                            key = { _, it -> "${if (it.isDirectory) "dir" else "file"}:${it.path}" },
+                                        ) { index, entry ->
+                                            val rowFocusModifier = when {
+                                                index == pendingTvFocusIndex -> Modifier.focusRequester(jumpTargetFocusRequester)
+                                                index == 0 -> Modifier.focusRequester(firstEntryFocusRequester)
+                                                else -> Modifier
+                                            }.then(
+                                                if (isTv) {
+                                                    Modifier.onFocusChanged { st ->
+                                                        if (st.isFocused) lastTvFocusedIndex = index
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            EntryRow(
+                                                entry = entry,
+                                                playbackRecord = if (entry.isDirectory) null else progressMap[adapter.mediaKeyFor(entry)],
+                                                modifier = rowFocusModifier,
+                                                onClick = {
+                                                    if (entry.isDirectory) {
+                                                        // 仅用户显式点击目录时记录父目录焦位/滚动位，避免自动进季覆盖用户位置
+                                                        savedIndexByPath[currentCrumb.path] = if (isTv) {
+                                                            index
                                                         } else {
-                                                            false
+                                                            listState.firstVisibleItemIndex
                                                         }
-                                                        Key.PageDown, Key.ChannelDown -> {
-                                                            val baseIdx = pendingTvFocusIndex ?: lastTvFocusedIndex
-                                                            val next = (baseIdx + 10)
-                                                                .coerceAtMost(visibleEntries.lastIndex)
-                                                            pendingTvFocusIndex = next
-                                                            true
-                                                        }
-                                                        Key.PageUp, Key.ChannelUp -> {
-                                                            val baseIdx = pendingTvFocusIndex ?: lastTvFocusedIndex
-                                                            val prev = (baseIdx - 10).coerceAtLeast(0)
-                                                            pendingTvFocusIndex = prev
-                                                            true
-                                                        }
-                                                        else -> false
-                                                    }
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    contentPadding = listContentPadding,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    itemsIndexed(
-                                        visibleEntries,
-                                        key = { _, it -> "${if (it.isDirectory) "dir" else "file"}:${it.path}" },
-                                    ) { index, entry ->
-                                        val rowFocusModifier = when {
-                                            index == pendingTvFocusIndex -> Modifier.focusRequester(jumpTargetFocusRequester)
-                                            index == 0 -> Modifier.focusRequester(firstEntryFocusRequester)
-                                            else -> Modifier
-                                        }.then(
-                                            if (isTv) {
-                                                Modifier.onFocusChanged { st ->
-                                                    if (st.isFocused) lastTvFocusedIndex = index
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        EntryRow(
-                                            entry = entry,
-                                            playbackRecord = if (entry.isDirectory) null else progressMap[adapter.mediaKeyFor(entry)],
-                                            modifier = rowFocusModifier,
-                                            onClick = {
-                                                if (entry.isDirectory) {
-                                                    navigator.push(adapter.buildChildCrumb(currentCrumb.path, entry))
-                                                } else if (!playing) {
-                                                    playing = true
-                                                    scope.launch {
-                                                        try {
-                                                            runSuspendCatching {
-                                                                withContext(Dispatchers.IO) {
-                                                                    source.resolvePlayMediaWithQueue(entry, visibleEntries)
-                                                                }
-                                                            }.fold(
-                                                                onSuccess = onPlay,
-                                                                onFailure = { error = adapter.playErrorMessage },
-                                                            )
-                                                        } finally {
-                                                            playing = false
+                                                        navigator.push(adapter.buildChildCrumb(currentCrumb.path, entry))
+                                                    } else if (!playing) {
+                                                        playing = true
+                                                        scope.launch {
+                                                            try {
+                                                                runSuspendCatching {
+                                                                    withContext(Dispatchers.IO) {
+                                                                        source.resolvePlayMediaWithQueue(entry, visibleEntries)
+                                                                    }
+                                                                }.fold(
+                                                                    onSuccess = onPlay,
+                                                                    onFailure = { error = adapter.playErrorMessage },
+                                                                )
+                                                            } finally {
+                                                                playing = false
+                                                            }
                                                         }
                                                     }
-                                                }
-                                            },
-                                        )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
 
                                 if (isTv) {
+                                    renderEntriesList()
                                     TvBrowserPositionTrack(
                                         listState = listState,
                                         totalCount = fastIndex.totalCount,
                                     )
                                 } else {
+                                    // 仅包裹 LazyColumn，保持右侧 PhoneBrowserFastNavigator 位于外层 Box 同级上方，防拖拽索引栏误触发下拉刷新
+                                    PullToRefreshBox(
+                                        isRefreshing = pullRefreshRequested && loading,
+                                        onRefresh = {
+                                            pullRefreshRequested = true
+                                            retryTrigger++
+                                        },
+                                        modifier = Modifier.fillMaxSize().clipToBounds(),
+                                    ) {
+                                        renderEntriesList()
+                                    }
                                     PhoneBrowserFastNavigator(
                                         listState = listState,
                                         fastIndex = fastIndex,

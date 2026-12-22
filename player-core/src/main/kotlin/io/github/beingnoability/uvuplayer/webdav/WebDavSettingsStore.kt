@@ -4,10 +4,8 @@ import android.content.Context
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchTimeout
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
+import io.github.beingnoability.uvuplayer.domain.snapBrowserSearchDepthLimit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -20,25 +18,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/**
+ * 跨协议文件浏览偏好（WebDAV / SMB / Local 统一消费）：
+ * - `webdavSortPreset`：浏览页顶栏原地排序并双向持久化；
+ * - `webdavAutoEnterSeasonFolder`：WebDAV / SMB 共用自动进入季度子目录；
+ * - `webdavSearchDepthLimit`：WebDAV / SMB 统一搜索递归深度（合法档位 `{0, 2, 3, 5}`，0=仅当前目录）。
+ */
 data class WebDavSettingsState(
-    val webdavDefaultDirectory: String = "/",
     val webdavSortPreset: WebDavSortPreset = WebDavSortPreset.DEFAULT,
-    val webdavShowBreadcrumb: Boolean = true,
     val webdavAutoEnterSeasonFolder: Boolean = false,
-    val webdavSeasonFolderPattern: String = "Season*",
-    val webdavEnableSearch: Boolean = true,
-    val webdavSearchScope: WebDavSearchScope = WebDavSearchScope.CURRENT_WITH_DEPTH,
     val webdavSearchDepthLimit: Int = 3,
-    val webdavSearchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
-    val webdavSearchTimeout: WebDavSearchTimeout = WebDavSearchTimeout.SECONDS_30,
-    val webdavSearchRequestInterval: Int = 100,
-    val webdavSearchMaxResults: Int = 500,
 )
 
-/**
- * 独立 WebDAV 浏览与搜索设置存储：
- * 从全局 SettingsState 剥离 12 项配置，严格沿用原 DataStore 键名以保证存量用户配置零丢失迁移。
- */
 class WebDavSettingsStore(
     private val storage: Storage,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -69,7 +60,8 @@ class WebDavSettingsStore(
     suspend fun update(transform: (WebDavSettingsState) -> WebDavSettingsState) {
         loadComplete.await()
         updateMutex.withLock {
-            val next = transform(_state.value)
+            val raw = transform(_state.value)
+            val next = raw.copy(webdavSearchDepthLimit = snapBrowserSearchDepthLimit(raw.webdavSearchDepthLimit))
             storage.edit { writeToBatch(next) }
             _state.value = next
         }
@@ -98,52 +90,27 @@ class WebDavSettingsStore(
         suspend fun readInt(key: String, default: Int = 0): Int =
             if (snapshot != null) snapshot.getInt(key, default) else storage.getInt(key, default)
 
+        val storedDepth = readInt(KEY_SEARCH_DEPTH_LIMIT, 3)
         return WebDavSettingsState(
-            webdavDefaultDirectory = readString(KEY_DEFAULT_DIRECTORY, "/") ?: "/",
             webdavSortPreset = WebDavSortPreset.fromValue(readString(KEY_SORT_PRESET, "default")),
-            webdavShowBreadcrumb = readBoolean(KEY_SHOW_BREADCRUMB, true),
             webdavAutoEnterSeasonFolder = readBoolean(KEY_AUTO_ENTER_SEASON_FOLDER, false),
-            webdavSeasonFolderPattern = readString(KEY_SEASON_FOLDER_PATTERN, "Season*") ?: "Season*",
-            webdavEnableSearch = readBoolean(KEY_ENABLE_SEARCH, true),
-            webdavSearchScope = WebDavSearchScope.fromValue(readString(KEY_SEARCH_SCOPE, "current_with_depth")),
-            webdavSearchDepthLimit = readInt(KEY_SEARCH_DEPTH_LIMIT, 3),
-            webdavSearchTargets = WebDavSearchTarget.fromValues(
-                readString(KEY_SEARCH_TARGETS, "folder,video")?.split(",").orEmpty(),
-            ),
-            webdavSearchTimeout = WebDavSearchTimeout.fromSeconds(readInt(KEY_SEARCH_TIMEOUT, 30)),
-            webdavSearchRequestInterval = readInt(KEY_SEARCH_REQUEST_INTERVAL, 100),
-            webdavSearchMaxResults = readInt(KEY_SEARCH_MAX_RESULTS, 500),
+            webdavSearchDepthLimit = snapBrowserSearchDepthLimit(storedDepth),
         )
     }
 
     private fun StorageBatch.writeToBatch(s: WebDavSettingsState) {
-        putString(KEY_DEFAULT_DIRECTORY, s.webdavDefaultDirectory)
         putString(KEY_SORT_PRESET, s.webdavSortPreset.value)
-        putBoolean(KEY_SHOW_BREADCRUMB, s.webdavShowBreadcrumb)
         putBoolean(KEY_AUTO_ENTER_SEASON_FOLDER, s.webdavAutoEnterSeasonFolder)
-        putString(KEY_SEASON_FOLDER_PATTERN, s.webdavSeasonFolderPattern)
-        putBoolean(KEY_ENABLE_SEARCH, s.webdavEnableSearch)
-        putString(KEY_SEARCH_SCOPE, s.webdavSearchScope.value)
-        putInt(KEY_SEARCH_DEPTH_LIMIT, s.webdavSearchDepthLimit)
-        putString(KEY_SEARCH_TARGETS, s.webdavSearchTargets.joinToString(",") { it.value })
-        putInt(KEY_SEARCH_TIMEOUT, s.webdavSearchTimeout.seconds)
-        putInt(KEY_SEARCH_REQUEST_INTERVAL, s.webdavSearchRequestInterval)
-        putInt(KEY_SEARCH_MAX_RESULTS, s.webdavSearchMaxResults)
+        putInt(KEY_SEARCH_DEPTH_LIMIT, snapBrowserSearchDepthLimit(s.webdavSearchDepthLimit))
     }
 
     companion object {
-        const val KEY_DEFAULT_DIRECTORY = "webdavDefaultDirectory"
         const val KEY_SORT_PRESET = "webdavSortPreset"
-        const val KEY_SHOW_BREADCRUMB = "webdavShowBreadcrumb"
         const val KEY_AUTO_ENTER_SEASON_FOLDER = "webdavAutoEnterSeasonFolder"
-        const val KEY_SEASON_FOLDER_PATTERN = "webdavSeasonFolderPattern"
-        const val KEY_ENABLE_SEARCH = "webdavEnableSearch"
-        const val KEY_SEARCH_SCOPE = "webdavSearchScope"
         const val KEY_SEARCH_DEPTH_LIMIT = "webdavSearchDepthLimit"
-        const val KEY_SEARCH_TARGETS = "webdavSearchTargets"
-        const val KEY_SEARCH_TIMEOUT = "webdavSearchTimeout"
-        const val KEY_SEARCH_REQUEST_INTERVAL = "webdavSearchRequestInterval"
-        const val KEY_SEARCH_MAX_RESULTS = "webdavSearchMaxResults"
+        const val DEFAULT_SEARCH_TIMEOUT_SECONDS = 30
+        const val DEFAULT_SEARCH_REQUEST_INTERVAL_MS = 100
+        const val DEFAULT_SEARCH_MAX_RESULTS = 500
     }
 }
 

@@ -97,6 +97,7 @@ data class PlaybackMediaSource(
     val siblingByteSourceOpener: ((fileName: String) -> MediaByteSource?)? = null,
     val mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
     val probeResult: ContainerProbeResult? = null,
+    val allowInsecureTls: Boolean = false,
 )
 
 /**
@@ -148,7 +149,6 @@ interface PlaybackEngine : AutoCloseable {
     fun applySubtitleStyle(style: SubtitleStyleConfig)
     fun setSubtitleDelayMs(delayMs: Long)
     fun setAudioDelayMs(delayMs: Long)
-    fun setHdrMode(mode: HdrMode)
     fun setVideoAspectMode(mode: VideoAspectMode)
     fun setVideoZoom(zoomFactor: Float)
 

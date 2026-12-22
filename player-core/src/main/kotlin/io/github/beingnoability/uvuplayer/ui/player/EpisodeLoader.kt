@@ -22,7 +22,6 @@ import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
@@ -106,12 +105,10 @@ data class PlayerSessionSettings(
     val enginePreference: EnginePreference = EnginePreference.AUTO,
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
-    val hdrMode: HdrMode = HdrMode.AUTO,
     val hwdec: String = "auto-copy",
     val audioOutput: String = "audiotrack",
     val cacheSize: Int = 64,
     val cacheSecs: Int = 20,
-    val allowTlsInsecure: Boolean = false,
     val logLevel: String = "info",
     val enableLogs: Boolean = false,
     val subtitleFont: String = "",
@@ -148,7 +145,6 @@ data class PlayerSessionSettings(
         incoming
     } else {
         incoming.copy(
-            hdrMode = if (incoming.hdrMode != previousGlobal.hdrMode) incoming.hdrMode else hdrMode,
             hwdec = if (incoming.hwdec != previousGlobal.hwdec) incoming.hwdec else hwdec,
             audioOutput = if (incoming.audioOutput != previousGlobal.audioOutput) incoming.audioOutput else audioOutput,
             subtitleScale = if (incoming.subtitleScale != previousGlobal.subtitleScale) incoming.subtitleScale else subtitleScale,
@@ -186,9 +182,16 @@ data class PreparedEpisodeInfo(
     val logicalPath: String = "",
     val smbConnection: SmbConnection? = null,
     val smbRelativePath: String? = null,
+    val allowInsecureTls: Boolean = false,
 ) {
     override fun toString(): String =
         "PreparedEpisodeInfo(recordKey=$recordKey, providerId=$providerId, playTitle=$playTitle, headers=<redacted>)"
+}
+
+/** 单次会话双向切核覆盖（不改动全局 `EnginePreference`）。 */
+sealed interface SessionEngineOverride {
+    data object ForceMedia3 : SessionEngineOverride
+    data class ForceMpv(val profile: MpvLaunchProfile) : SessionEngineOverride
 }
 
 data class PlayerSessionUiState(
@@ -206,7 +209,6 @@ data class PlayerSessionUiState(
     val showSiblingSubDialog: Boolean = false,
     val showEpisodeSheet: Boolean = false,
     val currentHwdec: String = "auto-copy",
-    val currentHdrMode: HdrMode = HdrMode.AUTO,
     val currentAudioOutput: String = "audiotrack",
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
     val subScale: Float = 1.0f,
@@ -214,6 +216,7 @@ data class PlayerSessionUiState(
     val subBold: Boolean = false,
     val subStyleOverride: String = "no",
     val subDelaySec: Double = 0.0,
+    val audioDelayMs: Long = 0L,
     val hdrOverlayBrightness: Float = 0.72f,
     val danmakuAboveSubtitles: Boolean = true,
     val videoAspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode =
@@ -221,13 +224,15 @@ data class PlayerSessionUiState(
     val activeVideoZoom: Float = 1f,
     val activeSideDrawerExtId: String? = null,
     val selectedPortraitCompanionExtId: String? = null,
+    val autoNextCountdownSec: Int? = null,
+    val autoNextTargetTitle: String? = null,
+    val autoNextTargetIndex: Int? = null,
     val episodeGeneration: Long = 0L,
 ) {
     fun syncFromSettings(previous: PlayerSessionSettings, effective: PlayerSessionSettings): PlayerSessionUiState {
         val initialized = currentRequest != null
         return copy(
             currentHwdec = if (!initialized || previous.hwdec != effective.hwdec) effective.hwdec else currentHwdec,
-            currentHdrMode = if (!initialized || previous.hdrMode != effective.hdrMode) effective.hdrMode else currentHdrMode,
             currentAudioOutput = if (!initialized || previous.audioOutput != effective.audioOutput) effective.audioOutput else currentAudioOutput,
             tvRefreshRateMode = effective.tvRefreshRateMode,
             subScale = if (!initialized || previous.subtitleScale != effective.subtitleScale) effective.subtitleScale else subScale,
@@ -254,7 +259,6 @@ data class PlayerSessionUiState(
             queue = request.queue,
             isPreparing = true,
             currentHwdec = settings.hwdec,
-            currentHdrMode = settings.hdrMode,
             currentAudioOutput = settings.audioOutput,
             tvRefreshRateMode = settings.tvRefreshRateMode,
             subScale = settings.subtitleScale,
@@ -363,6 +367,7 @@ internal class EpisodeLoader(
                 logicalPath = provider.resolveLogicalPath(target),
                 smbConnection = target.smbConnection,
                 smbRelativePath = target.smbRelativePath,
+                allowInsecureTls = target.allowInsecureTls,
             )
             target to episodeInfo
         }
@@ -374,7 +379,7 @@ internal class EpisodeLoader(
         queue: PlaybackQueue?,
         hadNonZeroZoom: Boolean,
         logger: AppLogger?,
-        overrideMpvFallbackProfile: MpvLaunchProfile? = null,
+        engineOverride: SessionEngineOverride? = null,
     ): Result<Pair<PlaybackEngineKind, PlaybackMediaSource>> {
         pendingRuntimeFallbackProfile = null
         val playerConfig = buildPlayerConfig(settings, prepared)
@@ -385,14 +390,41 @@ internal class EpisodeLoader(
                 engine.beginSourceSwitch()
             }
 
-            if (overrideMpvFallbackProfile != null) {
-                val mediaSource = baseSource.copy(mpvProfile = overrideMpvFallbackProfile)
-                engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, overrideMpvFallbackProfile)
-                if (hadNonZeroZoom) {
-                    engine.setVideoZoom(1.0f)
+            when (engineOverride) {
+                is SessionEngineOverride.ForceMpv -> {
+                    val extraSmbSiblings = if (prepared.smbConnection != null &&
+                        prepared.smbRelativePath != null &&
+                        prepared.smbRelativePath.endsWith(".mkv", ignoreCase = true)
+                    ) {
+                        withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
+                            withContext(Dispatchers.IO) {
+                                listSmbOrderedChapterSiblings(prepared.smbConnection, prepared.smbRelativePath)
+                            }
+                        }.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    val mediaSource = baseSource.copy(
+                        mpvProfile = engineOverride.profile,
+                        siblingNamesInDir = (baseSource.siblingNamesInDir + extraSmbSiblings).distinct(),
+                    )
+                    engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, engineOverride.profile)
+                    if (hadNonZeroZoom) {
+                        engine.setVideoZoom(1.0f)
+                    }
+                    engine.load(mediaSource)
+                    return@runSuspendCatching PlaybackEngineKind.MPV to mediaSource
                 }
-                engine.load(mediaSource)
-                return@runSuspendCatching PlaybackEngineKind.MPV to mediaSource
+                SessionEngineOverride.ForceMedia3 -> {
+                    val mediaSource = baseSource.copy(mpvProfile = MpvLaunchProfile.COMPAT_SW)
+                    engine.ensureEngine(PlaybackEngineKind.MEDIA3, playerConfig, MpvLaunchProfile.COMPAT_SW)
+                    if (hadNonZeroZoom) {
+                        engine.setVideoZoom(1.0f)
+                    }
+                    engine.load(mediaSource)
+                    return@runSuspendCatching PlaybackEngineKind.MEDIA3 to mediaSource
+                }
+                null -> Unit
             }
 
             // 1. 仅在 AUTO 模式下执行 <50ms 容器轻探测决定主核或兼容核；超时取消时同步 abort 底层 SMB/HTTP 阻塞读
@@ -421,15 +453,17 @@ internal class EpisodeLoader(
 
             // 远端有序章节 / 片段链接 MKV：按需扫描同目录真实 .mkv/.mka 文件名，覆盖队列外的 OP/ED 外部片段
             // （同时兼容用户强制选择 MPV 跳过播前探测的 MKV 场景）
+            val smbConn = prepared.smbConnection
+            val smbRelPath = prepared.smbRelativePath
             val shouldScanSmbSiblings = decision.engineKind == PlaybackEngineKind.MPV &&
-                prepared.smbConnection != null && prepared.smbRelativePath != null &&
+                smbConn != null && smbRelPath != null &&
                 (probe.hasOrderedChapters || probe.hasSegmentLinking ||
                     (settings.enginePreference == EnginePreference.MPV &&
-                        prepared.smbRelativePath.endsWith(".mkv", ignoreCase = true)))
+                        smbRelPath.endsWith(".mkv", ignoreCase = true)))
             val extraSmbSiblings = if (shouldScanSmbSiblings) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
-                        listSmbOrderedChapterSiblings(prepared.smbConnection!!, prepared.smbRelativePath!!)
+                        listSmbOrderedChapterSiblings(smbConn, smbRelPath)
                     }
                 }.orEmpty()
             } else {
@@ -461,16 +495,19 @@ internal class EpisodeLoader(
         onShowToast: (String) -> Unit,
         onSeekEvent: (Long) -> Unit,
         onResumeApplied: (Long?) -> Unit,
+        engineOverride: SessionEngineOverride? = null,
+        explicitResumeMs: Long? = null,
     ): Boolean {
         var readyState = withTimeoutOrNull(SESSION_LOAD_WAIT_TIMEOUT_MS) {
             engine.awaitCurrentLoadTerminal()
         }
         if (!isRequestActive()) return false
 
-        // 播前失败或首帧前运行期防漏网触发：AUTO 模式下透明应用内切换至瘦身 MPV 兼容核（零外部播放器）
+        // 播前失败或首帧前运行期防漏网触发：AUTO 模式下透明应用内切换至瘦身 MPV 兼容核（ForceMedia3 单次覆盖时抑制弹回）
         val runtimeFallbackProfile = pendingRuntimeFallbackProfile
         pendingRuntimeFallbackProfile = null
-        val shouldFallbackToMpv = loadedKind == PlaybackEngineKind.MEDIA3 &&
+        val shouldFallbackToMpv = engineOverride !is SessionEngineOverride.ForceMedia3 &&
+            loadedKind == PlaybackEngineKind.MEDIA3 &&
             settings.enginePreference == EnginePreference.AUTO &&
             (runtimeFallbackProfile != null ||
                 (readyState == PlaybackStatus.ERROR && isFallbackEligibleError(engine.state.value.error)))
@@ -502,7 +539,7 @@ internal class EpisodeLoader(
         }
         if (readyState == PlaybackStatus.ERROR) return false
 
-        val resumePosition = progressCoordinator.readResumePositionMs(prepared)
+        val resumePosition = progressCoordinator.readResumePositionMs(prepared, explicitResumeMs)
         var startPositionMs: Long? = null
         if (resumePosition != null) {
             awaitMediaMetadataReady(
@@ -580,7 +617,11 @@ internal class EpisodeLoader(
         if (prepared.playUrl.startsWith("http://", ignoreCase = true) ||
             prepared.playUrl.startsWith("https://", ignoreCase = true)
         ) {
-            val client = PlaybackOkHttpFactory.createPlaybackClient(prepared.playUrl, prepared.httpRedirectPolicy)
+            val client = PlaybackOkHttpFactory.createPlaybackClient(
+                initialUrl = prepared.playUrl,
+                redirectPolicy = prepared.httpRedirectPolicy,
+                allowInsecureTls = prepared.allowInsecureTls,
+            )
             val src = HttpRangeByteSource(
                 url = prepared.playUrl,
                 headers = prepared.headers,
@@ -674,6 +715,7 @@ internal class EpisodeLoader(
             siblingNamesInDir = siblingNames,
             siblingByteSourceOpener = siblingOpener,
             mpvProfile = profile,
+            allowInsecureTls = prepared.allowInsecureTls,
         )
     }
 
@@ -794,7 +836,8 @@ internal class EpisodeLoader(
         onSeekTo: (Long) -> Unit,
         onShowToast: (String) -> Unit,
         onPickLocalFile: (Array<String>, (String) -> Unit) -> Unit,
-        overrideMpvFallbackProfile: MpvLaunchProfile? = null,
+        engineOverride: SessionEngineOverride? = null,
+        explicitResumeMs: Long? = null,
     ): Pair<ActiveEpisodeSnapshot, PreparedEpisodeInfo>? {
         val (_, prepared) = prepareEpisode(request).getOrElse { err ->
             if (isRequestActive()) onError(err.message ?: "无法加载播放凭据")
@@ -811,7 +854,7 @@ internal class EpisodeLoader(
             queue = request.queue,
             hadNonZeroZoom = hadNonZeroZoom,
             logger = logger,
-            overrideMpvFallbackProfile = overrideMpvFallbackProfile,
+            engineOverride = engineOverride,
         ).getOrElse { err ->
             onError(err.message ?: "加载播放源失败")
             return null
@@ -846,6 +889,8 @@ internal class EpisodeLoader(
             onShowToast = onShowToast,
             onSeekEvent = onSeekEvent,
             onResumeApplied = onResumeApplied,
+            engineOverride = engineOverride,
+            explicitResumeMs = explicitResumeMs,
         )
         return if (started && isRequestActive()) episodeSnapshot to prepared else null
     }
@@ -853,10 +898,8 @@ internal class EpisodeLoader(
     internal fun buildRuntimePlayerConfig(settings: PlayerSessionSettings): PlayerConfig = PlayerConfig(
         hwdec = settings.hwdec,
         audioOutput = settings.audioOutput,
-        hdrMode = settings.hdrMode,
         cacheSize = if (platformInfo.isConstrainedMemoryDevice) settings.cacheSize.coerceAtMost(24) else settings.cacheSize,
         cacheSecs = settings.cacheSecs,
-        allowTlsInsecure = settings.allowTlsInsecure,
         enableLogs = settings.enableLogs,
         logLevel = settings.logLevel,
         subtitleFont = settings.subtitleFont,

@@ -169,7 +169,7 @@ fun SubtitleFontsSlot(
                 add(
                     FontChoiceItem(
                         key = "default",
-                        label = "系统默认（跟随 mpv）",
+                        label = "系统默认（自动回落）",
                         subtitle = "留空由播放内核自动回落",
                         fontFamily = "",
                         fontDir = null,

@@ -56,6 +56,7 @@ class WebDavConnectionRepositoryTest {
                 username = "dav-user",
                 password = cipher.protect("webdav:valid-aad:password", "dav pass"),
                 sort_order = 0,
+                allow_insecure_tls = 0L,
             )
             val brokenCiphertext = PROTECTED_CREDENTIAL_PREFIX + "not-valid-dpapi"
             database.webdavQueries.insert(
@@ -65,6 +66,7 @@ class WebDavConnectionRepositoryTest {
                 username = "broken-user",
                 password = brokenCiphertext,
                 sort_order = 1,
+                allow_insecure_tls = 0L,
             )
             database.webdavQueries.insert(
                 id = "cross-purpose",
@@ -73,6 +75,7 @@ class WebDavConnectionRepositoryTest {
                 username = "cross-user",
                 password = cipher.protect("smb:cross-purpose:password", "wrong-aad"),
                 sort_order = 2,
+                allow_insecure_tls = 0L,
             )
 
             val loaded = repository.loadAll()
@@ -87,7 +90,7 @@ class WebDavConnectionRepositoryTest {
             assertFalse(loaded[1].toString().contains("broken-user-password"))
             assertEquals(
                 brokenCiphertext,
-                database.webdavQueries.listAll { id, _, _, _, password, _ -> id to password }
+                database.webdavQueries.listAll { id, _, _, _, password, _, _ -> id to password }
                     .executeAsList().single { it.first == "broken" }.second,
             )
 
@@ -117,6 +120,7 @@ class WebDavConnectionRepositoryTest {
                 username = "  dav-user\t",
                 password = cipher.protect("webdav:trimmed:password", " secret "),
                 sort_order = 0,
+                allow_insecure_tls = 0L,
             )
 
             assertEquals(
@@ -376,14 +380,64 @@ class WebDavConnectionRepositoryTest {
     }
 
     private fun UvuPureDatabase.persistedBaseUrls(): List<String> =
-        webdavQueries.listAll { _, _, baseUrl, _, _, _ -> baseUrl }.executeAsList()
+        webdavQueries.listAll { _, _, baseUrl, _, _, _, _ -> baseUrl }.executeAsList()
 
     private fun UvuPureDatabase.persistedPasswords(): List<String> =
-        webdavQueries.listAll { _, _, _, _, password, _ -> password }.executeAsList()
+        webdavQueries.listAll { _, _, _, _, password, _, _ -> password }.executeAsList()
 
     private fun UvuPureDatabase.persistedPassword(id: String): String =
-        webdavQueries.listAll { storedId, _, _, _, password, _ -> storedId to password }
+        webdavQueries.listAll { storedId, _, _, _, password, _, _ -> storedId to password }
             .executeAsList().single { it.first == id }.second
+
+    @Test
+    fun `SQLDelight v1 到 v2 迁移无缝新增 allow_insecure_tls 列并保留旧连接为严格校验证书`() = runBlocking {
+        assertEquals(2L, UvuPureDatabase.Schema.version)
+        val directory = Files.createTempDirectory("uvu-webdav-migration-v1-v2-")
+        val databaseFile = directory.resolve("legacy.db")
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${databaseFile.toAbsolutePath()}")
+        try {
+            // 构造真实 v1 建表（不含 allow_insecure_tls 列）并写入历史连接行
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE WebDavConnectionEntity (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        base_url TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        password TEXT NOT NULL,
+                        sort_order INTEGER NOT NULL
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
+            val cipher = TestCredentialCipher()
+            val protectedPwd = cipher.protect("webdav:legacy-1:password", "old-pass")
+            driver.execute(
+                identifier = null,
+                sql = "INSERT INTO WebDavConnectionEntity (id, name, base_url, username, password, sort_order) VALUES ('legacy-1', '旧连接', 'https://nas.example.invalid/dav', 'admin', '$protectedPwd', 0)",
+                parameters = 0,
+            )
+
+            // 执行真实 SQLDelight 1 -> 2 迁移脚本
+            UvuPureDatabase.Schema.migrate(driver, 1L, 2L)
+
+            val database = UvuPureDatabase(driver)
+            val repository = WebDavConnectionRepository(database, cipher)
+            val loaded = repository.loadAll()
+            assertEquals(1, loaded.size)
+            assertEquals("legacy-1", loaded.single().id)
+            assertEquals("old-pass", loaded.single().password)
+            assertFalse(loaded.single().allowInsecureTls, "迁移后的既有连接默认必须严格校验 HTTPS 证书")
+
+            // 迁移后可正常写入并持久化 allowInsecureTls = true（且对 http:// 强制归 false）
+            repository.update(loaded.single().copy(allowInsecureTls = true))
+            assertTrue(repository.loadAll().single().allowInsecureTls)
+        } finally {
+            driver.close()
+            directory.toFile().deleteRecursively()
+        }
+    }
 
     @Test
     fun `selectWebDavConnectionForRecord按media_key精确命中且强制同源`() {

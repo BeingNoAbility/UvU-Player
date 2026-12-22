@@ -309,6 +309,62 @@ class AnimePluginMatchCacheAndSettingsTest {
         outDir.resolve("canonical-spi-android.json").writeText(spiJson)
     }
 
+    @Test
+    fun `portraitCommentsDefaultExpanded 默认展开且持久化, 源级自签仅限自定义镜像, 匹配缓存桶纳入一键清理`() = runBlocking {
+        val storage = InMemoryStorage()
+        val secretStorage = InMemorySecretStorage()
+        val store = AnimePluginSettingsStore(storage, secretStorage)
+        val defaults = store.ensureLoaded()
+        assertTrue(defaults.portraitCommentsDefaultExpanded)
+        assertTrue(defaults.bangumiDataSource.insecureOriginUrls().isEmpty())
+        assertTrue(defaults.dandanplayInsecureOriginUrls().isEmpty())
+
+        // 1. 竖屏评论默认展开设置可关闭并重新持久化读取
+        store.update { it.copy(portraitCommentsDefaultExpanded = false) }
+        val reloaded = AnimePluginSettingsStore(storage, secretStorage).ensureLoaded()
+        assertFalse(reloaded.portraitCommentsDefaultExpanded)
+
+        // 2. B2 源级自签仅对自定义 HTTPS 镜像生效：官方与内置网关始终返回空集合
+        val customBase = BangumiPluginSourceSettings(
+            preset = io.github.beingnoability.uvuplayer.bangumi.BangumiSourcePreset.CUSTOM,
+            customSiteBaseUrl = "https://mirror.example.invalid:8443",
+            customApiBaseUrl = "https://api.mirror.example.invalid:8443",
+            customNextApiBaseUrl = "https://next.mirror.example.invalid:8443",
+            customImageBaseUrl = "https://img.mirror.example.invalid:8443",
+            allowInsecureTls = true,
+        )
+        val customAccepted = customBase.copy(thirdPartyDisclaimerAcceptedFor = customBase.customIdentity())
+        assertEquals(4, customAccepted.insecureOriginUrls().size)
+        assertTrue(
+            customAccepted.copy(preset = io.github.beingnoability.uvuplayer.bangumi.BangumiSourcePreset.GATEWAY)
+                .insecureOriginUrls().isEmpty(),
+        )
+        assertTrue(
+            customAccepted.copy(preset = io.github.beingnoability.uvuplayer.bangumi.BangumiSourcePreset.OFFICIAL)
+                .insecureOriginUrls().isEmpty(),
+        )
+
+        // 3. 弹弹play 自签仅限关闭代理且填写非官方自定义地址
+        val officialDirect = AnimePluginSettings(
+            dandanplayUseProxy = false,
+            dandanplayBaseUrl = AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL,
+            dandanplayAllowInsecureTls = true,
+        )
+        assertTrue(officialDirect.dandanplayInsecureOriginUrls().isEmpty())
+        val customViaProxy = officialDirect.copy(
+            dandanplayUseProxy = true,
+            dandanplayBaseUrl = "https://dandan.local.invalid:8443",
+        )
+        assertTrue(customViaProxy.dandanplayInsecureOriginUrls().isEmpty())
+        val customDirect = customViaProxy.copy(dandanplayUseProxy = false)
+        assertEquals(setOf("https://dandan.local.invalid:8443"), customDirect.dandanplayInsecureOriginUrls())
+
+        // 4. 匹配缓存桶声明纳入一键清理
+        val buckets = AnimePlayerExtension().storageCacheBuckets()
+        val matchBucket = buckets.singleOrNull { it.id == "anime_match_cache" }
+        assertTrue(matchBucket != null && matchBucket.includeInClearAll)
+    }
+
     private class InMemoryStorage : Storage {
         private val map = LinkedHashMap<String, Any>()
         override suspend fun getString(key: String, default: String?): String? = map[key] as? String ?: default

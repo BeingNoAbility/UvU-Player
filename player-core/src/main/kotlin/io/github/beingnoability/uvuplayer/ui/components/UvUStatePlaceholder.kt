@@ -73,6 +73,7 @@ fun UvUEmptyPlaceholder(
     actionLabel: String? = null,
     actionIcon: ImageVector? = null,
     actionEnabled: Boolean = true,
+    actionButtonModifier: Modifier = Modifier,
     onAction: (() -> Unit)? = null,
 ) {
     Column(
@@ -100,7 +101,7 @@ fun UvUEmptyPlaceholder(
             Button(
                 onClick = onAction,
                 enabled = actionEnabled,
-                modifier = Modifier.tvFocusHighlight(),
+                modifier = actionButtonModifier.tvFocusHighlight(),
             ) {
                 if (actionIcon != null) {
                     Icon(actionIcon, contentDescription = null)

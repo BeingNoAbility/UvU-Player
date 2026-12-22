@@ -7,7 +7,10 @@ import io.github.beingnoability.uvuplayer.extension.parsePluginNetworkProxyUrl
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
@@ -16,42 +19,83 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
+/** HTTPS 严格源级标识 `(normalizedHost, port)`，用于按单连接/单镜像隔离自签证书放行。 */
+data class TlsAuthority(
+    val host: String,
+    val port: Int,
+)
+
+/** 解析 HTTPS URL 的规范 `(host, port)`；非 `https://` 或非法地址返回 `null`。 */
+fun parseHttpsAuthority(url: String?): TlsAuthority? {
+    val trimmed = url?.trim().orEmpty()
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    if (!parsed.isHttps) return null
+    val normalizedHost = normalizeTlsHost(parsed.host)
+    if (normalizedHost.isEmpty() || parsed.port !in 1..65535) return null
+    return TlsAuthority(host = normalizedHost, port = parsed.port)
+}
+
+internal fun normalizeTlsHost(raw: String): String {
+    val clean = raw.trim().removePrefix("[").removeSuffix("]").lowercase()
+    if (':' in clean) {
+        runCatching { InetAddress.getByName(clean).hostAddress?.lowercase() }
+            .getOrNull()
+            ?.let { return it }
+    }
+    return clean
+}
+
 /**
- * 全应用唯一 HTTP / TLS 运行时：
- * 物理隔离两套 [ConnectionPool] 与客户端集合：
- * - `strict`：始终使用系统默认 CA 与默认 [javax.net.ssl.HostnameVerifier]，绝不随用户开关降级；
- * - `customTls`：遵循用户显式授权的 [allowCustomInsecure] 策略，策略切换时仅驱逐 `customTls` 连接池，
- *   同时暴露 [rawOkHttpClient] 供 WebDAV Range 流式哈希复用（严禁经过插件代理）；
- * - `proxySlot`：有界单活跃插件代理槽位，使用 [InetSocketAddress.createUnresolved] 零主线程 DNS 解析，
- *   切换代理地址时自动关闭并回收旧连接池。
+ * 全应用唯一 HTTP / TLS 运行时（严格源级 `(host, port)` 隔离）：
+ * - `strict`：始终使用系统默认 CA 与默认 [javax.net.ssl.HostnameVerifier]，绝不放行任何自签证书；
+ * - `originScoped`：仅对调用方显式声明的 `(host, port)` 集合放行自签证书与主机名校验，
+ *   302 跳转至同主机异端口或公网 CDN 时自动恢复 100% 严格系统 CA 校验；
+ * - 有界 **LRU(max = 8)** 源级客户端槽位，共享单一 `customTlsConnectionPool` 与 `customTlsDispatcher`，
+ *   编辑/删除连接时可通过 [evictOrigin] 立即驱逐旧连接池并关闭对应 Ktor 客户端；
+ * - `proxySlot`：有界单活跃插件代理槽位，使用 [InetSocketAddress.createUnresolved] 零主线程 DNS 解析。
  */
 object AppHttpTlsRuntime : ExtensionHttpClientProvider {
-    private val policyLock = Any()
+    private const val MAX_ORIGIN_CLIENT_SLOTS = 8
 
-    @Volatile
-    private var allowCustomInsecure: Boolean = false
+    private val policyLock = Any()
 
     private val strictConnectionPool = ConnectionPool()
     private val customTlsConnectionPool = ConnectionPool()
+    private val customTlsDispatcher = Dispatcher()
+
+    private data class OriginClientCacheKey(
+        val authorities: Set<TlsAuthority>,
+        val proxyCanonicalUrl: String?,
+    )
+
+    private class OriginClientSlot(
+        val okHttpClient: OkHttpClient,
+        val ktorNoRedirect: HttpClient,
+        val ktorFollow: HttpClient,
+    ) {
+        fun closeQuietly() {
+            runCatching { ktorNoRedirect.close() }
+            runCatching { ktorFollow.close() }
+        }
+    }
 
     private class ProxyClientSlot(
         val canonicalUrl: String,
+        val javaProxy: Proxy,
         val strictPool: ConnectionPool,
         val customPool: ConnectionPool,
         val strictNoRedirect: HttpClient,
         val strictFollow: HttpClient,
-        val customNoRedirect: HttpClient,
-        val customFollow: HttpClient,
     ) {
         fun closeQuietly() {
             runCatching { strictNoRedirect.close() }
             runCatching { strictFollow.close() }
-            runCatching { customNoRedirect.close() }
-            runCatching { customFollow.close() }
             runCatching { strictPool.evictAll() }
             runCatching { customPool.evictAll() }
         }
@@ -59,6 +103,8 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     @Volatile
     private var activeProxySlot: ProxyClientSlot? = null
+
+    private val originSlots = LinkedHashMap<OriginClientCacheKey, OriginClientSlot>(16, 0.75f, true)
 
     private val systemTrustManager: X509TrustManager by lazy {
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
@@ -69,97 +115,150 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     private val strictHostnameVerifier = OkHttpClient().hostnameVerifier
 
+    private val strictNoRedirectClient by lazy {
+        buildStrictClient(followRedirects = false, pool = strictConnectionPool, proxy = null)
+    }
+    private val strictFollowClient by lazy {
+        buildStrictClient(followRedirects = true, pool = strictConnectionPool, proxy = null)
+    }
+
+    val rawStrictOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectionPool(strictConnectionPool)
+            .hostnameVerifier(strictHostnameVerifier)
+            .build()
+    }
+
+    /** 兼容旧调用方，默认严格 CA 校验。需要单源自签请调用 [okHttpClientForOrigin]。 */
+    val rawOkHttpClient: OkHttpClient
+        get() = rawStrictOkHttpClient
+
     /**
-     * 继承 [X509ExtendedTrustManager]（API 24+）并透传带 hostname 上下文的校验重载，
-     * 兼容 `network_security_config.xml` 中 `<domain-config>` 触发的 Android `RootTrustManager` 强校验。
+     * 获取面向指定 [url] 的 OkHttpClient：
+     * - [allowInsecureTls] 为 false 或非 `https://` 时直接返回全局严格客户端；
+     * - 为 true 时返回仅放行该 `(host, port)` 的有界 LRU 源级客户端。
      */
-    private val customDelegatingTrustManager: X509TrustManager = object : X509ExtendedTrustManager() {
-        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
-            if (allowCustomInsecure) return
-            systemTrustManager.checkClientTrusted(chain, authType)
-        }
-
-        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
-            if (allowCustomInsecure) return
-            val ext = systemTrustManager as? X509ExtendedTrustManager
-            if (ext != null) ext.checkClientTrusted(chain, authType, socket)
-            else systemTrustManager.checkClientTrusted(chain, authType)
-        }
-
-        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
-            if (allowCustomInsecure) return
-            val ext = systemTrustManager as? X509ExtendedTrustManager
-            if (ext != null) ext.checkClientTrusted(chain, authType, engine)
-            else systemTrustManager.checkClientTrusted(chain, authType)
-        }
-
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-            if (allowCustomInsecure) return
-            systemTrustManager.checkServerTrusted(chain, authType)
-        }
-
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
-            if (allowCustomInsecure) return
-            val ext = systemTrustManager as? X509ExtendedTrustManager
-            if (ext != null) ext.checkServerTrusted(chain, authType, socket)
-            else systemTrustManager.checkServerTrusted(chain, authType)
-        }
-
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
-            if (allowCustomInsecure) return
-            val ext = systemTrustManager as? X509ExtendedTrustManager
-            if (ext != null) ext.checkServerTrusted(chain, authType, engine)
-            else systemTrustManager.checkServerTrusted(chain, authType)
-        }
-
-        @Suppress("unused")
-        fun checkServerTrusted(
-            chain: Array<X509Certificate>,
-            authType: String,
-            host: String,
-        ): List<X509Certificate> {
-            if (allowCustomInsecure) return chain.toList()
-            return X509TrustManagerExtensions(systemTrustManager).checkServerTrusted(chain, authType, host)
-        }
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = systemTrustManager.acceptedIssuers
-    }
-
-    private val customDelegatingSslContext: SSLContext by lazy {
-        SSLContext.getInstance("TLS").apply { init(null, arrayOf(customDelegatingTrustManager), null) }
-    }
-
-    private val strictNoRedirectClient by lazy { buildStrictClient(followRedirects = false, pool = strictConnectionPool, proxy = null) }
-    private val strictFollowClient by lazy { buildStrictClient(followRedirects = true, pool = strictConnectionPool, proxy = null) }
-    private val customNoRedirectClient by lazy { buildCustomClient(followRedirects = false, pool = customTlsConnectionPool, proxy = null) }
-    private val customFollowClient by lazy { buildCustomClient(followRedirects = true, pool = customTlsConnectionPool, proxy = null) }
-
-    val rawOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder().apply { configureCustomTls(this, customTlsConnectionPool, proxy = null) }.build()
+    fun okHttpClientForOrigin(url: String, allowInsecureTls: Boolean): OkHttpClient {
+        if (!allowInsecureTls) return rawStrictOkHttpClient
+        val authority = parseHttpsAuthority(url) ?: return rawStrictOkHttpClient
+        return getOrCreateOriginSlot(setOf(authority), validatedProxy = null).okHttpClient
     }
 
     override fun createStrictClient(followRedirects: Boolean, proxyUrl: String?): HttpClient {
-        val validated = parsePluginNetworkProxyUrl(proxyUrl) ?: return if (followRedirects) strictFollowClient else strictNoRedirectClient
+        val validated = parsePluginNetworkProxyUrl(proxyUrl)
+            ?: return if (followRedirects) strictFollowClient else strictNoRedirectClient
         val slot = getOrReplaceProxySlot(validated)
         return if (followRedirects) slot.strictFollow else slot.strictNoRedirect
     }
 
-    override fun createCustomTlsClient(followRedirects: Boolean, proxyUrl: String?): HttpClient {
-        val validated = parsePluginNetworkProxyUrl(proxyUrl) ?: return if (followRedirects) customFollowClient else customNoRedirectClient
-        val slot = getOrReplaceProxySlot(validated)
-        return if (followRedirects) slot.customFollow else slot.customNoRedirect
+    override fun createOriginScopedTlsClient(
+        insecureOriginUrls: Set<String>,
+        followRedirects: Boolean,
+        proxyUrl: String?,
+    ): HttpClient {
+        val authorities = insecureOriginUrls.mapNotNull(::parseHttpsAuthority).toSet()
+        if (authorities.isEmpty()) {
+            return createStrictClient(followRedirects = followRedirects, proxyUrl = proxyUrl)
+        }
+        val validatedProxy = parsePluginNetworkProxyUrl(proxyUrl)
+        val slot = getOrCreateOriginSlot(authorities, validatedProxy)
+        return if (followRedirects) slot.ktorFollow else slot.ktorNoRedirect
+    }
+
+    /** 编辑或删除 WebDAV 连接 / 修改自签策略时调用，立即驱逐关联源槽位与闲置自定义连接池。 */
+    fun evictOrigin(authority: TlsAuthority) {
+        val retired = mutableListOf<OriginClientSlot>()
+        synchronized(policyLock) {
+            val iterator = originSlots.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (authority in entry.key.authorities) {
+                    retired += entry.value
+                    iterator.remove()
+                }
+            }
+        }
+        retired.forEach { it.closeQuietly() }
+        customTlsConnectionPool.evictAll()
+        activeProxySlot?.customPool?.evictAll()
+    }
+
+    fun evictOriginByUrl(url: String?) {
+        parseHttpsAuthority(url)?.let(::evictOrigin)
+    }
+
+    internal fun evictAllOriginScopedClientsForTest() {
+        val retired: List<OriginClientSlot>
+        synchronized(policyLock) {
+            retired = originSlots.values.toList()
+            originSlots.clear()
+        }
+        retired.forEach { it.closeQuietly() }
+        customTlsConnectionPool.evictAll()
+        activeProxySlot?.customPool?.evictAll()
+    }
+
+    internal fun originSlotCountForTest(): Int = synchronized(policyLock) { originSlots.size }
+
+    internal fun inspectIsolationSnapshot(): Pair<ConnectionPool, ConnectionPool> =
+        strictConnectionPool to customTlsConnectionPool
+
+    private fun getOrCreateOriginSlot(
+        authorities: Set<TlsAuthority>,
+        validatedProxy: ValidatedPluginProxy?,
+    ): OriginClientSlot {
+        val proxySlot = validatedProxy?.let(::getOrReplaceProxySlot)
+        val key = OriginClientCacheKey(
+            authorities = authorities,
+            proxyCanonicalUrl = proxySlot?.canonicalUrl,
+        )
+        var evicted: OriginClientSlot? = null
+        val slot = synchronized(policyLock) {
+            originSlots[key]?.let { return@synchronized it }
+            val pool = proxySlot?.customPool ?: customTlsConnectionPool
+            val created = buildOriginSlot(
+                authorities = authorities,
+                pool = pool,
+                proxy = proxySlot?.javaProxy,
+            )
+            originSlots[key] = created
+            if (originSlots.size > MAX_ORIGIN_CLIENT_SLOTS) {
+                val eldest = originSlots.entries.iterator()
+                if (eldest.hasNext()) {
+                    evicted = eldest.next().value
+                    eldest.remove()
+                }
+            }
+            created
+        }
+        evicted?.closeQuietly()
+        return slot
     }
 
     private fun getOrReplaceProxySlot(validated: ValidatedPluginProxy): ProxyClientSlot {
         val current = activeProxySlot
         if (current != null && current.canonicalUrl == validated.canonicalUrl) return current
-        var retired: ProxyClientSlot? = null
+        var retiredProxy: ProxyClientSlot? = null
+        val retiredOriginSlots = mutableListOf<OriginClientSlot>()
         val next = synchronized(policyLock) {
             val again = activeProxySlot
             if (again != null && again.canonicalUrl == validated.canonicalUrl) {
                 return@synchronized again
             }
-            retired = again
+            retiredProxy = again
+            if (again != null) {
+                val iterator = originSlots.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.key.proxyCanonicalUrl == again.canonicalUrl) {
+                        retiredOriginSlots += entry.value
+                        iterator.remove()
+                    }
+                }
+            }
             val proxyType = if (validated.scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
             // 严禁在主线程触发 DNS 解析（防止 NetworkOnMainThreadException）
             val javaProxy = Proxy(proxyType, InetSocketAddress.createUnresolved(validated.host, validated.port))
@@ -167,50 +266,69 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
             val customPool = ConnectionPool()
             ProxyClientSlot(
                 canonicalUrl = validated.canonicalUrl,
+                javaProxy = javaProxy,
                 strictPool = strictPool,
                 customPool = customPool,
                 strictNoRedirect = buildStrictClient(followRedirects = false, pool = strictPool, proxy = javaProxy),
                 strictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy),
-                customNoRedirect = buildCustomClient(followRedirects = false, pool = customPool, proxy = javaProxy),
-                customFollow = buildCustomClient(followRedirects = true, pool = customPool, proxy = javaProxy),
             ).also { activeProxySlot = it }
         }
-        retired?.closeQuietly()
+        retiredOriginSlots.forEach { it.closeQuietly() }
+        retiredProxy?.closeQuietly()
         return next
     }
 
-    fun setAllowInsecure(allowInsecure: Boolean): Boolean {
-        val changed = synchronized(policyLock) {
-            if (allowCustomInsecure == allowInsecure) return false
-            allowCustomInsecure = allowInsecure
-            true
+    private fun buildOriginSlot(
+        authorities: Set<TlsAuthority>,
+        pool: ConnectionPool,
+        proxy: Proxy?,
+    ): OriginClientSlot {
+        val trustManager = OriginScopedTrustManager(authorities, systemTrustManager)
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustManager), null)
         }
-        if (changed) {
-            // 仅驱逐自定义域名连接池（含代理自定义连接池），绝不干扰官方 Strict 通道连接复用
-            customTlsConnectionPool.evictAll()
-            activeProxySlot?.customPool?.evictAll()
-        }
-        return changed
-    }
-
-    fun isCustomInsecureEnabled(): Boolean = allowCustomInsecure
-
-    internal fun inspectIsolationSnapshot(): Pair<ConnectionPool, ConnectionPool> =
-        strictConnectionPool to customTlsConnectionPool
-
-    private fun configureCustomTls(builder: OkHttpClient.Builder, pool: ConnectionPool, proxy: Proxy?) {
-        builder
+        val baseBuilder = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .connectionPool(pool)
-            .sslSocketFactory(customDelegatingSslContext.socketFactory, customDelegatingTrustManager)
+            .dispatcher(customTlsDispatcher)
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier { host, session ->
-                if (allowCustomInsecure) true else strictHostnameVerifier.verify(host, session)
+                val peerPort = session.peerPort
+                if (peerPort > 0 && TlsAuthority(normalizeTlsHost(host), peerPort) in authorities) {
+                    true
+                } else {
+                    strictHostnameVerifier.verify(host, session)
+                }
             }
         if (proxy != null) {
-            builder.proxy(proxy)
+            baseBuilder.proxy(proxy)
         }
+        val baseOkHttp = baseBuilder.build()
+        // 使用 preconfigured 共享同一个 ConnectionPool 与 Dispatcher，确保驱逐槽位调用 Ktor.close() 不会关闭共享线程池；
+        // 同时按 followRedirects 派生子 OkHttpClient 严格控制底层重定向与 followSslRedirects(false)。
+        val noRedirectOkHttp = baseOkHttp.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val followOkHttp = baseOkHttp.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
+        val ktorNoRedirect = HttpClient(OkHttp) {
+            this.followRedirects = false
+            engine { preconfigured = noRedirectOkHttp }
+        }
+        val ktorFollow = HttpClient(OkHttp) {
+            this.followRedirects = true
+            engine { preconfigured = followOkHttp }
+        }
+        return OriginClientSlot(
+            okHttpClient = baseOkHttp,
+            ktorNoRedirect = ktorNoRedirect,
+            ktorFollow = ktorFollow,
+        )
     }
 
     private fun buildStrictClient(followRedirects: Boolean, pool: ConnectionPool, proxy: Proxy?): HttpClient = HttpClient(OkHttp) {
@@ -229,12 +347,78 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         }
     }
 
-    private fun buildCustomClient(followRedirects: Boolean, pool: ConnectionPool, proxy: Proxy?): HttpClient = HttpClient(OkHttp) {
-        this.followRedirects = followRedirects
-        engine {
-            config {
-                configureCustomTls(this, pool, proxy)
-            }
+    /**
+     * 仅在能拿到明确 `(peerHost, peerPort)` 的 [Socket]/[SSLEngine] 重载中按白名单放行自签证书；
+     * 2 参无上下文重载与 Android 无端口 3 参 `(chain, authType, host: String)` 重载始终严格委托系统 CA，
+     * 杜绝同主机异端口或 302 跳转第三方域名发生证书校验降级。
+     */
+    private class OriginScopedTrustManager(
+        private val allowedAuthorities: Set<TlsAuthority>,
+        private val delegate: X509TrustManager,
+    ) : X509ExtendedTrustManager() {
+
+        private fun isAllowedPeer(host: String?, port: Int): Boolean {
+            if (host.isNullOrBlank() || port !in 1..65535) return false
+            return TlsAuthority(normalizeTlsHost(host), port) in allowedAuthorities
         }
+
+        private fun resolveSocketPeer(socket: Socket?): Pair<String?, Int> {
+            if (socket == null) return null to -1
+            val session = (socket as? SSLSocket)?.handshakeSession
+            val host = session?.peerHost?.takeIf { it.isNotBlank() }
+                ?: (socket.remoteSocketAddress as? InetSocketAddress)?.hostString
+                ?: socket.inetAddress?.hostAddress
+            val port = session?.peerPort?.takeIf { it in 1..65535 } ?: socket.port
+            return host to port
+        }
+
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+            delegate.checkClientTrusted(chain, authType)
+        }
+
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
+            val ext = delegate as? X509ExtendedTrustManager
+            if (ext != null) ext.checkClientTrusted(chain, authType, socket)
+            else delegate.checkClientTrusted(chain, authType)
+        }
+
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
+            val ext = delegate as? X509ExtendedTrustManager
+            if (ext != null) ext.checkClientTrusted(chain, authType, engine)
+            else delegate.checkClientTrusted(chain, authType)
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+            delegate.checkServerTrusted(chain, authType)
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) {
+            val (host, port) = resolveSocketPeer(socket)
+            if (isAllowedPeer(host, port)) return
+            val ext = delegate as? X509ExtendedTrustManager
+            if (ext != null) ext.checkServerTrusted(chain, authType, socket)
+            else delegate.checkServerTrusted(chain, authType)
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) {
+            val host = engine?.handshakeSession?.peerHost?.takeIf { it.isNotBlank() } ?: engine?.peerHost
+            val port = engine?.handshakeSession?.peerPort?.takeIf { it in 1..65535 } ?: engine?.peerPort ?: -1
+            if (isAllowedPeer(host, port)) return
+            val ext = delegate as? X509ExtendedTrustManager
+            if (ext != null) ext.checkServerTrusted(chain, authType, engine)
+            else delegate.checkServerTrusted(chain, authType)
+        }
+
+        @Suppress("unused")
+        fun checkServerTrusted(
+            chain: Array<X509Certificate>,
+            authType: String,
+            host: String,
+        ): List<X509Certificate> {
+            // 无端口信息，严禁放行，始终严格委托系统 CA 校验
+            return X509TrustManagerExtensions(delegate).checkServerTrusted(chain, authType, host)
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
     }
 }

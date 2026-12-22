@@ -46,6 +46,8 @@ data class BangumiPluginSourceSettings(
     val customNextApiBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
     val customImageBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
     val thirdPartyDisclaimerAcceptedFor: String = "",
+    /** 仅对自定义 HTTPS 镜像端点 `(host, port)` 生效的自签证书放行（官方与内置网关始终严格 CA 校验）。 */
+    val allowInsecureTls: Boolean = false,
 ) {
     fun normalizedForUse(): BangumiPluginSourceSettings {
         val safePreset = when (preset) {
@@ -85,15 +87,30 @@ data class BangumiPluginSourceSettings(
             customImageBaseUrl = safe.customImageBaseUrl,
         )
     }
+
+    /** 返回允许自签 HTTPS 的自定义镜像源 URL 集合；官方与内置网关恒返回空集合（严格 CA）。 */
+    fun insecureOriginUrls(): Set<String> {
+        val safe = normalizedForUse()
+        if (safe.preset != BangumiSourcePreset.CUSTOM || !safe.allowInsecureTls) return emptySet()
+        return setOf(
+            safe.customSiteBaseUrl,
+            safe.customApiBaseUrl,
+            safe.customNextApiBaseUrl,
+            safe.customImageBaseUrl,
+        )
+    }
 }
 
 data class AnimePluginSettings(
     val recognizeAnime: Boolean = true,
+    val portraitCommentsDefaultExpanded: Boolean = true,
     val bangumiDataSource: BangumiPluginSourceSettings = BangumiPluginSourceSettings(),
     val dandanplayUseProxy: Boolean = true,
     val dandanplayAppId: String = "",
     val dandanplayAppSecret: String = "",
     val dandanplayBaseUrl: String = DEFAULT_DANDANPLAY_BASE_URL,
+    /** 仅对非官方自定义 HTTPS 弹弹play API 端点 `(host, port)` 生效的自签证书放行。 */
+    val dandanplayAllowInsecureTls: Boolean = false,
     val networkProxyUrl: String = "",
     val tmdbIdMatchPattern: String = DEFAULT_TMDB_MATCH_PATTERN,
     val danmakuMatchPriority: List<String> = DEFAULT_DANMAKU_MATCH_PRIORITY,
@@ -137,6 +154,14 @@ data class AnimePluginSettings(
 
     fun normalizedDandanplayBaseUrl(): String =
         parseHttpsBaseUrl(dandanplayBaseUrl).normalizedUrl ?: DEFAULT_DANDANPLAY_BASE_URL
+
+    /** 返回允许自签 HTTPS 的弹弹play 自定义端点集合；走网关或官方端点恒返回空集合（严格 CA）。 */
+    fun dandanplayInsecureOriginUrls(): Set<String> {
+        if (dandanplayUseProxy || !dandanplayAllowInsecureTls) return emptySet()
+        val resolved = normalizedDandanplayBaseUrl()
+        if (resolved == DEFAULT_DANDANPLAY_BASE_URL) return emptySet()
+        return setOf(resolved)
+    }
 
     fun normalizedNetworkProxyUrl(): String =
         normalizePluginNetworkProxyUrl(networkProxyUrl) ?: ""
@@ -221,6 +246,8 @@ internal class AnimePluginSettingsStore(
             val normalized = updated.copy(
                 bangumiDataSource = updated.bangumiDataSource.normalizedForUse(),
                 dandanplayBaseUrl = updated.normalizedDandanplayBaseUrl(),
+                dandanplayAllowInsecureTls = updated.dandanplayAllowInsecureTls &&
+                    updated.normalizedDandanplayBaseUrl() != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL,
                 networkProxyUrl = updated.normalizedNetworkProxyUrl(),
                 danmakuMaxOnScreen = if (updated.danmakuMaxOnScreen == 150) 0 else updated.danmakuMaxOnScreen,
                 danmakuTimeOffsetSec = updated.danmakuTimeOffsetSec.coerceIn(-5.0, 5.0),
@@ -228,6 +255,9 @@ internal class AnimePluginSettingsStore(
             persist(old, normalized)
             mutableState.value = normalized
             io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools.configureProxyUrl(normalized.networkProxyUrl)
+            io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools.configureCustomTlsOrigins(
+                normalized.bangumiDataSource.insecureOriginUrls(),
+            )
         }
     }
 
@@ -245,6 +275,8 @@ internal class AnimePluginSettingsStore(
             ?: AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
 
         val recognizeAnime = snapshot?.getBoolean("recognizeAnime", true) ?: storage.getBoolean("recognizeAnime", true)
+        val portraitCommentsDefaultExpanded = snapshot?.getBoolean("portraitCommentsDefaultExpanded", true)
+            ?: storage.getBoolean("portraitCommentsDefaultExpanded", true)
         val storedPriority = if (snapshot != null) {
             snapshot.getString("danmakuMatchPriority", null)
         } else {
@@ -277,18 +309,27 @@ internal class AnimePluginSettingsStore(
             thirdPartyDisclaimerAcceptedFor = readString("bangumiThirdPartyDisclaimerAcceptedFor")
                 ?: storage.getString("bangumiThirdPartyDisclaimerAcceptedFor", "")
                 ?: "",
+            allowInsecureTls = snapshot?.getBoolean("bangumiCustomAllowInsecureTls", false)
+                ?: storage.getBoolean("bangumiCustomAllowInsecureTls", false),
         ).normalizedForUse()
+
+        val dandanAllowInsecureTls = (
+            snapshot?.getBoolean("dandanplayAllowInsecureTls", false)
+                ?: storage.getBoolean("dandanplayAllowInsecureTls", false)
+            ) && dandanBaseUrl != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
 
         val maxOnScreen = (readString("danmakuMaxOnScreen")
             ?: storage.getString("danmakuMaxOnScreen", "0"))?.toIntOrNull() ?: 0
 
         return AnimePluginSettings(
             recognizeAnime = recognizeAnime,
+            portraitCommentsDefaultExpanded = portraitCommentsDefaultExpanded,
             bangumiDataSource = bangumi,
             dandanplayUseProxy = dandanUseProxy,
             dandanplayAppId = appId,
             dandanplayAppSecret = secret,
             dandanplayBaseUrl = dandanBaseUrl,
+            dandanplayAllowInsecureTls = dandanAllowInsecureTls,
             networkProxyUrl = networkProxyUrl,
             tmdbIdMatchPattern = readString("tmdbIdMatchPattern")
                 ?: storage.getString("tmdbIdMatchPattern", AnimePluginSettings.DEFAULT_TMDB_MATCH_PATTERN)
@@ -327,17 +368,20 @@ internal class AnimePluginSettingsStore(
         }
         storage.edit {
             putBoolean("recognizeAnime", s.recognizeAnime)
+            putBoolean("portraitCommentsDefaultExpanded", s.portraitCommentsDefaultExpanded)
             putString("bangumiSourcePreset", s.bangumiDataSource.preset.name)
             putString("bangumiCustomSiteBaseUrl", s.bangumiDataSource.customSiteBaseUrl)
             putString("bangumiCustomApiBaseUrl", s.bangumiDataSource.customApiBaseUrl)
             putString("bangumiCustomNextApiBaseUrl", s.bangumiDataSource.customNextApiBaseUrl)
             putString("bangumiCustomImageBaseUrl", s.bangumiDataSource.customImageBaseUrl)
             putString("bangumiThirdPartyDisclaimerAcceptedFor", s.bangumiDataSource.thirdPartyDisclaimerAcceptedFor)
+            putBoolean("bangumiCustomAllowInsecureTls", s.bangumiDataSource.allowInsecureTls)
             putString("tmdbIdMatchPattern", s.tmdbIdMatchPattern)
             putString("danmakuMatchPriority", s.danmakuMatchPriority.joinToString(","))
             putBoolean("dandanplayUseProxy", s.dandanplayUseProxy)
             putString("dandanplayAppId", s.dandanplayAppId)
             putString("dandanplayBaseUrl", s.normalizedDandanplayBaseUrl())
+            putBoolean("dandanplayAllowInsecureTls", s.dandanplayAllowInsecureTls)
             putString("networkProxyUrl", s.normalizedNetworkProxyUrl())
             putBoolean("danmakuEnabled", s.danmakuEnabled)
             putString("danmakuEngine", s.danmakuEngine)

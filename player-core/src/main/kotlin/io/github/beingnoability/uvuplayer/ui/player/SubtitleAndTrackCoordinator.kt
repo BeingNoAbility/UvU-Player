@@ -77,6 +77,28 @@ internal fun shouldAutoLoadSiblingSubtitle(
     return embeddedSubtitles.none { it.matchesTrackPattern(pattern) && !isForcedSubtitleTrack(it) }
 }
 
+/** 严格校验 SAF 外挂字幕扩展名（放宽 OpenDocument 全部文件过滤后严禁静默 fallback 为 ass）。 */
+internal fun validateExternalSubtitleFileName(displayName: String?): Result<String> {
+    val trimmed = displayName?.trim().orEmpty()
+    val ext = trimmed.substringAfterLast('.', "").lowercase()
+    if (trimmed.isEmpty() || '.' !in trimmed || ext.isEmpty()) {
+        return Result.failure(
+            IllegalArgumentException("无法识别字幕文件格式，请选择 .ass / .ssa / .srt / .vtt / .sup 字幕文件"),
+        )
+    }
+    if (ext == "idx") {
+        return Result.failure(
+            IllegalArgumentException("VobSub (.idx) 需要同目录伴生 .sub 文件，请使用「从同目录选择字幕」加载"),
+        )
+    }
+    if (ext !in SiblingSubtitleMatcher.extensions) {
+        return Result.failure(
+            IllegalArgumentException("不支持的字幕格式 .$ext（仅支持 .ass / .ssa / .srt / .vtt / .sup）"),
+        )
+    }
+    return Result.success(ext)
+}
+
 /**
  * 字幕/音轨自动选轨（每集一次性门闩）、同目录外挂字幕加载与外部文件导入协作类。
  */
@@ -263,10 +285,7 @@ internal class SubtitleAndTrackCoordinator(
     suspend fun importExternalSubtitle(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
         runSuspendCatching {
             val displayName = resolveSubtitleDisplayName(uri)
-            val ext = displayName?.substringAfterLast('.', "")
-                ?.lowercase()
-                ?.takeIf { it in SiblingSubtitleMatcher.extensions }
-                ?: "ass"
+            val ext = validateExternalSubtitleFileName(displayName).getOrThrow()
             val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "import.$ext")
             val lease = tempFileSession.newFile("sub_import", ext)
             var ok = false

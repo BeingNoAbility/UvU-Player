@@ -199,6 +199,7 @@ fun App(
                                                 onPlay = onPlay,
                                                 playbackRepo = dependencies.playbackRepository,
                                                 recentPlayViewModel = recentPlayViewModel,
+                                                onNavigateToMediaSource = { selectedTab = HomeTab.MEDIA_SOURCE },
                                             )
                                             HomeTab.SETTINGS -> SettingsScreen(
                                                 repository = dependencies.settingsRepository,

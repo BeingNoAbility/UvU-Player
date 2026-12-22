@@ -58,6 +58,13 @@ internal class FilePluginKeyValueStorage(
         }
     }
 
+    /** 在互斥锁内读取磁盘缓存文件字节数，避免与 `.tmp` 原子写入产生竞态。 */
+    suspend fun sizeBytes(): Long = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            file.takeIf { it.isFile }?.length() ?: 0L
+        }
+    }
+
     private suspend fun ensureLoadedLocked(): MutableMap<String, String> {
         loadedCache?.let { return it }
         val map = withContext(Dispatchers.IO) {

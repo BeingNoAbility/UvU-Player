@@ -518,7 +518,8 @@ fun TvFriendlyOutlinedTextField(
                 canFocus = !isChildTextFieldFocused
             }
             .onFocusChanged { state ->
-                isBoxFocused = state.isFocused || state.hasFocus
+                // 仅监听外层 Box 自身聚焦（不用 hasFocus），防止聚焦尾标密码眼标时触发双焦点环
+                isBoxFocused = state.isFocused
             }
             .clickable(
                 enabled = true,

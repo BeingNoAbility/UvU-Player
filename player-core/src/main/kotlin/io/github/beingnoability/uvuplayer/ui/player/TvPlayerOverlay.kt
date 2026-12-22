@@ -100,6 +100,9 @@ internal enum class TvRemoteKeyCommand {
     PLAY,
     PAUSE,
     SEEK_DELTA,
+    PREVIOUS_EPISODE,
+    NEXT_EPISODE,
+    CONSUME,
     TOGGLE_HUD,
     TOGGLE_INFO,
     SHOW_HUD,
@@ -240,6 +243,22 @@ internal fun resolveTvRemoteKeyDown(
         TvRemoteKeyAction(TvRemoteKeyCommand.SHOW_HUD)
     } else {
         TvRemoteKeyAction(TvRemoteKeyCommand.NONE)
+    }
+
+    KeyEvent.KEYCODE_MEDIA_NEXT,
+    KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+    KeyEvent.KEYCODE_CHANNEL_UP -> when {
+        hasModalOrDrawer -> TvRemoteKeyAction(TvRemoteKeyCommand.NONE)
+        repeatCount > 0 -> TvRemoteKeyAction(TvRemoteKeyCommand.CONSUME)
+        else -> TvRemoteKeyAction(TvRemoteKeyCommand.NEXT_EPISODE)
+    }
+
+    KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+    KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+    KeyEvent.KEYCODE_CHANNEL_DOWN -> when {
+        hasModalOrDrawer -> TvRemoteKeyAction(TvRemoteKeyCommand.NONE)
+        repeatCount > 0 -> TvRemoteKeyAction(TvRemoteKeyCommand.CONSUME)
+        else -> TvRemoteKeyAction(TvRemoteKeyCommand.PREVIOUS_EPISODE)
     }
 
     // 专用媒体快退/快进键在无弹窗时恒可用（即使 HUD 已展开）
@@ -439,22 +458,59 @@ internal fun TvPlayerOverlay(
                         },
                 )
 
-                // 第 2 层：60dp 圆形播放/暂停 + 上/下一集 + 右侧大号清晰时间（focusGroup + 左右防逃逸）
-                val showPrev = uiModel.hasPreviousEpisode && callbacks.onPreviousEpisode != null
-                val showNext = uiModel.hasNextEpisode && callbacks.onNextEpisode != null
+                // 第 2 层：[上一集 48dp] [播放/暂停 60dp(默认首焦)] [下一集 48dp] + 右侧大号清晰时间（边界保留占位防丢焦）
+                val showEpisodeNav = uiModel.hasEpisodeQueue &&
+                    callbacks.onPreviousEpisode != null &&
+                    callbacks.onNextEpisode != null
                 Row(
                     modifier = Modifier.fillMaxWidth().focusGroup(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (showEpisodeNav) {
+                        IconButton(
+                            onClick = {
+                                callbacks.onPreviousEpisode()
+                                callbacks.onRenewControlsDeadline(true)
+                            },
+                            enabled = true,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .focusRequester(prevEpisodeFocusRequester)
+                                .focusProperties {
+                                    canFocus = canHudFocus
+                                    up = scrubberFocusRequester
+                                    down = firstCapsuleFocusRequester
+                                    left = FocusRequester.Cancel
+                                    right = primaryFocusRequester
+                                }
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        lastFocusedRequester = prevEpisodeFocusRequester
+                                        callbacks.onRenewControlsDeadline(false)
+                                    }
+                                }
+                                .tvFocusHighlight(shape = CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "上一集",
+                                tint = if (uiModel.hasPreviousEpisode) {
+                                    overlay.primaryContent
+                                } else {
+                                    overlay.secondaryContent.copy(alpha = 0.42f)
+                                },
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+
                     FilledTonalIconButton(
                         onClick = {
-                            if (!uiModel.state.buffering) {
-                                callbacks.onPlayPause()
-                            }
+                            callbacks.onPlayPause()
                             callbacks.onRenewControlsDeadline(true)
                         },
-                        // 缓冲期保持 enabled = true，点击内判 !buffering 彻底杜绝起播丢焦
+                        // 缓冲期保持可点击（允许随时暂停/恢复且杜绝起播丢焦）
                         enabled = true,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -467,8 +523,8 @@ internal fun TvPlayerOverlay(
                                 canFocus = canHudFocus
                                 up = scrubberFocusRequester
                                 down = firstCapsuleFocusRequester
-                                left = FocusRequester.Cancel
-                                if (!showPrev && !showNext) right = FocusRequester.Cancel
+                                left = if (showEpisodeNav) prevEpisodeFocusRequester else FocusRequester.Cancel
+                                right = if (showEpisodeNav) nextEpisodeFocusRequester else FocusRequester.Cancel
                             }
                             .onFocusChanged {
                                 if (it.isFocused) {
@@ -478,7 +534,7 @@ internal fun TvPlayerOverlay(
                             }
                             .tvFocusHighlight(shape = CircleShape),
                     ) {
-                        if (uiModel.state.buffering) {
+                        if (uiModel.state.buffering && !uiModel.state.paused) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(26.dp),
                                 strokeWidth = 2.5.dp,
@@ -493,44 +549,13 @@ internal fun TvPlayerOverlay(
                         }
                     }
 
-                    if (showPrev) {
-                        IconButton(
-                            onClick = {
-                                callbacks.onPreviousEpisode()
-                                callbacks.onRenewControlsDeadline(true)
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .focusRequester(prevEpisodeFocusRequester)
-                                .focusProperties {
-                                    canFocus = canHudFocus
-                                    up = scrubberFocusRequester
-                                    down = firstCapsuleFocusRequester
-                                    if (!showNext) right = FocusRequester.Cancel
-                                }
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        lastFocusedRequester = prevEpisodeFocusRequester
-                                        callbacks.onRenewControlsDeadline(false)
-                                    }
-                                }
-                                .tvFocusHighlight(shape = CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = "上一集",
-                                tint = overlay.primaryContent,
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                    }
-
-                    if (showNext) {
+                    if (showEpisodeNav) {
                         IconButton(
                             onClick = {
                                 callbacks.onNextEpisode()
                                 callbacks.onRenewControlsDeadline(true)
                             },
+                            enabled = true,
                             modifier = Modifier
                                 .size(48.dp)
                                 .focusRequester(nextEpisodeFocusRequester)
@@ -538,6 +563,7 @@ internal fun TvPlayerOverlay(
                                     canFocus = canHudFocus
                                     up = scrubberFocusRequester
                                     down = firstCapsuleFocusRequester
+                                    left = primaryFocusRequester
                                     right = FocusRequester.Cancel
                                 }
                                 .onFocusChanged {
@@ -551,7 +577,11 @@ internal fun TvPlayerOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
                                 contentDescription = "下一集",
-                                tint = overlay.primaryContent,
+                                tint = if (uiModel.hasNextEpisode) {
+                                    overlay.primaryContent
+                                } else {
+                                    overlay.secondaryContent.copy(alpha = 0.42f)
+                                },
                                 modifier = Modifier.size(28.dp),
                             )
                         }

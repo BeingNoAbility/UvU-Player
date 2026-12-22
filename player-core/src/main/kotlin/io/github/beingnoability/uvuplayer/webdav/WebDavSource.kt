@@ -1,12 +1,12 @@
 package io.github.beingnoability.uvuplayer.webdav
 
+import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
 import io.github.beingnoability.uvuplayer.util.Crypto
 import io.ktor.client.HttpClient
@@ -16,7 +16,7 @@ import java.io.File
 
 class WebDavSource(
     private val conn: WebDavConnection,
-    private val httpClient: HttpClient = createHttpClient(),
+    private val httpClient: HttpClient = createHttpClient(conn.baseUrl, conn.allowInsecureTls),
     private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MediaSource {
 
@@ -41,18 +41,16 @@ class WebDavSource(
     suspend fun searchFiles(
         keyword: String,
         startPath: String,
-        scope: WebDavSearchScope,
         depthLimit: Int,
-        searchTargets: Set<WebDavSearchTarget>,
-        timeoutSeconds: Int,
-        requestIntervalMs: Int,
+        searchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
+        timeoutSeconds: Int = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS,
+        requestIntervalMs: Int = WebDavSettingsStore.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
         onProgress: ((searched: Int, found: Int) -> Unit)? = null,
         onResultFound: ((WebDavSearchResult) -> Unit)? = null,
         onStopRequested: (() -> Boolean)? = null,
     ): List<WebDavSearchResult> = client.searchFiles(
         keyword = keyword,
         startPath = startPath,
-        scope = scope,
         depthLimit = depthLimit,
         searchTargets = searchTargets,
         timeoutSeconds = timeoutSeconds,
@@ -74,6 +72,8 @@ class WebDavSource(
         )
 
     override suspend fun testConnection(): Boolean = client.ping()
+
+    suspend fun testConnectionDetailed(): ConnectionTestResult = client.pingDetailed()
 
     override suspend fun listFolderAll(path: String): List<MediaEntry> =
         client.listDirectoryAll(path)

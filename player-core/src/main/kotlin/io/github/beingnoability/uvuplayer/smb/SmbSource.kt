@@ -1,12 +1,17 @@
 package io.github.beingnoability.uvuplayer.smb
 
+import com.hierynomus.mserref.NtStatus
+import com.hierynomus.mssmb2.SMBApiException
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
+import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
+import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +34,38 @@ class SmbSource(
         client().use { it.list(path) }
     }
 
+    suspend fun searchFiles(
+        keyword: String,
+        startPath: String,
+        depthLimit: Int,
+        maxResults: Int = WebDavSettingsStore.DEFAULT_SEARCH_MAX_RESULTS,
+        timeoutMs: Long = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS * 1_000L,
+        onProgress: ((searched: Int, found: Int) -> Unit)? = null,
+        onResultFound: ((WebDavSearchResult) -> Unit)? = null,
+        onStopRequested: (() -> Boolean)? = null,
+    ): List<WebDavSearchResult> = withContext(Dispatchers.IO) {
+        client().use { smb ->
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) smb.abort()
+            }
+            try {
+                smb.searchRecursive(
+                    startPath = startPath,
+                    keyword = keyword,
+                    maxDepth = depthLimit,
+                    maxResults = maxResults,
+                    timeoutMs = timeoutMs,
+                    connectionId = connection.id,
+                    onProgress = onProgress,
+                    onResultFound = onResultFound,
+                    onStopRequested = onStopRequested,
+                )
+            } finally {
+                cancelHandle?.dispose()
+            }
+        }
+    }
+
     override suspend fun resolvePlayMedia(entry: MediaEntry): PlayableMedia =
         PlayableMedia(
             url = SmbPlaybackLocator(connection.id, entry.path).toUrl(),
@@ -38,8 +75,51 @@ class SmbSource(
             fileSizeBytes = entry.size.takeIf { it > 0L },
         )
 
-    override suspend fun testConnection(): Boolean = withContext(Dispatchers.IO) {
-        runSuspendCatching { client().use { it.list("") }; true }.getOrDefault(false)
+    override suspend fun testConnection(): Boolean = testConnectionDetailed() is ConnectionTestResult.Success
+
+    suspend fun testConnectionDetailed(): ConnectionTestResult = withContext(Dispatchers.IO) {
+        try {
+            client().use { smb ->
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) smb.abort()
+                }
+                try {
+                    smb.list("")
+                    ConnectionTestResult.Success
+                } finally {
+                    cancelHandle?.dispose()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            classifySmbConnectionError(error)
+        }
+    }
+
+    private fun classifySmbConnectionError(error: Throwable): ConnectionTestResult {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 10) {
+            if (cur is SMBApiException) {
+                val statusName = cur.status?.name.orEmpty()
+                return when {
+                    cur.status == NtStatus.STATUS_LOGON_FAILURE ||
+                        cur.status == NtStatus.STATUS_ACCESS_DENIED ||
+                        "LOGON" in statusName ||
+                        "PASSWORD" in statusName ||
+                        "ACCOUNT" in statusName ||
+                        "ACCESS_DENIED" in statusName ->
+                        ConnectionTestResult.AuthFailed("认证失败：请检查用户名、密码或共享权限")
+                    cur.status == NtStatus.STATUS_BAD_NETWORK_NAME ->
+                        ConnectionTestResult.Unreachable("找不到指定共享名，请核对共享名拼写")
+                    else -> ConnectionTestResult.Unreachable(statusName.ifBlank { cur.message })
+                }
+            }
+            cur = cur.cause
+            depth++
+        }
+        return ConnectionTestResult.Unreachable(error.message?.take(120))
     }
 
     override suspend fun readTextFile(path: String): String? = withContext(Dispatchers.IO) {

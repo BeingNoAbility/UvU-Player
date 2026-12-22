@@ -16,14 +16,19 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -31,9 +36,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.ui.theme.tvSliderDpadStep
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 跨模块共享分组小标题。 */
 @Composable
@@ -167,7 +176,11 @@ fun UvUSliderRow(
     }
 }
 
-/** 跨模块共享滑块设置行（拖动本地预览、松手或 TV 步进时提交，适用于播放设置抽屉与弹幕快捷设置）。 */
+/**
+ * 跨模块共享滑块设置行（拖动本地预览、松手或 TV 防抖提交，适用于播放设置抽屉与弹幕快捷设置）：
+ * - TV 端自动走 `UvUTvStepperRow`（统一 10-Foot 步进器视觉与左右微调）+ 200ms 防抖提交（失焦/离屏立即 flush，防 20Hz 写盘）；
+ * - 手机端走标准 Material3 `UvUSliderRow`。
+ */
 @Composable
 fun UvUDeferredSliderRow(
     title: String,
@@ -179,21 +192,69 @@ fun UvUDeferredSliderRow(
     steps: Int = 0,
     horizontalPadding: Dp = 0.dp,
     verticalPadding: Dp = 4.dp,
+    isTv: Boolean = rememberIsTvDevice(),
 ) {
     var local by remember { mutableFloatStateOf(value) }
-    LaunchedEffect(value) { local = value }
-    UvUSliderRow(
-        title = title,
-        valueLabel = valueLabel(local),
-        value = local,
-        valueRange = valueRange,
-        onValueChange = { local = it },
-        modifier = modifier,
-        steps = steps,
-        onValueChangeFinished = { onCommitValue(local) },
-        horizontalPadding = horizontalPadding,
-        verticalPadding = verticalPadding,
-    )
+    val latestOnCommit by rememberUpdatedState(onCommitValue)
+    val scope = rememberCoroutineScope()
+    var commitJob by remember { mutableStateOf<Job?>(null) }
+    var pendingCommitValue by remember { mutableStateOf<Float?>(null) }
+
+    fun flushPendingCommit() {
+        commitJob?.cancel()
+        commitJob = null
+        val pending = pendingCommitValue ?: return
+        pendingCommitValue = null
+        latestOnCommit(pending)
+    }
+
+    LaunchedEffect(value) {
+        if (pendingCommitValue == null) {
+            local = value
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { flushPendingCommit() }
+    }
+
+    if (isTv) {
+        UvUTvStepperRow(
+            title = title,
+            valueLabel = valueLabel(local),
+            value = local,
+            valueRange = valueRange,
+            steps = steps,
+            horizontalPadding = horizontalPadding,
+            onValueChange = { next ->
+                local = next
+                pendingCommitValue = next
+                commitJob?.cancel()
+                commitJob = scope.launch {
+                    delay(200L)
+                    flushPendingCommit()
+                }
+            },
+            modifier = modifier.onFocusChanged { focusState ->
+                if (!focusState.isFocused && pendingCommitValue != null) {
+                    flushPendingCommit()
+                }
+            },
+        )
+    } else {
+        UvUSliderRow(
+            title = title,
+            valueLabel = valueLabel(local),
+            value = local,
+            valueRange = valueRange,
+            onValueChange = { local = it },
+            modifier = modifier,
+            steps = steps,
+            onValueChangeFinished = { latestOnCommit(local) },
+            horizontalPadding = horizontalPadding,
+            verticalPadding = verticalPadding,
+        )
+    }
 }
 
 /** 跨模块共享单行文本输入行（TV 下自动采用延迟编辑态，避免 D-Pad 焦点死锁）。 */

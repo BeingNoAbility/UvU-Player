@@ -6,13 +6,15 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
+import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
 import io.github.beingnoability.uvuplayer.core.player.AudioFocusController
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -70,6 +73,7 @@ class PlayerSessionViewModel(
     private var lastObservedGlobalSettings: PlayerSessionSettings? = null
 
     @Volatile private var episodeLoaderRef: EpisodeLoader? = null
+    @Volatile private var activeEngineOverride: SessionEngineOverride? = null
 
     val engine: SwitchablePlaybackEngine = SwitchablePlaybackEngine(
         createMedia3 = {
@@ -81,6 +85,7 @@ class PlayerSessionViewModel(
                 tvRefreshRateModeProvider = { latestSettings.tvRefreshRateMode },
                 hdrOverlayBrightnessProvider = { latestSettings.hdrOverlayBrightness },
                 enginePreferenceProvider = { latestSettings.enginePreference },
+                suppressAutoFallbackProvider = { activeEngineOverride is SessionEngineOverride.ForceMedia3 },
                 onCompatibilityFallbackRequired = { _, profile, loadStillAwaitingTerminal ->
                     handleMedia3RuntimeFallback(profile, loadStillAwaitingTerminal)
                 },
@@ -143,13 +148,18 @@ class PlayerSessionViewModel(
     private val loadRequestSeq = AtomicLong(0L)
     @Volatile private var activeLoadRequestId: Long = 0L
     @Volatile private var eofHandledForLoadId: Long = -1L
+    private val preservedPortraitCollapsedByExtId = mutableMapOf<String, Boolean>()
 
     private var loadJob: Job? = null
     private var periodicSaveJob: Job? = null
     private var siblingSubJob: Job? = null
+    private var siblingQueueBuildJob: Job? = null
+    private var episodeSwitchDebounceJob: Job? = null
+    private var autoNextCountdownJob: Job? = null
     private var manualSubJob: Job? = null
     private var extensionAttachJob: Job? = null
     private var toastClearJob: Job? = null
+    @Volatile private var pendingDebouncedQueueIndex: Int? = null
 
     var onQueueSelectionCommitted: ((index: Int, updatedQueue: PlaybackQueue) -> Unit)? = null
     var onRequestThumbnailCapture: ((recordKey: String, positionMs: Long, force: Boolean) -> Unit)? = null
@@ -217,6 +227,9 @@ class PlayerSessionViewModel(
         ) {
             engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(effective))
         }
+        if (effective.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
+            cancelAutoNextCountdown()
+        }
         applyDefaultTrackSelectionIfNeeded(engine.tracks.value)
     }
 
@@ -224,7 +237,8 @@ class PlayerSessionViewModel(
         request: PlayerLaunchRequest,
         settings: PlayerSessionSettings = latestSettings,
         forceReload: Boolean = false,
-        overrideMpvFallbackProfile: MpvLaunchProfile? = null,
+        engineOverride: SessionEngineOverride? = null,
+        explicitResumeMs: Long? = null,
     ) {
         require(request.initialPositionMs >= 0L) { "初始播放位置不能为负数" }
         if (settings !== latestSettings) mergeGlobalSettings(settings)
@@ -232,6 +246,7 @@ class PlayerSessionViewModel(
 
         val requestId = loadRequestSeq.incrementAndGet()
         activeLoadRequestId = requestId
+        activeEngineOverride = engineOverride
         cancelActiveEpisodeJobs()
         subtitleTrackCoordinator.resetEpisodeTrackSelectionLatch()
         subtitleTrackCoordinator.clearEpisodeTempSubtitles()
@@ -250,7 +265,7 @@ class PlayerSessionViewModel(
         loadJob = viewModelScope.launch {
             if (activeLoadRequestId != requestId) return@launch
 
-            releaseActiveControllers()
+            releaseActiveControllers(preservePortraitCollapse = true)
             progressCoordinator.activateEpisode(null)
             val hadNonZeroZoom = zoomThrottle.currentZoom != 0f
             zoomThrottle.reset()
@@ -269,7 +284,14 @@ class PlayerSessionViewModel(
                 onPrepared = { prep -> _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) } },
                 onError = { msg -> _uiState.update { it.copy(isPreparing = false, credentialError = msg) } },
                 onAttachJobStarted = { extensionAttachJob = it },
-                onControllersAttached = { created -> _uiState.update { it.copy(controllers = created) } },
+                onControllersAttached = { created ->
+                    created.forEach { (extId, controller) ->
+                        preservedPortraitCollapsedByExtId[extId]?.let { saved ->
+                            runCatching { controller.restorePortraitCompanionCollapsed(saved) }
+                        }
+                    }
+                    _uiState.update { it.copy(controllers = created) }
+                },
                 onSeekEvent = { _seekEvents.tryEmit(it) },
                 onResumeApplied = { targetMs ->
                     _uiState.update { it.copy(resumeReady = true) }
@@ -283,7 +305,8 @@ class PlayerSessionViewModel(
                 onSeekTo = ::performSeekTo,
                 onShowToast = ::showToast,
                 onPickLocalFile = { mimeTypes, cb -> _pickLocalFileRequests.tryEmit(PickLocalFileRequest(mimeTypes, cb)) },
-                overrideMpvFallbackProfile = overrideMpvFallbackProfile,
+                engineOverride = engineOverride,
+                explicitResumeMs = explicitResumeMs,
             )
             if (startedEpisode != null && activeLoadRequestId == requestId) {
                 startPostResumeTasks(requestId, startedEpisode.first, startedEpisode.second)
@@ -292,6 +315,10 @@ class PlayerSessionViewModel(
     }
 
     fun selectQueueIndex(index: Int) {
+        cancelAutoNextCountdown()
+        episodeSwitchDebounceJob?.cancel()
+        episodeSwitchDebounceJob = null
+        pendingDebouncedQueueIndex = null
         val currentQueue = _uiState.value.queue ?: return
         if (index !in currentQueue.items.indices) return
         val updatedQueue = currentQueue.copy(currentIndex = index)
@@ -303,11 +330,89 @@ class PlayerSessionViewModel(
         )
     }
 
+    fun selectPreviousEpisode() = stepEpisode(-1)
+
+    fun selectNextEpisode() = stepEpisode(1)
+
+    private fun stepEpisode(delta: Int) {
+        cancelAutoNextCountdown()
+        val currentQueue = _uiState.value.queue ?: return
+        if (currentQueue.items.size <= 1) return
+        val baseIndex = pendingDebouncedQueueIndex ?: currentQueue.currentIndex
+        val targetIndex = baseIndex + delta
+        if (targetIndex < 0) {
+            showToast("已是第一集")
+            return
+        }
+        if (targetIndex > currentQueue.items.lastIndex) {
+            showToast("已是最后一集")
+            return
+        }
+        pendingDebouncedQueueIndex = targetIndex
+        val optimisticQueue = currentQueue.copy(currentIndex = targetIndex)
+        val targetItem = optimisticQueue.items[targetIndex]
+        _uiState.update { state ->
+            state.copy(
+                queue = optimisticQueue,
+                prepared = state.prepared?.copy(playTitle = targetItem.title),
+            )
+        }
+        showToast("切至 第 ${targetIndex + 1}/${optimisticQueue.items.size} 集")
+        episodeSwitchDebounceJob?.cancel()
+        episodeSwitchDebounceJob = viewModelScope.launch {
+            delay(EPISODE_SWITCH_DEBOUNCE_MS)
+            val committedIndex = pendingDebouncedQueueIndex ?: return@launch
+            pendingDebouncedQueueIndex = null
+            episodeSwitchDebounceJob = null
+            val latestQueue = _uiState.value.queue ?: return@launch
+            if (committedIndex !in latestQueue.items.indices) return@launch
+            val committedQueue = latestQueue.copy(currentIndex = committedIndex)
+            onQueueSelectionCommitted?.invoke(committedIndex, committedQueue)
+            submitLaunchRequest(
+                PlayerLaunchRequest.fromQueueItem(committedQueue.items[committedIndex], committedQueue),
+                latestSettings,
+                forceReload = true,
+            )
+        }
+    }
+
     fun retryCurrentPlayback() {
+        cancelAutoNextCountdown()
         _uiState.value.currentRequest?.let { submitLaunchRequest(it, latestSettings, forceReload = true) }
     }
 
+    /** 单次会话双向切换播放内核（Media3 <-> MPV），不篡改全局默认设置。 */
+    fun switchSessionEngine(targetKind: PlaybackEngineKind, fromErrorOverlay: Boolean = false) {
+        val req = _uiState.value.currentRequest ?: return
+        cancelAutoNextCountdown()
+        val override = when (targetKind) {
+            PlaybackEngineKind.MEDIA3 -> SessionEngineOverride.ForceMedia3
+            PlaybackEngineKind.MPV -> {
+                val info = mediaInfo.value
+                val isDv5Unsupported = info?.hdrInfo?.dolbyVisionProfile == 5 &&
+                    !platformInfo.hdrCapabilities.canDecodeDv5Hardware
+                val profile = if (isDv5Unsupported) MpvLaunchProfile.DV5_TONEMAP else MpvLaunchProfile.COMPAT_SW
+                SessionEngineOverride.ForceMpv(profile)
+            }
+        }
+        val explicitResumeMs = if (fromErrorOverlay) {
+            null
+        } else {
+            engine.position.value.coerceAtLeast(0L)
+        }
+        val label = if (targetKind == PlaybackEngineKind.MPV) "兼容内核 (MPV)" else "Media3 内核"
+        showToast("正在本次切换至$label...")
+        submitLaunchRequest(
+            request = req,
+            settings = latestSettings,
+            forceReload = true,
+            engineOverride = override,
+            explicitResumeMs = explicitResumeMs,
+        )
+    }
+
     fun requestPlay() {
+        cancelAutoNextCountdown(resetEofLatch = true)
         _playbackIntent.update { it.onUserPlay() }
         if (_playbackIntent.value.shouldPlay) {
             engine.play()
@@ -315,12 +420,14 @@ class PlayerSessionViewModel(
     }
 
     fun requestPause() {
+        cancelAutoNextCountdown()
         audioFocusController.abandonForPlayback()
         _playbackIntent.update { it.onUserPause() }
         engine.pause()
     }
 
     fun performSeekTo(targetMs: Long, exact: Boolean = true) {
+        cancelAutoNextCountdown(resetEofLatch = true)
         val duration = engine.state.value.durationMs
         val clamped = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
         engine.seekTo(clamped, exact = exact)
@@ -328,6 +435,7 @@ class PlayerSessionViewModel(
     }
 
     fun onLifecycleStop() {
+        cancelAutoNextCountdown()
         _playbackIntent.update { it.onForegroundChanged(false) }
         val s = engine.state.value
         val pos = engine.position.value
@@ -403,6 +511,17 @@ class PlayerSessionViewModel(
         engine.setSubtitleDelayMs(0L)
     }
 
+    fun adjustAudioDelayMs(deltaMs: Long) {
+        val next = (_uiState.value.audioDelayMs + deltaMs).coerceIn(-5_000L, 5_000L)
+        _uiState.update { it.copy(audioDelayMs = next) }
+        engine.setAudioDelayMs(next)
+    }
+
+    fun resetAudioDelayMs() {
+        _uiState.update { it.copy(audioDelayMs = 0L) }
+        engine.setAudioDelayMs(0L)
+    }
+
     fun seekToChapter(chapter: ChapterInfo) {
         performSeekTo(chapter.timeMs)
         showToast("跳转章节：${chapter.title}")
@@ -431,7 +550,9 @@ class PlayerSessionViewModel(
     }
 
     private fun handleMedia3RuntimeFallback(profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) {
-        if (latestSettings.enginePreference != io.github.beingnoability.uvuplayer.core.player.EnginePreference.AUTO) {
+        if (latestSettings.enginePreference != io.github.beingnoability.uvuplayer.core.player.EnginePreference.AUTO ||
+            activeEngineOverride is SessionEngineOverride.ForceMedia3
+        ) {
             return
         }
         if (loadStillAwaitingTerminal) {
@@ -443,10 +564,11 @@ class PlayerSessionViewModel(
         val resumePos = engine.position.value.coerceAtLeast(0L)
         showToast("已自动切换兼容内核播放")
         submitLaunchRequest(
-            request = req.copy(initialPositionMs = resumePos),
+            request = req,
             settings = latestSettings,
             forceReload = true,
-            overrideMpvFallbackProfile = profile,
+            engineOverride = SessionEngineOverride.ForceMpv(profile),
+            explicitResumeMs = resumePos,
         )
     }
 
@@ -466,9 +588,6 @@ class PlayerSessionViewModel(
             }
         }
 
-    fun selectHdrMode(mode: HdrMode) =
-        applyRuntimeSetting({ it.copy(hdrMode = mode) }, { it.copy(currentHdrMode = mode) }) { engine.setHdrMode(mode) }
-
     fun selectAudioOutput(ao: String) =
         applyRuntimeSetting({ it.copy(audioOutput = ao) }, { it.copy(currentAudioOutput = ao) }) {
             viewModelScope.launch {
@@ -485,30 +604,110 @@ class PlayerSessionViewModel(
             }
         }
 
-    fun updateSubScale(value: Float) =
-        applyRuntimeSetting({ it.copy(subtitleScale = value) }, { it.copy(subScale = value) }) {
+    fun updateSubScale(value: Float) {
+        val clamped = value.coerceIn(0.5f, 2.5f)
+        applyRuntimeSetting({ it.copy(subtitleScale = clamped) }, { it.copy(subScale = clamped) }) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleScale = clamped) }
+                }
+            }
         }
+    }
 
-    fun updateSubBorder(value: Float) =
-        applyRuntimeSetting({ it.copy(subtitleBorderSize = value) }, { it.copy(subBorder = value) }) {
+    fun updateSubBorder(value: Float) {
+        val clamped = value.coerceIn(0f, 5f)
+        applyRuntimeSetting({ it.copy(subtitleBorderSize = clamped) }, { it.copy(subBorder = clamped) }) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleBorderSize = clamped) }
+                }
+            }
         }
+    }
 
     fun updateSubBold(value: Boolean) =
         applyRuntimeSetting({ it.copy(subtitleBold = value) }, { it.copy(subBold = value) }) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleBold = value) }
+                }
+            }
         }
 
     fun updateSubStyleOverride(mode: String) =
         applyRuntimeSetting({ it.copy(subtitleStyleOverride = mode) }, { it.copy(subStyleOverride = mode) }) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleStyleOverride = mode) }
+                }
+            }
         }
 
-    fun setShowEpisodeSheet(visible: Boolean) = _uiState.update { it.copy(showEpisodeSheet = visible) }
-    fun setShowSiblingSubDialog(visible: Boolean) = _uiState.update { it.copy(showSiblingSubDialog = visible) }
-    fun setActiveSideDrawerExtId(extId: String?) = _uiState.update { it.copy(activeSideDrawerExtId = extId) }
+    fun updateHdrOverlayBrightness(value: Float) {
+        val clamped = value.coerceIn(0.4f, 1.0f)
+        applyRuntimeSetting({ it.copy(hdrOverlayBrightness = clamped) }, { it.copy(hdrOverlayBrightness = clamped) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(hdrOverlayBrightness = clamped) }
+                }
+            }
+        }
+    }
+
+    fun setShowEpisodeSheet(visible: Boolean) {
+        if (visible) cancelAutoNextCountdown()
+        _uiState.update { it.copy(showEpisodeSheet = visible) }
+    }
+
+    fun setShowSiblingSubDialog(visible: Boolean) {
+        if (visible) cancelAutoNextCountdown()
+        _uiState.update { it.copy(showSiblingSubDialog = visible) }
+    }
+
+    fun setActiveSideDrawerExtId(extId: String?) {
+        if (extId != null) cancelAutoNextCountdown()
+        _uiState.update { it.copy(activeSideDrawerExtId = extId) }
+    }
+
     fun setSelectedPortraitCompanionExtId(extId: String?) = _uiState.update { it.copy(selectedPortraitCompanionExtId = extId) }
+
+    fun cancelAutoNextCountdown(resetEofLatch: Boolean = false) {
+        autoNextCountdownJob?.cancel()
+        autoNextCountdownJob = null
+        if (resetEofLatch) {
+            eofHandledForLoadId = -1L
+        }
+        if (_uiState.value.autoNextCountdownSec != null) {
+            _uiState.update {
+                it.copy(
+                    autoNextCountdownSec = null,
+                    autoNextTargetTitle = null,
+                    autoNextTargetIndex = null,
+                )
+            }
+        }
+    }
+
+    fun triggerAutoNextNow() {
+        val targetIndex = _uiState.value.autoNextTargetIndex
+        cancelAutoNextCountdown()
+        if (targetIndex != null) {
+            selectQueueIndex(targetIndex)
+        } else {
+            selectNextEpisode()
+        }
+    }
 
     fun showToast(message: String) {
         _uiState.update { it.copy(toastMessage = message) }
@@ -580,13 +779,43 @@ class PlayerSessionViewModel(
         val currentLoadId = activeLoadRequestId
         if (currentLoadId <= 0L || eofHandledForLoadId == currentLoadId || !_uiState.value.resumeReady) return
         eofHandledForLoadId = currentLoadId
+        _playbackIntent.update { it.onUserPause() }
+        engine.pause()
         val queue = _uiState.value.queue
         val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
         if (latestSettings.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
-            selectQueueIndex(nextIndex)
-        } else {
-            _playbackIntent.update { it.onUserPause() }
-            engine.pause()
+            val nextTitle = queue.items[nextIndex].title
+            startAutoNextCountdown(currentLoadId, nextIndex, nextTitle)
+        }
+    }
+
+    private fun startAutoNextCountdown(loadId: Long, nextIndex: Int, nextTitle: String) {
+        autoNextCountdownJob?.cancel()
+        autoNextCountdownJob = viewModelScope.launch {
+            for (sec in AUTO_NEXT_COUNTDOWN_SECONDS downTo 1) {
+                if (activeLoadRequestId != loadId || latestSettings.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        autoNextCountdownSec = sec,
+                        autoNextTargetTitle = nextTitle,
+                        autoNextTargetIndex = nextIndex,
+                    )
+                }
+                delay(1_000L)
+            }
+            if (activeLoadRequestId == loadId && latestSettings.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT) {
+                autoNextCountdownJob = null
+                _uiState.update {
+                    it.copy(
+                        autoNextCountdownSec = null,
+                        autoNextTargetTitle = null,
+                        autoNextTargetIndex = null,
+                    )
+                }
+                selectQueueIndex(nextIndex)
+            }
         }
     }
 
@@ -618,15 +847,61 @@ class PlayerSessionViewModel(
                 engine = engine,
             )
         }
+        // 「继续观看」或外部直达缺队列时，严格在首帧与续播后异步补建同目录剧集队列（3s 超时，绝不阻塞起播）
+        if (_uiState.value.queue == null) {
+            siblingQueueBuildJob?.cancel()
+            siblingQueueBuildJob = viewModelScope.launch {
+                val provider = MediaSourceRegistry.find(prepared.providerId) ?: return@launch
+                val rebuilt = withTimeoutOrNull(SIBLING_QUEUE_BUILD_TIMEOUT_MS) {
+                    runSuspendCatching {
+                        provider.buildSiblingQueue(
+                            context = appContext,
+                            media = PlayableMedia(
+                                url = prepared.recordUrl.ifBlank { prepared.playUrl },
+                                headers = prepared.headers,
+                                title = prepared.playTitle.ifBlank { prepared.recordTitle },
+                                sourceKind = prepared.sourceKind,
+                                providerId = prepared.providerId,
+                                contentUri = prepared.contentUri,
+                                mediaKey = prepared.mediaKey,
+                                fileSizeBytes = prepared.fileSizeBytes,
+                                metadataBag = prepared.metadataBag,
+                            ),
+                        )
+                    }.getOrNull()
+                }
+                if (rebuilt != null && rebuilt.items.size > 1 &&
+                    activeLoadRequestId == requestId &&
+                    _uiState.value.queue == null
+                ) {
+                    _uiState.update { it.copy(queue = rebuilt) }
+                    onQueueSelectionCommitted?.invoke(rebuilt.currentIndex, rebuilt)
+                }
+            }
+        }
     }
 
     private fun cancelActiveEpisodeJobs() {
-        loadJob?.cancel(); periodicSaveJob?.cancel(); siblingSubJob?.cancel(); manualSubJob?.cancel(); extensionAttachJob?.cancel()
+        cancelAutoNextCountdown()
+        episodeSwitchDebounceJob?.cancel()
+        episodeSwitchDebounceJob = null
+        pendingDebouncedQueueIndex = null
+        loadJob?.cancel()
+        periodicSaveJob?.cancel()
+        siblingSubJob?.cancel()
+        siblingQueueBuildJob?.cancel()
+        manualSubJob?.cancel()
+        extensionAttachJob?.cancel()
     }
 
-    private fun releaseActiveControllers() {
+    private fun releaseActiveControllers(preservePortraitCollapse: Boolean = false) {
         val current = _uiState.value.controllers
         if (current.isNotEmpty()) {
+            if (preservePortraitCollapse) {
+                current.forEach { (extId, controller) ->
+                    preservedPortraitCollapsedByExtId[extId] = controller.isPortraitCompanionCollapsed.value
+                }
+            }
             _uiState.update { it.copy(controllers = emptyMap()) }
             current.values.forEach { runCatching { it.release() } }
         }
@@ -638,7 +913,8 @@ class PlayerSessionViewModel(
         _playbackIntent.update { it.onForegroundChanged(false) }
         cancelActiveEpisodeJobs()
         toastClearJob?.cancel()
-        releaseActiveControllers()
+        releaseActiveControllers(preservePortraitCollapse = false)
+        preservedPortraitCollapsedByExtId.clear()
         audioFocusController.abandonForPlayback()
 
         val loggerSnapshot = appLogger
@@ -649,6 +925,12 @@ class PlayerSessionViewModel(
             progressCoordinator.activeEpisode, engine.position.value, finalState.durationMs, finalState.eof, loggerSnapshot,
         )
         subtitleTrackCoordinator.closeTempFileSession()
+    }
+
+    internal companion object {
+        const val EPISODE_SWITCH_DEBOUNCE_MS = 250L
+        const val SIBLING_QUEUE_BUILD_TIMEOUT_MS = 3_000L
+        const val AUTO_NEXT_COUNTDOWN_SECONDS = 5
     }
 }
 

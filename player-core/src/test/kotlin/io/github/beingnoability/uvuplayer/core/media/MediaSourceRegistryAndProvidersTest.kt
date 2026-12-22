@@ -7,10 +7,8 @@ import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.PROTECTED_CREDENTIAL_PREFIX
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchTimeout
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
+import io.github.beingnoability.uvuplayer.webdav.SeasonFolderMatcher
 import io.github.beingnoability.uvuplayer.local.LocalMediaSourceProvider
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepository
@@ -72,45 +70,43 @@ class MediaSourceRegistryAndProvidersTest {
     }
 
     @Test
-    fun `WebDavSettingsStore 兼容读取并写回原 12 项 webdav DataStore 键名`() = runBlocking {
+    fun `WebDavSettingsStore 读写共享文件浏览设置并将历史深度自动吸附至合法档位`() = runBlocking {
         val storage = InMemoryStorage()
-        storage.putString(WebDavSettingsStore.KEY_DEFAULT_DIRECTORY, "/Anime/")
         storage.putString(WebDavSettingsStore.KEY_SORT_PRESET, WebDavSortPreset.SIZE_DESC.value)
-        storage.putBoolean(WebDavSettingsStore.KEY_SHOW_BREADCRUMB, false)
         storage.putBoolean(WebDavSettingsStore.KEY_AUTO_ENTER_SEASON_FOLDER, true)
-        storage.putString(WebDavSettingsStore.KEY_SEASON_FOLDER_PATTERN, "S*")
-        storage.putBoolean(WebDavSettingsStore.KEY_ENABLE_SEARCH, false)
-        storage.putString(WebDavSettingsStore.KEY_SEARCH_SCOPE, WebDavSearchScope.GLOBAL.value)
         storage.putInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT, 6)
-        storage.putString(WebDavSettingsStore.KEY_SEARCH_TARGETS, "video")
-        storage.putInt(WebDavSettingsStore.KEY_SEARCH_TIMEOUT, WebDavSearchTimeout.SECONDS_60.seconds)
-        storage.putInt(WebDavSettingsStore.KEY_SEARCH_REQUEST_INTERVAL, 250)
-        storage.putInt(WebDavSettingsStore.KEY_SEARCH_MAX_RESULTS, 1000)
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val store = WebDavSettingsStore(storage, scope)
             store.awaitLoaded()
             val loaded = store.state.value
-            assertEquals("/Anime/", loaded.webdavDefaultDirectory)
             assertEquals(WebDavSortPreset.SIZE_DESC, loaded.webdavSortPreset)
-            assertFalse(loaded.webdavShowBreadcrumb)
             assertTrue(loaded.webdavAutoEnterSeasonFolder)
-            assertEquals("S*", loaded.webdavSeasonFolderPattern)
-            assertFalse(loaded.webdavEnableSearch)
-            assertEquals(WebDavSearchScope.GLOBAL, loaded.webdavSearchScope)
-            assertEquals(6, loaded.webdavSearchDepthLimit)
-            assertEquals(setOf(WebDavSearchTarget.VIDEO), loaded.webdavSearchTargets)
-            assertEquals(WebDavSearchTimeout.SECONDS_60, loaded.webdavSearchTimeout)
-            assertEquals(250, loaded.webdavSearchRequestInterval)
-            assertEquals(1000, loaded.webdavSearchMaxResults)
+            // 历史超界深度 6 自动吸附至合法档位 {0, 2, 3, 5} 中的 5
+            assertEquals(5, loaded.webdavSearchDepthLimit)
 
-            store.update { it.copy(webdavDefaultDirectory = "/Movies/", webdavShowBreadcrumb = true) }
-            assertEquals("/Movies/", storage.getString(WebDavSettingsStore.KEY_DEFAULT_DIRECTORY))
-            assertTrue(storage.getBoolean(WebDavSettingsStore.KEY_SHOW_BREADCRUMB))
+            store.update { it.copy(webdavAutoEnterSeasonFolder = false, webdavSearchDepthLimit = 1) }
+            assertFalse(storage.getBoolean(WebDavSettingsStore.KEY_AUTO_ENTER_SEASON_FOLDER))
+            assertEquals(2, store.state.value.webdavSearchDepthLimit)
+            assertEquals(2, storage.getInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT))
+
+            store.update { it.copy(webdavSearchDepthLimit = -3) }
+            assertEquals(0, store.state.value.webdavSearchDepthLimit)
+            assertEquals(0, storage.getInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT))
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `SeasonFolderMatcher 默认匹配 Season Sxx 与中文第X季目录`() {
+        val folders = listOf("Extras", "Season 1", "SPs")
+        assertEquals("Season 1", SeasonFolderMatcher.findDefaultMatch(folders))
+        assertEquals("S02", SeasonFolderMatcher.findDefaultMatch(listOf("OST", "S02")))
+        assertEquals("第1季", SeasonFolderMatcher.findDefaultMatch(listOf("预告", "第1季")))
+        assertEquals("第二季", SeasonFolderMatcher.findDefaultMatch(listOf("剧场版", "第二季")))
+        assertNull(SeasonFolderMatcher.findDefaultMatch(listOf("Bonus", "Fonts", "CDs")))
     }
 
     @Test

@@ -220,11 +220,16 @@ internal object BangumiImagePools {
     @Volatile
     private var activeProxyUrl: String? = null
 
+    @Volatile
+    private var customTlsOriginUrls: Set<String> = emptySet()
+
     private fun selectClient(allowCustomTls: Boolean): HttpClient {
         val provider = hostClientProvider
         val proxy = activeProxyUrl?.takeIf { it.isNotBlank() }
+        val origins = if (allowCustomTls) customTlsOriginUrls else emptySet()
         return when {
-            provider != null && allowCustomTls -> provider.createCustomTlsClient(followRedirects = false, proxyUrl = proxy)
+            provider != null && origins.isNotEmpty() ->
+                provider.createOriginScopedTlsClient(origins, followRedirects = false, proxyUrl = proxy)
             provider != null -> provider.createStrictClient(followRedirects = false, proxyUrl = proxy)
             else -> createStrictHttpClient()
         }
@@ -239,6 +244,10 @@ internal object BangumiImagePools {
 
     fun configureProxyUrl(proxyUrl: String?) {
         activeProxyUrl = proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun configureCustomTlsOrigins(origins: Set<String>) {
+        customTlsOriginUrls = origins
     }
 
     suspend fun clearAllMemoryCaches() {

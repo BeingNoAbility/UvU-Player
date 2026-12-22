@@ -1,7 +1,6 @@
 package io.github.beingnoability.uvuplayer.app
 
 import android.app.Application
-import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
@@ -26,19 +25,12 @@ class UvUApplication : Application() {
         PlayerExtensionHost.discoverAndRegister(classLoader)
 
         appScope.launch {
-            var lastAllowTlsInsecure: Boolean? = null
             settingsRepo.state.collect { settings ->
                 appLogger.setDirectory(if (settings.enableLogs) settings.logDirUri else null)
                 val level = runCatching {
                     LogLevel.valueOf(settings.appLogLevel.uppercase())
                 }.getOrDefault(LogLevel.INFO)
                 appLogger.setAppLogLevel(level)
-
-                if (lastAllowTlsInsecure != settings.allowTlsInsecure) {
-                    lastAllowTlsInsecure = settings.allowTlsInsecure
-                    AppHttpTlsRuntime.setAllowInsecure(settings.allowTlsInsecure)
-                    PlayerExtensionHost.notifyTlsPolicyChanged(settings.allowTlsInsecure)
-                }
             }
         }
 

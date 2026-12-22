@@ -214,6 +214,7 @@ fun MediaSourceScreen(
     var editingItem by remember { mutableStateOf<MediaSourceEntryItem?>(null) }
     var tvActionItem by remember { mutableStateOf<MediaSourceEntryItem?>(null) }
     var tvActionItemIndex by remember { mutableIntStateOf(-1) }
+    var pendingRemoveItem by remember { mutableStateOf<Pair<MediaSourceEntryItem, Int>?>(null) }
 
     LaunchedEffect(managedProviders) {
         viewModel.onProvidersVisible(managedProviders)
@@ -262,11 +263,23 @@ fun MediaSourceScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (isTv) {
-                Text(
-                    text = "媒体源",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(bottom = 14.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "媒体源",
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    if (uiState.items.isNotEmpty()) {
+                        Text(
+                            text = "长按确认键编辑或更多操作",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             uiState.loadError?.let { err ->
@@ -318,8 +331,14 @@ fun MediaSourceScreen(
                         ) {
                             itemsIndexed(uiState.items, key = { _, it -> "${it.providerId}:${it.id}" }) { index, item ->
                                 val provider = MediaSourceRegistry.find(item.providerId)
-                                val cleanSubtitle = remember(item.providerId, item.subtitle) {
-                                    formatCleanSourceSubtitle(item.providerId, item.subtitle)
+                                val cleanSubtitle = remember(item.providerId, item.subtitle, item.securityBadge) {
+                                    val base = formatCleanSourceSubtitle(item.providerId, item.subtitle)
+                                    val badge = item.securityBadge
+                                    when {
+                                        badge != null && base.isNotBlank() -> "$base · $badge"
+                                        badge != null -> badge
+                                        else -> base
+                                    }
                                 }
                                 TvMediaSourceCard(
                                     title = item.name,
@@ -356,10 +375,14 @@ fun MediaSourceScreen(
                         ) {
                             items(uiState.items, key = { "${it.providerId}:${it.id}" }) { item ->
                                 val provider = MediaSourceRegistry.find(item.providerId)
-                                val cleanSubtitle = remember(item.providerId, item.subtitle) {
+                                val cleanSubtitle = remember(item.providerId, item.subtitle, item.securityBadge) {
                                     val cleaned = formatCleanSourceSubtitle(item.providerId, item.subtitle)
                                     val prefix = provider?.displayName ?: item.providerId
-                                    if (cleaned.isNotBlank()) "$prefix · $cleaned" else prefix
+                                    listOfNotNull(
+                                        prefix.takeIf { it.isNotBlank() },
+                                        cleaned.takeIf { it.isNotBlank() },
+                                        item.securityBadge?.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · ")
                                 }
                                 UvUMediaSourceRow(
                                     title = item.name,
@@ -375,9 +398,7 @@ fun MediaSourceScreen(
                                         null
                                     },
                                     onRemove = {
-                                        if (provider != null) {
-                                            viewModel.removeItem(provider, item.id, managedProviders)
-                                        }
+                                        pendingRemoveItem = item to -1
                                     },
                                 )
                             }
@@ -427,10 +448,7 @@ fun MediaSourceScreen(
                             .clickable {
                                 val idx = tvActionItemIndex
                                 tvActionItem = null
-                                if (provider != null) {
-                                    pendingRefocusIndex = idx
-                                    viewModel.removeItem(provider, item.id, managedProviders)
-                                }
+                                pendingRemoveItem = item to idx
                             }
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -454,6 +472,37 @@ fun MediaSourceScreen(
                 TextButton(onClick = { tvActionItem = null }, modifier = Modifier.tvFocusHighlight()) {
                     Text("关闭")
                 }
+            },
+        )
+    }
+
+    pendingRemoveItem?.let { (item, idx) ->
+        val provider = MediaSourceRegistry.find(item.providerId)
+        AlertDialog(
+            onDismissRequest = { pendingRemoveItem = null },
+            title = { Text("移除媒体源") },
+            text = {
+                Text("确定要移除「${item.name}」吗？仅清除连接配置，不会删除您的视频文件。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemoveItem = null
+                        if (provider != null) {
+                            if (idx >= 0) pendingRefocusIndex = idx
+                            viewModel.removeItem(provider, item.id, managedProviders)
+                        }
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text("确认移除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoveItem = null },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) { Text("取消") }
             },
         )
     }

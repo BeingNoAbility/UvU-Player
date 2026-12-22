@@ -53,7 +53,6 @@ import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
 import io.github.beingnoability.uvuplayer.core.player.HdrInfo
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
@@ -118,6 +117,7 @@ internal class Media3PlayerEngine(
     private val tvRefreshRateModeProvider: () -> TvRefreshRateMode = { TvRefreshRateMode.SEAMLESS_ONLY },
     private val hdrOverlayBrightnessProvider: () -> Float = { 0.72f },
     private val enginePreferenceProvider: () -> EnginePreference = { EnginePreference.AUTO },
+    private val suppressAutoFallbackProvider: () -> Boolean = { false },
     private val onCompatibilityFallbackRequired: ((reason: String, profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) -> Unit)? = null,
 ) : PlaybackEngine {
 
@@ -388,8 +388,9 @@ internal class Media3PlayerEngine(
         override fun onTracksChanged(tracks: Tracks) {
             rebuildTracksSnapshot(tracks)
 
-            // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：仅 AUTO 模式且首帧前检出非 DV 设备 DV5 或 Hi10P/Hi422P/Hi444P 时移交兼容核
+            // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：仅 AUTO 模式且非单次强制 Media3 且首帧前检出不兼容流时移交兼容核
             if (enginePreferenceProvider() == EnginePreference.AUTO &&
+                !suppressAutoFallbackProvider() &&
                 !hasRenderedFirstFrame &&
                 !fallbackNotifiedForLoad.get()
             ) {
@@ -574,6 +575,9 @@ internal class Media3PlayerEngine(
         currentAudioSampleRate = 0
         currentAudioChannels = 0
         currentAudioBitrate = 0
+        // 切集/重加载时与 MPV 对齐清零音频延迟，防止延迟串集且破坏下一集 HDMI 音频直通
+        audioDelayMs = 0L
+        delayAudioProcessor.setDelayMs(0L)
         currentColorInfo = null
         currentDvProfile = null
         lastDiagDecoderKey = ""
@@ -869,12 +873,6 @@ internal class Media3PlayerEngine(
         }
     }
 
-    override fun setHdrMode(mode: HdrMode) {
-        // Media3 始终走零拷贝 HWC 硬件色管，记录偏好并更新字幕 HDR 压暗
-        currentConfig = currentConfig.copy(hdrMode = mode)
-        updateHdrOverlayDimmer()
-    }
-
     override fun setVideoAspectMode(mode: VideoAspectMode) {
         // Video scaling handled cleanly at Plane 0 container + SubtitleOverlayView geometry
     }
@@ -1098,6 +1096,7 @@ internal class Media3PlayerEngine(
                 initialUrl = source.url,
                 headers = source.headers,
                 redirectPolicy = source.redirectPolicy,
+                allowInsecureTls = source.allowInsecureTls,
             )
         }
         return DefaultDataSource.Factory(context)
@@ -1125,7 +1124,11 @@ internal class Media3PlayerEngine(
             return HttpRangeByteSource(
                 url = source.url,
                 headers = source.headers,
-                client = PlaybackOkHttpFactory.createPlaybackClient(source.url, source.redirectPolicy),
+                client = PlaybackOkHttpFactory.createPlaybackClient(
+                    initialUrl = source.url,
+                    redirectPolicy = source.redirectPolicy,
+                    allowInsecureTls = source.allowInsecureTls,
+                ),
                 knownLength = source.fileSizeBytes ?: -1L,
             )
         }

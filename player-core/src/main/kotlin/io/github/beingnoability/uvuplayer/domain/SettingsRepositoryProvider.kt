@@ -7,7 +7,6 @@ import io.github.beingnoability.uvuplayer.core.security.EncryptedSecretStorage
 import io.github.beingnoability.uvuplayer.core.security.SecretStorage
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpTlsRuntime
-import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidStorage
 import io.github.beingnoability.uvuplayer.platform.isTvDevice
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +60,6 @@ object SettingsRepositoryProvider {
             storage = storage(app),
             secretStorage = secretStorage(app),
             appFilesDir = app.filesDir,
-            allowTlsInsecure = PlayerExtensionHost.allowTlsInsecure,
             httpClientProvider = ExtensionHttpTlsRuntime,
         )
     }

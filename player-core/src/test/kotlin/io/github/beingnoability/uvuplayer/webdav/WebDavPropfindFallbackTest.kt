@@ -2,7 +2,6 @@ package io.github.beingnoability.uvuplayer.webdav
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -164,7 +163,6 @@ class WebDavPropfindFallbackTest {
             val results = client(httpClient, baseUrl).searchFiles(
                 keyword = "TargetShow",
                 startPath = "/anime/",
-                scope = WebDavSearchScope.CURRENT_WITH_DEPTH,
                 depthLimit = 2,
                 searchTargets = setOf(WebDavSearchTarget.FOLDER, WebDavSearchTarget.VIDEO),
                 timeoutSeconds = 10,
@@ -205,7 +203,6 @@ class WebDavPropfindFallbackTest {
             val results = client(httpClient, mountedBase).searchFiles(
                 keyword = "Suzume",
                 startPath = "/anime/",
-                scope = WebDavSearchScope.CURRENT_DIRECTORY,
                 depthLimit = 0,
                 searchTargets = setOf(WebDavSearchTarget.FOLDER),
                 timeoutSeconds = 10,

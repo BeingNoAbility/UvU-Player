@@ -1,6 +1,6 @@
 package io.github.beingnoability.uvuplayer.domain
 
-/** WebDAV 文件排序预设。移植自 NipaPlay WebDAVSortPreset。 */
+/** 跨协议文件排序预设（WebDAV / SMB / Local 共享）。 */
 enum class WebDavSortPreset(val value: String, val displayName: String, val description: String) {
     DEFAULT("default", "默认", "文件夹在前, 名称 A-Z"),
     NAME_ASC("name_asc", "名称 A-Z", "所有项目按名称升序"),
@@ -16,39 +16,30 @@ enum class WebDavSortPreset(val value: String, val displayName: String, val desc
     }
 }
 
-/** WebDAV 搜索范围。 */
-enum class WebDavSearchScope(val value: String, val displayName: String, val description: String) {
-    CURRENT_DIRECTORY("current_directory", "仅当前目录", "只搜索当前显示的目录"),
-    CURRENT_WITH_DEPTH("current_with_depth", "当前目录 + 子目录", "向下遍历指定层级"),
-    GLOBAL("global", "全局搜索", "从根目录开始搜索所有文件");
-
-    companion object {
-        fun fromValue(v: String?): WebDavSearchScope =
-            entries.firstOrNull { it.value == v } ?: CURRENT_WITH_DEPTH
-    }
-}
-
-/** WebDAV 搜索目标(可多选)。 */
+/** 目录搜索目标过滤。 */
 enum class WebDavSearchTarget(val value: String, val displayName: String) {
     FOLDER("folder", "文件夹"),
     VIDEO("video", "视频文件");
 
     companion object {
         val DEFAULT: Set<WebDavSearchTarget> = setOf(FOLDER, VIDEO)
-        fun fromValues(values: Collection<String>): Set<WebDavSearchTarget> =
-            values.mapNotNull { v -> entries.firstOrNull { it.value == v } }.toSet().ifEmpty { DEFAULT }
     }
 }
 
-/** WebDAV 搜索超时。 */
-enum class WebDavSearchTimeout(val seconds: Int, val displayName: String) {
-    SECONDS_10(10, "10 秒"),
-    SECONDS_30(30, "30 秒"),
-    SECONDS_60(60, "60 秒"),
-    UNLIMITED(0, "无限制");
+/** 合法目录搜索递归深度档位（0 = 仅当前目录，2 / 3 / 5 = 向下递归层级）。 */
+val ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS: List<Int> = listOf(0, 2, 3, 5)
 
-    companion object {
-        fun fromSeconds(s: Int?): WebDavSearchTimeout =
-            entries.firstOrNull { it.seconds == s } ?: SECONDS_30
-    }
+/** 将任意历史存储深度值吸附到合法 UI 档位 `{0, 2, 3, 5}`，避免分段控件未选中。 */
+fun snapBrowserSearchDepthLimit(raw: Int): Int = when {
+    raw <= 0 -> 0
+    raw <= 2 -> 2
+    raw <= 4 -> 3
+    else -> 5
+}
+
+fun formatBrowserSearchDepthLabel(depth: Int): String = when (snapBrowserSearchDepthLimit(depth)) {
+    0 -> "仅当前"
+    2 -> "2 层"
+    3 -> "3 层"
+    else -> "5 层"
 }

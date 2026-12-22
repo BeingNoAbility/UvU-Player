@@ -29,10 +29,14 @@ internal data class PlayerOverlayState(
     val activeSideDrawerExtId: String? = null,
     val showInfoPanel: Boolean = false,
     val hasExtensionModal: Boolean = false,
+    val hasAutoNextCountdown: Boolean = false,
     val hasPlaybackError: Boolean = false,
 ) {
     val hasNonInfoModal: Boolean
-        get() = hostModal != HostPlayerModalKind.NONE || hasExtensionModal || hasPlaybackError
+        get() = hostModal != HostPlayerModalKind.NONE ||
+            hasExtensionModal ||
+            hasAutoNextCountdown ||
+            hasPlaybackError
 
     val hasAnyModal: Boolean
         get() = hasNonInfoModal || showInfoPanel
@@ -50,13 +54,14 @@ internal enum class TopOverlayCloseAction {
     CLOSE_EPISODE_QUEUE,
     CLOSE_SIBLING_SUBS,
     CLOSE_MORE_ACTIONS,
+    CLOSE_AUTO_NEXT_COUNTDOWN,
     CLOSE_PLAYBACK_ERROR,
     NONE,
 }
 
 /**
  * 严格按层叠顺序仲裁最顶层待关闭对象：
- * `ExtensionModal → SideDrawer → InfoPanel → HostModal(Settings/EpisodeQueue/SiblingSubs/MoreActions) → PlaybackError`。
+ * `ExtensionModal → SideDrawer → InfoPanel → HostModal → AutoNextCountdown → PlaybackError`。
  * 当 SideDrawer 内弹出扩展弹窗（如 ManualBangumiSubjectDialog）时，只关闭弹窗而保留原抽屉与滚位。
  */
 internal fun resolveTopOverlayCloseAction(state: PlayerOverlayState): TopOverlayCloseAction = when {
@@ -68,6 +73,7 @@ internal fun resolveTopOverlayCloseAction(state: PlayerOverlayState): TopOverlay
     state.hostModal == HostPlayerModalKind.EPISODE_QUEUE -> TopOverlayCloseAction.CLOSE_EPISODE_QUEUE
     state.hostModal == HostPlayerModalKind.SIBLING_SUBS -> TopOverlayCloseAction.CLOSE_SIBLING_SUBS
     state.hostModal == HostPlayerModalKind.MORE_ACTIONS -> TopOverlayCloseAction.CLOSE_MORE_ACTIONS
+    state.hasAutoNextCountdown -> TopOverlayCloseAction.CLOSE_AUTO_NEXT_COUNTDOWN
     state.hasPlaybackError -> TopOverlayCloseAction.CLOSE_PLAYBACK_ERROR
     else -> TopOverlayCloseAction.NONE
 }
@@ -89,13 +95,18 @@ internal data class PlayerControlsUiModel(
     val portraitFullscreenRequested: Boolean,
     val longPressSpeed: Float,
     val visibleExtensionActions: List<ControlBarActionSlotItem>,
+    val queueIndex: Int = -1,
+    val queueSize: Int = 0,
     val hasPreviousEpisode: Boolean = false,
     val hasNextEpisode: Boolean = false,
     val chapters: List<ChapterInfo> = emptyList(),
     val videoAspectMode: VideoAspectMode = VideoAspectMode.FIT,
     val activeVideoZoom: Float = 1f,
     val isScreenLocked: Boolean = false,
-)
+) {
+    val hasEpisodeQueue: Boolean
+        get() = queueSize > 1
+}
 
 @Immutable
 internal data class PlayerControlCallbacks(

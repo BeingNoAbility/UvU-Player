@@ -274,7 +274,6 @@ class UvuNavRouteAndInitTest {
             storage = storage,
             secretStorage = secretStorage,
             appFilesDir = File(System.getProperty("java.io.tmpdir") ?: "/tmp"),
-            allowTlsInsecure = MutableStateFlow(false),
         )
     }
 }

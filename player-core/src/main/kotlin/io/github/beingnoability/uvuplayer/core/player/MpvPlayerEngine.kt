@@ -244,10 +244,6 @@ class MpvPlayerEngine internal constructor(
         actor.postAction { setAudioDelayMsOnActor(delayMs) }
     }
 
-    override fun setHdrMode(mode: HdrMode) {
-        // 瘦身 MPV 仅负责兼容软解与非 DV 设备的 DV5 libplacebo 重塑，固定稳定 SDR/tone-map 输出，零冷重建
-    }
-
     override fun setVideoAspectMode(mode: VideoAspectMode) {
         actor.postAction { setVideoAspectModeOnActor(mode) }
     }
@@ -318,7 +314,11 @@ class MpvPlayerEngine internal constructor(
             }
             source.url.startsWith("http://", ignoreCase = true) ||
                 source.url.startsWith("https://", ignoreCase = true) -> {
-                val client = PlaybackOkHttpFactory.createPlaybackClient(source.url, source.redirectPolicy)
+                val client = PlaybackOkHttpFactory.createPlaybackClient(
+                    initialUrl = source.url,
+                    redirectPolicy = source.redirectPolicy,
+                    allowInsecureTls = source.allowInsecureTls,
+                )
                 val u = source.url
                 val hdrs = source.headers
                 val knownLen = source.fileSizeBytes ?: -1L

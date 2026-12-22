@@ -13,12 +13,12 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchScope
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,6 +31,10 @@ import kotlinx.coroutines.yield
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import java.io.File
 import java.io.FileOutputStream
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * WebDAV 客户端。参考 NipaPlay webdav_service.dart 的双轨实现, 用 Ktor 替代 Dart http。
@@ -172,12 +176,7 @@ class WebDavClient(
     suspend fun listDirectoryAll(path: String): List<MediaEntry> = propfind(path)
 
     /**
-     * 递归搜索文件(移植自 NipaPlay webdav_service.dart searchFiles, DFS 协程)。
-     *
-     * - scope: CURRENT_DIRECTORY=只列起点一层(depthLimit 覆写 0);
-     *   CURRENT_WITH_DEPTH=从 startPath 按 depthLimit 递归;
-     *   GLOBAL=从 / 开始(仍受 depthLimit 约束, 非无限深)。
-     * - depthLimit=N 列 N+1 层(判断 currentDepth > depthLimit 返回)。
+     * 递归搜索文件（从 [startPath] 按 [depthLimit] 向下搜索，0 表示仅当前目录）。
      * - 关键词大小写不敏感包含匹配, 只匹配 file.name。
      * - 限流: 非首层且 requestIntervalMs>0 时 delay(每两次 PROPFIND 之间)。
      * - 超时: 墙钟比较, 超时 return 保留已收集结果(不抛异常)。
@@ -186,11 +185,10 @@ class WebDavClient(
     suspend fun searchFiles(
         keyword: String,
         startPath: String,
-        scope: WebDavSearchScope,
         depthLimit: Int,
-        searchTargets: Set<WebDavSearchTarget>,
-        timeoutSeconds: Int,
-        requestIntervalMs: Int,
+        searchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
+        timeoutSeconds: Int = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS,
+        requestIntervalMs: Int = WebDavSettingsStore.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
         connectionId: String,
         onProgress: ((searched: Int, found: Int) -> Unit)? = null,
         onResultFound: ((WebDavSearchResult) -> Unit)? = null,
@@ -199,12 +197,8 @@ class WebDavClient(
         val kw = keyword.trim().lowercase()
         if (kw.isEmpty()) return emptyList()
 
-        val actualStartPath = when (scope) {
-            WebDavSearchScope.CURRENT_DIRECTORY -> startPath
-            WebDavSearchScope.CURRENT_WITH_DEPTH -> startPath
-            WebDavSearchScope.GLOBAL -> "/"
-        }
-        val effectiveDepth = if (scope == WebDavSearchScope.CURRENT_DIRECTORY) 0 else depthLimit
+        val actualStartPath = startPath
+        val effectiveDepth = depthLimit.coerceIn(0, 5)
 
         val results = mutableListOf<WebDavSearchResult>()
         var searched = 0
@@ -304,10 +298,44 @@ class WebDavClient(
 
     // === 连通性测试 ===
 
-    suspend fun ping(): Boolean = runSuspendCatching {
+    suspend fun ping(): Boolean = pingDetailed() is ConnectionTestResult.Success
+
+    suspend fun pingDetailed(): ConnectionTestResult = try {
         listDirectory("/")
-        true
-    }.getOrDefault(false)
+        ConnectionTestResult.Success
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        classifyWebDavConnectionError(error)
+    }
+
+    private fun classifyWebDavConnectionError(error: Throwable): ConnectionTestResult {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 12) {
+            if (cur is SSLHandshakeException ||
+                cur is SSLPeerUnverifiedException ||
+                cur is CertPathValidatorException ||
+                cur is SSLException
+            ) {
+                return ConnectionTestResult.TlsUntrusted(cur.message)
+            }
+            if (cur is WebDavException && (cur.statusCode == 401 || cur.statusCode == 403)) {
+                return ConnectionTestResult.AuthFailed("认证失败（HTTP ${cur.statusCode}）：请检查用户名与密码")
+            }
+            cur = cur.cause
+            depth++
+        }
+        val msg = error.message.orEmpty()
+        val lower = msg.lowercase()
+        return when {
+            "handshake" in lower || "certificate" in lower || "certpath" in lower || "ssl" in lower ->
+                ConnectionTestResult.TlsUntrusted(msg)
+            "401" in lower || "403" in lower || "unauthorized" in lower ->
+                ConnectionTestResult.AuthFailed("认证失败：请检查用户名与密码")
+            else -> ConnectionTestResult.Unreachable(msg.take(120))
+        }
+    }
 
     // === 播放 URL + 认证头 ===
 
@@ -514,6 +542,7 @@ data class WebDavPlaybackRequest(
     val url: String,
     val headers: Map<String, String>,
     val redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.DENY,
+    val allowInsecureTls: Boolean = false,
 )
 
 private const val DEFAULT_FALLBACK_REQUEST_INTERVAL_MS = 75L

@@ -7,13 +7,16 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File as SmbFile
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
+import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -74,6 +77,10 @@ internal class AndroidSmbClient(
     }
 
     fun list(path: String): List<MediaEntry> = withShare { share ->
+        listEntries(share, path)
+    }
+
+    private fun listEntries(share: DiskShare, path: String): List<MediaEntry> =
         share.list(normalizePath(path))
             .asSequence()
             .filterNot { it.fileName == "." || it.fileName == ".." }
@@ -91,6 +98,97 @@ internal class AndroidSmbClient(
                 )
             }
             .toList()
+
+    /**
+     * 在单个 `withShare` 会话内执行 BFS 递归搜索（严禁逐目录重建 TCP/SMB 会话）：
+     * - 仅对单子目录 `SMBApiException`（如 `#recycle` / `STATUS_ACCESS_DENIED`）跳过继续，
+     *   对根目录异常、签名升级错误、连接断链及 `aborted` 上抛；
+     * - 使用小写规范路径 `visited` 防软链成环；每步检查 `aborted`、`deadlineMs`、`maxResults` 与 `onStopRequested`。
+     */
+    fun searchRecursive(
+        startPath: String,
+        keyword: String,
+        maxDepth: Int,
+        maxResults: Int = 500,
+        timeoutMs: Long = 30_000L,
+        connectionId: String = connection.id,
+        onProgress: ((searched: Int, found: Int) -> Unit)? = null,
+        onResultFound: ((WebDavSearchResult) -> Unit)? = null,
+        onStopRequested: (() -> Boolean)? = null,
+    ): List<WebDavSearchResult> {
+        val kw = keyword.trim().lowercase()
+        if (kw.isEmpty() || maxResults <= 0) return emptyList()
+
+        val effectiveDepth = maxDepth.coerceIn(0, 5)
+        val normalizedStart = normalizePath(startPath)
+        val startPrefixSlash = normalizedStart.replace('\\', '/')
+        val deadlineMs = if (timeoutMs > 0L) System.currentTimeMillis() + timeoutMs else Long.MAX_VALUE
+
+        return withShare { share ->
+            val results = mutableListOf<WebDavSearchResult>()
+            var searched = 0
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<Pair<String, Int>>()
+            visited.add(normalizedStart.lowercase())
+            queue.addLast(normalizedStart to 0)
+
+            fun shouldStop(): Boolean =
+                aborted ||
+                    onStopRequested?.invoke() == true ||
+                    System.currentTimeMillis() >= deadlineMs ||
+                    results.size >= maxResults
+
+            while (queue.isNotEmpty() && !shouldStop()) {
+                val (currentDir, depth) = queue.removeFirst()
+                val entries = try {
+                    listEntries(share, currentDir)
+                } catch (apiError: SMBApiException) {
+                    if (depth == 0 || aborted || isSigningRequiredError(apiError)) {
+                        throw apiError
+                    }
+                    continue
+                }
+                if (aborted || onStopRequested?.invoke() == true) break
+                searched += entries.size
+
+                for (entry in entries) {
+                    if (shouldStop()) break
+                    val isCandidate = entry.isDirectory || isVideoFile(entry.name)
+                    if (isCandidate && entry.name.lowercase().contains(kw)) {
+                        val rel = relativeSmbPath(entry.path, startPrefixSlash)
+                        val found = WebDavSearchResult(
+                            file = entry,
+                            fullPath = entry.path,
+                            relativePath = if (entry.isDirectory && rel.isNotEmpty()) "$rel/" else rel,
+                            connectionId = connectionId,
+                        )
+                        results.add(found)
+                        onResultFound?.invoke(found)
+                        onProgress?.invoke(searched, results.size)
+                    }
+                    if (entry.isDirectory && depth < effectiveDepth && !shouldStop()) {
+                        val childNorm = normalizePath(entry.path)
+                        if (visited.add(childNorm.lowercase())) {
+                            queue.addLast(childNorm to (depth + 1))
+                        }
+                    }
+                }
+                onProgress?.invoke(searched, results.size)
+            }
+            results
+        }
+    }
+
+    private fun relativeSmbPath(entryPath: String, startPrefixSlash: String): String {
+        val cleanEntry = entryPath.replace('\\', '/').trim('/')
+        if (startPrefixSlash.isEmpty()) return cleanEntry
+        return if (cleanEntry.startsWith("$startPrefixSlash/", ignoreCase = true)) {
+            cleanEntry.substring(startPrefixSlash.length + 1)
+        } else if (cleanEntry.equals(startPrefixSlash, ignoreCase = true)) {
+            ""
+        } else {
+            cleanEntry
+        }
     }
 
     fun openRead(path: String): AndroidSmbFileHandle {

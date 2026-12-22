@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -650,6 +651,7 @@ fun UvUTvStepperRow(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     steps: Int = 0,
+    horizontalPadding: Dp = 16.dp,
 ) {
     val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
@@ -659,7 +661,7 @@ fun UvUTvStepperRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = horizontalPadding, vertical = 8.dp)
             .clip(UvUShapes.medium)
             .tvFocusHighlight(shape = UvUShapes.medium)
             .tvSliderDpadStep(clamped, valueRange, steps, onValueChange)

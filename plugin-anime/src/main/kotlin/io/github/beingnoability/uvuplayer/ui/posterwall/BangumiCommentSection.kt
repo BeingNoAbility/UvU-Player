@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +69,8 @@ import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeMapping
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeRef
 import io.github.beingnoability.uvuplayer.bangumi.comment.mapBangumiEpisode
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import io.github.beingnoability.uvuplayer.ui.theme.UvUPlayerOverlayTheme
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.util.formatLogDate
 import kotlinx.coroutines.CoroutineScope
@@ -562,145 +566,176 @@ fun BangumiEpisodeCommentPanel(
     LaunchedEffect(pullRefreshRequested, pullRefreshLoading) {
         if (pullRefreshRequested && !pullRefreshLoading) pullRefreshRequested = false
     }
-    // 统一消费 MaterialTheme 语义色：竖屏浅色跟随宿主 LightColors，全屏/TV 抽屉继承 UvUPlayerOverlayTheme 的 DarkColors
-    val bgColor = if (isDrawer) Color.Transparent else MaterialTheme.colorScheme.background
-    val fgColor = MaterialTheme.colorScheme.onSurface
-    val subColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val isCollapsedDock = !isDrawer && collapsible && !effectiveExpanded
+    val renderPanelBody: @Composable () -> Unit = {
+        // 统一消费 MaterialTheme 语义色：折叠态走暗色影院底栏，展开态竖屏跟随宿主主题，全屏/TV 抽屉继承暗色
+        val bgColor = when {
+            isDrawer -> Color.Transparent
+            isCollapsedDock -> UvUDesignTokens.overlay.panelSurface
+            else -> MaterialTheme.colorScheme.background
+        }
+        val fgColor = MaterialTheme.colorScheme.onSurface
+        val subColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Surface(
-        modifier = modifier,
-        color = bgColor,
-        contentColor = fgColor,
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .then(if (!isDrawer && collapsible) Modifier.clickable { onExpandedChange(!expanded) } else Modifier)
-                    .focusGroup()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            modifier = modifier,
+            color = bgColor,
+            contentColor = fgColor,
+        ) {
+            Column(
+                modifier = if (effectiveExpanded) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.fillMaxWidth().navigationBarsPadding()
+                },
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "本集评论",
-                        style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                        color = fgColor,
-                    )
-                    attributionSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                if (isCollapsedDock) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (isCollapsedDock) Modifier.heightIn(min = 48.dp) else Modifier)
+                        .then(if (!isDrawer && collapsible) Modifier.clickable { onExpandedChange(!expanded) } else Modifier)
+                        .focusGroup()
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (isCollapsedDock) 10.dp else 12.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            summary,
-                            style = MaterialTheme.typography.bodySmall,
+                            "本集评论",
+                            style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            color = fgColor,
+                        )
+                        attributionSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                            Text(
+                                summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = subColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (configured && state.episodeComments.isNotEmpty()) {
+                        Text(
+                            "${state.episodeComments.size} 条",
+                            style = MaterialTheme.typography.labelMedium,
                             color = subColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (effectiveExpanded) {
+                        onChangeBangumiSubject?.let { onChange ->
+                            IconButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
+                                Icon(Icons.Filled.Edit, contentDescription = "更换 Bangumi 条目", tint = fgColor)
+                            }
+                        }
+                        IconButton(
+                            onClick = { if (state.subjectId != null) state.refresh() },
+                            enabled = state.subjectId != null && !pullRefreshLoading,
+                            modifier = Modifier.tvFocusHighlight(),
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新评论", tint = fgColor)
+                        }
+                    }
+                    if (isDrawer && onCloseDrawer != null) {
+                        IconButton(onClick = onCloseDrawer, modifier = Modifier.tvFocusHighlight()) {
+                            Icon(Icons.Filled.Close, contentDescription = "关闭评论抽屉", tint = fgColor)
+                        }
+                    } else if (!isDrawer && collapsible) {
+                        // 底部停靠栏方向：展开态显示向下收起箭头，折叠态显示向上展开箭头
+                        Icon(
+                            imageVector = if (expanded) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                            contentDescription = if (expanded) "收起本集评论" else "展开本集评论",
+                            tint = subColor,
                         )
                     }
                 }
-                if (configured && state.episodeComments.isNotEmpty()) {
-                    Text(
-                        "${state.episodeComments.size} 条",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = subColor,
-                    )
-                }
-                onChangeBangumiSubject?.let { onChange ->
-                    IconButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.Filled.Edit, contentDescription = "更换 Bangumi 条目", tint = fgColor)
-                    }
-                }
-                IconButton(
-                    onClick = { if (state.subjectId != null) state.refresh() },
-                    enabled = state.subjectId != null && !pullRefreshLoading,
-                    modifier = Modifier.tvFocusHighlight(),
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "刷新评论", tint = fgColor)
-                }
-                if (isDrawer && onCloseDrawer != null) {
-                    IconButton(onClick = onCloseDrawer, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.Filled.Close, contentDescription = "关闭评论抽屉", tint = fgColor)
-                    }
-                } else if (!isDrawer && collapsible) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = if (expanded) "收起本集评论" else "展开本集评论",
-                        tint = subColor,
-                    )
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (effectiveExpanded) {
-                if (!configured) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(20.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(24.dp))
-                            Text(
-                                text = "正在识别番剧信息…",
-                                style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                color = subColor,
-                            )
-                            onChangeBangumiSubject?.let { onChange ->
-                                TextButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
-                                    Text("手动绑定")
+                if (effectiveExpanded) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (!configured) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(20.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(24.dp))
+                                Text(
+                                    text = "正在识别番剧信息…",
+                                    style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                                    color = subColor,
+                                )
+                                onChangeBangumiSubject?.let { onChange ->
+                                    TextButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
+                                        Text("手动绑定")
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    val commentList: @Composable (Modifier) -> Unit = { listModifier ->
-                        LazyColumn(state = listState, modifier = listModifier) {
-                            if (state.subjectId == null) {
-                                item(key = "episode-comments-no-link") {
-                                    Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            "尚未识别或关联到 Bangumi 条目",
-                                            style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                            color = subColor,
-                                        )
-                                        onChangeBangumiSubject?.let { onChange ->
-                                            TextButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
-                                                Text("手动搜索并绑定 Bangumi 条目")
+                    } else {
+                        val commentList: @Composable (Modifier) -> Unit = { listModifier ->
+                            LazyColumn(state = listState, modifier = listModifier) {
+                                if (state.subjectId == null) {
+                                    item(key = "episode-comments-no-link") {
+                                        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                "尚未识别或关联到 Bangumi 条目",
+                                                style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                                                color = subColor,
+                                            )
+                                            onChangeBangumiSubject?.let { onChange ->
+                                                TextButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
+                                                    Text("手动搜索并绑定 Bangumi 条目")
+                                                }
                                             }
                                         }
                                     }
+                                } else {
+                                    bangumiEpisodeCommentItems(
+                                        state = state,
+                                        emojiBaseUrl = emojiBaseUrl,
+                                        allowedImageHosts = allowedImageHosts,
+                                        allowCustomImageTls = allowCustomImageTls,
+                                        isTv = isTv,
+                                    )
                                 }
-                            } else {
-                                bangumiEpisodeCommentItems(
-                                    state = state,
-                                    emojiBaseUrl = emojiBaseUrl,
-                                    allowedImageHosts = allowedImageHosts,
-                                    allowCustomImageTls = allowCustomImageTls,
-                                    isTv = isTv,
-                                )
                             }
                         }
-                    }
-                    // Android TV 无触摸下拉刷新（且顶栏已有刷新按钮），未关联条目亦无需下拉刷新；
-                    // 跳过 PullToRefreshBox 彻底避免 Material3 Indicator 刷新圆标遮挡抽屉首项按钮。
-                    if (isTv || state.subjectId == null) {
-                        commentList(Modifier.fillMaxWidth().weight(1f))
-                    } else {
-                        PullToRefreshBox(
-                            isRefreshing = pullRefreshRequested && pullRefreshLoading,
-                            onRefresh = {
-                                if (!pullRefreshLoading) {
-                                    pullRefreshRequested = true
-                                    state.refresh()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
-                        ) {
-                            commentList(Modifier.fillMaxSize())
+                        // Android TV 无触摸下拉刷新（且顶栏已有刷新按钮），未关联条目亦无需下拉刷新；
+                        // 跳过 PullToRefreshBox 彻底避免 Material3 Indicator 刷新圆标遮挡抽屉首项按钮。
+                        if (isTv || state.subjectId == null) {
+                            commentList(Modifier.fillMaxWidth().weight(1f))
+                        } else {
+                            PullToRefreshBox(
+                                isRefreshing = pullRefreshRequested && pullRefreshLoading,
+                                onRefresh = {
+                                    if (!pullRefreshLoading) {
+                                        pullRefreshRequested = true
+                                        state.refresh()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
+                            ) {
+                                commentList(Modifier.fillMaxSize())
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (isCollapsedDock) {
+        UvUPlayerOverlayTheme(isTv = false) {
+            renderPanelBody()
+        }
+    } else {
+        renderPanelBody()
     }
 }
 

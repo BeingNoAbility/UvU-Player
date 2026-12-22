@@ -60,22 +60,19 @@ fun normalizePluginNetworkProxyUrl(raw: String?): String? {
 
 /**
  * 扩展插件统一 HTTP 客户端供应契约：
- * 严格将官方公网域名（Strict 系统 CA + 独立连接池）与用户显式降级的自定义镜像通道隔离，
+ * 严格将官方公网域名（Strict 系统 CA + 独立连接池）与用户显式授权的单源自签自定义镜像通道按 `(host, port)` 物理隔离，
  * 并支持插件作用域可选代理（物理隔离宿主 SMB/WebDAV 直连池）。
  */
 interface ExtensionHttpClientProvider {
     fun createStrictClient(followRedirects: Boolean = false, proxyUrl: String? = null): HttpClient
-    fun createCustomTlsClient(followRedirects: Boolean = false, proxyUrl: String? = null): HttpClient
+    fun createOriginScopedTlsClient(
+        insecureOriginUrls: Set<String>,
+        followRedirects: Boolean = false,
+        proxyUrl: String? = null,
+    ): HttpClient
 }
 
 internal object ExtensionHttpTlsRuntime : ExtensionHttpClientProvider by AppHttpTlsRuntime {
-    internal fun onTlsPolicyChanged(allowInsecure: Boolean) {
-        AppHttpTlsRuntime.setAllowInsecure(allowInsecure)
-    }
-
     internal fun inspectIsolationSnapshot(): Pair<ConnectionPool, ConnectionPool> =
         AppHttpTlsRuntime.inspectIsolationSnapshot()
-
-    internal fun isCustomInsecureEnabled(): Boolean =
-        AppHttpTlsRuntime.isCustomInsecureEnabled()
 }

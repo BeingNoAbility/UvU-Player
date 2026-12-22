@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.security.SecretStorage
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -126,7 +127,6 @@ data class ExtensionHostServices(
     val storage: Storage,
     val secretStorage: SecretStorage,
     val appFilesDir: File,
-    val allowTlsInsecure: StateFlow<Boolean>,
     val httpClientProvider: ExtensionHttpClientProvider = ExtensionHttpTlsRuntime,
 )
 
@@ -181,6 +181,13 @@ interface ExtensionSessionController {
     /** 竖屏详情/评论区扩展槽。 */
     val hasPortraitCompanion: StateFlow<Boolean>
 
+    /** 竖屏伴生面板当前是否处于折叠态（默认 false 即展开）。 */
+    val isPortraitCompanionCollapsed: StateFlow<Boolean>
+        get() = DEFAULT_FALSE_STATE_FLOW
+
+    /** 供宿主在同场播放切集或单次切核重播时保留用户当前的竖屏折叠状态。 */
+    fun restorePortraitCompanionCollapsed(collapsed: Boolean) {}
+
     @Composable
     fun PortraitCompanionContent(modifier: Modifier)
 
@@ -213,15 +220,25 @@ interface ExtensionSessionController {
     fun release()
 }
 
+/** 扩展插件向宿主「存储、诊断与关于」注册的缓存桶描述符。 */
+data class ExtensionCacheBucket(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val includeInClearAll: Boolean = true,
+    val computeSizeBytes: suspend () -> Long,
+    val clear: suspend () -> Unit,
+)
+
 interface PlayerExtension {
     val id: String
     val displayName: String
 
     suspend fun initialize(services: ExtensionHostServices) {}
-    fun onTlsPolicyChanged(allowInsecure: Boolean) {}
     fun onTrimMemory(level: Int) {}
     fun onMediaHistoryRemoved(mediaKey: String) {}
     fun onMediaHistoryCleared() {}
+    fun storageCacheBuckets(): List<ExtensionCacheBucket> = emptyList()
 
     fun createSession(session: ExtensionPlayerSession): ExtensionSessionController
 
@@ -240,9 +257,6 @@ object PlayerExtensionHost {
     private val extensionsList = CopyOnWriteArrayList<PlayerExtension>()
     private val _extensions = MutableStateFlow<List<PlayerExtension>>(emptyList())
     val extensions: StateFlow<List<PlayerExtension>> = _extensions.asStateFlow()
-
-    private val _allowTlsInsecure = MutableStateFlow(false)
-    val allowTlsInsecure: StateFlow<Boolean> = _allowTlsInsecure.asStateFlow()
 
     private val initMutex = Mutex()
     private val initializedIds = ConcurrentHashMap.newKeySet<String>()
@@ -356,8 +370,6 @@ object PlayerExtensionHost {
         snapshot: List<PlayerExtension> = extensionsList.toList(),
     ) {
         initializedServices = services
-        _allowTlsInsecure.value = services.allowTlsInsecure.value
-        ExtensionHttpTlsRuntime.onTlsPolicyChanged(services.allowTlsInsecure.value)
         for (ext in snapshot) {
             if (ext.id in initializedIds) continue
             runSuspendCatching { ext.initialize(services) }.onSuccess {
@@ -373,11 +385,12 @@ object PlayerExtensionHost {
         _initialized.value = false
     }
 
-    fun notifyTlsPolicyChanged(allowInsecure: Boolean) {
-        _allowTlsInsecure.value = allowInsecure
-        ExtensionHttpTlsRuntime.onTlsPolicyChanged(allowInsecure)
-        for (ext in extensionsList) {
-            runCatching { ext.onTlsPolicyChanged(allowInsecure) }
+    /** 返回全部已注册插件声明的存储缓存桶（先幂等确保插件完成初始化，避免设置页先于 Application 初始化读取空值）。 */
+    suspend fun allStorageCacheBuckets(context: Context): List<ExtensionCacheBucket> {
+        val appContext = context.applicationContext
+        ensureInitialized { SettingsRepositoryProvider.extensionHostServices(appContext) }
+        return extensionsList.flatMap { ext ->
+            runCatching { ext.storageCacheBuckets() }.getOrDefault(emptyList())
         }
     }
 

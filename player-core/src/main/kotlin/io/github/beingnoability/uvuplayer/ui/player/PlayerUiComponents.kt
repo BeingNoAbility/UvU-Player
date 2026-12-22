@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,15 +65,20 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -81,6 +88,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -108,6 +116,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -115,7 +124,6 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
@@ -385,16 +393,6 @@ internal fun PlayerTopBar(
     val overlay = UvUDesignTokens.overlay
     val isTv = uiModel.isTv
     val compactPortrait = uiModel.isPortraitCompanion
-    var moreMenuExpanded by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            if (moreMenuExpanded) {
-                moreMenuExpanded = false
-                callbacks.onExtensionMenuExpandedChange(false)
-            }
-        }
-    }
 
     val containerModifier = if (isTv) {
         modifier
@@ -504,68 +502,15 @@ internal fun PlayerTopBar(
             ) {
                 Icon(Icons.Filled.Settings, contentDescription = "播放设置", tint = overlay.primaryContent)
             }
-            Box {
-                IconButton(
-                    onClick = {
-                        moreMenuExpanded = true
-                        callbacks.onExtensionMenuExpandedChange(true)
-                    },
-                    modifier = buttonSizeModifier.then(focusModifiers.info).tvFocusHighlight(),
-                ) {
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        contentDescription = "更多",
-                        tint = if (uiModel.showInfoPanel) MaterialTheme.colorScheme.primary else overlay.primaryContent,
-                    )
-                }
-                DropdownMenu(
-                    expanded = moreMenuExpanded,
-                    onDismissRequest = {
-                        moreMenuExpanded = false
-                        callbacks.onExtensionMenuExpandedChange(false)
-                    },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("画面比例 (${uiModel.videoAspectMode.label})") },
-                        leadingIcon = { Icon(Icons.Rounded.AspectRatio, contentDescription = null) },
-                        onClick = {
-                            moreMenuExpanded = false
-                            callbacks.onExtensionMenuExpandedChange(false)
-                            callbacks.onOpenSettingsPane(PlayerSettingsPane.VIDEO)
-                        },
-                    )
-                    if (uiModel.chapters.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("章节列表 (${uiModel.chapters.size})") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
-                            onClick = {
-                                moreMenuExpanded = false
-                                callbacks.onExtensionMenuExpandedChange(false)
-                                callbacks.onOpenMoreActions()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(if (uiModel.screenshotInProgress) "正在截图..." else "截取视频画面") },
-                        enabled = uiModel.screenshotEnabled && !uiModel.screenshotInProgress,
-                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
-                        onClick = {
-                            moreMenuExpanded = false
-                            callbacks.onExtensionMenuExpandedChange(false)
-                            callbacks.onCaptureScreenshot()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (uiModel.showInfoPanel) "隐藏技术信息" else "技术信息") },
-                        enabled = uiModel.mediaInfo != null || uiModel.showInfoPanel,
-                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
-                        onClick = {
-                            moreMenuExpanded = false
-                            callbacks.onExtensionMenuExpandedChange(false)
-                            callbacks.onToggleInfo()
-                        },
-                    )
-                }
+            IconButton(
+                onClick = callbacks.onOpenMoreActions,
+                modifier = buttonSizeModifier.then(focusModifiers.info).tvFocusHighlight(),
+            ) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = "更多",
+                    tint = if (uiModel.showInfoPanel) MaterialTheme.colorScheme.primary else overlay.primaryContent,
+                )
             }
         }
     }
@@ -651,7 +596,8 @@ internal fun PlayerControls(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (compactPortrait) 58.dp else 72.dp)
+                    .then(bottomBarInsetsModifier)
+                    .padding(bottom = if (compactPortrait) 84.dp else 94.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .clickable(onClick = callbacks.onResetPinchZoom),
             ) {
@@ -670,8 +616,16 @@ internal fun PlayerControls(
             paused = uiModel.state.paused,
             buffering = uiModel.state.buffering,
             currentSpeed = uiModel.state.rate,
+            hasEpisodeQueue = uiModel.hasEpisodeQueue,
+            hasPreviousEpisode = uiModel.hasPreviousEpisode,
+            hasNextEpisode = uiModel.hasNextEpisode,
+            queueIndex = uiModel.queueIndex,
+            queueSize = uiModel.queueSize,
             onPlayPause = callbacks.onPlayPause,
+            onPreviousEpisode = callbacks.onPreviousEpisode,
+            onNextEpisode = callbacks.onNextEpisode,
             onOpenSpeed = { callbacks.onOpenSettingsPane(PlayerSettingsPane.SPEED) },
+            onOpenSubtitles = { callbacks.onOpenSettingsPane(PlayerSettingsPane.SUBTITLE) },
             onToggleFullscreen = callbacks.onToggleFullscreen,
             onOpenEpisodeQueue = callbacks.onOpenEpisodeQueue,
             isFullscreen = uiModel.portraitFullscreenRequested,
@@ -691,7 +645,7 @@ internal fun PlayerControls(
                     ),
                 )
                 .then(bottomBarInsetsModifier)
-                .padding(horizontal = if (compactPortrait) spacing.xs else spacing.sm, vertical = 4.dp)
+                .padding(horizontal = if (compactPortrait) spacing.xs else spacing.sm, vertical = 2.dp)
                 .focusGroup(),
         )
     }
@@ -704,8 +658,16 @@ internal fun PlaybackBottomBar(
     paused: Boolean,
     buffering: Boolean,
     currentSpeed: Float = 1f,
+    hasEpisodeQueue: Boolean = false,
+    hasPreviousEpisode: Boolean = false,
+    hasNextEpisode: Boolean = false,
+    queueIndex: Int = -1,
+    queueSize: Int = 0,
     onPlayPause: () -> Unit,
+    onPreviousEpisode: (() -> Unit)? = null,
+    onNextEpisode: (() -> Unit)? = null,
     onOpenSpeed: (() -> Unit)? = null,
+    onOpenSubtitles: (() -> Unit)? = null,
     onToggleFullscreen: (() -> Unit)?,
     onOpenEpisodeQueue: (() -> Unit)?,
     isFullscreen: Boolean,
@@ -752,89 +714,223 @@ internal fun PlaybackBottomBar(
         }
     }
 
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onPlayPause, enabled = !buffering, modifier = Modifier.tvFocusHighlight()) {
-            if (buffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    color = overlay.primaryContent,
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                Icon(
-                    if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                    contentDescription = "播放/暂停",
-                    tint = overlay.primaryContent,
+    val sliderHeight = if (compactPortrait) 28.dp else 32.dp
+    val actionBtnSize = if (compactPortrait) 38.dp else 42.dp
+    val showEpisodeNav = hasEpisodeQueue && onPreviousEpisode != null && onNextEpisode != null
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        // 上层：全宽紧凑进度条（在竖屏压缩触控外扩盒至 28dp，严控双层总高 ~72dp）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = formatTimeMs(displayPos),
+                color = overlay.primaryContent,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                CompactPlaybackSlider(
+                    value = displayedValue,
+                    onValueChange = onSliderValueChange,
+                    onValueChangeFinished = onSliderValueChangeFinished,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(sliderHeight),
                 )
             }
+            Text(
+                text = formatTimeMs(durationMs),
+                color = overlay.secondaryContent,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(end = 4.dp),
+            )
         }
-        CompactPlaybackSlider(
-            value = displayedValue,
-            onValueChange = onSliderValueChange,
-            onValueChangeFinished = onSliderValueChangeFinished,
-            modifier = Modifier.weight(1f),
-        )
-        PlaybackTimeText(
-            positionSeconds = displayPos / 1000,
-            durationSeconds = durationMs / 1000,
-            compact = compactPortrait,
-        )
-        onOpenSpeed?.let { openSpeed ->
-            Surface(
-                color = if (abs(currentSpeed - 1f) > 0.01f) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                } else {
-                    overlay.chipSurface
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .height(30.dp)
-                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = openSpeed),
+
+        // 下层：左组 [上集][播停][下集]，右组 [倍速][选集][横屏字幕][全屏/退出全屏]
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(if (compactPortrait) 40.dp else 44.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 9.dp),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = if (abs(currentSpeed - 1f) > 0.01f) formatSpeed(currentSpeed) else "倍速",
-                        color = if (abs(currentSpeed - 1f) > 0.01f) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                    if (showEpisodeNav) {
+                        IconButton(
+                            onClick = onPreviousEpisode,
+                            modifier = Modifier.size(actionBtnSize).tvFocusHighlight(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "上一集",
+                                tint = if (hasPreviousEpisode) {
+                                    overlay.primaryContent
+                                } else {
+                                    overlay.secondaryContent.copy(alpha = 0.42f)
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onPlayPause,
+                        // 缓冲期仍可点击暂停/恢复；仅 buffering && !paused 时显示转圈
+                        enabled = true,
+                        modifier = Modifier.size(actionBtnSize).tvFocusHighlight(),
+                    ) {
+                        if (buffering && !paused) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = overlay.primaryContent,
+                                strokeWidth = 2.dp,
+                            )
                         } else {
-                            overlay.primaryContent
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
+                            Icon(
+                                imageVector = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                contentDescription = if (paused) "播放" else "暂停",
+                                tint = overlay.primaryContent,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    if (showEpisodeNav) {
+                        IconButton(
+                            onClick = onNextEpisode,
+                            modifier = Modifier.size(actionBtnSize).tvFocusHighlight(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "下一集",
+                                tint = if (hasNextEpisode) {
+                                    overlay.primaryContent
+                                } else {
+                                    overlay.secondaryContent.copy(alpha = 0.42f)
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                 }
-            }
-        }
-        onOpenEpisodeQueue?.let { openQueue ->
-            Box(
-                modifier = Modifier
-                    .width(52.dp)
-                    .height(48.dp)
-                    .tvFocusHighlight()
-                    .clickable(onClick = openQueue),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "选集",
-                    color = overlay.primaryContent,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-        onToggleFullscreen?.let { toggle ->
-            IconButton(onClick = toggle, modifier = Modifier.tvFocusHighlight()) {
-                Icon(
-                    if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    contentDescription = if (isFullscreen) "退出全屏" else "全屏播放",
-                    tint = overlay.primaryContent,
-                )
+
+                Spacer(Modifier.weight(1f))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactPortrait) 4.dp else 6.dp),
+                ) {
+                    onOpenSpeed?.let { openSpeed ->
+                        Surface(
+                            color = if (abs(currentSpeed - 1f) > 0.01f) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                overlay.chipSurface
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = openSpeed),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (abs(currentSpeed - 1f) > 0.01f) formatSpeed(currentSpeed) else "倍速",
+                                    color = if (abs(currentSpeed - 1f) > 0.01f) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        overlay.primaryContent
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    onOpenEpisodeQueue?.let { openQueue ->
+                        val queueText = if (queueIndex >= 0 && queueSize > 1) {
+                            "选集 ${queueIndex + 1}/$queueSize"
+                        } else {
+                            "选集"
+                        }
+                        Surface(
+                            color = overlay.chipSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = openQueue),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = queueText,
+                                    color = overlay.primaryContent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    if (!compactPortrait && onOpenSubtitles != null) {
+                        Surface(
+                            color = overlay.chipSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onOpenSubtitles),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "字幕",
+                                    color = overlay.primaryContent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    onToggleFullscreen?.let { toggle ->
+                        IconButton(
+                            onClick = toggle,
+                            modifier = Modifier.size(actionBtnSize).tvFocusHighlight(),
+                        ) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                contentDescription = if (isFullscreen) "退出全屏" else "全屏播放",
+                                tint = overlay.primaryContent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1210,9 +1306,11 @@ private fun InfoGroup(title: String, isTv: Boolean, content: @Composable () -> U
 }
 
 /**
- * TV 10-Foot & 手机右侧「更多操作」抽屉（彻底取代 TV 无焦点环 DropdownMenu）：
- * 收纳溢出扩展动作、画面比例、MKV 章节跳转、截取视频画面与技术信息。
+ * 自适应「更多操作」抽屉：
+ * - TV 与横屏手机使用右侧抽屉（`PlayerRightDrawerHost`）；
+ * - 手机竖屏使用原生 `ModalBottomSheet`（与播放设置/选集保持统一交互）。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerMoreActionsDrawer(
     uiModel: PlayerControlsUiModel,
@@ -1226,6 +1324,8 @@ internal fun PlayerMoreActionsDrawer(
     isTv: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val useRightDrawer = isTv || isLandscape
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(isTv) {
         if (isTv) {
@@ -1234,27 +1334,24 @@ internal fun PlayerMoreActionsDrawer(
             runCatching { firstFocusRequester.requestFocus() }
         }
     }
-    PlayerRightDrawerHost(
-        isTv = isTv,
-        onClose = onDismiss,
-        phoneWidthDp = 320.dp,
-        tvWidthDp = 420.dp,
-        drawerPanelModifier = modifier,
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+
+    val drawerBody: @Composable (Modifier) -> Unit = { contentModifier ->
+        Column(modifier = contentModifier) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("更多操作", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
-                    Icon(Icons.Filled.Close, contentDescription = "关闭")
+                if (useRightDrawer) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                        Icon(Icons.Filled.Close, contentDescription = "关闭")
+                    }
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f).focusGroup(),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = useRightDrawer).focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (overflowExtensionActions.isNotEmpty()) {
@@ -1399,6 +1496,36 @@ internal fun PlayerMoreActionsDrawer(
             }
         }
     }
+
+    if (useRightDrawer) {
+        PlayerRightDrawerHost(
+            isTv = isTv,
+            onClose = onDismiss,
+            phoneWidthDp = 320.dp,
+            tvWidthDp = 420.dp,
+            drawerPanelModifier = modifier,
+        ) {
+            drawerBody(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp))
+        }
+    } else {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val maxSheetHeight = (rememberWindowContainerHeightDp() * 0.72f).coerceAtLeast(240.dp)
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            drawerBody(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -1498,14 +1625,12 @@ internal fun PlayerSettingsSheet(
     currentSpeed: Float,
     speedPresets: List<Float>,
     hwdec: String,
-    hdrMode: HdrMode,
     audioOutput: String,
     onPickSubtitle: () -> Unit,
     onSelectSubtitle: (Int) -> Unit,
     onSelectAudio: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectHwdec: (String) -> Unit,
-    onSelectHdrMode: (HdrMode) -> Unit,
     onSelectAudioOutput: (String) -> Unit,
     onDismiss: () -> Unit,
     scale: Float,
@@ -1520,9 +1645,17 @@ internal fun PlayerSettingsSheet(
     subDelaySec: Double = 0.0,
     onAdjustSubDelay: (Double) -> Unit = {},
     onResetSubDelay: () -> Unit = {},
+    audioDelayMs: Long = 0L,
+    onAdjustAudioDelayMs: (Long) -> Unit = {},
+    onResetAudioDelayMs: () -> Unit = {},
+    showHdrBrightnessSlider: Boolean = false,
+    hdrOverlayBrightness: Float = 0.72f,
+    onHdrOverlayBrightnessChange: (Float) -> Unit = {},
+    hasExtensions: Boolean = false,
     videoAspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode =
         io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.FIT,
     onSelectVideoAspectMode: (io.github.beingnoability.uvuplayer.core.player.VideoAspectMode) -> Unit = {},
+    onSwitchSessionEngine: ((io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind) -> Unit)? = null,
     onPickSiblingSubtitle: (() -> Unit)? = null,
     activeEngineKind: io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind =
         io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MEDIA3,
@@ -1534,12 +1667,15 @@ internal fun PlayerSettingsSheet(
     val useRightDrawer = isTv || isLandscape
     var pane by remember(initialPane) { mutableStateOf(initialPane) }
     val initialPaneFocusRequester = remember { FocusRequester() }
+    val firstContentFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isTv, initialPane) {
         if (isTv) {
             withFrameNanos { }
             withFrameNanos { }
-            runCatching { initialPaneFocusRequester.requestFocus() }
+            if (runCatching { firstContentFocusRequester.requestFocus() }.isFailure) {
+                runCatching { initialPaneFocusRequester.requestFocus() }
+            }
         }
     }
 
@@ -1567,6 +1703,7 @@ internal fun PlayerSettingsSheet(
                                 label = "关闭字幕",
                                 selected = subtitles.none { it.selected },
                                 onSelect = { onSelectSubtitle(0) },
+                                modifier = Modifier.focusRequester(firstContentFocusRequester),
                                 horizontalPadding = 0.dp,
                                 verticalPadding = 6.dp,
                                 boldWhenSelected = true,
@@ -1595,7 +1732,13 @@ internal fun PlayerSettingsSheet(
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         OutlinedButton(
                             onClick = onPickSubtitle,
-                            modifier = Modifier.fillMaxWidth().tvFocusHighlight(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (subtitles.isEmpty()) Modifier.focusRequester(firstContentFocusRequester)
+                                    else Modifier,
+                                )
+                                .tvFocusHighlight(),
                         ) {
                             Icon(Icons.Filled.Subtitles, null, Modifier.padding(end = spacing.xs).size(18.dp))
                             Text("加载外挂字幕(.srt/.ass/.sup)")
@@ -1616,18 +1759,20 @@ internal fun PlayerSettingsSheet(
                         UvUDeferredSliderRow(
                             title = "字号缩放",
                             valueLabel = { "%.1fx".format(it) },
-                            value = scale,
-                            valueRange = 0.5f..4f,
+                            value = scale.coerceIn(0.5f, 2.5f),
+                            valueRange = 0.5f..2.5f,
                             onCommitValue = onScaleChange,
+                            isTv = isTv,
                         )
                     }
                     item(key = "sub-border") {
                         UvUDeferredSliderRow(
                             title = "描边粗细",
                             valueLabel = { "%.1f".format(it) },
-                            value = borderSize,
-                            valueRange = 0f..6f,
+                            value = borderSize.coerceIn(0f, 5f),
+                            valueRange = 0f..5f,
                             onCommitValue = onBorderChange,
+                            isTv = isTv,
                         )
                     }
                     item(key = "sub-bold") {
@@ -1638,6 +1783,18 @@ internal fun PlayerSettingsSheet(
                             horizontalPadding = 0.dp,
                             verticalPadding = 6.dp,
                         )
+                    }
+                    if (showHdrBrightnessSlider) {
+                        item(key = "sub-hdr-brightness") {
+                            UvUDeferredSliderRow(
+                                title = if (hasExtensions) "HDR 字幕与弹幕亮度" else "HDR 字幕亮度",
+                                valueLabel = { "${"%.0f%%".format(it * 100)}" },
+                                value = hdrOverlayBrightness.coerceIn(0.4f, 1.0f),
+                                valueRange = 0.4f..1.0f,
+                                onCommitValue = onHdrOverlayBrightnessChange,
+                                isTv = isTv,
+                            )
+                        }
                     }
                     item(key = "sub-ass-override-header") {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
@@ -1705,7 +1862,8 @@ internal fun PlayerSettingsSheet(
                     }
                 }
                 PlayerSettingsPane.AUDIO -> {
-                    if (tracks.audio.isEmpty()) {
+                    val audioTracks = tracks.audio
+                    if (audioTracks.isEmpty()) {
                         item(key = "aud-empty") {
                             Text(
                                 "无可用音轨",
@@ -1714,15 +1872,71 @@ internal fun PlayerSettingsSheet(
                             )
                         }
                     }
-                    items(tracks.audio, key = { "aud-${it.id}" }) { track ->
+                    itemsIndexed(audioTracks, key = { _, it -> "aud-${it.id}" }) { idx, track ->
                         UvURadioRow(
                             label = trackLabel(track),
                             selected = track.selected,
                             onSelect = { onSelectAudio(track.id) },
+                            modifier = if (idx == 0) Modifier.focusRequester(firstContentFocusRequester) else Modifier,
                             horizontalPadding = 0.dp,
                             verticalPadding = 6.dp,
                             boldWhenSelected = true,
                         )
+                    }
+                    item(key = "aud-delay") {
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                        Text("音频时间偏移", style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val delayLabel = if (audioDelayMs == 0L) {
+                                "0ms"
+                            } else {
+                                java.lang.String.format(java.util.Locale.US, "%+dms", audioDelayMs)
+                            }
+                            listOf(
+                                "-100ms" to { onAdjustAudioDelayMs(-100L) },
+                                "-20ms" to { onAdjustAudioDelayMs(-20L) },
+                                delayLabel to onResetAudioDelayMs,
+                                "+20ms" to { onAdjustAudioDelayMs(20L) },
+                                "+100ms" to { onAdjustAudioDelayMs(100L) },
+                            ).forEachIndexed { idx, (label, action) ->
+                                val isCenter = idx == 2
+                                Surface(
+                                    color = if (isCenter && audioDelayMs != 0L) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    shape = UvUShapes.small,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .then(
+                                            if (audioTracks.isEmpty() && idx == 0) {
+                                                Modifier.focusRequester(firstContentFocusRequester)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .tvFocusHighlight(shape = UvUShapes.small)
+                                        .clip(UvUShapes.small)
+                                        .clickable(onClick = action),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isCenter) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (activeEngineKind == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV) {
                         item(key = "ao-header") {
@@ -1755,12 +1969,12 @@ internal fun PlayerSettingsSheet(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        speedPresets.chunked(4).forEach { rowPresets ->
+                        speedPresets.chunked(4).forEachIndexed { rowIdx, rowPresets ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                rowPresets.forEach { speed ->
+                                rowPresets.forEachIndexed { colIdx, speed ->
                                     val selected = abs(currentSpeed - speed) < 0.001f
                                     Surface(
                                         color = if (selected) {
@@ -1777,6 +1991,13 @@ internal fun PlayerSettingsSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(44.dp)
+                                            .then(
+                                                if (rowIdx == 0 && colIdx == 0) {
+                                                    Modifier.focusRequester(firstContentFocusRequester)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
                                             .tvFocusHighlight(shape = UvUShapes.small)
                                             .clip(UvUShapes.small)
                                             .clickable { onSelectSpeed(speed) },
@@ -1810,7 +2031,7 @@ internal fun PlayerSettingsSheet(
                             modifier = Modifier.fillMaxWidth().focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.entries.forEach { mode ->
+                            io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.entries.forEachIndexed { idx, mode ->
                                 val selected = videoAspectMode == mode
                                 Surface(
                                     color = if (selected) {
@@ -1823,6 +2044,10 @@ internal fun PlayerSettingsSheet(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(38.dp)
+                                        .then(
+                                            if (idx == 0) Modifier.focusRequester(firstContentFocusRequester)
+                                            else Modifier,
+                                        )
                                         .tvFocusHighlight(shape = UvUShapes.small)
                                         .clip(UvUShapes.small)
                                         .clickable { onSelectVideoAspectMode(mode) },
@@ -1839,10 +2064,48 @@ internal fun PlayerSettingsSheet(
                                 }
                             }
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    }
+                    if (onSwitchSessionEngine != null) {
+                        item(key = "session-engine-switch") {
+                            val targetEngine = if (activeEngineKind == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MEDIA3) {
+                                io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV
+                            } else {
+                                io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MEDIA3
+                            }
+                            val targetLabel = if (targetEngine == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV) {
+                                "切换至兼容内核 (MPV) 重播"
+                            } else {
+                                "切换至 Media3 主核重播"
+                            }
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            Text(
+                                text = "当前播放内核：${activeEngineKind.displayName}",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onSwitchSessionEngine(targetEngine)
+                                },
+                                modifier = Modifier.fillMaxWidth().tvFocusHighlight(),
+                            ) {
+                                Icon(Icons.Rounded.SwapHoriz, null, Modifier.padding(end = spacing.xs).size(18.dp))
+                                Text(targetLabel)
+                            }
+                            Text(
+                                text = "仅对本次播放生效，不改变全局默认播放引擎",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                     if (activeEngineKind == io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind.MPV) {
-                        item(key = "hwdec-header") { Text("硬件解码模式（兼容内核）", style = MaterialTheme.typography.labelLarge) }
+                        item(key = "hwdec-header") {
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            Text("硬件解码模式（兼容内核）", style = MaterialTheme.typography.labelLarge)
+                        }
                         items(
                             PlaybackOptionDescriptors.hwdecOptions,
                             key = { "hw-${it.value}" },
@@ -1856,23 +2119,6 @@ internal fun PlayerSettingsSheet(
                                 boldWhenSelected = true,
                             )
                         }
-                    }
-                    item(key = "hdr-header") {
-                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                        Text("HDR 输出模式", style = MaterialTheme.typography.labelLarge)
-                    }
-                    items(
-                        PlaybackOptionDescriptors.hdrModeOptions,
-                        key = { "hdr-${it.value.name}" },
-                    ) { option ->
-                        UvURadioRow(
-                            label = option.label,
-                            selected = hdrMode == option.value,
-                            onSelect = { onSelectHdrMode(option.value) },
-                            horizontalPadding = 0.dp,
-                            verticalPadding = 6.dp,
-                            boldWhenSelected = true,
-                        )
                     }
                 }
             }
@@ -2025,12 +2271,56 @@ private fun SettingsPaneButton(
     }
 }
 
-private fun trackLabel(track: TrackInfo): String = buildString {
-    track.title?.let { raw ->
-        append(if (track.external && '%' in raw) decodeUrlComponentPreservingPlus(raw) else raw)
+/** 统一归一化 Media3 MIME 尾段、外挂后缀与 MPV/FFmpeg 原始轨道编码名，输出紧凑可读格式徽标。 */
+internal fun formatTrackCodecBadge(codec: String?): String? {
+    val raw = codec?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    val normalized = raw.substringAfterLast('/')
+    return when (normalized) {
+        "x-ssa", "x-ass", "ass", "ssa" -> "ASS"
+        "x-subrip", "subrip", "srt" -> "SRT"
+        "vtt", "webvtt" -> "VTT"
+        "pgs", "hdmv_pgs_subtitle", "dvbsub", "sup", "x-pgs" -> "PGS"
+        "vobsub", "dvd_subtitle", "dvdsub", "idx" -> "VobSub"
+        "tx3g", "mov_text", "ttml", "ttml+xml" -> "TXT"
+        "eac3", "e-ac-3", "eac3-joc", "ec-3" -> "EAC3"
+        "ac3", "ac-3" -> "AC3"
+        "truehd", "true-hd", "mlp" -> "TrueHD"
+        "dts", "vnd.dts", "vnd.dts.hd", "dca" -> "DTS"
+        "aac", "mp4a-latm", "mp4a" -> "AAC"
+        "flac" -> "FLAC"
+        "opus" -> "Opus"
+        "vorbis" -> "Vorbis"
+        "alac" -> "ALAC"
+        "mpeg", "mp3" -> "MP3"
+        "raw" -> "PCM"
+        else -> when {
+            normalized.startsWith("pcm_") -> "PCM"
+            normalized.startsWith("dts") -> "DTS"
+            normalized.length in 2..8 && normalized.all { it.isLetterOrDigit() || it == '-' } ->
+                normalized.uppercase()
+            else -> null
+        }
     }
-    track.lang?.let { if (isNotEmpty()) append(" · "); append(it) }
-    if (track.external) { if (isNotEmpty()) append(" · "); append("外挂") }
+}
+
+internal fun trackLabel(track: TrackInfo): String = buildString {
+    val decodedTitle = track.title?.let { raw ->
+        if (track.external && '%' in raw) decodeUrlComponentPreservingPlus(raw) else raw
+    }
+    decodedTitle?.let { append(it) }
+    track.lang?.takeIf { it.isNotBlank() }?.let { lang ->
+        if (isNotEmpty()) append(" · ")
+        append(lang)
+    }
+    val badge = formatTrackCodecBadge(track.codec)
+    if (badge != null && (decodedTitle == null || !decodedTitle.contains(badge, ignoreCase = true))) {
+        if (isNotEmpty()) append(" · ")
+        append(badge)
+    }
+    if (track.external) {
+        if (isNotEmpty()) append(" · ")
+        append("外挂")
+    }
     if (isEmpty()) append("轨道 ${track.id}")
 }
 
@@ -2059,12 +2349,88 @@ internal fun GestureHint(
     }
 }
 
+/** 5 秒可取消的播完自动连播倒计时胶囊（TV 自动聚焦「立即下一集」，按返回仅取消倒计时）。 */
+@Composable
+internal fun AutoNextCountdownPill(
+    secondsLeft: Int,
+    nextTitle: String,
+    isTv: Boolean,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val overlay = UvUDesignTokens.overlay
+    val playNowFocusRequester = remember { FocusRequester() }
+    val cleanNextTitle = remember(nextTitle) { cleanPlayerOverlayTitle(nextTitle) }
+
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { playNowFocusRequester.requestFocus() }
+        }
+    }
+
+    Surface(
+        color = overlay.panelSurface,
+        contentColor = overlay.primaryContent,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.widthIn(min = 260.dp, max = if (isTv) 420.dp else 360.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "${secondsLeft} 秒后自动播放下一集",
+                style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = overlay.primaryContent,
+            )
+            if (cleanNextTitle.isNotBlank()) {
+                Text(
+                    text = cleanNextTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = overlay.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text("取消")
+                }
+                FilledTonalButton(
+                    onClick = onPlayNow,
+                    modifier = Modifier
+                        .focusRequester(playNowFocusRequester)
+                        .tvFocusHighlight(),
+                ) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("立即下一集")
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PlaybackErrorOverlay(
     error: String,
     onRetry: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    alternateEngineLabel: String? = null,
+    onSwitchEngine: (() -> Unit)? = null,
 ) {
     val overlay = UvUDesignTokens.overlay
     val spacing = UvUDesignTokens.spacing
@@ -2078,7 +2444,7 @@ internal fun PlaybackErrorOverlay(
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.widthIn(max = 380.dp).padding(spacing.xl),
+            modifier = Modifier.widthIn(max = 400.dp).padding(spacing.xl),
         ) {
             Column(
                 modifier = Modifier.padding(28.dp),
@@ -2135,6 +2501,17 @@ internal fun PlaybackErrorOverlay(
                         Text("重试")
                     }
                 }
+                if (alternateEngineLabel != null && onSwitchEngine != null) {
+                    Spacer(Modifier.height(spacing.sm))
+                    FilledTonalButton(
+                        onClick = onSwitchEngine,
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(),
+                    ) {
+                        Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("尝试使用$alternateEngineLabel")
+                    }
+                }
             }
         }
     }
@@ -2151,7 +2528,7 @@ internal fun friendlyError(error: String): Pair<String, String?> {
         "404" in e || "not found" in e ->
             "文件不存在" to "URL 已失效或路径错误"
         "tls" in e || "certificate" in e || "ssl" in e || "handshake" in e ->
-            "HTTPS 证书验证失败" to "可在「设置 → 浏览与网络」开启个人 NAS 自签证书后重试"
+            "HTTPS 证书验证失败" to "可在「媒体源 → 编辑 WebDAV 连接」开启该连接的自签 HTTPS 证书后重试"
         "no such file" in e || "enoent" in e ->
             "找不到媒体文件，可能已被移动或删除" to "请确认文件路径或返回重新选择"
         "loading failed" in e || "failed to open" in e ->

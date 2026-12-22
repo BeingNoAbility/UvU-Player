@@ -300,7 +300,6 @@ class SwitchablePlaybackEngine internal constructor(
     override fun applySubtitleStyle(style: SubtitleStyleConfig) { current?.applySubtitleStyle(style) }
     override fun setSubtitleDelayMs(delayMs: Long) { current?.setSubtitleDelayMs(delayMs) }
     override fun setAudioDelayMs(delayMs: Long) { current?.setAudioDelayMs(delayMs) }
-    override fun setHdrMode(mode: HdrMode) { current?.setHdrMode(mode) }
     override fun setVideoAspectMode(mode: VideoAspectMode) { current?.setVideoAspectMode(mode) }
     override fun setVideoZoom(zoomFactor: Float) { current?.setVideoZoom(zoomFactor) }
     override suspend fun readLiveStats(): LivePlaybackStats = current?.readLiveStats() ?: LivePlaybackStats()

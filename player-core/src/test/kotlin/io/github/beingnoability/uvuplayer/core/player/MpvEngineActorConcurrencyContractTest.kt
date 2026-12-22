@@ -543,7 +543,6 @@ class MpvEngineActorConcurrencyContractTest {
             override fun applySubtitleStyle(style: SubtitleStyleConfig) = Unit
             override fun setSubtitleDelayMs(delayMs: Long) = Unit
             override fun setAudioDelayMs(delayMs: Long) = Unit
-            override fun setHdrMode(mode: HdrMode) = Unit
             override fun setVideoAspectMode(mode: VideoAspectMode) = Unit
             override fun setVideoZoom(zoomFactor: Float) = Unit
             override suspend fun readLiveStats() = LivePlaybackStats()

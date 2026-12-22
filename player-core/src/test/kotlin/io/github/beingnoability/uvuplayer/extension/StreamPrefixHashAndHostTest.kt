@@ -65,14 +65,21 @@ class StreamPrefixHashAndHostTest {
     }
 
     @Test
-    fun `PlayerExtensionHost dispatches TLS changes and deduplicates extension IDs`() {
-        var tlsObserved: Boolean? = null
+    fun `PlayerExtensionHost exposes storageCacheBuckets and deduplicates extension IDs`() = runBlocking {
+        var cleared = false
         val ext = object : PlayerExtension {
             override val id: String = "test.ext"
             override val displayName: String = "Test Extension"
-            override fun onTlsPolicyChanged(allowInsecure: Boolean) {
-                tlsObserved = allowInsecure
-            }
+            override fun storageCacheBuckets(): List<ExtensionCacheBucket> = listOf(
+                ExtensionCacheBucket(
+                    id = "test_bucket",
+                    title = "测试缓存",
+                    subtitle = "测试用桶",
+                    includeInClearAll = true,
+                    computeSizeBytes = { 1024L },
+                    clear = { cleared = true },
+                ),
+            )
             override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController {
                 error("not used")
             }
@@ -85,13 +92,17 @@ class StreamPrefixHashAndHostTest {
         assertFalse(PlayerExtensionHost.registerIfAbsent(ext))
         assertEquals(1, PlayerExtensionHost.extensions.value.count { it.id == "test.ext" })
 
-        PlayerExtensionHost.notifyTlsPolicyChanged(true)
-        assertEquals(true, tlsObserved)
-        assertTrue(PlayerExtensionHost.allowTlsInsecure.value)
+        val registeredBuckets = PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets() }
+        val testBucket = registeredBuckets.singleOrNull { it.id == "test_bucket" }
+        assertNotNull(testBucket)
+        assertTrue(testBucket.includeInClearAll)
+        assertEquals(1024L, testBucket.computeSizeBytes())
+        testBucket.clear()
+        assertTrue(cleared)
 
-        PlayerExtensionHost.notifyTlsPolicyChanged(false)
-        assertEquals(false, tlsObserved)
+        // pure 态：卸载后不再包含该扩展桶
         PlayerExtensionHost.unregister("test.ext")
+        assertTrue(PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets() }.none { it.id == "test_bucket" })
     }
 
     @Test
@@ -207,27 +218,15 @@ class StreamPrefixHashAndHostTest {
     }
 
     @Test
-    fun `setSharedHttpClientTlsInsecure does not redundantly trigger PlayerExtensionHost broadcast`() {
-        var notifyCount = 0
+    fun `PlayerExtension default storageCacheBuckets returns empty list for pure contract`() {
         val ext = object : PlayerExtension {
-            override val id: String = "test.tls.isolation"
-            override val displayName: String = "TLS Isolation"
-            override fun onTlsPolicyChanged(allowInsecure: Boolean) {
-                notifyCount++
-            }
+            override val id: String = "test.default.buckets"
+            override val displayName: String = "Default Buckets"
             override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController = error("unused")
             @Composable
             override fun SettingsSectionContent(isTv: Boolean, showMessage: (String) -> Unit) = Unit
         }
-        PlayerExtensionHost.unregister(ext.id)
-        PlayerExtensionHost.register(ext)
-        try {
-            io.github.beingnoability.uvuplayer.webdav.setSharedHttpClientTlsInsecure(true)
-            io.github.beingnoability.uvuplayer.webdav.setSharedHttpClientTlsInsecure(false)
-            assertEquals(0, notifyCount)
-        } finally {
-            PlayerExtensionHost.unregister(ext.id)
-        }
+        assertTrue(ext.storageCacheBuckets().isEmpty())
     }
 }
 

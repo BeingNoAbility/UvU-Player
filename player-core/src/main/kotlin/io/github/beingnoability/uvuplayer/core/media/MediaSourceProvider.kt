@@ -51,6 +51,7 @@ data class PreparedPlaybackTarget(
     val metadataBag: PlaybackMetadataBag? = null,
     val smbConnection: SmbConnection? = null,
     val smbRelativePath: String? = null,
+    val allowInsecureTls: Boolean = false,
 ) {
     override fun toString(): String =
         "PreparedPlaybackTarget(url=<redacted>, headers=<redacted>, providerId=$providerId, mediaKey=$mediaKey)"
@@ -64,6 +65,7 @@ data class MediaSourceEntryItem(
     val subtitle: String,
     val credentialUnavailable: Boolean = false,
     val isDirectory: Boolean = false,
+    val securityBadge: String? = null,
 )
 
 /** “添加媒体源”弹窗中的候选项。 */
@@ -164,6 +166,15 @@ interface MediaSourceProvider {
         mediaKey: String?,
         contentUri: String?,
     ): List<SiblingSubtitleCandidate> = emptyList()
+
+    /**
+     * 为从「继续观看」或外部直达起播的单集异步补建同目录剧集队列（按当前浏览排序预设排序）。
+     * 无法枚举同目录（如单文件 SAF `content://`）或目录内不足 2 个视频时返回 null。
+     */
+    suspend fun buildSiblingQueue(
+        context: Context,
+        media: PlayableMedia,
+    ): PlaybackQueue? = null
 
     suspend fun loadItems(context: Context): List<MediaSourceEntryItem> = emptyList()
 

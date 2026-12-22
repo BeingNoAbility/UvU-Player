@@ -116,7 +116,11 @@ internal class PlaybackProgressCoordinator(
 
     suspend fun readResumePositionMs(
         prepared: PreparedEpisodeInfo,
+        explicitResumeMs: Long? = null,
     ): Long? {
+        if (explicitResumeMs != null) {
+            return explicitResumeMs.takeIf { it > 0L }
+        }
         val record = runSuspendCatching {
             progressWriter.flush()
             recordRepo.getByMediaKey(prepared.recordKey)

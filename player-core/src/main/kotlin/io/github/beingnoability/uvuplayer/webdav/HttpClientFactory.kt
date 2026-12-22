@@ -3,12 +3,16 @@ package io.github.beingnoability.uvuplayer.webdav
 import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
 import io.ktor.client.HttpClient
 
-fun createHttpClient(): HttpClient = AppHttpTlsRuntime.createCustomTlsClient(followRedirects = true)
-
-/**
- * 仅单向同步底层 [AppHttpTlsRuntime] 的自定义 TLS 策略，绝不反向广播 [io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost]，
- * 防止与全局策略分发形成循环通知。
- */
-fun setSharedHttpClientTlsInsecure(allow: Boolean) {
-    AppHttpTlsRuntime.setAllowInsecure(allow)
+/** 创建 WebDAV 专用 HTTP 客户端：默认严格系统 CA，仅当显式声明单连接自签时启用 `(host, port)` 源级放行。 */
+fun createHttpClient(
+    baseUrl: String? = null,
+    allowInsecureTls: Boolean = false,
+): HttpClient {
+    if (!allowInsecureTls || baseUrl.isNullOrBlank()) {
+        return AppHttpTlsRuntime.createStrictClient(followRedirects = true)
+    }
+    return AppHttpTlsRuntime.createOriginScopedTlsClient(
+        insecureOriginUrls = setOf(baseUrl),
+        followRedirects = true,
+    )
 }

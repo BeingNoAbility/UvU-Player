@@ -204,6 +204,7 @@ fun RecentPlayScreen(
     onPlay: (PlayableMedia) -> Unit,
     playbackRepo: PlaybackRecordRepository,
     recentPlayViewModel: RecentPlayViewModel? = null,
+    onNavigateToMediaSource: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val thumbnailStore = remember(context) { PlaybackThumbnailStoreProvider.get(context) }
@@ -224,7 +225,9 @@ fun RecentPlayScreen(
     var tvActionRecord by remember { mutableStateOf<PlaybackRecord?>(null) }
     var tvActionRecordIndex by remember { mutableIntStateOf(-1) }
     var pendingRefocusIndex by remember { mutableIntStateOf(-1) }
+    var pendingFocusEmptyAction by remember { mutableStateOf(false) }
     var initialAutoFocused by rememberSaveable { mutableStateOf(false) }
+    val emptyActionFocusRequester = remember { FocusRequester() }
     val cardFocusRequesters = remember(visibleRecords.map { it.media_key }) {
         List(visibleRecords.size) { FocusRequester() }
     }
@@ -238,8 +241,18 @@ fun RecentPlayScreen(
         onDispose { viewModel.flushPendingDeletes() }
     }
 
-    LaunchedEffect(isTv, visibleRecords.size) {
-        if (!isTv || visibleRecords.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(isTv, visibleRecords.size, pendingFocusEmptyAction) {
+        if (!isTv) return@LaunchedEffect
+        if (visibleRecords.isEmpty()) {
+            // 仅在删光最后一条或清空全部后落焦「前往媒体源」，首次空态进入不抢左侧 NavigationRail 首焦
+            if (pendingFocusEmptyAction && onNavigateToMediaSource != null) {
+                pendingFocusEmptyAction = false
+                withFrameNanos { }
+                runCatching { emptyActionFocusRequester.requestFocus() }
+            }
+            return@LaunchedEffect
+        }
+        pendingFocusEmptyAction = false
         if (pendingRefocusIndex >= 0) {
             val targetIdx = pendingRefocusIndex.coerceIn(0, visibleRecords.lastIndex)
             pendingRefocusIndex = -1
@@ -313,11 +326,21 @@ fun RecentPlayScreen(
                 ) {
                     Text(text = "继续观看", style = MaterialTheme.typography.headlineMedium)
                     if (visibleRecords.isNotEmpty()) {
-                        TextButton(
-                            onClick = { showClearConfirm = true },
-                            modifier = Modifier.tvFocusHighlight(),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            Text("清空全部")
+                            Text(
+                                text = "长按确认键编辑或更多操作",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(
+                                onClick = { showClearConfirm = true },
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
+                                Text("清空全部")
+                            }
                         }
                     }
                 }
@@ -341,6 +364,9 @@ fun RecentPlayScreen(
                         title = uiState.errorMessage ?: "暂无观看记录",
                         subtitle = "从「媒体源」打开视频或通过外部应用拉起后，会在此自动保留续播进度",
                         isErrorTitle = uiState.errorMessage != null,
+                        actionLabel = if (onNavigateToMediaSource != null) "前往媒体源" else null,
+                        actionButtonModifier = Modifier.focusRequester(emptyActionFocusRequester),
+                        onAction = onNavigateToMediaSource,
                     )
                     isTv -> {
                         // TV 10-Foot 3 列 16:9 媒体大卡片网格（10dp 缓冲边距防 1.04f 缩放裁切）
@@ -452,7 +478,11 @@ fun RecentPlayScreen(
                         onClick = {
                             val idx = tvActionRecordIndex
                             tvActionRecord = null
-                            pendingRefocusIndex = idx
+                            if (visibleRecords.size <= 1) {
+                                pendingFocusEmptyAction = true
+                            } else {
+                                pendingRefocusIndex = idx
+                            }
                             viewModel.deleteImmediately(target.media_key)
                         },
                     )
@@ -476,6 +506,7 @@ fun RecentPlayScreen(
                 TextButton(
                     onClick = {
                         showClearConfirm = false
+                        pendingFocusEmptyAction = true
                         viewModel.clearAll()
                     },
                     modifier = Modifier.tvFocusHighlight(),

@@ -13,11 +13,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.bangumi.BangumiAttributionCacheRepository
 import io.github.beingnoability.uvuplayer.bangumi.BangumiAttributionSource
 import io.github.beingnoability.uvuplayer.bangumi.BangumiCandidate
@@ -51,6 +53,7 @@ import io.github.beingnoability.uvuplayer.danmaku.source.danmakuManualCacheKey
 import io.github.beingnoability.uvuplayer.domain.EpisodeNumberExtractor
 import io.github.beingnoability.uvuplayer.domain.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon
+import io.github.beingnoability.uvuplayer.extension.ExtensionCacheBucket
 import io.github.beingnoability.uvuplayer.extension.ExtensionControlAction
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
@@ -121,6 +124,9 @@ class AnimePlayerExtension : PlayerExtension {
             }
             val loadedSettings = settingsStore?.ensureLoaded()
             BangumiImagePools.configureProxyUrl(loadedSettings?.normalizedNetworkProxyUrl())
+            BangumiImagePools.configureCustomTlsOrigins(
+                loadedSettings?.bangumiDataSource?.insecureOriginUrls().orEmpty(),
+            )
 
             if (keyValueStorage == null) {
                 val kv = FilePluginKeyValueStorage(File(services.appFilesDir, "anime_plugin_cache.json"))
@@ -155,6 +161,20 @@ class AnimePlayerExtension : PlayerExtension {
         pluginScope.launch { clearAllCaches() }
     }
 
+    override fun storageCacheBuckets(): List<ExtensionCacheBucket> = listOf(
+        ExtensionCacheBucket(
+            id = "anime_match_cache",
+            title = "弹幕与番剧匹配缓存",
+            subtitle = "自动匹配与手动绑定记录（清理后重新自动匹配）",
+            includeInClearAll = true,
+            computeSizeBytes = { keyValueStorage?.sizeBytes() ?: 0L },
+            clear = {
+                clearAllCaches()
+                BangumiImagePools.clearAllMemoryCaches()
+            },
+        ),
+    )
+
     override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController {
         val store = requireNotNull(settingsStore) { "AnimePlayerExtension 尚未完成 initialize" }
         val matchRepo = requireNotNull(manualMatchRepo)
@@ -180,7 +200,6 @@ class AnimePlayerExtension : PlayerExtension {
         AnimePluginSettingsSection(
             settingsStore = store,
             isTv = isTv,
-            onClearMatchCaches = { clearAllCaches() },
             showMessage = showMessage,
         )
     }
@@ -207,6 +226,26 @@ private class AnimeExtensionSessionController(
     private val mutableHasPortraitCompanion = MutableStateFlow(false)
     override val hasPortraitCompanion: StateFlow<Boolean> = mutableHasPortraitCompanion.asStateFlow()
 
+    private val mutablePortraitCompanionCollapsed =
+        MutableStateFlow(!settingsStore.state.value.portraitCommentsDefaultExpanded)
+    override val isPortraitCompanionCollapsed: StateFlow<Boolean> = mutablePortraitCompanionCollapsed.asStateFlow()
+
+    override fun restorePortraitCompanionCollapsed(collapsed: Boolean) {
+        userToggledPortraitCollapse = true
+        mutablePortraitCompanionCollapsed.value = collapsed
+        syncCommentVisibility()
+    }
+
+    private var userToggledPortraitCollapse = false
+    private var portraitSurfaceMounted = false
+    private var sideDrawerMounted = false
+    private var lastCommentSubjectId: Long? = null
+    private var lastCommentEpisodeNumber: Long? = null
+    private var lastCommentRemoteEpisodeId: Long? = null
+
+    private val isCommentUiVisible: Boolean
+        get() = (portraitSurfaceMounted && !mutablePortraitCompanionCollapsed.value) || sideDrawerMounted
+
     private val mutableHasSideDrawer = MutableStateFlow(false)
     override val hasSideDrawer: StateFlow<Boolean> = mutableHasSideDrawer.asStateFlow()
 
@@ -220,6 +259,7 @@ private class AnimeExtensionSessionController(
     private var activeConfig by mutableStateOf(activeSettings.toDanmakuConfig())
     private var endpoints by mutableStateOf(activeSettings.bangumiDataSource.endpoints())
     private var activeProxyUrl by mutableStateOf(activeSettings.normalizedNetworkProxyUrl())
+    private var activeBangumiInsecureOrigins by mutableStateOf(activeSettings.bangumiDataSource.insecureOriginUrls())
 
     private fun setQuickSettingsVisible(visible: Boolean) {
         showQuickSettingsDialog = visible
@@ -299,8 +339,13 @@ private class AnimeExtensionSessionController(
     private val dandanApi: DandanplayApi?
         get() = buildDandanApi(activeSettings)
 
-    private var commentProvider = buildCommentProvider(endpoints, activeSettings.recognizeAnime, activeProxyUrl)
-    private var catalogApi = buildCatalogApi(endpoints, activeProxyUrl)
+    private var commentProvider = buildCommentProvider(
+        endpoints,
+        activeSettings.recognizeAnime,
+        activeProxyUrl,
+        activeBangumiInsecureOrigins,
+    )
+    private var catalogApi = buildCatalogApi(endpoints, activeProxyUrl, activeBangumiInsecureOrigins)
     private var commentUiState by mutableStateOf(BangumiCommentUiState(commentProvider, scope))
     private var attributionEpoch: Long = 0L
 
@@ -342,15 +387,24 @@ private class AnimeExtensionSessionController(
         activeConfig = settings.toDanmakuConfig()
         mutableHasPortraitCompanion.value = !session.isTvDevice && settings.recognizeAnime
         mutableHasSideDrawer.value = settings.recognizeAnime
+        if (!userToggledPortraitCollapse) {
+            mutablePortraitCompanionCollapsed.value = !settings.portraitCommentsDefaultExpanded
+        }
 
         val nextEndpoints = settings.bangumiDataSource.endpoints()
         val nextProxy = settings.normalizedNetworkProxyUrl()
+        val nextBangumiInsecure = settings.bangumiDataSource.insecureOriginUrls()
         BangumiImagePools.configureProxyUrl(nextProxy)
-        if (nextEndpoints.identity != endpoints.identity || nextProxy != activeProxyUrl) {
+        BangumiImagePools.configureCustomTlsOrigins(nextBangumiInsecure)
+        if (nextEndpoints.identity != endpoints.identity ||
+            nextProxy != activeProxyUrl ||
+            nextBangumiInsecure != activeBangumiInsecureOrigins
+        ) {
             endpoints = nextEndpoints
             activeProxyUrl = nextProxy
-            commentProvider = buildCommentProvider(nextEndpoints, settings.recognizeAnime, nextProxy)
-            catalogApi = buildCatalogApi(nextEndpoints, nextProxy)
+            activeBangumiInsecureOrigins = nextBangumiInsecure
+            commentProvider = buildCommentProvider(nextEndpoints, settings.recognizeAnime, nextProxy, nextBangumiInsecure)
+            catalogApi = buildCatalogApi(nextEndpoints, nextProxy, nextBangumiInsecure)
             commentUiState.deactivate()
             commentUiState = BangumiCommentUiState(commentProvider, scope)
             if (commentConfigured) {
@@ -362,6 +416,8 @@ private class AnimeExtensionSessionController(
         }
         if (!settings.recognizeAnime) {
             commentUiState.deactivate()
+        } else {
+            syncCommentVisibility()
         }
         syncControlActions()
     }
@@ -581,11 +637,23 @@ private class AnimeExtensionSessionController(
         }
     }
 
+    private fun syncCommentVisibility() {
+        if (!commentConfigured) return
+        configureCommentPanel(
+            subjectId = lastCommentSubjectId,
+            episodeNumber = lastCommentEpisodeNumber,
+            remoteEpisodeId = lastCommentRemoteEpisodeId,
+        )
+    }
+
     private fun configureCommentPanel(
         subjectId: Long?,
         episodeNumber: Long?,
         remoteEpisodeId: Long? = null,
     ) {
+        lastCommentSubjectId = subjectId
+        lastCommentEpisodeNumber = episodeNumber
+        lastCommentRemoteEpisodeId = remoteEpisodeId
         val resolvedEpisode = episodeNumber?.takeIf { it > 0L } ?: 1L
         val localEpisode = LocalCommentEpisode(
             id = resolvedEpisode,
@@ -597,7 +665,7 @@ private class AnimeExtensionSessionController(
             key = resolvedEpisode,
             subject = subjectId,
             episodes = listOf(localEpisode),
-            active = activeSettings.recognizeAnime && subjectId != null,
+            active = activeSettings.recognizeAnime && subjectId != null && isCommentUiVisible,
             preferredEpisodeId = localEpisode.id,
         )
         commentConfigured = true
@@ -618,22 +686,35 @@ private class AnimeExtensionSessionController(
 
     @Composable
     override fun PortraitCompanionContent(modifier: Modifier) {
+        DisposableEffect(Unit) {
+            portraitSurfaceMounted = true
+            syncCommentVisibility()
+            onDispose {
+                portraitSurfaceMounted = false
+                syncCommentVisibility()
+            }
+        }
+        val collapsed by isPortraitCompanionCollapsed.collectAsStateWithLifecycle()
         val listState = rememberLazyListState()
         val summary = buildAttributionSummary(attributionResult)
         BangumiEpisodeCommentPanel(
             state = commentUiState,
             configured = commentConfigured,
             listState = listState,
-            expanded = true,
-            onExpandedChange = {},
+            expanded = !collapsed,
+            onExpandedChange = { nextExpanded ->
+                userToggledPortraitCollapse = true
+                mutablePortraitCompanionCollapsed.value = !nextExpanded
+                syncCommentVisibility()
+            },
             modifier = modifier,
             emojiBaseUrl = endpoints.imageBaseUrl,
             allowedImageHosts = endpoints.allowedAvatarHosts,
-            allowCustomImageTls = endpoints.preset == BangumiSourcePreset.CUSTOM,
+            allowCustomImageTls = activeBangumiInsecureOrigins.isNotEmpty(),
             attributionSummary = summary,
             isDrawer = false,
             isTv = false,
-            collapsible = false,
+            collapsible = true,
             onChangeBangumiSubject = { setBangumiSubjectVisible(true) },
         )
     }
@@ -644,6 +725,19 @@ private class AnimeExtensionSessionController(
         onClose: () -> Unit,
         modifier: Modifier,
     ) {
+        DisposableEffect(Unit) {
+            sideDrawerMounted = true
+            syncCommentVisibility()
+            onDispose {
+                sideDrawerMounted = false
+                syncCommentVisibility()
+            }
+        }
+        val wrappedClose = {
+            sideDrawerMounted = false
+            syncCommentVisibility()
+            onClose()
+        }
         val listState = rememberLazyListState()
         val summary = buildAttributionSummary(attributionResult)
         BangumiEpisodeCommentPanel(
@@ -655,12 +749,12 @@ private class AnimeExtensionSessionController(
             modifier = modifier,
             emojiBaseUrl = endpoints.imageBaseUrl,
             allowedImageHosts = endpoints.allowedAvatarHosts,
-            allowCustomImageTls = endpoints.preset == BangumiSourcePreset.CUSTOM,
+            allowCustomImageTls = activeBangumiInsecureOrigins.isNotEmpty(),
             attributionSummary = summary,
             isDrawer = true,
             isTv = isTv,
             onChangeBangumiSubject = { setBangumiSubjectVisible(true) },
-            onCloseDrawer = onClose,
+            onCloseDrawer = wrappedClose,
         )
     }
 
@@ -842,8 +936,15 @@ private class AnimeExtensionSessionController(
         scope.cancel()
     }
 
-    private fun selectHttpClient(allowCustomTls: Boolean, proxyUrl: String? = activeProxyUrl) = if (allowCustomTls) {
-        httpClientProvider.createCustomTlsClient(followRedirects = false, proxyUrl = proxyUrl)
+    private fun selectHttpClient(
+        insecureOriginUrls: Set<String>,
+        proxyUrl: String? = activeProxyUrl,
+    ) = if (insecureOriginUrls.isNotEmpty()) {
+        httpClientProvider.createOriginScopedTlsClient(
+            insecureOriginUrls = insecureOriginUrls,
+            followRedirects = false,
+            proxyUrl = proxyUrl,
+        )
     } else {
         httpClientProvider.createStrictClient(followRedirects = false, proxyUrl = proxyUrl)
     }
@@ -852,29 +953,36 @@ private class AnimeExtensionSessionController(
         val proxy = settings.normalizedNetworkProxyUrl()
         if (settings.dandanplayUseProxy) {
             return DandanplayApi(
-                httpClient = selectHttpClient(allowCustomTls = false, proxyUrl = proxy),
+                httpClient = selectHttpClient(insecureOriginUrls = emptySet(), proxyUrl = proxy),
                 baseUrl = DandanplayProxyConfig.proxyUrl(),
                 proxyApiKey = DandanplayProxyConfig.apiKey(),
             )
         }
         if (settings.dandanplayAppId.isBlank()) return null
         val customBaseUrl = settings.normalizedDandanplayBaseUrl()
-        val isCustomEndpoint = customBaseUrl != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
         return DandanplayApi(
             appId = settings.dandanplayAppId,
             appSecret = settings.dandanplayAppSecret,
-            httpClient = selectHttpClient(allowCustomTls = isCustomEndpoint, proxyUrl = proxy),
+            httpClient = selectHttpClient(
+                insecureOriginUrls = settings.dandanplayInsecureOriginUrls(),
+                proxyUrl = proxy,
+            ),
             baseUrl = customBaseUrl,
         )
     }
 
-    private fun buildCommentProvider(ep: BangumiEndpointConfig, enabled: Boolean, proxyUrl: String): BangumiCommentProvider {
+    private fun buildCommentProvider(
+        ep: BangumiEndpointConfig,
+        enabled: Boolean,
+        proxyUrl: String,
+        insecureOrigins: Set<String>,
+    ): BangumiCommentProvider {
         val gwEndpoint = if (ep.preset == BangumiSourcePreset.GATEWAY) {
-            BangumiGatewayEndpoint(httpClient = selectHttpClient(allowCustomTls = false, proxyUrl = proxyUrl))
+            BangumiGatewayEndpoint(httpClient = selectHttpClient(insecureOriginUrls = emptySet(), proxyUrl = proxyUrl))
         } else null
         return BangumiCommentProvider(
             api = BangumiCommentApi(
-                httpClient = selectHttpClient(allowCustomTls = ep.preset == BangumiSourcePreset.CUSTOM, proxyUrl = proxyUrl),
+                httpClient = selectHttpClient(insecureOriginUrls = insecureOrigins, proxyUrl = proxyUrl),
                 officialBaseUrl = ep.apiBaseUrl,
                 nextBaseUrl = ep.nextApiBaseUrl,
                 gatewayEndpoint = gwEndpoint,
@@ -885,12 +993,16 @@ private class AnimeExtensionSessionController(
         )
     }
 
-    private fun buildCatalogApi(ep: BangumiEndpointConfig, proxyUrl: String): BangumiCatalogApi {
+    private fun buildCatalogApi(
+        ep: BangumiEndpointConfig,
+        proxyUrl: String,
+        insecureOrigins: Set<String>,
+    ): BangumiCatalogApi {
         val gwEndpoint = if (ep.preset == BangumiSourcePreset.GATEWAY) {
-            BangumiGatewayEndpoint(httpClient = selectHttpClient(allowCustomTls = false, proxyUrl = proxyUrl))
+            BangumiGatewayEndpoint(httpClient = selectHttpClient(insecureOriginUrls = emptySet(), proxyUrl = proxyUrl))
         } else null
         return BangumiCatalogApi(
-            httpClient = selectHttpClient(allowCustomTls = ep.preset == BangumiSourcePreset.CUSTOM, proxyUrl = proxyUrl),
+            httpClient = selectHttpClient(insecureOriginUrls = insecureOrigins, proxyUrl = proxyUrl),
             baseUrl = ep.apiBaseUrl,
             gatewayEndpoint = gwEndpoint,
         )

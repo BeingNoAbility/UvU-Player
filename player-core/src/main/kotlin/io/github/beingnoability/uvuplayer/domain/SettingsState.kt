@@ -2,7 +2,6 @@ package io.github.beingnoability.uvuplayer.domain
 
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
-import io.github.beingnoability.uvuplayer.core.player.HdrMode
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import kotlinx.coroutines.flow.StateFlow
 
@@ -50,7 +49,6 @@ data class SettingsState(
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
     val hwdec: String = defaultHwdec(),
     val audioOutput: String = defaultAudioOutput(),
-    val hdrMode: HdrMode = HdrMode.AUTO,
     val cacheSize: Int = 64,
     val cacheSecs: Int = 20,
 
@@ -87,9 +85,6 @@ data class SettingsState(
     val logLevel: String = "info",
     val appLogLevel: String = "info",
     val logDirUri: String? = null,
-
-    // === 安全 ===
-    val allowTlsInsecure: Boolean = false,
 
     // === 首次启动免责声明 ===
     val disclaimerAccepted: Boolean = false,

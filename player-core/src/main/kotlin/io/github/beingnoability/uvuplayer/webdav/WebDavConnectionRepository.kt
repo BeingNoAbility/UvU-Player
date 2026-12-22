@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.webdav
 
+import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
 import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.EncryptedConnectionRepository
 import io.github.beingnoability.uvuplayer.core.security.EncryptedConnectionStore
@@ -46,52 +47,78 @@ class WebDavConnectionRepository(
         createClientForPlayback(connectionId, playUrl).playHeaders()
 
     suspend fun preparePlayback(connectionId: String, playUrl: String): WebDavPlaybackRequest {
-        val client = createClientForPlayback(connectionId, playUrl)
+        val (connection, client) = createConnectionAndClientForPlayback(connectionId, playUrl)
+        val resolvedUrl = client.resolvePlayUrl(playUrl)
         return WebDavPlaybackRequest(
-            url = client.resolvePlayUrl(playUrl),
+            url = resolvedUrl,
             headers = client.playHeaders(),
             redirectPolicy = io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy.FOLLOW,
+            allowInsecureTls = connection.allowInsecureTls && resolvedUrl.startsWith("https://", ignoreCase = true),
         )
     }
 
-    private suspend fun createClientForPlayback(connectionId: String, playUrl: String): WebDavClient {
+    private suspend fun createClientForPlayback(connectionId: String, playUrl: String): WebDavClient =
+        createConnectionAndClientForPlayback(connectionId, playUrl).second
+
+    private suspend fun createConnectionAndClientForPlayback(
+        connectionId: String,
+        playUrl: String,
+    ): Pair<WebDavConnection, WebDavClient> {
         val connection = loadAll().firstOrNull { it.id == connectionId }
             ?: error("找不到播放记录对应的 WebDAV 连接")
         check(!connection.credentialUnavailable) { "WebDAV 凭据已失效" }
         check(urlOrigin(playUrl) != null && webDavUrlsHaveSameOrigin(connection.baseUrl, playUrl)) {
             "播放地址与 WebDAV 连接不同源"
         }
-        return WebDavClient(
-            createHttpClient(),
+        val client = WebDavClient(
+            createHttpClient(connection.baseUrl, connection.allowInsecureTls),
             connection.baseUrl,
             connection.username,
             connection.password,
         )
+        return connection to client
     }
 
     suspend fun save(connections: List<WebDavConnection>, allowCleartext: Boolean = false) {
+        val previousUrls = runCatching { loadAll().map { it.baseUrl } }.getOrDefault(emptyList())
         delegate.saveAll(connections) { it.validatedForMutation(allowCleartext) }
+        (previousUrls + connections.map { it.baseUrl }).distinct().forEach(AppHttpTlsRuntime::evictOriginByUrl)
     }
 
     suspend fun add(
         conn: WebDavConnection,
         allowCleartext: Boolean = false,
-    ): List<WebDavConnection> = delegate.add(
-        connection = conn,
-        unavailableMessage = "凭据失效的连接不能直接保存",
-        validate = { it.validatedForMutation(allowCleartext) },
-    )
+    ): List<WebDavConnection> {
+        val updated = delegate.add(
+            connection = conn,
+            unavailableMessage = "凭据失效的连接不能直接保存",
+            validate = { it.validatedForMutation(allowCleartext) },
+        )
+        AppHttpTlsRuntime.evictOriginByUrl(conn.baseUrl)
+        return updated
+    }
 
-    suspend fun remove(id: String): List<WebDavConnection> = delegate.remove(id)
+    suspend fun remove(id: String): List<WebDavConnection> {
+        val removed = runCatching { loadAll().firstOrNull { it.id == id } }.getOrNull()
+        val updated = delegate.remove(id)
+        removed?.let { AppHttpTlsRuntime.evictOriginByUrl(it.baseUrl) }
+        return updated
+    }
 
     suspend fun update(
         conn: WebDavConnection,
         allowCleartext: Boolean = false,
-    ): List<WebDavConnection> = delegate.update(
-        connection = conn,
-        unavailableMessage = "凭据失效的连接必须重新输入后才能更新",
-        validate = { it.validatedForMutation(allowCleartext) },
-    )
+    ): List<WebDavConnection> {
+        val previous = runCatching { loadAll().firstOrNull { it.id == conn.id } }.getOrNull()
+        val updated = delegate.update(
+            connection = conn,
+            unavailableMessage = "凭据失效的连接必须重新输入后才能更新",
+            validate = { it.validatedForMutation(allowCleartext) },
+        )
+        previous?.let { AppHttpTlsRuntime.evictOriginByUrl(it.baseUrl) }
+        AppHttpTlsRuntime.evictOriginByUrl(conn.baseUrl)
+        return updated
+    }
 }
 
 private fun urlOrigin(value: String): String? {
@@ -109,11 +136,15 @@ private fun urlOrigin(value: String): String? {
     return trimmed.substring(0, schemeEnd).lowercase() + "://" + authority.lowercase()
 }
 
-private fun WebDavConnection.normalized(): WebDavConnection = copy(
-    name = name.trim(),
-    baseUrl = baseUrl.trim().trimEnd('/'),
-    username = username.trim(),
-)
+private fun WebDavConnection.normalized(): WebDavConnection {
+    val cleanUrl = baseUrl.trim().trimEnd('/')
+    return copy(
+        name = name.trim(),
+        baseUrl = cleanUrl,
+        username = username.trim(),
+        allowInsecureTls = allowInsecureTls && cleanUrl.startsWith("https://", ignoreCase = true),
+    )
+}
 
 private fun WebDavConnection.validatedForMutation(allowCleartext: Boolean): WebDavConnection {
     val validation = validateWebDavBaseUrl(baseUrl)
@@ -129,13 +160,14 @@ private class SqlDelightWebDavConnectionStore(
 ) : WebDavConnectionStore {
     override suspend fun loadAll(): List<WebDavConnection> = withContext(Dispatchers.IO) {
         databaseAccessor.withDatabase { database ->
-            database.webdavQueries.listAll { id, name, baseUrl, username, password, _ ->
+            database.webdavQueries.listAll { id, name, baseUrl, username, password, _, allowInsecureTls ->
                 WebDavConnection(
                     id = id,
                     name = name,
                     baseUrl = baseUrl,
                     username = username,
                     password = password,
+                    allowInsecureTls = allowInsecureTls != 0L,
                 )
             }.executeAsList()
         }
@@ -154,6 +186,7 @@ private class SqlDelightWebDavConnectionStore(
                         username = connection.username,
                         password = connection.password,
                         sort_order = index.toLong(),
+                        allow_insecure_tls = if (connection.allowInsecureTls) 1L else 0L,
                     )
                 }
             }

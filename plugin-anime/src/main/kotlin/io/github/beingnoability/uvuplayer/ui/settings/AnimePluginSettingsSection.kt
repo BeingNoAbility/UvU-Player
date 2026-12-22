@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,10 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -76,7 +80,6 @@ private const val DEFAULT_TMDB_REGEX = "tmdb(id)?[=-](\\d+)"
 internal fun AnimePluginSettingsSection(
     settingsStore: AnimePluginSettingsStore,
     isTv: Boolean = false,
-    onClearMatchCaches: suspend () -> Unit,
     showMessage: (String) -> Unit,
 ) {
     val state by settingsStore.state.collectAsStateWithLifecycle()
@@ -124,6 +127,17 @@ internal fun AnimePluginSettingsSection(
             checked = state.danmakuEnabled,
             onCheckedChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuEnabled = v) } } },
         )
+        if (!isTv) {
+            UvUSettingDivider()
+            UvUSwitchRow(
+                title = "竖屏默认展开评论区",
+                subtitle = "关闭后手机竖屏起播默认收起评论区，画面居中显示，点击底栏可随时展开",
+                checked = state.portraitCommentsDefaultExpanded,
+                onCheckedChange = { v ->
+                    scope.launch { settingsStore.update { it.copy(portraitCommentsDefaultExpanded = v) } }
+                },
+            )
+        }
         UvUSettingDivider()
         UvUSwitchRow(
             title = "匹配失败自动弹出手动匹配",
@@ -154,37 +168,37 @@ internal fun AnimePluginSettingsSection(
             onValueChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuStrokeWidth = v) } } },
             isTv = isTv,
         )
-        UvUSettingDivider()
-        UvUSwitchRow(
-            title = "弹弹play 内置 UnU 网关代理",
-            subtitle = "默认开启，无需 AppId/代理即可直连；关闭后改用下方自填凭证直连官方",
-            checked = state.dandanplayUseProxy,
-            onCheckedChange = { checked ->
-                scope.launch { settingsStore.update { it.copy(dandanplayUseProxy = checked) } }
-            },
-        )
-        UvUSettingDivider()
-        UvUActionRow(
-            title = "弹弹play 自填账号与 API",
-            subtitle = when {
-                state.dandanplayUseProxy -> "当前走内置 UnU 网关代理（关闭上方开关后生效）"
-                state.dandanplayAppId.isBlank() -> "留空则不发起弹弹play 弹幕请求"
-                else -> "AppId: ${state.dandanplayAppId}"
-            },
-            trailingText = when {
-                state.dandanplayUseProxy -> "代理优先"
-                state.dandanplayAppId.isBlank() -> "未配置"
-                else -> "已配置"
-            },
-            onClick = { showDandanDialog = true },
-        )
 
         UvUAdvancedFoldout(
             title = "高级匹配与数据源",
-            summary = "匹配优先级 · Bangumi 源 · 网络代理 · 渲染引擎",
+            summary = "弹弹play 网关/凭证 · 匹配优先级 · Bangumi 源 · 代理 · 渲染引擎",
             expanded = advancedExpanded,
             onToggle = { advancedExpanded = !advancedExpanded },
         ) {
+            UvUSwitchRow(
+                title = "弹弹play 内置 UnU 网关代理",
+                subtitle = "默认开启，无需 AppId/代理即可直连；关闭后改用下方自填凭证直连官方",
+                checked = state.dandanplayUseProxy,
+                onCheckedChange = { checked ->
+                    scope.launch { settingsStore.update { it.copy(dandanplayUseProxy = checked) } }
+                },
+            )
+            UvUSettingDivider()
+            UvUActionRow(
+                title = "弹弹play 自填账号与 API",
+                subtitle = when {
+                    state.dandanplayUseProxy -> "当前走内置 UnU 网关代理（关闭上方开关后生效）"
+                    state.dandanplayAppId.isBlank() -> "留空则不发起弹弹play 弹幕请求"
+                    else -> "AppId: ${state.dandanplayAppId}"
+                },
+                trailingText = when {
+                    state.dandanplayUseProxy -> "代理优先"
+                    state.dandanplayAppId.isBlank() -> "未配置"
+                    else -> "已配置"
+                },
+                onClick = { showDandanDialog = true },
+            )
+            UvUSettingDivider()
             Text(
                 text = "弹幕匹配优先级",
                 style = MaterialTheme.typography.labelLarge,
@@ -198,6 +212,7 @@ internal fun AnimePluginSettingsSection(
                         settingsStore.update { it.copy(danmakuMatchPriority = next.map { m -> m.name }) }
                     }
                 },
+                isTv = isTv,
             )
             UvUSettingDivider()
             UvUActionRow(
@@ -258,24 +273,6 @@ internal fun AnimePluginSettingsSection(
                 },
                 isTv = isTv,
             )
-            UvUSettingDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            onClearMatchCaches()
-                            showMessage("已清空本地弹幕匹配与 Bangumi 归因缓存")
-                        }
-                    },
-                    modifier = Modifier.tvFocusHighlight(),
-                ) {
-                    Text("清除匹配缓存")
-                }
-            }
         }
     }
 
@@ -308,13 +305,15 @@ internal fun AnimePluginSettingsSection(
             initialAppId = state.dandanplayAppId,
             initialAppSecret = state.dandanplayAppSecret,
             initialBaseUrl = state.dandanplayBaseUrl,
-            onSave = { appId, appSecret, baseUrl ->
+            initialAllowInsecureTls = state.dandanplayAllowInsecureTls,
+            onSave = { appId, appSecret, baseUrl, allowInsecureTls ->
                 scope.launch {
                     settingsStore.update {
                         it.copy(
                             dandanplayAppId = appId,
                             dandanplayAppSecret = appSecret,
                             dandanplayBaseUrl = baseUrl,
+                            dandanplayAllowInsecureTls = allowInsecureTls,
                         )
                     }
                     showMessage("已保存弹弹play 凭证与 API 配置")
@@ -475,14 +474,23 @@ private fun DandanplayCredentialsDialog(
     initialAppId: String,
     initialAppSecret: String,
     initialBaseUrl: String,
-    onSave: (appId: String, appSecret: String, baseUrl: String) -> Unit,
+    initialAllowInsecureTls: Boolean,
+    onSave: (appId: String, appSecret: String, baseUrl: String, allowInsecureTls: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var appId by remember(initialAppId) { mutableStateOf(initialAppId) }
     var appSecret by remember(initialAppSecret) { mutableStateOf(initialAppSecret) }
     var secretVisible by remember { mutableStateOf(false) }
     var baseUrl by remember(initialBaseUrl) { mutableStateOf(initialBaseUrl) }
+    var allowInsecureTls by remember(initialAllowInsecureTls) { mutableStateOf(initialAllowInsecureTls) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val isCustomHttpsEndpoint = remember(baseUrl) {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return@remember false
+        val parsed = parseHttpsBaseUrl(trimmed)
+        parsed.isValid && parsed.normalizedUrl != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -543,6 +551,33 @@ private fun DandanplayCredentialsDialog(
                     keyboardActions = KeyboardActions(onDone = { moveNext() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (isCustomHttpsEndpoint) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup()
+                            .tvFocusHighlight()
+                            .toggleable(
+                                value = allowInsecureTls,
+                                role = Role.Switch,
+                                onValueChange = { allowInsecureTls = it },
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "允许自签 HTTPS 证书",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = allowInsecureTls, onCheckedChange = null)
+                    }
+                    Text(
+                        "仅对该自定义 API 源生效，不影响官方接口与其他连接。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 error?.let { msg ->
                     Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -562,7 +597,9 @@ private fun DandanplayCredentialsDialog(
                         }
                         validation.normalizedUrl!!
                     }
-                    onSave(appId.trim(), appSecret.trim(), resolvedUrl)
+                    val effectiveAllowInsecure =
+                        allowInsecureTls && resolvedUrl != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
+                    onSave(appId.trim(), appSecret.trim(), resolvedUrl, effectiveAllowInsecure)
                 },
                 modifier = Modifier.tvFocusHighlight(),
             ) { Text("保存") }
@@ -583,6 +620,7 @@ private fun CustomBangumiEndpointDialog(
     var api by remember { mutableStateOf(initial.customApiBaseUrl) }
     var nextApi by remember { mutableStateOf(initial.customNextApiBaseUrl) }
     var image by remember { mutableStateOf(initial.customImageBaseUrl) }
+    var allowInsecureTls by remember(initial) { mutableStateOf(initial.allowInsecureTls) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -635,8 +673,28 @@ private fun CustomBangumiEndpointDialog(
                     keyboardActions = KeyboardActions(onDone = { moveNext() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGroup()
+                        .tvFocusHighlight()
+                        .toggleable(
+                            value = allowInsecureTls,
+                            role = Role.Switch,
+                            onValueChange = { allowInsecureTls = it },
+                        )
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "允许自签 HTTPS 证书",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = allowInsecureTls, onCheckedChange = null)
+                }
                 Text(
-                    "注意：自定义镜像由您自行托管或指定，请注意传输安全。所有端点均强制 https:// 且禁止内嵌凭据。",
+                    "注意：自定义镜像由您自行托管或指定，自签放行仅对上方镜像端点生效，不影响官方源与第三方公网链接。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -659,6 +717,7 @@ private fun CustomBangumiEndpointDialog(
                                 customApiBaseUrl = api.trim().trimEnd('/'),
                                 customNextApiBaseUrl = nextApi.trim().trimEnd('/'),
                                 customImageBaseUrl = image.trim().trimEnd('/'),
+                                allowInsecureTls = allowInsecureTls,
                             )
                             onConfirm(
                                 provisional.copy(

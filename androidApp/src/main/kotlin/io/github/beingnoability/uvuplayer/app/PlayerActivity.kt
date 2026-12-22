@@ -104,10 +104,10 @@ class PlayerActivity : ComponentActivity() {
         )[PlayerSessionViewModel::class.java]
 
         sessionViewModel.onQueueSelectionCommitted = { index, updatedQueue ->
-            val token = playbackQueueToken
-            if (token != null) {
-                PlaybackQueueRegistry.select(token, index)
+            val token = playbackQueueToken ?: PlaybackQueueRegistry.register(updatedQueue).also {
+                playbackQueueToken = it
             }
+            PlaybackQueueRegistry.select(token, index)
             val selectedItem = updatedQueue.items[index]
             setIntent(newIntent(this@PlayerActivity, selectedItem, queueTokenOverride = token))
         }
@@ -450,12 +450,10 @@ private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = Pla
     enginePreference = enginePreference,
     audioPassthroughMode = audioPassthroughMode,
     tvRefreshRateMode = tvRefreshRateMode,
-    hdrMode = hdrMode,
     hwdec = hwdec,
     audioOutput = audioOutput,
     cacheSize = cacheSize,
     cacheSecs = cacheSecs,
-    allowTlsInsecure = allowTlsInsecure,
     logLevel = logLevel,
     enableLogs = enableLogs,
     subtitleFont = subtitleFont,

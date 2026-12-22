@@ -2,12 +2,11 @@ package io.github.beingnoability.uvuplayer.core.player
 
 /**
  * 播放器配置。init() 前通过 setOptionString 应用(不可运行时改的项)。
- * 运行时可改的项(hwdec/ao/speed/hdrMode)通过 PlayerEngine 的 setter 热切换。
+ * 运行时可改的项(hwdec/ao/speed)通过 PlayerEngine 的 setter 热切换。
  */
 data class PlayerConfig(
     val hwdec: String = "auto-copy",        // 见 11.1, 默认安全拷回硬解
     val audioOutput: String = "audiotrack", // 见 11.2, 默认保留系统后处理
-    val hdrMode: HdrMode = HdrMode.AUTO,    // 见 11.3
     val maxSpeed: Float = 16f,              // scaletempo2 max-speed
     val minSpeed: Float = 0.1f,             // scaletempo2 min-speed
     val cacheSize: Int = 64,                // MiB, demuxer-max-bytes(默认 64, 适配 4K Remux)
@@ -23,9 +22,6 @@ data class PlayerConfig(
     val enableLogs: Boolean = false,
     /** mpv log-level(error/warn/info/v/debug/trace), 仅 enableLogs=true 时生效。 */
     val logLevel: String = "info",
-    /** 允许 TLS 降级: 系统 CA 不可用时是否回退 tls-verify=no。默认 false(宁可播放失败)。
-     *  init-only, 改了需重进播放器。 */
-    val allowTlsInsecure: Boolean = false,
 
     // === 字幕(init-only 默认) ===
     /** sub-auto: 自动加载与视频同名字幕。no/fuzzy/exact/all。 */
@@ -48,9 +44,9 @@ data class PlayerConfig(
         get() = if (httpHeaders.hasRedirectSensitiveCredentials()) HttpRedirectPolicy.DENY else httpRedirectPolicy
 
     override fun toString(): String =
-        "PlayerConfig(hwdec=$hwdec, audioOutput=$audioOutput, hdrMode=$hdrMode, cacheSize=$cacheSize, " +
+        "PlayerConfig(hwdec=$hwdec, audioOutput=$audioOutput, cacheSize=$cacheSize, " +
             "cacheSecs=$cacheSecs, vo=$vo, httpHeaders=<redacted>, httpRedirectPolicy=$httpRedirectPolicy, " +
-            "enableLogs=$enableLogs, logLevel=$logLevel, allowTlsInsecure=$allowTlsInsecure)"
+            "enableLogs=$enableLogs, logLevel=$logLevel)"
 }
 
 enum class HttpRedirectPolicy {
@@ -71,12 +67,4 @@ private fun Map<String, String>.hasRedirectSensitiveCredentials(): Boolean = ent
                 authorization.startsWith("Emby ", ignoreCase = true) ||
                 authorization.startsWith("Basic ", ignoreCase = true) // WebDAV 明文口令, 跨源重定向不得转发
         }
-}
-
-/** HDR 模式。见 DESIGN.md §11.3 */
-enum class HdrMode {
-    AUTO,            // 检测设备 HDR 能力, 有则直通, 无则 tone-map
-    TONE_MAP_SDR,    // 强制 tone-mapping 到 SDR(最可靠)
-    HDR_PASSTHROUGH, // 直通 PQ 到 Surface(实验性)
-    OFF,             // 当 SDR 处理
 }

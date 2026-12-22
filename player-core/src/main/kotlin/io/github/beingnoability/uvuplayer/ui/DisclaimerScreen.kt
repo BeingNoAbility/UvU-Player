@@ -1,5 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui
 
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,7 +9,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,21 +25,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun DisclaimerScreen(
     onAgree: () -> Unit,
     onDisagree: () -> Unit,
 ) {
+    val isTv = rememberIsTvDevice()
+    val spacing = UvUDesignTokens.spacing
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
     var remaining by remember { mutableIntStateOf(3) }
     val agreeFocusRequester = remember { FocusRequester() }
     val canAgree = remaining == 0
@@ -52,8 +70,17 @@ fun DisclaimerScreen(
         }
     }
 
+    val outerModifier = if (isTv) {
+        Modifier.fillMaxSize().padding(
+            horizontal = spacing.tvOverscanHorizontal,
+            vertical = spacing.tvOverscanVertical,
+        )
+    } else {
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = outerModifier) {
             Column(modifier = Modifier.fillMaxWidth().padding(24.dp)) {
                 Text("免责声明", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
@@ -68,8 +95,36 @@ fun DisclaimerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp),
+                    .then(
+                        if (isTv) {
+                            Modifier
+                                .padding(horizontal = 16.dp)
+                                .tvFocusHighlight(shape = UvUShapes.medium)
+                                .focusable()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.key) {
+                                        Key.DirectionDown -> if (scrollState.canScrollForward) {
+                                            scope.launch { scrollState.animateScrollBy(180f) }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                        Key.DirectionUp -> if (scrollState.canScrollBackward) {
+                                            scope.launch { scrollState.animateScrollBy(-180f) }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = if (isTv) 12.dp else 24.dp, vertical = 8.dp),
             ) {
                 DisclaimerBody()
                 Spacer(Modifier.height(16.dp))

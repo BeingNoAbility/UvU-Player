@@ -248,6 +248,7 @@ private val ABOUT_LIBRARIES = listOf(
 
 @Composable
 private fun OpenSourceLibraryRow(lib: OpenSourceLibrary) {
+    val isTv = rememberIsTvDevice()
     val uriHandler = LocalUriHandler.current
     var dialogAssets by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     Column(
@@ -278,8 +279,13 @@ private fun OpenSourceLibraryRow(lib: OpenSourceLibrary) {
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clickable(role = Role.Button) {
-                runCatching { uriHandler.openUri(lib.url) }
+            modifier = if (isTv) {
+                // TV 端禁用内嵌 URL 聚焦与点击，避免双层焦点捕获且电视无浏览器场景
+                Modifier
+            } else {
+                Modifier.clickable(role = Role.Button) {
+                    runCatching { uriHandler.openUri(lib.url) }
+                }
             },
         )
     }

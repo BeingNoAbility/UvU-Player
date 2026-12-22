@@ -19,10 +19,13 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
+import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
+import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
@@ -30,7 +33,11 @@ import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.ui.source.AddSmbConnectionDialog
 import io.github.beingnoability.uvuplayer.ui.source.SmbBrowserScreen
 import io.github.beingnoability.uvuplayer.util.Crypto
+import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
+import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -184,6 +191,44 @@ class SmbMediaSourceProvider internal constructor(
         return listAllSiblingSubtitlesWithRepo(repo, mediaKey)
     }
 
+    override suspend fun buildSiblingQueue(
+        context: Context,
+        media: PlayableMedia,
+    ): PlaybackQueue? = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val repo = testRepository ?: repositoryProvider(appContext)
+        val resolved = resolveConnectionAndDir(repo, media.mediaKey) ?: return@withContext null
+        val (conn, parentDir) = resolved
+        val settingsStore = WebDavSettingsStoreProvider.get(appContext)
+        settingsStore.awaitLoaded()
+        val sortPreset = settingsStore.state.value.webdavSortPreset
+        val rawEntries = runSuspendCatching {
+            AndroidSmbClient(conn).use { smb ->
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) smb.abort()
+                }
+                try {
+                    smb.list(parentDir)
+                } finally {
+                    cancelHandle?.dispose()
+                }
+            }
+        }.getOrNull() ?: return@withContext null
+        val filtered = rawEntries.filter { it.isDirectory || isVideoFile(it.name) }
+        val sorted = WebDavFileSorter.sortInBackground(filtered, sortPreset)
+        val videos = sorted.filterNot { it.isDirectory }
+        if (videos.size <= 1) return@withContext null
+        val targetPath = parseLocatorFromMediaKey(media.mediaKey)?.path?.replace('\\', '/')?.trim('/')
+        val matched = videos.firstOrNull { entry ->
+            targetPath != null && entry.path.replace('\\', '/').trim('/').equals(targetPath, ignoreCase = true)
+        } ?: videos.firstOrNull { entry ->
+            entry.name.equals(media.title, ignoreCase = true)
+        } ?: return@withContext null
+        sourceFactory(conn).use { src ->
+            src.resolvePlayMediaWithQueue(matched, sorted).playbackQueue?.takeIf { it.items.size > 1 }
+        }
+    }
+
     internal suspend fun listSiblingSubtitlesWithRepo(
         repo: SmbConnectionRepository,
         mediaKey: String?,
@@ -295,12 +340,15 @@ class SmbMediaSourceProvider internal constructor(
         val repo = remember(context) { repositoryProvider(context) }
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
+        var operationError by remember { mutableStateOf<String?>(null) }
 
         AddSmbConnectionDialog(
             busy = busy,
+            operationError = operationError,
             onConfirm = { connection ->
                 if (busy) return@AddSmbConnectionDialog
                 busy = true
+                operationError = null
                 scope.launch {
                     try {
                         runSuspendCatching { repo.add(connection) }.fold(
@@ -308,9 +356,10 @@ class SmbMediaSourceProvider internal constructor(
                                 onItemsUpdated()
                                 onDismiss()
                             },
-                            onFailure = {
-                                onError("SMB 添加失败")
-                                onDismiss()
+                            onFailure = { err ->
+                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "SMB 添加失败，请重试"
+                                operationError = msg
+                                onError(msg)
                             },
                         )
                     } finally {
@@ -334,6 +383,7 @@ class SmbMediaSourceProvider internal constructor(
         val scope = rememberCoroutineScope()
         var initial by remember(itemId) { mutableStateOf<SmbConnection?>(null) }
         var busy by remember { mutableStateOf(false) }
+        var operationError by remember(itemId) { mutableStateOf<String?>(null) }
 
         LaunchedEffect(repo, itemId) {
             val found = runSuspendCatching { repo.loadAll().firstOrNull { it.id == itemId } }.getOrNull()
@@ -344,9 +394,11 @@ class SmbMediaSourceProvider internal constructor(
         AddSmbConnectionDialog(
             initialConnection = target,
             busy = busy,
+            operationError = operationError,
             onConfirm = { updated ->
                 if (busy) return@AddSmbConnectionDialog
                 busy = true
+                operationError = null
                 scope.launch {
                     try {
                         runSuspendCatching { repo.update(updated) }.fold(
@@ -354,9 +406,10 @@ class SmbMediaSourceProvider internal constructor(
                                 onItemsUpdated()
                                 onDismiss()
                             },
-                            onFailure = {
-                                onError("SMB 编辑失败")
-                                onDismiss()
+                            onFailure = { err ->
+                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "SMB 编辑失败，请重试"
+                                operationError = msg
+                                onError(msg)
                             },
                         )
                     } finally {

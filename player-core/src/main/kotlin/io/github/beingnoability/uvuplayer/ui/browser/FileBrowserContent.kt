@@ -1,20 +1,61 @@
 package io.github.beingnoability.uvuplayer.ui.browser
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
+import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
+import io.github.beingnoability.uvuplayer.ui.components.EpisodeBadge
 import io.github.beingnoability.uvuplayer.ui.components.UvUMediaEntryRow
+import io.github.beingnoability.uvuplayer.ui.components.UvUOptionPickerSheetOrDialog
+import io.github.beingnoability.uvuplayer.ui.components.UvUPickerOption
+import io.github.beingnoability.uvuplayer.ui.components.cleanMediaDisplayTitle
+import io.github.beingnoability.uvuplayer.ui.components.formatEpisodeBadge
+import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
 
 @Composable
 internal fun EntryRow(
@@ -31,35 +72,291 @@ internal fun EntryRow(
     )
 }
 
+internal fun browserIndexOrderFor(preset: WebDavSortPreset): BrowserIndexOrder = when (preset) {
+    WebDavSortPreset.DEFAULT -> BrowserIndexOrder.DIRS_FIRST_NAME_ASC
+    WebDavSortPreset.NAME_ASC -> BrowserIndexOrder.FLAT_NAME_ASC
+    WebDavSortPreset.NAME_DESC -> BrowserIndexOrder.FLAT_NAME_DESC
+    WebDavSortPreset.MODIFIED_DESC,
+    WebDavSortPreset.MODIFIED_ASC,
+    WebDavSortPreset.SIZE_DESC,
+    WebDavSortPreset.SIZE_ASC,
+    -> BrowserIndexOrder.NON_ALPHABETIC
+}
+
+@Composable
+internal fun BrowserSortPresetPicker(
+    selectedPreset: WebDavSortPreset,
+    onSelect: (WebDavSortPreset) -> Unit,
+    onDismiss: () -> Unit,
+    isTv: Boolean = rememberIsTvDevice(),
+) {
+    val sortOptions = remember {
+        WebDavSortPreset.entries.map { preset ->
+            UvUPickerOption(
+                value = preset,
+                label = preset.displayName,
+                subtitle = preset.description,
+            )
+        }
+    }
+    UvUOptionPickerSheetOrDialog(
+        title = "排序方式",
+        options = sortOptions,
+        selectedValue = selectedPreset,
+        onSelect = onSelect,
+        onDismiss = onDismiss,
+        isTv = isTv,
+    )
+}
+
 @Composable
 internal fun Breadcrumb(
     names: List<String>,
     onNavigate: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (names.size <= 1) {
+        Text(
+            text = names.firstOrNull().orEmpty(),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+        return
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(names.size, names.lastOrNull()) {
+        if (names.isNotEmpty()) {
+            listState.animateScrollToItem(names.lastIndex)
+        }
+    }
     LazyRow(
-        modifier = modifier,
+        state = listState,
+        modifier = modifier.focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         itemsIndexed(names, key = { index, name -> "$index:$name" }) { index, name ->
             if (index > 0) {
                 Text(
                     " / ",
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            val isCurrent = index == names.lastIndex
+            if (isCurrent) {
+                // 末级当前目录不可点击/不可聚焦：消除 TV 按 DPAD_UP 进入顶栏后的无响应死焦点
+                Text(
+                    text = name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            } else {
+                Text(
+                    text = name,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .tvFocusHighlight()
+                        .clickable { onNavigate(index) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun RemoteSearchPanel(
+    results: List<WebDavSearchResult>,
+    isSearching: Boolean,
+    searchedCount: Int,
+    maxResultsReached: Boolean,
+    error: String?,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onNavigate: (WebDavSearchResult) -> Unit,
+    onPlay: (WebDavSearchResult) -> Unit,
+    firstActionFocusRequester: FocusRequester? = null,
+    decodeDisplayNames: Boolean = true,
+) {
+    val isTv = rememberIsTvDevice()
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val statusText = when {
+                isSearching -> "搜索中... 已扫 $searchedCount 项，找到 ${results.size} 个"
+                results.isEmpty() -> "未找到结果"
+                else -> "找到 ${results.size} 个结果" + if (maxResultsReached) "（已达上限）" else ""
+            }
             Text(
-                text = name,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
+                text = if (isTv && results.isNotEmpty()) "$statusText · 长按或按菜单键跳转所在目录" else statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .tvFocusHighlight()
-                    .clickable { onNavigate(index) }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
             )
+            if (isSearching) {
+                TextButton(
+                    onClick = onStop,
+                    modifier = Modifier
+                        .then(
+                            if (firstActionFocusRequester != null && results.isEmpty()) {
+                                Modifier.focusRequester(firstActionFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .tvFocusHighlight(),
+                ) { Text("停止") }
+            }
         }
+        if (isSearching) {
+            CircularProgressIndicator(modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
+        }
+        if (error != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                TextButton(onClick = onRetry, modifier = Modifier.tvFocusHighlight()) { Text("重试") }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(results, key = { idx, it -> "${it.fullPath}:$idx" }) { index, result ->
+                val displayName = remember(result.file.name, result.file.isDirectory, decodeDisplayNames) {
+                    val baseName = if (decodeDisplayNames) {
+                        decodeUrlComponentPreservingPlus(result.file.name)
+                    } else {
+                        result.file.name
+                    }
+                    if (result.file.isDirectory) baseName else cleanMediaDisplayTitle(baseName)
+                }
+                val displayRelativePath = remember(result.relativePath, decodeDisplayNames) {
+                    if (decodeDisplayNames) decodeUrlComponentPreservingPlus(result.relativePath) else result.relativePath
+                }
+                val primaryAction: () -> Unit = {
+                    if (result.file.isDirectory) onNavigate(result) else onPlay(result)
+                }
+                val firstItemModifier = if (index == 0 && firstActionFocusRequester != null) {
+                    Modifier.focusRequester(firstActionFocusRequester)
+                } else {
+                    Modifier
+                }
+
+                if (isTv) {
+                    // TV 端整卡点击直接播放/进目录，长按或 Menu 键跳转所在目录（零双按钮焦停负担）
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = UvUShapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(firstItemModifier)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Menu) {
+                                    onNavigate(result)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .tvFocusHighlight(shape = UvUShapes.medium)
+                            .combinedClickable(
+                                onClick = primaryAction,
+                                onLongClick = { onNavigate(result) },
+                            ),
+                    ) {
+                        SearchResultCardBody(
+                            result = result,
+                            displayName = displayName,
+                            displayRelativePath = displayRelativePath,
+                            trailingActions = null,
+                        )
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = UvUShapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = primaryAction),
+                    ) {
+                        SearchResultCardBody(
+                            result = result,
+                            displayName = displayName,
+                            displayRelativePath = displayRelativePath,
+                            trailingActions = {
+                                TextButton(onClick = { onNavigate(result) }) { Text("目录") }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultCardBody(
+    result: WebDavSearchResult,
+    displayName: String,
+    displayRelativePath: String,
+    trailingActions: (@Composable () -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (result.file.isDirectory) Icons.Filled.Folder else Icons.Filled.Movie,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+            Box(modifier = Modifier.heightIn(min = 36.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                Text(
+                    displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val sxxExx = remember(result.file.name) { formatEpisodeBadge(result.file.name) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (sxxExx != null && !result.file.isDirectory) EpisodeBadge(sxxExx)
+                Text(
+                    displayRelativePath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        trailingActions?.invoke()
     }
 }

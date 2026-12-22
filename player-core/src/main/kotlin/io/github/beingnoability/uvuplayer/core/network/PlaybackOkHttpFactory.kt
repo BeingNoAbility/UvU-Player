@@ -11,7 +11,7 @@ import okhttp3.OkHttpClient
 
 /**
  * 播放专用 OkHttp 客户端与 Media3 DataSource 工厂：
- * - 基于 [AppHttpTlsRuntime.rawOkHttpClient] 派生（复用 `customTlsConnectionPool`，绝不修改全局单例）；
+ * - 基于 [AppHttpTlsRuntime.okHttpClientForOrigin] 派生（严格 CA 或单连接 `(host, port)` 源级隔离客户端）；
  * - 强制 `followSslRedirects(false)` 严禁 HTTPS→HTTP 协议降级；
  * - 挂载每会话初始源 `(scheme, host, port)` 跨源自动剥离 `Authorization` 头的网络拦截器，
  *   支持 OpenList/AList/网盘 302 跳转至 CDN 直链而不泄漏 WebDAV Basic 凭据，且无需旧版额外 0-0 预探测。
@@ -23,7 +23,8 @@ object PlaybackOkHttpFactory {
     fun createPlaybackClient(
         initialUrl: String,
         redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
-        baseClient: OkHttpClient = AppHttpTlsRuntime.rawOkHttpClient,
+        allowInsecureTls: Boolean = false,
+        baseClient: OkHttpClient = AppHttpTlsRuntime.okHttpClientForOrigin(initialUrl, allowInsecureTls),
     ): OkHttpClient {
         val follow = redirectPolicy != HttpRedirectPolicy.DENY
         return baseClient.newBuilder()
@@ -52,9 +53,10 @@ object PlaybackOkHttpFactory {
         initialUrl: String,
         headers: Map<String, String>,
         redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
-        baseClient: OkHttpClient = AppHttpTlsRuntime.rawOkHttpClient,
+        allowInsecureTls: Boolean = false,
+        baseClient: OkHttpClient = AppHttpTlsRuntime.okHttpClientForOrigin(initialUrl, allowInsecureTls),
     ): DataSource.Factory {
-        val client = createPlaybackClient(initialUrl, redirectPolicy, baseClient)
+        val client = createPlaybackClient(initialUrl, redirectPolicy, allowInsecureTls, baseClient)
         return OkHttpDataSource.Factory(client)
             .setUserAgent(PLAYBACK_USER_AGENT)
             .setDefaultRequestProperties(headers)
@@ -65,9 +67,10 @@ object PlaybackOkHttpFactory {
         headers: Map<String, String>,
         knownLength: Long = -1L,
         redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
-        baseClient: OkHttpClient = AppHttpTlsRuntime.rawOkHttpClient,
+        allowInsecureTls: Boolean = false,
+        baseClient: OkHttpClient = AppHttpTlsRuntime.okHttpClientForOrigin(initialUrl, allowInsecureTls),
     ): MediaByteSource {
-        val client = createPlaybackClient(initialUrl, redirectPolicy, baseClient)
+        val client = createPlaybackClient(initialUrl, redirectPolicy, allowInsecureTls, baseClient)
         return HttpRangeByteSource(
             client = client,
             url = initialUrl,

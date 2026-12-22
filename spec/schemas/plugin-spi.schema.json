@@ -131,10 +131,10 @@
             "type": "string",
             "enum": [
               "initialize",
-              "onTlsPolicyChanged",
               "onMediaHistoryRemoved",
               "onMediaHistoryCleared",
               "onTrimMemory",
+              "storageCacheBuckets",
               "createSession",
               "SettingsSectionContent"
             ]

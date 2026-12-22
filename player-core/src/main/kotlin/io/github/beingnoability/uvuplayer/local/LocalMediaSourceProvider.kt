@@ -28,11 +28,13 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
+import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
+import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
@@ -41,6 +43,8 @@ import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.ui.local.DirectLocalPathDialog
 import io.github.beingnoability.uvuplayer.ui.local.LocalBrowserScreen
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
+import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
+import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,10 +138,10 @@ internal object LocalMediaSourceSupport {
             .map { entry -> safCandidate(appContext, entry, entries) }
     }
 
-    private fun isDirectFileUri(raw: String): Boolean =
+    internal fun isDirectFileUri(raw: String): Boolean =
         raw.startsWith("file://", ignoreCase = true) || raw.startsWith("/")
 
-    private fun listDirectSiblingEntries(contentUri: String): List<MediaEntry> {
+    internal fun listDirectSiblingEntries(contentUri: String): List<MediaEntry> {
         val filePath = if (contentUri.startsWith("file://", ignoreCase = true)) {
             runCatching { URI(contentUri).path }.getOrNull()
                 ?: Uri.parse(contentUri).path
@@ -149,11 +153,19 @@ internal object LocalMediaSourceSupport {
         val children = parent.listFiles() ?: return emptyList()
         return children.asSequence()
             .filter { it.isFile && it.canRead() }
-            .map { MediaEntry(name = it.name, path = it.absolutePath, isDirectory = false, size = it.length()) }
+            .map {
+                MediaEntry(
+                    name = it.name,
+                    path = it.absolutePath,
+                    isDirectory = false,
+                    size = it.length(),
+                    lastModified = it.lastModified(),
+                )
+            }
             .toList()
     }
 
-    private fun listSafSiblingEntries(context: Context, contentUri: String): List<MediaEntry> {
+    internal fun listSafSiblingEntries(context: Context, contentUri: String): List<MediaEntry> {
         val uri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return emptyList()
         val doc = DocumentFile.fromSingleUri(context, uri)
         val directParent = doc?.parentFile
@@ -375,6 +387,54 @@ class LocalMediaSourceProvider(
     ): List<SiblingSubtitleCandidate> {
         val target = resolveLocalTarget(mediaKey, contentUri) ?: return emptyList()
         return LocalMediaSourceSupport.listAllSiblingSubtitles(context, target)
+    }
+
+    override suspend fun buildSiblingQueue(
+        context: Context,
+        media: PlayableMedia,
+    ): PlaybackQueue? = withContext(Dispatchers.IO) {
+        val target = resolveLocalTarget(media.mediaKey, media.contentUri)
+            ?: media.url.takeIf { it.isNotBlank() }
+            ?: return@withContext null
+        val isDirect = LocalMediaSourceSupport.isDirectFileUri(target)
+        val rawEntries = if (isDirect) {
+            LocalMediaSourceSupport.listDirectSiblingEntries(target)
+        } else {
+            // 单文件不可枚举的 SAF content:// 自动返回空列表并安全返回 null
+            LocalMediaSourceSupport.listSafSiblingEntries(context.applicationContext, target)
+        }.filter { !it.isDirectory && isVideoFile(it.name) }
+        if (rawEntries.size <= 1) return@withContext null
+
+        val settingsStore = WebDavSettingsStoreProvider.get(context.applicationContext)
+        settingsStore.awaitLoaded()
+        val sorted = WebDavFileSorter.sortInBackground(rawEntries, settingsStore.state.value.webdavSortPreset)
+        val currentIdx = sorted.indexOfFirst { entry ->
+            if (isDirect) {
+                val targetPath = if (target.startsWith("file://", ignoreCase = true)) {
+                    runCatching { URI(target).path }.getOrNull() ?: Uri.parse(target).path ?: target.removePrefix("file://")
+                } else {
+                    target
+                }
+                entry.path == targetPath
+            } else {
+                entry.path == target
+            }
+        }.let { idx ->
+            if (idx >= 0) idx else sorted.indexOfFirst { it.name == media.title }
+        }
+        if (currentIdx !in sorted.indices) return@withContext null
+        val items = sorted.map { entry ->
+            PlayableMedia(
+                url = entry.path,
+                title = entry.name,
+                sourceKind = MediaSourceKind.LOCAL,
+                providerId = if (isDirect) providerId else "CONTENT_URI",
+                contentUri = if (isDirect) null else entry.path,
+                mediaKey = MediaKeys.local(entry.path),
+                fileSizeBytes = entry.size.takeIf { it > 0L },
+            )
+        }
+        PlaybackQueue(items = items, currentIndex = currentIdx)
     }
 
     private fun resolveLocalTarget(mediaKey: String?, contentUri: String?): String? {
