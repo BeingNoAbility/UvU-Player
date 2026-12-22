@@ -588,13 +588,13 @@ internal fun AddWebDavConnectionDialog(
                 TextButton(
                     onClick = ::runConnectionTest,
                     enabled = form.canTest && !busy && !isTesting,
-                ) { Text(if (isTesting) "测试中..." else "测试连接") }
+                ) { Text(if (isTesting) "测试中..." else "测试连接", maxLines = 1, softWrap = false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = safeDismiss, enabled = !busy) { Text("取消") }
+                    TextButton(onClick = safeDismiss, enabled = !busy) { Text("取消", maxLines = 1, softWrap = false) }
                     TextButton(
                         onClick = { submitAction() },
                         enabled = form.canSubmit && !busy,
-                    ) { Text(if (busy) "保存中..." else "确定") }
+                    ) { Text(if (busy) "保存中..." else "确定", maxLines = 1, softWrap = false) }
                 }
             }
         },

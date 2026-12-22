@@ -94,17 +94,29 @@ internal fun AnimePluginSettingsSection(
     var showCustomBangumiDialog by remember { mutableStateOf(false) }
     var showNetworkProxyDialog by remember { mutableStateOf(false) }
 
-    val summaryText = remember(state.recognizeAnime, state.danmakuEnabled, state.dandanplayUseProxy, state.dandanplayAppId) {
+    val summaryText = remember(
+        isTv,
+        state.recognizeAnime,
+        state.danmakuEnabled,
+        state.portraitCommentsDefaultExpanded,
+        state.dandanplayUseProxy,
+        state.dandanplayAppId,
+    ) {
         if (!state.recognizeAnime) {
             "已关闭 · 纯净离线播放"
         } else {
             val danmakuPart = if (state.danmakuEnabled) "默认开弹幕" else "默认关弹幕"
-            val credPart = when {
-                state.dandanplayUseProxy -> "内置 UnU 网关直连"
-                state.dandanplayAppId.isBlank() -> "未配置弹弹play"
-                else -> "自填弹弹play 凭证"
+            if (!isTv) {
+                val commentPart = if (state.portraitCommentsDefaultExpanded) "竖屏默认展开评论" else "竖屏默认收起评论"
+                "$danmakuPart · $commentPart"
+            } else {
+                val credPart = when {
+                    state.dandanplayUseProxy -> "内置 UnU 网关直连"
+                    state.dandanplayAppId.isBlank() -> "未配置弹弹play"
+                    else -> "自填弹弹play 凭证"
+                }
+                "$danmakuPart · $credPart"
             }
-            "$danmakuPart · $credPart"
         }
     }
 

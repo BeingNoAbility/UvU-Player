@@ -38,6 +38,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
@@ -100,7 +102,6 @@ fun DisclaimerScreen(
                             Modifier
                                 .padding(horizontal = 16.dp)
                                 .tvFocusHighlight(shape = UvUShapes.medium)
-                                .focusable()
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                     when (ev.key) {
@@ -119,6 +120,7 @@ fun DisclaimerScreen(
                                         else -> false
                                     }
                                 }
+                                .focusable()
                         } else {
                             Modifier
                         },
@@ -163,7 +165,10 @@ private fun DisclaimerBody() {
     DisclaimerPoint("本应用本身不提供、不内置、不聚合任何视频、音频或其他媒体资源，所有播放内容均来自用户自行配置的存储（如本地文件、WebDAV、SMB 或外部 Intent）。")
     DisclaimerPoint("本应用不针对任何内容来源的安全性、合法性、可用性或稳定性作任何明示或暗示的保证。")
     DisclaimerPoint("本项目为基于 GNU General Public License v3（GPLv3）许可证的开源项目，按「现状」提供，不含任何明示或暗示的担保。")
-    DisclaimerPoint("若启用弹幕/番剧扩展插件，插件匹配在请求第三方开放服务时会由服务方收到网络请求元数据；您可随时在「设置 → 弹幕与评论」关闭联网识别。")
+    val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
+    if (extensions.isNotEmpty()) {
+        DisclaimerPoint("若启用扩展插件，插件在请求第三方开放服务时会由服务方收到网络请求元数据；您可随时在对应插件设置中关闭联网识别。")
+    }
     DisclaimerPoint("使用本应用所产生的一切后果（包括但不限于数据丢失、隐私泄露、账号风险及法律纠纷等）均由使用者自行承担。")
     DisclaimerPoint("请确保您在使用本应用时遵守所在地区的法律法规，不得用于任何违法用途。")
 

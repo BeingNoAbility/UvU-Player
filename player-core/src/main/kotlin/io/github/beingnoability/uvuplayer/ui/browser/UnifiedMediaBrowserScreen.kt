@@ -304,14 +304,18 @@ fun UnifiedMediaBrowserScreen(
     }
 
     // 目录加载时顺带执行一次进度查询，并缓存原始条目以支持后续零网络原地重排
+    var lastLoadedPath by remember(source) { mutableStateOf<String?>(null) }
     LaunchedEffect(source, currentCrumb.path, retryTrigger, adapter.loadKey) {
+        val preserveForPullRefresh = pullRefreshRequested && entries != null && lastLoadedPath == currentCrumb.path
         loading = true
         error = null
-        rawEntries = null
-        entries = null
-        appliedSortKey = null
-        progressMap = emptyMap()
-        loadedProgressVersion = null
+        if (!preserveForPullRefresh) {
+            rawEntries = null
+            entries = null
+            appliedSortKey = null
+            progressMap = emptyMap()
+            loadedProgressVersion = null
+        }
         val versionBeforeQuery = playbackRepository?.changeVersion?.value ?: 0L
         runSuspendCatching {
             val loadedRaw = currentAdapter.loadEntries(source, currentCrumb.path)
@@ -328,6 +332,7 @@ fun UnifiedMediaBrowserScreen(
             }
             QuadLoadResult(loadedRaw, sorted, activeSortKey, progress, versionBeforeQuery)
         }.onSuccess { result ->
+            lastLoadedPath = currentCrumb.path
             rawEntries = result.raw
             entries = result.sorted
             appliedSortKey = result.sortKey
@@ -513,7 +518,7 @@ fun UnifiedMediaBrowserScreen(
                 }
             } else {
                 when {
-                    loading -> UvULoadingPlaceholder()
+                    loading && (!pullRefreshRequested || entries == null) -> UvULoadingPlaceholder()
                     error != null -> UvUErrorPlaceholder(
                         message = error.orEmpty(),
                         onRetry = { retryTrigger++ },

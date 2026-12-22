@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -176,6 +178,7 @@ internal fun ColumnScope.PlayerPortraitCompanionPane(
         modifier = Modifier
             .fillMaxWidth()
             .weight(1f)
+            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding(),
     ) {
         if (portraitCompanionExtIds.size > 1) {
@@ -207,6 +210,8 @@ internal fun BoxScope.PlayerGlobalOverlays(
     controllers: Map<String, ExtensionSessionController>,
     effectiveError: String?,
     showInfoPanel: Boolean,
+    hasBlockingModalForAutoNext: Boolean = false,
+    portraitCompanionCollapsed: Boolean = false,
     systemVolumePct: Int,
     perfMonitorOverlay: Boolean,
     activeEngineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
@@ -303,9 +308,11 @@ internal fun BoxScope.PlayerGlobalOverlays(
         if (autoNextSec != null &&
             effectiveError == null &&
             !showInfoPanel &&
+            !hasBlockingModalForAutoNext &&
             sessionState.activeSideDrawerExtId == null
         ) {
             val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val collapsedDockClearance = if (!isTv && !isLandscape && portraitCompanionCollapsed) 56.dp else 0.dp
             AutoNextCountdownPill(
                 secondsLeft = autoNextSec,
                 nextTitle = sessionState.autoNextTargetTitle.orEmpty(),
@@ -320,8 +327,10 @@ internal fun BoxScope.PlayerGlobalOverlays(
                             .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                     )
                     .padding(
-                        horizontal = if (isTv) spacing.tvOverscanHorizontal else spacing.lg,
-                        vertical = if (isTv) spacing.tvOverscanVertical else spacing.lg,
+                        start = if (isTv) spacing.tvOverscanHorizontal else spacing.lg,
+                        end = if (isTv) spacing.tvOverscanHorizontal else spacing.lg,
+                        top = if (isTv) spacing.tvOverscanVertical else spacing.lg,
+                        bottom = (if (isTv) spacing.tvOverscanVertical else spacing.lg) + collapsedDockClearance,
                     ),
             )
         }
@@ -890,7 +899,9 @@ internal fun dispatchPlayerHardwareKeyDown(
             true
         }
         TvRemoteKeyCommand.TOGGLE_INFO -> {
-            onSetShowInfoPanel(!overlayState.showInfoPanel)
+            val nextInfo = !overlayState.showInfoPanel
+            if (nextInfo) viewModel.cancelAutoNextCountdown()
+            onSetShowInfoPanel(nextInfo)
             true
         }
         TvRemoteKeyCommand.CLOSE_TOP_OVERLAY -> {

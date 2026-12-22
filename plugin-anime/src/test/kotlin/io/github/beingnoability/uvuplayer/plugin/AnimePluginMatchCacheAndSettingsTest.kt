@@ -359,10 +359,10 @@ class AnimePluginMatchCacheAndSettingsTest {
         val customDirect = customViaProxy.copy(dandanplayUseProxy = false)
         assertEquals(setOf("https://dandan.local.invalid:8443"), customDirect.dandanplayInsecureOriginUrls())
 
-        // 4. 匹配缓存桶声明纳入一键清理
+        // 4. 匹配缓存桶声明纳入一键清理且单条手点需二次确认
         val buckets = AnimePlayerExtension().storageCacheBuckets()
         val matchBucket = buckets.singleOrNull { it.id == "anime_match_cache" }
-        assertTrue(matchBucket != null && matchBucket.includeInClearAll)
+        assertTrue(matchBucket != null && matchBucket.includeInClearAll && matchBucket.requiresConfirm)
     }
 
     private class InMemoryStorage : Storage {

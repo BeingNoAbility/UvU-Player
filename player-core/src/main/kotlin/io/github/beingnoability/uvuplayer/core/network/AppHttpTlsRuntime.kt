@@ -186,7 +186,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         activeProxySlot?.customPool?.evictAll()
     }
 
-    fun evictOriginByUrl(url: String?) {
+    override fun evictOriginByUrl(url: String?) {
         parseHttpsAuthority(url)?.let(::evictOrigin)
     }
 
@@ -338,6 +338,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 connectTimeout(15, TimeUnit.SECONDS)
                 readTimeout(60, TimeUnit.SECONDS)
                 writeTimeout(60, TimeUnit.SECONDS)
+                followSslRedirects(false)
                 connectionPool(pool)
                 hostnameVerifier(strictHostnameVerifier)
                 if (proxy != null) {

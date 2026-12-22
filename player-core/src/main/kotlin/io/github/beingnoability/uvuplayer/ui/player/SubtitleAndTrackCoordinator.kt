@@ -86,9 +86,9 @@ internal fun validateExternalSubtitleFileName(displayName: String?): Result<Stri
             IllegalArgumentException("无法识别字幕文件格式，请选择 .ass / .ssa / .srt / .vtt / .sup 字幕文件"),
         )
     }
-    if (ext == "idx") {
+    if (ext == "idx" || ext == "sub") {
         return Result.failure(
-            IllegalArgumentException("VobSub (.idx) 需要同目录伴生 .sub 文件，请使用「从同目录选择字幕」加载"),
+            IllegalArgumentException("VobSub (.idx / .sub) 需要同目录配对文件，请使用「从同目录选择字幕」加载 .idx"),
         )
     }
     if (ext !in SiblingSubtitleMatcher.extensions) {

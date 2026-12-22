@@ -188,10 +188,10 @@ data class PreparedEpisodeInfo(
         "PreparedEpisodeInfo(recordKey=$recordKey, providerId=$providerId, playTitle=$playTitle, headers=<redacted>)"
 }
 
-/** 单次会话双向切核覆盖（不改动全局 `EnginePreference`）。 */
+/** 单次会话双向切核覆盖（不改动全局 `EnginePreference`）。`ForceMpv(profile = null)` 表示在切核前按需快速探测 DV5。 */
 sealed interface SessionEngineOverride {
     data object ForceMedia3 : SessionEngineOverride
-    data class ForceMpv(val profile: MpvLaunchProfile) : SessionEngineOverride
+    data class ForceMpv(val profile: MpvLaunchProfile? = null) : SessionEngineOverride
 }
 
 data class PlayerSessionUiState(
@@ -392,6 +392,20 @@ internal class EpisodeLoader(
 
             when (engineOverride) {
                 is SessionEngineOverride.ForceMpv -> {
+                    val probeForOverride = if (engineOverride.profile == null && !platformInfo.hdrCapabilities.canDecodeDv5Hardware) {
+                        withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
+                            withContext(Dispatchers.IO) { probeMediaContainer(prepared) }
+                        } ?: ContainerProbeResult()
+                    } else {
+                        ContainerProbeResult()
+                    }
+                    val resolvedProfile = engineOverride.profile ?: if (
+                        probeForOverride.dolbyVisionProfile == 5 && !platformInfo.hdrCapabilities.canDecodeDv5Hardware
+                    ) {
+                        MpvLaunchProfile.DV5_TONEMAP
+                    } else {
+                        MpvLaunchProfile.COMPAT_SW
+                    }
                     val extraSmbSiblings = if (prepared.smbConnection != null &&
                         prepared.smbRelativePath != null &&
                         prepared.smbRelativePath.endsWith(".mkv", ignoreCase = true)
@@ -404,11 +418,13 @@ internal class EpisodeLoader(
                     } else {
                         emptyList()
                     }
+                    val reuseProbe = probeForOverride.takeIf { it.containerKind != ProbedContainerKind.UNKNOWN }
                     val mediaSource = baseSource.copy(
-                        mpvProfile = engineOverride.profile,
+                        mpvProfile = resolvedProfile,
                         siblingNamesInDir = (baseSource.siblingNamesInDir + extraSmbSiblings).distinct(),
+                        probeResult = reuseProbe,
                     )
-                    engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, engineOverride.profile)
+                    engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, resolvedProfile)
                     if (hadNonZeroZoom) {
                         engine.setVideoZoom(1.0f)
                     }
@@ -569,16 +585,7 @@ internal class EpisodeLoader(
         return true
     }
 
-    private fun isFallbackEligibleError(errorMsg: String?): Boolean {
-        val lower = errorMsg.orEmpty().lowercase()
-        // 网络/鉴权/404 错误直接报给用户，不要无意义切内核
-        if ("超时" in lower || "timeout" in lower || "401" in lower || "403" in lower ||
-            "404" in lower || "拒绝访问" in lower || "凭据" in lower || "连接失败" in lower
-        ) {
-            return false
-        }
-        return true
-    }
+    private fun isFallbackEligibleError(errorMsg: String?): Boolean = isSwitchEngineEligibleError(errorMsg)
 
     private suspend fun probeMediaContainer(prepared: PreparedEpisodeInfo): ContainerProbeResult {
         val displayName = prepared.playTitle.ifBlank { prepared.recordTitle }
@@ -972,4 +979,19 @@ internal class EpisodeLoader(
             return item.title.takeIf { it.isNotBlank() && '.' in it }
         }
     }
+}
+
+/** 判断播放错误是否适合单次切换播放内核重播（凭据/鉴权/404/网络/TLS/文件缺失等与解码无关错误返回 false）。 */
+internal fun isSwitchEngineEligibleError(errorMsg: String?): Boolean {
+    val lower = errorMsg.orEmpty().lowercase()
+    if (lower.isBlank()) return false
+    val nonEligibleTokens = listOf(
+        "超时", "timeout", "timed out",
+        "401", "403", "404", "410",
+        "拒绝访问", "凭据", "密码", "认证", "unauthorized", "forbidden", "access denied",
+        "连接失败", "无法连接", "网络", "network", "unknownhost", "unreachable", "connection refused",
+        "tls", "ssl", "证书", "certificate", "handshake", "pkix", "trust anchor",
+        "enoent", "文件不存在", "找不到文件", "no such file", "file not found",
+    )
+    return nonEligibleTokens.none { it in lower }
 }

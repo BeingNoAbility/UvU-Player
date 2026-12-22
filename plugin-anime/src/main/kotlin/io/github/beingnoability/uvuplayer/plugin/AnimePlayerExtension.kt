@@ -167,6 +167,7 @@ class AnimePlayerExtension : PlayerExtension {
             title = "弹幕与番剧匹配缓存",
             subtitle = "自动匹配与手动绑定记录（清理后重新自动匹配）",
             includeInClearAll = true,
+            requiresConfirm = true,
             computeSizeBytes = { keyValueStorage?.sizeBytes() ?: 0L },
             clear = {
                 clearAllCaches()
@@ -260,6 +261,7 @@ private class AnimeExtensionSessionController(
     private var endpoints by mutableStateOf(activeSettings.bangumiDataSource.endpoints())
     private var activeProxyUrl by mutableStateOf(activeSettings.normalizedNetworkProxyUrl())
     private var activeBangumiInsecureOrigins by mutableStateOf(activeSettings.bangumiDataSource.insecureOriginUrls())
+    private var activeDandanInsecureOrigins by mutableStateOf(activeSettings.dandanplayInsecureOriginUrls())
 
     private fun setQuickSettingsVisible(visible: Boolean) {
         showQuickSettingsDialog = visible
@@ -394,6 +396,11 @@ private class AnimeExtensionSessionController(
         val nextEndpoints = settings.bangumiDataSource.endpoints()
         val nextProxy = settings.normalizedNetworkProxyUrl()
         val nextBangumiInsecure = settings.bangumiDataSource.insecureOriginUrls()
+        val nextDandanInsecure = settings.dandanplayInsecureOriginUrls()
+        val retiredOrigins = (activeBangumiInsecureOrigins - nextBangumiInsecure) +
+            (activeDandanInsecureOrigins - nextDandanInsecure)
+        retiredOrigins.forEach { httpClientProvider.evictOriginByUrl(it) }
+        activeDandanInsecureOrigins = nextDandanInsecure
         BangumiImagePools.configureProxyUrl(nextProxy)
         BangumiImagePools.configureCustomTlsOrigins(nextBangumiInsecure)
         if (nextEndpoints.identity != endpoints.identity ||

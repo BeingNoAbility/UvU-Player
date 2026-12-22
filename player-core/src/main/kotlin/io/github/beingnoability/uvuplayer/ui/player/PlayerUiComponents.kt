@@ -2279,7 +2279,8 @@ internal fun formatTrackCodecBadge(codec: String?): String? {
         "x-ssa", "x-ass", "ass", "ssa" -> "ASS"
         "x-subrip", "subrip", "srt" -> "SRT"
         "vtt", "webvtt" -> "VTT"
-        "pgs", "hdmv_pgs_subtitle", "dvbsub", "sup", "x-pgs" -> "PGS"
+        "pgs", "hdmv_pgs_subtitle", "sup", "x-pgs" -> "PGS"
+        "dvbsub", "dvb_subtitle", "dvbsubs" -> "DVB"
         "vobsub", "dvd_subtitle", "dvdsub", "idx" -> "VobSub"
         "tx3g", "mov_text", "ttml", "ttml+xml" -> "TXT"
         "eac3", "e-ac-3", "eac3-joc", "ec-3" -> "EAC3"
@@ -2313,7 +2314,7 @@ internal fun trackLabel(track: TrackInfo): String = buildString {
         append(lang)
     }
     val badge = formatTrackCodecBadge(track.codec)
-    if (badge != null && (decodedTitle == null || !decodedTitle.contains(badge, ignoreCase = true))) {
+    if (badge != null && (decodedTitle == null || !titleContainsCodecBadge(decodedTitle, badge))) {
         if (isNotEmpty()) append(" · ")
         append(badge)
     }
@@ -2322,6 +2323,11 @@ internal fun trackLabel(track: TrackInfo): String = buildString {
         append("外挂")
     }
     if (isEmpty()) append("轨道 ${track.id}")
+}
+
+private fun titleContainsCodecBadge(title: String, badge: String): Boolean {
+    val pattern = Regex("(?<![A-Za-z0-9])${Regex.escape(badge)}(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
+    return pattern.containsMatchIn(title)
 }
 
 private fun formatSpeed(speed: Float): String =

@@ -70,6 +70,7 @@ interface ExtensionHttpClientProvider {
         followRedirects: Boolean = false,
         proxyUrl: String? = null,
     ): HttpClient
+    fun evictOriginByUrl(url: String?) {}
 }
 
 internal object ExtensionHttpTlsRuntime : ExtensionHttpClientProvider by AppHttpTlsRuntime {

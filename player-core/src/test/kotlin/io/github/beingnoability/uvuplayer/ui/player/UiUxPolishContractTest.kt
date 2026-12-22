@@ -1,5 +1,8 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
+import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
+import io.github.beingnoability.uvuplayer.core.media.toDisplayMessage
+
 import android.view.KeyEvent
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
@@ -72,6 +75,18 @@ class UiUxPolishContractTest {
         val dedupTrack = TrackInfo(id = 2, type = TrackType.SUBTITLE, title = "简日双语 ASS", lang = "zho", codec = "text/x-ssa")
         assertEquals("简日双语 ASS · zho", trackLabel(dedupTrack))
 
+        // Word-boundary dedup: substrings like "Classroom" / "Assassination" / "Isaac" must NOT strip "· ASS" or "· AAC"
+        val classroomTrack = TrackInfo(id = 4, type = TrackType.SUBTITLE, title = "Classroom of the Elite", codec = "text/x-ssa")
+        assertEquals("Classroom of the Elite · ASS", trackLabel(classroomTrack))
+        val assassinationTrack = TrackInfo(id = 5, type = TrackType.SUBTITLE, title = "Assassination Classroom", codec = "ass")
+        assertEquals("Assassination Classroom · ASS", trackLabel(assassinationTrack))
+        val isaacAudio = TrackInfo(id = 6, type = TrackType.AUDIO, title = "Isaac", codec = "audio/mp4a-latm")
+        assertEquals("Isaac · AAC", trackLabel(isaacAudio))
+
+        // dvbsub maps to DVB (distinct from PGS)
+        assertEquals("DVB", formatTrackCodecBadge("dvbsub"))
+        assertEquals("DVB", formatTrackCodecBadge("dvb_subtitle"))
+
         val extTrack = TrackInfo(id = 3, type = TrackType.SUBTITLE, title = "ep01.srt", codec = "srt", external = true)
         assertEquals("ep01.srt · 外挂", trackLabel(extTrack))
     }
@@ -87,10 +102,12 @@ class UiUxPolishContractTest {
             assertTrue(validateExternalSubtitleFileName(invalid).isFailure, "must reject $invalid")
         }
 
-        // .idx via SAF returns clear guidance to sibling picker
-        val idxResult = validateExternalSubtitleFileName("movie.idx")
-        assertTrue(idxResult.isFailure)
-        assertTrue(idxResult.exceptionOrNull()?.message.orEmpty().contains("从同目录选择字幕"))
+        // .idx and bare .sub via SAF return clear guidance to sibling picker
+        listOf("movie.idx", "movie.sub", "MOVIE.SUB").forEach { vobsub ->
+            val res = validateExternalSubtitleFileName(vobsub)
+            assertTrue(res.isFailure, "must reject $vobsub")
+            assertTrue(res.exceptionOrNull()?.message.orEmpty().contains("从同目录选择字幕"))
+        }
     }
 
     @Test
@@ -253,5 +270,96 @@ class UiUxPolishContractTest {
         assertFalse(base.hasEpisodeQueue)
         assertFalse(base.copy(queueIndex = 0, queueSize = 1).hasEpisodeQueue)
         assertTrue(base.copy(queueIndex = 0, queueSize = 2).hasEpisodeQueue)
+    }
+
+    @Test
+    fun `resolveEofHandlingDecision is strictly edge-triggered and ignores buffering-eof bounce`() {
+        // 1. First EOF on active load triggers once and latches loadId=1
+        val firstEof = resolveEofHandlingDecision(
+            eof = true,
+            currentLoadId = 1L,
+            eofHandledForLoadId = -1L,
+            resumeReady = true,
+        )
+        assertTrue(firstEof.shouldTriggerEof)
+        assertEquals(1L, firstEof.nextEofHandledForLoadId)
+
+        // 2. Intermediate buffering/paused frame still reporting eof=true must NOT re-trigger
+        val staleEof = resolveEofHandlingDecision(
+            eof = true,
+            currentLoadId = 1L,
+            eofHandledForLoadId = firstEof.nextEofHandledForLoadId,
+            resumeReady = true,
+        )
+        assertFalse(staleEof.shouldTriggerEof)
+        assertEquals(1L, staleEof.nextEofHandledForLoadId)
+
+        // 3. Leaving EOF (replay / seek back -> eof=false) naturally resets latch to -1
+        val leftEof = resolveEofHandlingDecision(
+            eof = false,
+            currentLoadId = 1L,
+            eofHandledForLoadId = staleEof.nextEofHandledForLoadId,
+            resumeReady = true,
+        )
+        assertFalse(leftEof.shouldTriggerEof)
+        assertEquals(-1L, leftEof.nextEofHandledForLoadId)
+
+        // 4. Second real EOF on same load triggers cleanly
+        val secondEof = resolveEofHandlingDecision(
+            eof = true,
+            currentLoadId = 1L,
+            eofHandledForLoadId = leftEof.nextEofHandledForLoadId,
+            resumeReady = true,
+        )
+        assertTrue(secondEof.shouldTriggerEof)
+        assertEquals(1L, secondEof.nextEofHandledForLoadId)
+    }
+
+    @Test
+    fun `isSwitchEngineEligibleError rejects network auth TLS and missing-file errors but allows codec failures`() {
+        listOf(
+            null,
+            "",
+            "连接超时",
+            "HTTP 401 Unauthorized",
+            "HTTP 403 Forbidden",
+            "HTTP 404 Not Found",
+            "凭据已失效，请重新输入密码",
+            "TLS 证书校验失败 (PKIX path building failed)",
+            "SSLHandshakeException",
+            "文件不存在 (ENOENT)",
+            "网络连接失败: UnknownHostException",
+        ).forEach { err ->
+            assertFalse(isSwitchEngineEligibleError(err), "must NOT offer engine switch for: $err")
+        }
+
+        listOf(
+            "Decoder init failed: OMX.qcom.video.decoder.hevc",
+            "MediaCodecVideoRenderer error: Unsupported format",
+            "UnrecognizedInputFormatException",
+            "音频轨解码失败",
+        ).forEach { err ->
+            assertTrue(isSwitchEngineEligibleError(err), "should offer engine switch for: $err")
+        }
+    }
+
+    @Test
+    fun `ConnectionTestResult toDisplayMessage formats diagnostic states cleanly`() {
+        assertEquals("连接成功", ConnectionTestResult.Success.toDisplayMessage(true))
+        assertTrue(
+            ConnectionTestResult.TlsUntrusted()
+                .toDisplayMessage(isWebDavHttps = true)
+                .contains("允许自签 HTTPS 证书"),
+        )
+        assertTrue(
+            ConnectionTestResult.AuthFailed()
+                .toDisplayMessage(isWebDavHttps = false)
+                .contains("认证失败"),
+        )
+        assertTrue(
+            ConnectionTestResult.Unreachable("Connection refused")
+                .toDisplayMessage(isWebDavHttps = false)
+                .contains("Connection refused"),
+        )
     }
 }

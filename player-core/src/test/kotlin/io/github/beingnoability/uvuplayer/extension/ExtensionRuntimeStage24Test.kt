@@ -87,7 +87,7 @@ class ExtensionRuntimeStage24Test {
         var acceptThreadB: Thread? = null
         val keepRunning = AtomicBoolean(true)
 
-        fun startAcceptLoop(server: SSLServerSocket): Thread = thread(isDaemon = true) {
+        fun startAcceptLoop(server: SSLServerSocket, redirectTargetUrl: String? = null): Thread = thread(isDaemon = true) {
             while (keepRunning.get() && !server.isClosed) {
                 try {
                     val sock = server.accept()
@@ -96,13 +96,26 @@ class ExtensionRuntimeStage24Test {
                             runCatching {
                                 s.soTimeout = 2000
                                 val reader = s.getInputStream().bufferedReader()
+                                val requestLine = reader.readLine().orEmpty()
                                 while (true) {
                                     val line = reader.readLine() ?: break
                                     if (line.isEmpty()) break
                                 }
-                                val body = "ok".toByteArray()
-                                val header = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()
-                                val outBuf = ByteArrayOutputStream().apply { write(header); write(body) }
+                                val outBuf = ByteArrayOutputStream()
+                                if (redirectTargetUrl != null && requestLine.startsWith("GET /redirect-to-b")) {
+                                    val redirectHeader = (
+                                        "HTTP/1.1 302 Found\r\n" +
+                                            "Location: $redirectTargetUrl\r\n" +
+                                            "Content-Length: 0\r\n" +
+                                            "Connection: close\r\n\r\n"
+                                        ).toByteArray()
+                                    outBuf.write(redirectHeader)
+                                } else {
+                                    val body = "ok".toByteArray()
+                                    val header = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()
+                                    outBuf.write(header)
+                                    outBuf.write(body)
+                                }
                                 s.getOutputStream().write(outBuf.toByteArray())
                                 s.getOutputStream().flush()
                             }
@@ -147,7 +160,7 @@ class ExtensionRuntimeStage24Test {
             val urlA = "https://127.0.0.1:$portA/"
             val urlB = "https://127.0.0.1:$portB/"
             val authA = parseHttpsAuthority(urlA)!!
-            acceptThreadA = startAcceptLoop(serverSocketA)
+            acceptThreadA = startAcceptLoop(serverSocketA, redirectTargetUrl = urlB)
             acceptThreadB = startAcceptLoop(serverSocketB)
 
             runBlocking {
@@ -165,6 +178,15 @@ class ExtensionRuntimeStage24Test {
                 assertEquals(200, respA.status.value)
                 assertFailsWith<SSLException> {
                     scopedClient.get(urlB)
+                }
+
+                // 2b. 302 redirect from authorized self-signed portA -> unauthorized self-signed portB MUST FAIL
+                val followScopedClient = ExtensionHttpTlsRuntime.createOriginScopedTlsClient(
+                    insecureOriginUrls = setOf(urlA),
+                    followRedirects = true,
+                )
+                assertFailsWith<SSLException> {
+                    followScopedClient.get("${urlA}redirect-to-b")
                 }
 
                 // 3. Direct OkHttp origin-scoped client uses customPool and enforces strict (host, port) isolation
@@ -187,6 +209,15 @@ class ExtensionRuntimeStage24Test {
                 val okClientAfterEvict = AppHttpTlsRuntime.okHttpClientForOrigin(urlA, allowInsecureTls = true)
                 assertNotSame(okClientA, okClientAfterEvict)
                 AppHttpTlsRuntime.evictOrigin(authA)
+
+                // 6. Bounded LRU(8) caps origin-scoped slots even when many distinct ports are requested
+                AppHttpTlsRuntime.evictAllOriginScopedClientsForTest()
+                for (port in 21001..21012) {
+                    AppHttpTlsRuntime.okHttpClientForOrigin("https://127.0.0.1:$port/", allowInsecureTls = true)
+                }
+                assertTrue(AppHttpTlsRuntime.originSlotCountForTest() <= 8)
+                AppHttpTlsRuntime.evictAllOriginScopedClientsForTest()
+                assertEquals(0, AppHttpTlsRuntime.originSlotCountForTest())
             }
             keepRunning.set(false)
         } finally {

@@ -30,6 +30,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
@@ -106,8 +107,8 @@ fun StorageSectionSlot(
     }
 
     suspend fun recompute(): List<StorageBucketUiEntry> {
-        val extBuckets = PlayerExtensionHost.allStorageCacheBuckets(context)
         val built = withContext(Dispatchers.IO) {
+            val extBuckets = PlayerExtensionHost.allStorageCacheBuckets(context)
             buildList {
                 add(
                     StorageBucketUiEntry(
@@ -132,7 +133,7 @@ fun StorageSectionSlot(
                     ),
                 )
                 extBuckets.forEach { extBucket ->
-                    val size = runCatching { extBucket.computeSizeBytes() }.getOrDefault(0L).coerceAtLeast(0L)
+                    val size = runSuspendCatching { extBucket.computeSizeBytes() }.getOrDefault(0L).coerceAtLeast(0L)
                     add(
                         StorageBucketUiEntry(
                             id = "ext:${extBucket.id}",
@@ -140,7 +141,7 @@ fun StorageSectionSlot(
                             subtitle = extBucket.subtitle,
                             sizeBytes = size,
                             includeInClearAll = extBucket.includeInClearAll,
-                            requiresConfirm = !extBucket.includeInClearAll,
+                            requiresConfirm = extBucket.requiresConfirm || !extBucket.includeInClearAll,
                             clearAction = extBucket.clear,
                         ),
                     )
@@ -303,7 +304,7 @@ fun StorageSectionSlot(
                         showClearAllConfirm = false
                         scope.launch {
                             entries.filter { it.includeInClearAll }.forEach { bucket ->
-                                runCatching { bucket.clearAction() }
+                                runSuspendCatching { bucket.clearAction() }
                             }
                             withContext(Dispatchers.IO) { clearLegacyOrphanFiles(context) }
                             recompute()
@@ -347,7 +348,7 @@ fun StorageSectionSlot(
                     onClick = {
                         pendingConfirmEntry = null
                         scope.launch {
-                            runCatching { target.clearAction() }
+                            runSuspendCatching { target.clearAction() }
                             recompute()
                             showMessage?.invoke("已清理${target.title}")
                             pendingRefocusBucketId = target.id

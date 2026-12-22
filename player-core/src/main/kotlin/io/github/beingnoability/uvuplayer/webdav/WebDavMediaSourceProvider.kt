@@ -437,10 +437,8 @@ class WebDavMediaSourceProvider(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                // 保存失败留窗展示错误，严禁关闭清空用户已填表单
-                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 添加失败，请重试"
-                                operationError = msg
-                                onError(msg)
+                                // 保存失败仅在弹窗内展示错误，避免取消弹窗后在父页残留过期横幅
+                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 添加失败，请重试"
                             },
                         )
                     } finally {
@@ -491,9 +489,7 @@ class WebDavMediaSourceProvider(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 编辑失败，请重试"
-                                operationError = msg
-                                onError(msg)
+                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 编辑失败，请重试"
                             },
                         )
                     } finally {

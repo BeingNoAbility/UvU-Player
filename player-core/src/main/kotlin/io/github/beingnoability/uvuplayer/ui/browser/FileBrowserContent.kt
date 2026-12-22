@@ -234,7 +234,18 @@ internal fun RemoteSearchPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                TextButton(onClick = onRetry, modifier = Modifier.tvFocusHighlight()) { Text("重试") }
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .then(
+                            if (firstActionFocusRequester != null && !isSearching && results.isEmpty()) {
+                                Modifier.focusRequester(firstActionFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .tvFocusHighlight(),
+                ) { Text("重试") }
             }
         }
         LazyColumn(

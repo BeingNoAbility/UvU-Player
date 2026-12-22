@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -246,11 +247,26 @@ fun PlayerScreen(
     // 确保关闭弹窗后 TvPlayerOverlay 的 modalJustClosed 精准回焦原触发按钮。
     LaunchedEffect(isTv, extUi.anyExtensionModal) {
         if (extUi.anyExtensionModal) {
+            viewModel.cancelAutoNextCountdown()
             showSettingsSheet = false
             showMoreActionsDrawer = false
             showInfoPanel = false
             viewModel.setShowEpisodeSheet(false)
             viewModel.setShowSiblingSubDialog(false)
+        }
+    }
+    LaunchedEffect(
+        overlayState.hasAutoNextCountdown,
+        overlayState.hostModal,
+        overlayState.showInfoPanel,
+        overlayState.hasExtensionModal,
+    ) {
+        if (overlayState.hasAutoNextCountdown &&
+            (overlayState.hostModal != HostPlayerModalKind.NONE ||
+                overlayState.showInfoPanel ||
+                overlayState.hasExtensionModal)
+        ) {
+            viewModel.cancelAutoNextCountdown()
         }
     }
 
@@ -652,7 +668,7 @@ fun PlayerScreen(
                         mediaInfo = mediaInfo,
                         aspectMode = sessionState.videoAspectMode,
                         zoomFactor = sessionState.activeVideoZoom,
-                    )
+                    ).clipToBounds()
                 } else {
                     Modifier.fillMaxSize()
                 }
@@ -720,6 +736,8 @@ fun PlayerScreen(
             }
         }
 
+        val canSwitchEngineFromError = sessionState.credentialError == null &&
+            isSwitchEngineEligibleError(effectiveError)
         PlayerGlobalOverlays(
             sessionState = sessionState,
             state = state,
@@ -728,6 +746,9 @@ fun PlayerScreen(
             controllers = controllers,
             effectiveError = effectiveError,
             showInfoPanel = effectiveShowInfoPanel,
+            hasBlockingModalForAutoNext = overlayState.hostModal != HostPlayerModalKind.NONE ||
+                overlayState.hasExtensionModal,
+            portraitCompanionCollapsed = isPortraitCompanion && activeCompanionCollapsed,
             systemVolumePct = gestureState.systemVolumePct,
             perfMonitorOverlay = perfMonitorOverlay,
             activeEngineKind = activeEngineKind,
@@ -735,7 +756,11 @@ fun PlayerScreen(
             onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
             onCloseInfoPanel = { showInfoPanel = false },
             onRetry = { viewModel.retryCurrentPlayback() },
-            onSwitchEngineFromError = { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = true) },
+            onSwitchEngineFromError = if (canSwitchEngineFromError) {
+                { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = true) }
+            } else {
+                null
+            },
             onTriggerAutoNextNow = viewModel::triggerAutoNextNow,
             onCancelAutoNext = { viewModel.cancelAutoNextCountdown() },
             onBack = onBack,

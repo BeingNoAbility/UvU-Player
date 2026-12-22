@@ -226,6 +226,7 @@ data class ExtensionCacheBucket(
     val title: String,
     val subtitle: String,
     val includeInClearAll: Boolean = true,
+    val requiresConfirm: Boolean = false,
     val computeSizeBytes: suspend () -> Long,
     val clear: suspend () -> Unit,
 )

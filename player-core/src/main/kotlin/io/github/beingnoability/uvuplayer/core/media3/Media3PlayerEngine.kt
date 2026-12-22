@@ -306,6 +306,7 @@ internal class Media3PlayerEngine(
                             durationMs = durationMs,
                             paused = !playWhenReady,
                             buffering = true,
+                            eof = false,
                         )
                     }
                 }
@@ -697,6 +698,7 @@ internal class Media3PlayerEngine(
             val p = player ?: return@runOnMain
             if (p.playbackState == Player.STATE_ENDED) {
                 p.seekTo(0L)
+                _state.update { it.copy(eof = false) }
             }
             p.playWhenReady = true
         }
@@ -716,6 +718,9 @@ internal class Media3PlayerEngine(
             p.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
             p.seekTo(clamped)
             _position.value = clamped
+            if (_state.value.eof) {
+                _state.update { it.copy(eof = false) }
+            }
             subtitleEngine.onSeek(clamped)
         }
     }

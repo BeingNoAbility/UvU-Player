@@ -513,22 +513,12 @@ fun TvFriendlyOutlinedTextField(
         modifier = modifier
             .focusRequester(boxFocusRequester)
             .focusProperties {
-                // 仅当内部输入框未聚焦时允许外层容器参与 D-Pad 寻址，
-                // 避免编辑态按 DPAD_UP/DOWN 时焦点回落到外层容器自身。
-                canFocus = !isChildTextFieldFocused
+                // 仅当进入内部文本编辑态时禁用外层容器焦点，避免尾标密码眼标获焦时反锁外层导致左键跳过密码框。
+                canFocus = !tvImeEditing
             }
             .onFocusChanged { state ->
                 // 仅监听外层 Box 自身聚焦（不用 hasFocus），防止聚焦尾标密码眼标时触发双焦点环
                 isBoxFocused = state.isFocused
-            }
-            .clickable(
-                enabled = true,
-                interactionSource = boxInteractionSource,
-                indication = null,
-            ) {
-                if (!tvImeEditing) {
-                    tvImeEditing = true
-                }
             }
             .onPreviewKeyEvent { event ->
                 if (!tvImeEditing && singleLine && downFocusRequester != null &&
@@ -543,6 +533,15 @@ fun TvFriendlyOutlinedTextField(
                     }
                 } else {
                     false
+                }
+            }
+            .clickable(
+                enabled = true,
+                interactionSource = boxInteractionSource,
+                indication = null,
+            ) {
+                if (!tvImeEditing) {
+                    tvImeEditing = true
                 }
             },
     ) {
@@ -579,7 +578,7 @@ fun TvFriendlyOutlinedTextField(
                 }
                 .onFocusChanged { state ->
                     val focusedNow = state.isFocused || state.hasFocus
-                    isChildTextFieldFocused = focusedNow
+                    isChildTextFieldFocused = tvImeEditing && focusedNow
                     if (!focusedNow && tvImeEditing) {
                         tvImeEditing = false
                         keyboardController?.hide()

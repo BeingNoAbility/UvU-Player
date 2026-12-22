@@ -480,13 +480,13 @@ internal fun AddSmbConnectionDialog(
                 TextButton(
                     enabled = canTest && !busy && !isTesting,
                     onClick = ::runConnectionTest,
-                ) { Text(if (isTesting) "测试中..." else "测试连接") }
+                ) { Text(if (isTesting) "测试中..." else "测试连接", maxLines = 1, softWrap = false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy, onClick = safeDismiss) { Text("取消") }
+                    TextButton(enabled = !busy, onClick = safeDismiss) { Text("取消", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = valid && !busy,
                         onClick = submitAction,
-                    ) { Text(if (busy) "保存中..." else "确定") }
+                    ) { Text(if (busy) "保存中..." else "确定", maxLines = 1, softWrap = false) }
                 }
             }
         },

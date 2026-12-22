@@ -143,7 +143,8 @@ internal class AndroidSmbClient(
                 val entries = try {
                     listEntries(share, currentDir)
                 } catch (apiError: SMBApiException) {
-                    if (depth == 0 || aborted || isSigningRequiredError(apiError)) {
+                    // depth == 0 若已成功说明当前共享无需强制签名；深层子目录异常（如无权限/DFS/STATUS_NOT_SUPPORTED）一律局部跳过防触发整树重跑
+                    if (depth == 0 || aborted) {
                         throw apiError
                     }
                     continue

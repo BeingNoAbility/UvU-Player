@@ -367,6 +367,18 @@ class PlayerSessionViewModel(
             val latestQueue = _uiState.value.queue ?: return@launch
             if (committedIndex !in latestQueue.items.indices) return@launch
             val committedQueue = latestQueue.copy(currentIndex = committedIndex)
+            // 250ms 防抖窗口内「下一集 -> 上一集」回到当前在播集时，还原乐观标题并跳过无意义重载
+            val activeIndex = _uiState.value.currentRequest?.queue?.currentIndex
+            if (activeIndex != null && committedIndex == activeIndex) {
+                val activeTitle = _uiState.value.currentRequest?.title ?: committedQueue.items[committedIndex].title
+                _uiState.update { state ->
+                    state.copy(
+                        queue = committedQueue,
+                        prepared = state.prepared?.copy(playTitle = activeTitle),
+                    )
+                }
+                return@launch
+            }
             onQueueSelectionCommitted?.invoke(committedIndex, committedQueue)
             submitLaunchRequest(
                 PlayerLaunchRequest.fromQueueItem(committedQueue.items[committedIndex], committedQueue),
@@ -376,22 +388,50 @@ class PlayerSessionViewModel(
         }
     }
 
+    private fun cancelPendingEpisodeSwitchAndRollback() {
+        val hadPending = episodeSwitchDebounceJob != null || pendingDebouncedQueueIndex != null
+        episodeSwitchDebounceJob?.cancel()
+        episodeSwitchDebounceJob = null
+        pendingDebouncedQueueIndex = null
+        if (!hadPending) return
+        val req = _uiState.value.currentRequest ?: return
+        val restoredQueue = req.queue ?: _uiState.value.queue
+        val restoredTitle = req.title.ifBlank {
+            restoredQueue?.items?.getOrNull(restoredQueue.currentIndex)?.title.orEmpty()
+        }
+        _uiState.update { state ->
+            state.copy(
+                queue = restoredQueue,
+                prepared = if (restoredTitle.isNotBlank()) state.prepared?.copy(playTitle = restoredTitle) else state.prepared,
+            )
+        }
+    }
+
     fun retryCurrentPlayback() {
         cancelAutoNextCountdown()
-        _uiState.value.currentRequest?.let { submitLaunchRequest(it, latestSettings, forceReload = true) }
+        cancelPendingEpisodeSwitchAndRollback()
+        _uiState.value.currentRequest?.let { req ->
+            val reqWithQueue = req.copy(queue = _uiState.value.queue ?: req.queue)
+            submitLaunchRequest(reqWithQueue, latestSettings, forceReload = true)
+        }
     }
 
     /** 单次会话双向切换播放内核（Media3 <-> MPV），不篡改全局默认设置。 */
     fun switchSessionEngine(targetKind: PlaybackEngineKind, fromErrorOverlay: Boolean = false) {
-        val req = _uiState.value.currentRequest ?: return
         cancelAutoNextCountdown()
+        cancelPendingEpisodeSwitchAndRollback()
+        val rawReq = _uiState.value.currentRequest ?: return
+        val req = rawReq.copy(queue = _uiState.value.queue ?: rawReq.queue)
         val override = when (targetKind) {
             PlaybackEngineKind.MEDIA3 -> SessionEngineOverride.ForceMedia3
             PlaybackEngineKind.MPV -> {
                 val info = mediaInfo.value
-                val isDv5Unsupported = info?.hdrInfo?.dolbyVisionProfile == 5 &&
-                    !platformInfo.hdrCapabilities.canDecodeDv5Hardware
-                val profile = if (isDv5Unsupported) MpvLaunchProfile.DV5_TONEMAP else MpvLaunchProfile.COMPAT_SW
+                val profile: MpvLaunchProfile? = when {
+                    info == null && !platformInfo.hdrCapabilities.canDecodeDv5Hardware -> null
+                    info?.hdrInfo?.dolbyVisionProfile == 5 && !platformInfo.hdrCapabilities.canDecodeDv5Hardware ->
+                        MpvLaunchProfile.DV5_TONEMAP
+                    else -> MpvLaunchProfile.COMPAT_SW
+                }
                 SessionEngineOverride.ForceMpv(profile)
             }
         }
@@ -412,7 +452,7 @@ class PlayerSessionViewModel(
     }
 
     fun requestPlay() {
-        cancelAutoNextCountdown(resetEofLatch = true)
+        cancelAutoNextCountdown()
         _playbackIntent.update { it.onUserPlay() }
         if (_playbackIntent.value.shouldPlay) {
             engine.play()
@@ -427,7 +467,7 @@ class PlayerSessionViewModel(
     }
 
     fun performSeekTo(targetMs: Long, exact: Boolean = true) {
-        cancelAutoNextCountdown(resetEofLatch = true)
+        cancelAutoNextCountdown()
         val duration = engine.state.value.durationMs
         val clamped = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
         engine.seekTo(clamped, exact = exact)
@@ -436,6 +476,7 @@ class PlayerSessionViewModel(
 
     fun onLifecycleStop() {
         cancelAutoNextCountdown()
+        cancelPendingEpisodeSwitchAndRollback()
         _playbackIntent.update { it.onForegroundChanged(false) }
         val s = engine.state.value
         val pos = engine.position.value
@@ -453,6 +494,8 @@ class PlayerSessionViewModel(
     }
 
     fun prepareForExit() {
+        cancelAutoNextCountdown()
+        cancelPendingEpisodeSwitchAndRollback()
         _playbackIntent.update { it.onForegroundChanged(false) }
         periodicSaveJob?.cancel()
         val finalState = engine.state.value
@@ -560,7 +603,8 @@ class PlayerSessionViewModel(
             return
         }
         // 已进入 STATE_READY→首帧窗口：通过独立切换协程无错切换到 MPV，不篡改全局 enginePreference=AUTO
-        val req = _uiState.value.currentRequest ?: return
+        val rawReq = _uiState.value.currentRequest ?: return
+        val req = rawReq.copy(queue = _uiState.value.queue ?: rawReq.queue)
         val resumePos = engine.position.value.coerceAtLeast(0L)
         showToast("已自动切换兼容内核播放")
         submitLaunchRequest(
@@ -682,12 +726,9 @@ class PlayerSessionViewModel(
 
     fun setSelectedPortraitCompanionExtId(extId: String?) = _uiState.update { it.copy(selectedPortraitCompanionExtId = extId) }
 
-    fun cancelAutoNextCountdown(resetEofLatch: Boolean = false) {
+    fun cancelAutoNextCountdown() {
         autoNextCountdownJob?.cancel()
         autoNextCountdownJob = null
-        if (resetEofLatch) {
-            eofHandledForLoadId = -1L
-        }
         if (_uiState.value.autoNextCountdownSec != null) {
             _uiState.update {
                 it.copy(
@@ -775,10 +816,15 @@ class PlayerSessionViewModel(
     }
 
     private fun handleEofStateIfNeeded(state: PlayerState) {
-        if (!state.eof) return
         val currentLoadId = activeLoadRequestId
-        if (currentLoadId <= 0L || eofHandledForLoadId == currentLoadId || !_uiState.value.resumeReady) return
-        eofHandledForLoadId = currentLoadId
+        val decision = resolveEofHandlingDecision(
+            eof = state.eof,
+            currentLoadId = currentLoadId,
+            eofHandledForLoadId = eofHandledForLoadId,
+            resumeReady = _uiState.value.resumeReady,
+        )
+        eofHandledForLoadId = decision.nextEofHandledForLoadId
+        if (!decision.shouldTriggerEof) return
         _playbackIntent.update { it.onUserPause() }
         engine.pause()
         val queue = _uiState.value.queue
@@ -863,7 +909,7 @@ class PlayerSessionViewModel(
                                 sourceKind = prepared.sourceKind,
                                 providerId = prepared.providerId,
                                 contentUri = prepared.contentUri,
-                                mediaKey = prepared.mediaKey,
+                                mediaKey = prepared.mediaKey ?: prepared.recordKey,
                                 fileSizeBytes = prepared.fileSizeBytes,
                                 metadataBag = prepared.metadataBag,
                             ),
@@ -874,7 +920,12 @@ class PlayerSessionViewModel(
                     activeLoadRequestId == requestId &&
                     _uiState.value.queue == null
                 ) {
-                    _uiState.update { it.copy(queue = rebuilt) }
+                    _uiState.update { state ->
+                        state.copy(
+                            queue = rebuilt,
+                            currentRequest = state.currentRequest?.copy(queue = rebuilt),
+                        )
+                    }
                     onQueueSelectionCommitted?.invoke(rebuilt.currentIndex, rebuilt)
                 }
             }
@@ -932,6 +983,28 @@ class PlayerSessionViewModel(
         const val SIBLING_QUEUE_BUILD_TIMEOUT_MS = 3_000L
         const val AUTO_NEXT_COUNTDOWN_SECONDS = 5
     }
+}
+
+/** 严格边沿触发的 EOF 处理决策：仅在 `!eof` 时自然复位闩锁，杜绝重播/回拖过渡缓冲帧二次命中 EOF。 */
+internal data class EofHandlingDecision(
+    val shouldTriggerEof: Boolean,
+    val nextEofHandledForLoadId: Long,
+)
+
+internal fun resolveEofHandlingDecision(
+    eof: Boolean,
+    currentLoadId: Long,
+    eofHandledForLoadId: Long,
+    resumeReady: Boolean,
+): EofHandlingDecision {
+    if (!eof) {
+        val nextLatch = if (currentLoadId > 0L && eofHandledForLoadId == currentLoadId) -1L else eofHandledForLoadId
+        return EofHandlingDecision(shouldTriggerEof = false, nextEofHandledForLoadId = nextLatch)
+    }
+    if (currentLoadId <= 0L || eofHandledForLoadId == currentLoadId || !resumeReady) {
+        return EofHandlingDecision(shouldTriggerEof = false, nextEofHandledForLoadId = eofHandledForLoadId)
+    }
+    return EofHandlingDecision(shouldTriggerEof = true, nextEofHandledForLoadId = currentLoadId)
 }
 
 /** 0.1s 步进精确舍入（杜绝 IEEE-754 `0.7 + 0.1 = 0.7999...` 截断导致卡死在 +0.7s 或跳档）。 */

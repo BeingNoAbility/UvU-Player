@@ -790,6 +790,7 @@ internal class MpvEngineActor(
         ready.activeLoad?.desiredPaused = false
         if (_state.value.eof) {
             runCatching { ready.mpv.command(arrayOf("seek", "0", "absolute")) }
+            _state.update { it.copy(eof = false) }
         }
         runCatching { ready.mpv.setPropertyBoolean("pause", false) }
     }
@@ -808,6 +809,9 @@ internal class MpvEngineActor(
         ready.activeLoad?.unconfirmedSeekMs = clamped
         hasUnconfirmedSeek = true
         _position.value = clamped
+        if (_state.value.eof) {
+            _state.update { it.copy(eof = false) }
+        }
         runCatching { ready.mpv.command(arrayOf("seek", secStr, mode)) }
     }
 

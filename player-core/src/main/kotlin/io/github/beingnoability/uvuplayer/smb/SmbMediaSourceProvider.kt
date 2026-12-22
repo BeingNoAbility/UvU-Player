@@ -357,9 +357,7 @@ class SmbMediaSourceProvider internal constructor(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "SMB 添加失败，请重试"
-                                operationError = msg
-                                onError(msg)
+                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "SMB 添加失败，请重试"
                             },
                         )
                     } finally {
@@ -407,9 +405,7 @@ class SmbMediaSourceProvider internal constructor(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                val msg = err.message?.takeIf { it.isNotBlank() } ?: "SMB 编辑失败，请重试"
-                                operationError = msg
-                                onError(msg)
+                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "SMB 编辑失败，请重试"
                             },
                         )
                     } finally {
