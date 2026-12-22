@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -69,6 +70,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -78,12 +80,16 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.ui.components.cleanPlayerOverlayTitle
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.UvUMotion
@@ -99,6 +105,7 @@ internal enum class TvRemoteKeyCommand {
     PLAY_PAUSE,
     PLAY,
     PAUSE,
+    STOP_AND_EXIT,
     SEEK_DELTA,
     PREVIOUS_EPISODE,
     NEXT_EPISODE,
@@ -200,6 +207,7 @@ internal fun resolveTvRemoteKeyDown(
     hudVisible: Boolean,
     hasModalOrDrawer: Boolean,
     infoPanelOnlyOpen: Boolean = false,
+    hasPendingBlindSeek: Boolean = false,
 ): TvRemoteKeyAction = when (keyCode) {
     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> TvRemoteKeyAction(TvRemoteKeyCommand.PLAY_PAUSE)
 
@@ -211,6 +219,7 @@ internal fun resolveTvRemoteKeyDown(
 
     KeyEvent.KEYCODE_MEDIA_PLAY -> TvRemoteKeyAction(TvRemoteKeyCommand.PLAY)
     KeyEvent.KEYCODE_MEDIA_PAUSE -> TvRemoteKeyAction(TvRemoteKeyCommand.PAUSE)
+    KeyEvent.KEYCODE_MEDIA_STOP -> TvRemoteKeyAction(TvRemoteKeyCommand.STOP_AND_EXIT)
 
     KeyEvent.KEYCODE_INFO -> if (hasModalOrDrawer && !infoPanelOnlyOpen) {
         TvRemoteKeyAction(TvRemoteKeyCommand.NONE)
@@ -225,7 +234,7 @@ internal fun resolveTvRemoteKeyDown(
     }
 
     KeyEvent.KEYCODE_BACK,
-    KeyEvent.KEYCODE_ESCAPE -> if (hasModalOrDrawer || hudVisible) {
+    KeyEvent.KEYCODE_ESCAPE -> if (hasPendingBlindSeek || hasModalOrDrawer || hudVisible) {
         TvRemoteKeyAction(TvRemoteKeyCommand.CLOSE_TOP_OVERLAY)
     } else {
         TvRemoteKeyAction(TvRemoteKeyCommand.NONE)
@@ -366,11 +375,13 @@ internal fun TvPlayerOverlay(
         }
     }
 
+    val context = LocalContext.current
     val spacing = UvUDesignTokens.spacing
     val overlay = UvUDesignTokens.overlay
     val canHudFocus = uiModel.showControls && !uiModel.hasAnyModal
-    val cleanTitle = remember(uiModel.playTitle, uiModel.mediaInfo?.title) {
-        cleanPlayerOverlayTitle(uiModel.playTitle.ifBlank { uiModel.mediaInfo?.title ?: "播放中" })
+    val playingFallback = stringResource(R.string.player_playing_fallback_title)
+    val cleanTitle = remember(uiModel.playTitle, uiModel.mediaInfo?.title, playingFallback) {
+        cleanPlayerOverlayTitle(uiModel.playTitle.ifBlank { uiModel.mediaInfo?.title ?: playingFallback })
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -404,6 +415,9 @@ internal fun TvPlayerOverlay(
                 uiModel.mediaInfo?.hdrInfo?.let { hdr ->
                     TvStatusBadge(label = hdr.compactBadgeLabel, accent = true)
                 }
+                formatSleepTimerBadge(context, uiModel.sleepTimerMode, uiModel.sleepTimerRemainingSec)?.let { badge ->
+                    TvStatusBadge(label = stringResource(R.string.player_sleep_timer_chip, badge), accent = false)
+                }
                 if (abs(uiModel.state.rate - 1f) > 0.01f) {
                     TvStatusBadge(label = formatSpeedLabel(uiModel.state.rate), accent = false)
                 }
@@ -429,10 +443,11 @@ internal fun TvPlayerOverlay(
                     .focusProperties { canFocus = canHudFocus },
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 第 1 层：防抖可聚焦进度条（Focus Scrubber）
+                // 第 1 层：防抖可聚焦进度条（Focus Scrubber + 章节刻度与章节预览）
                 TvFocusScrubber(
                     positionFlow = positionFlow,
                     durationMs = uiModel.state.durationMs,
+                    chapters = uiModel.chapters,
                     canHudFocus = canHudFocus,
                     scrubPreviewMs = scrubPreviewMs,
                     onScrubPreviewChange = { scrubPreviewMs = it },
@@ -494,7 +509,7 @@ internal fun TvPlayerOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = "上一集",
+                                contentDescription = stringResource(R.string.player_cd_prev_episode),
                                 tint = if (uiModel.hasPreviousEpisode) {
                                     overlay.primaryContent
                                 } else {
@@ -543,7 +558,9 @@ internal fun TvPlayerOverlay(
                         } else {
                             Icon(
                                 imageVector = if (uiModel.state.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                contentDescription = if (uiModel.state.paused) "播放" else "暂停",
+                                contentDescription = stringResource(
+                                    if (uiModel.state.paused) R.string.player_cd_play else R.string.player_cd_pause,
+                                ),
                                 modifier = Modifier.size(32.dp),
                             )
                         }
@@ -576,7 +593,7 @@ internal fun TvPlayerOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = "下一集",
+                                contentDescription = stringResource(R.string.player_cd_next_episode),
                                 tint = if (uiModel.hasNextEpisode) {
                                     overlay.primaryContent
                                 } else {
@@ -645,6 +662,7 @@ private fun TvStatusBadge(
 private fun TvFocusScrubber(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
+    chapters: List<ChapterInfo>,
     canHudFocus: Boolean,
     scrubPreviewMs: Long?,
     onScrubPreviewChange: (Long?) -> Unit,
@@ -771,7 +789,10 @@ private fun TvFocusScrubber(
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Text(
-                    text = "跳转至 ${formatTimeMs(scrubPreviewMs)}",
+                    text = stringResource(
+                        R.string.player_seek_to_label,
+                        formatSeekPreviewLabel(targetMs = scrubPreviewMs, chapters = chapters),
+                    ),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -779,15 +800,38 @@ private fun TvFocusScrubber(
                 )
             }
         }
-        LinearProgressIndicator(
-            progress = { progress },
+        val trackHeight = if (isFocused || scrubPreviewMs != null) 8.dp else 5.dp
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isFocused || scrubPreviewMs != null) 8.dp else 5.dp)
-                .clip(RoundedCornerShape(4.dp)),
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = overlay.primaryContent.copy(alpha = 0.30f),
-        )
+                .height(trackHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = overlay.primaryContent.copy(alpha = 0.30f),
+            )
+            if (chapters.isNotEmpty() && durationMs > 0L) {
+                val tickColor = overlay.primaryContent.copy(alpha = 0.85f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val radius = (size.height * 0.42f).coerceAtLeast(2f)
+                    for (chapter in chapters) {
+                        if (chapter.timeMs <= 0L || chapter.timeMs >= durationMs) continue
+                        val frac = (chapter.timeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = tickColor,
+                            radius = radius,
+                            center = Offset(size.width * frac, size.height / 2f),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -844,7 +888,11 @@ private fun TvCapsuleActionBar(
     val containerWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp().value }
     val hasQueue = callbacks.onOpenEpisodeQueue != null
     val maxExtCapsules = computeTvDirectExtensionCapsuleCount(containerWidthDp, hasQueue)
-    val directExt = uiModel.visibleExtensionActions.take(maxExtCapsules)
+    val tvPartition = remember(uiModel.visibleExtensionActions, maxExtCapsules) {
+        partitionTvExtensionActions(uiModel.visibleExtensionActions, maxExtCapsules)
+    }
+    val directExt = tvPartition.visibleActions
+    val overflowExtCount = tvPartition.overflowActions.size
 
     Row(
         modifier = Modifier.fillMaxWidth().focusGroup(),
@@ -853,7 +901,7 @@ private fun TvCapsuleActionBar(
     ) {
         callbacks.onOpenEpisodeQueue?.let { openQueue ->
             TvHudCapsule(
-                label = "选集",
+                label = stringResource(R.string.player_btn_episodes),
                 icon = Icons.AutoMirrored.Filled.QueueMusic,
                 onClick = openQueue,
                 modifier = Modifier
@@ -869,7 +917,7 @@ private fun TvCapsuleActionBar(
         }
         val subRequester = if (!hasQueue) firstCapsuleFocusRequester else subtitleCapsuleFocusRequester
         TvHudCapsule(
-            label = "字幕",
+            label = stringResource(R.string.player_btn_subtitles),
             icon = Icons.Filled.Subtitles,
             onClick = { callbacks.onOpenSettingsPane(PlayerSettingsPane.SUBTITLE) },
             modifier = Modifier
@@ -883,7 +931,7 @@ private fun TvCapsuleActionBar(
                 .onFocusChanged { if (it.isFocused) onCapsuleFocused(subRequester) },
         )
         TvHudCapsule(
-            label = "音轨",
+            label = stringResource(R.string.player_btn_audio),
             icon = Icons.Rounded.Audiotrack,
             onClick = { callbacks.onOpenSettingsPane(PlayerSettingsPane.AUDIO) },
             modifier = Modifier
@@ -921,7 +969,7 @@ private fun TvCapsuleActionBar(
             }
         }
         TvHudCapsule(
-            label = "设置",
+            label = stringResource(R.string.player_btn_settings),
             icon = Icons.Filled.Settings,
             onClick = { callbacks.onOpenSettingsPane(PlayerSettingsPane.SPEED) },
             modifier = Modifier
@@ -934,9 +982,13 @@ private fun TvCapsuleActionBar(
                 .onFocusChanged { if (it.isFocused) onCapsuleFocused(settingsCapsuleFocusRequester) },
         )
         TvHudCapsule(
-            label = "更多",
+            label = if (overflowExtCount > 0) {
+                stringResource(R.string.player_btn_more_overflow, overflowExtCount)
+            } else {
+                stringResource(R.string.player_btn_more)
+            },
             icon = Icons.Filled.MoreHoriz,
-            highlighted = uiModel.showInfoPanel,
+            highlighted = uiModel.showInfoPanel || overflowExtCount > 0,
             onClick = callbacks.onOpenMoreActions,
             modifier = Modifier
                 .focusRequester(moreCapsuleFocusRequester)

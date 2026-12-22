@@ -1,12 +1,17 @@
 package io.github.beingnoability.uvuplayer.ui.source
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
+import io.github.beingnoability.uvuplayer.playback.PinnedFolder
+import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepository
+import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +27,10 @@ import kotlinx.coroutines.withContext
 
 data class MediaSourceUiState(
     val items: List<MediaSourceEntryItem> = emptyList(),
+    val pinnedFolders: List<PinnedFolder> = emptyList(),
     val loading: Boolean = true,
     val loadError: String? = null,
+    @param:StringRes val loadErrorRes: Int? = null,
     val mutationInProgress: Boolean = false,
 )
 
@@ -36,6 +43,7 @@ data class MediaSourceUiState(
 class MediaSourceViewModel(
     private val loadProvidersItems: suspend (List<MediaSourceProvider>) -> List<MediaSourceEntryItem>,
     private val removeProviderItem: suspend (MediaSourceProvider, String) -> Unit,
+    private val pinnedFolderRepo: PinnedFolderRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scopeOverride: CoroutineScope? = null,
 ) : ViewModel() {
@@ -51,10 +59,43 @@ class MediaSourceViewModel(
     private var lastLoadedProviderIds: List<String>? = null
     private var hasLoadedOnce: Boolean = false
 
+    init {
+        if (pinnedFolderRepo != null) {
+            coroutineScope.launch {
+                pinnedFolderRepo.changeVersion.collect {
+                    refreshPinnedFolders()
+                }
+            }
+        }
+    }
+
+    fun refreshPinnedFolders() {
+        val repo = pinnedFolderRepo ?: return
+        coroutineScope.launch {
+            runSuspendCatching {
+                withContext(ioDispatcher) { repo.listAll() }
+            }.onSuccess { pins ->
+                _uiState.update { it.copy(pinnedFolders = pins) }
+            }
+        }
+    }
+
+    fun unpinFolder(folder: PinnedFolder) {
+        val repo = pinnedFolderRepo ?: return
+        coroutineScope.launch {
+            runSuspendCatching {
+                withContext(ioDispatcher) {
+                    repo.unpin(folder.providerId, folder.sourceId, folder.folderPath)
+                }
+            }
+        }
+    }
+
     fun onProvidersVisible(providers: List<MediaSourceProvider>) {
         val ids = providers.map { it.providerId }
         val providersChanged = lastLoadedProviderIds != ids
-        if (!hasLoadedOnce || providersChanged || _uiState.value.loadError != null) {
+        val hasError = _uiState.value.loadError != null || _uiState.value.loadErrorRes != null
+        if (!hasLoadedOnce || providersChanged || hasError) {
             refresh(providers, force = false)
         } else {
             // 已有缓存列表时后台静默同步，不进入全屏 loading 态，确保 LazyColumn 保持挂载与滚动位置
@@ -74,30 +115,40 @@ class MediaSourceViewModel(
             current.copy(
                 loading = if (shouldShowFullScreenLoading) true else current.loading && current.items.isEmpty(),
                 loadError = if (force || current.items.isEmpty()) null else current.loadError,
+                loadErrorRes = if (force || current.items.isEmpty()) null else current.loadErrorRes,
             )
         }
         refreshJob = coroutineScope.launch {
             runSuspendCatching {
                 sourceOperationMutex.withLock {
-                    withContext(ioDispatcher) { loadProvidersItems(providers) }
+                    withContext(ioDispatcher) {
+                        val loaded = loadProvidersItems(providers)
+                        val pins = pinnedFolderRepo?.let { runSuspendCatching { it.listAll() }.getOrDefault(emptyList()) }
+                            ?: _uiState.value.pinnedFolders
+                        loaded to pins
+                    }
                 }
             }.fold(
-                onSuccess = { loaded ->
+                onSuccess = { (loaded, pins) ->
                     hasLoadedOnce = true
                     lastLoadedProviderIds = ids
                     _uiState.update { current ->
                         current.copy(
                             items = loaded,
+                            pinnedFolders = pins,
                             loading = false,
                             loadError = null,
+                            loadErrorRes = null,
                         )
                     }
                 },
                 onFailure = {
                     _uiState.update { current ->
+                        val shouldShowError = current.items.isEmpty() || force
                         current.copy(
                             loading = false,
-                            loadError = if (current.items.isEmpty() || force) "媒体源加载失败，请重试" else current.loadError,
+                            loadError = if (shouldShowError) null else current.loadError,
+                            loadErrorRes = if (shouldShowError) R.string.ui_source_load_failed else current.loadErrorRes,
                         )
                     }
                 },
@@ -112,36 +163,51 @@ class MediaSourceViewModel(
     ) {
         if (_uiState.value.mutationInProgress) return
         refreshJob?.cancel()
-        _uiState.update { it.copy(mutationInProgress = true, loadError = null) }
+        _uiState.update { it.copy(mutationInProgress = true, loadError = null, loadErrorRes = null) }
         coroutineScope.launch {
             try {
                 sourceOperationMutex.withLock {
                     runSuspendCatching {
                         withContext(ioDispatcher) {
                             removeProviderItem(provider, itemId)
+                            // 删除父媒体源时级联清除归属该源的全部收藏目录
+                            pinnedFolderRepo?.let { repo ->
+                                runSuspendCatching { repo.deleteBySource(provider.providerId, itemId) }
+                            }
                         }
                     }.onSuccess {
                         val reloaded = runSuspendCatching {
-                            withContext(ioDispatcher) { loadProvidersItems(managedProviders) }
+                            withContext(ioDispatcher) {
+                                val loaded = loadProvidersItems(managedProviders)
+                                val pins = pinnedFolderRepo?.let { runSuspendCatching { it.listAll() }.getOrDefault(emptyList()) }
+                                    ?: _uiState.value.pinnedFolders
+                                loaded to pins
+                            }
                         }
                         reloaded.fold(
-                            onSuccess = { loaded ->
+                            onSuccess = { (loaded, pins) ->
                                 hasLoadedOnce = true
                                 lastLoadedProviderIds = managedProviders.map { it.providerId }
                                 _uiState.update { current ->
                                     current.copy(
                                         items = loaded,
+                                        pinnedFolders = pins,
                                         loading = false,
                                         loadError = null,
+                                        loadErrorRes = null,
                                     )
                                 }
                             },
                             onFailure = {
-                                _uiState.update { current -> current.copy(loadError = "媒体源加载失败，请重试") }
+                                _uiState.update { current ->
+                                    current.copy(loadError = null, loadErrorRes = R.string.ui_source_load_failed)
+                                }
                             },
                         )
                     }.onFailure {
-                        _uiState.update { current -> current.copy(loadError = "媒体源删除失败") }
+                        _uiState.update { current ->
+                            current.copy(loadError = null, loadErrorRes = R.string.ui_source_remove_failed)
+                        }
                     }
                 }
             } finally {
@@ -151,7 +217,7 @@ class MediaSourceViewModel(
     }
 
     fun reportError(message: String) {
-        _uiState.update { it.copy(loadError = message) }
+        _uiState.update { it.copy(loadError = message, loadErrorRes = null) }
     }
 }
 
@@ -172,6 +238,7 @@ class MediaSourceViewModelFactory(
             removeProviderItem = { provider, itemId ->
                 provider.removeItem(context, itemId)
             },
+            pinnedFolderRepo = PinnedFolderRepositoryImpl.get(context),
         ) as T
     }
 }

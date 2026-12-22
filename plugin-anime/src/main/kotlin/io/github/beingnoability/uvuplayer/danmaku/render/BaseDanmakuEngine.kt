@@ -140,19 +140,6 @@ abstract class BaseDanmakuEngine(
         this.playbackRate = rate.coerceAtLeast(0.1f)
     }
 
-    override fun setFontScalePx(px: Float) {
-        if (px > 0f && px != pxPerSpValue) {
-            pxPerSpValue = px
-            clearActive()
-            scrollAllocator.reset()
-            topAllocator.reset()
-            bottomAllocator.reset()
-            onFontScaleChanged()
-            lastPosSec = Double.NaN
-            forceRedraw = true
-        }
-    }
-
     override fun setDisplayMetrics(density: Float, fontScalePx: Float) {
         val nextDensity = if (density > 0f) density else densityValue
         val nextFontScale = if (fontScalePx > 0f) fontScalePx else pxPerSpValue

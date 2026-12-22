@@ -2,13 +2,16 @@ package io.github.beingnoability.uvuplayer.domain
 
 import android.content.Context
 import io.github.beingnoability.uvuplayer.core.platform.Storage
+import io.github.beingnoability.uvuplayer.core.platform.publishAndroidImage
 import io.github.beingnoability.uvuplayer.core.security.AndroidCredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.EncryptedSecretStorage
 import io.github.beingnoability.uvuplayer.core.security.SecretStorage
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpTlsRuntime
+import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidStorage
 import io.github.beingnoability.uvuplayer.platform.isTvDevice
+import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +26,10 @@ object SettingsRepositoryProvider {
     private var sharedSecretStorage: SecretStorage? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    init {
+        PlayerExtensionHost.configureDefaultServicesProvider { ctx -> extensionHostServices(ctx) }
+    }
 
     fun storage(context: Context): Storage {
         val existing = sharedStorage
@@ -61,6 +68,11 @@ object SettingsRepositoryProvider {
             secretStorage = secretStorage(app),
             appFilesDir = app.filesDir,
             httpClientProvider = ExtensionHttpTlsRuntime,
+            isTvDevice = app.isTvDevice(),
+            hasDocumentPicker = { hasOpenDocumentHandler(app) },
+            publishImage = { displayName, mimeType, openInput ->
+                publishAndroidImage(app, displayName, mimeType, openInput)
+            },
         )
     }
 }

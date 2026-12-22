@@ -12,7 +12,10 @@ import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import java.io.IOException
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * 播放会话级 SMB2 池化连接与断线按偏移自愈读取器：
@@ -23,9 +26,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class SmbPlaybackSession(
     private val connection: SmbConnection,
     private val clientFactory: (SmbConnection) -> AndroidSmbClient = { AndroidSmbClient(it) },
+    private val reconnectBackoffMs: LongArray = RECONNECT_BACKOFF_MS,
 ) : AutoCloseable {
 
     private val sessionLock = Any()
+    private val waitLock = ReentrantLock()
+    private val waitCond = waitLock.newCondition()
     private val sessionAborted = AtomicBoolean(false)
     @Volatile private var sessionClosed = false
     @Volatile private var client: AndroidSmbClient? = null
@@ -47,7 +53,7 @@ internal class SmbPlaybackSession(
     }
 
     private fun ensureConnectedLocked(): Pair<AndroidSmbClient.ConnectedShare, Long> {
-        if (sessionClosed || sessionAborted.get()) throw IOException("SMB 播放会话已中止")
+        if (sessionClosed || sessionAborted.get()) throw IOException("SMB playback session aborted")
         val existing = share
         if (existing != null && existing.connection.isConnected) {
             return existing to epoch
@@ -60,7 +66,7 @@ internal class SmbPlaybackSession(
             client = null
             runCatching { c.abort() }
             runCatching { c.close() }
-            throw IOException("SMB 播放会话已中止")
+            throw IOException("SMB playback session aborted")
         }
         val s = try {
             c.connectShare()
@@ -87,14 +93,16 @@ internal class SmbPlaybackSession(
     fun openByteSource(relativePath: String): MediaByteSource =
         PooledSmbByteSource(AndroidSmbClient.normalizePath(relativePath))
 
-    /** 仅在整条播放会话切集或退出时调用：无锁打断全部底层 Socket。 */
+    /** 仅在整条播放会话切集或退出时调用：无锁打断全部底层 Socket 并立刻唤醒全部退避等待。 */
     fun abortSession() {
         sessionAborted.set(true)
         runCatching { client?.abort() }
+        waitLock.withLock { waitCond.signalAll() }
     }
 
     override fun close() {
         sessionAborted.set(true)
+        waitLock.withLock { waitCond.signalAll() }
         synchronized(sessionLock) {
             if (sessionClosed) return
             sessionClosed = true
@@ -119,8 +127,8 @@ internal class SmbPlaybackSession(
             get() {
                 val cached = cachedLength
                 if (cached >= 0L) return cached
-                return synchronized(handleLock) {
-                    if (cachedLength >= 0L) return@synchronized cachedLength
+                return executeWithReconnect {
+                    if (cachedLength >= 0L) return@executeWithReconnect cachedLength
                     ensureOpenLocked()
                     cachedLength
                 }
@@ -128,7 +136,7 @@ internal class SmbPlaybackSession(
 
         private fun ensureOpenLocked(): SmbFile {
             if (handleClosed || handleAborted.get() || sessionAborted.get()) {
-                throw IOException("SMB 读句柄已中止")
+                throw IOException("SMB read handle aborted")
             }
             val (activeShare, curEpoch) = synchronized(sessionLock) { ensureConnectedLocked() }
             val currentFile = file
@@ -164,24 +172,33 @@ internal class SmbPlaybackSession(
         override fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int): Int {
             if (count <= 0) return 0
             require(offset >= 0L && dstOffset >= 0 && dstOffset + count <= buffer.size)
+            return executeWithReconnect {
+                val f = ensureOpenLocked()
+                val total = cachedLength
+                if (total >= 0L && offset >= total) return@executeWithReconnect -1
+                val n = f.read(buffer, offset, dstOffset, count)
+                if (n <= 0) -1 else n
+            }
+        }
+
+        /**
+         * 有界指数退避自愈（默认 `250+500+1000+2000+3000 = 6.75s` 覆盖 Wi-Fi 漫游与 NAS 硬盘唤醒），
+         * 退避期挂起在 [waitLock] 上，[abort] / [abortSession] / [close] 时毫秒级唤醒退出，不阻塞切集/Seek/退出。
+         */
+        private fun <T> executeWithReconnect(block: () -> T): T {
+            val maxRetries = reconnectBackoffMs.size
             var lastError: Throwable? = null
-            for (attempt in 0..MAX_RECONNECT_RETRIES) {
+            for (attempt in 0..maxRetries) {
                 if (handleClosed || handleAborted.get() || sessionAborted.get()) {
-                    throw IOException("SMB 读句柄已中止")
+                    throw IOException("SMB read handle aborted")
                 }
                 try {
-                    return synchronized(handleLock) {
-                        val f = ensureOpenLocked()
-                        val total = cachedLength
-                        if (total >= 0L && offset >= total) return@synchronized -1
-                        val n = f.read(buffer, offset, dstOffset, count)
-                        if (n <= 0) -1 else n
-                    }
+                    return synchronized(handleLock) { block() }
                 } catch (err: Throwable) {
                     lastError = err
                     val canReconnect = isConnectionResettableError(err)
-                    if (!canReconnect || handleClosed || handleAborted.get() || sessionAborted.get() || attempt >= MAX_RECONNECT_RETRIES) {
-                        throw (err as? IOException) ?: IOException("SMB 读取失败: ${err.message}", err)
+                    if (!canReconnect || handleClosed || handleAborted.get() || sessionAborted.get() || attempt >= maxRetries) {
+                        throw (err as? IOException) ?: IOException("SMB read failed: ${err.message}", err)
                     }
                     // 仅当传输/会话断开类错误且会话仍存活时触发干净重连，绝不因次级读流文件不存在/无权限踢断主视频 Socket
                     synchronized(handleLock) {
@@ -194,19 +211,36 @@ internal class SmbPlaybackSession(
                             resetConnectionLocked(forceOnly = true)
                         }
                     }
-                    runCatching { Thread.sleep(RECONNECT_BACKOFF_MS[attempt]) }
+                    waitBackoffInterruptible(reconnectBackoffMs[attempt])
                 }
             }
-            throw (lastError as? IOException) ?: IOException("SMB 读取失败", lastError)
+            throw (lastError as? IOException) ?: IOException("SMB read failed", lastError)
         }
 
-        /** 仅标记本句柄取消并关闭自身文件句柄，绝不波及同会话视频流 Socket。 */
+        private fun waitBackoffInterruptible(backoffMs: Long) {
+            if (backoffMs <= 0L) return
+            var remainingNs = TimeUnit.MILLISECONDS.toNanos(backoffMs)
+            waitLock.withLock {
+                while (remainingNs > 0L && !handleClosed && !handleAborted.get() && !sessionAborted.get()) {
+                    try {
+                        remainingNs = waitCond.awaitNanos(remainingNs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+        }
+
+        /** 仅标记本句柄取消并立刻唤醒退避等待，绝不波及同会话视频流 Socket。 */
         override fun abort() {
             handleAborted.set(true)
+            waitLock.withLock { waitCond.signalAll() }
         }
 
         override fun close() {
             handleAborted.set(true)
+            waitLock.withLock { waitCond.signalAll() }
             synchronized(handleLock) {
                 if (handleClosed) return
                 handleClosed = true
@@ -220,8 +254,9 @@ internal class SmbPlaybackSession(
     }
 
     internal companion object {
-        const val MAX_RECONNECT_RETRIES = 2
-        val RECONNECT_BACKOFF_MS = longArrayOf(150L, 400L)
+        /** 覆盖 Wi-Fi 漫游切换与 NAS 休眠硬盘唤醒（总计 6.75 秒有界指数退避，可被 abort 毫秒级打断）。 */
+        val RECONNECT_BACKOFF_MS = longArrayOf(250L, 500L, 1_000L, 2_000L, 3_000L)
+        val MAX_RECONNECT_RETRIES: Int get() = RECONNECT_BACKOFF_MS.size
 
         /** 判断异常是否为连接/传输/会话失效类（可安全触发会话重连）；文件不存在/无权限等语义错误返回 false 避免误杀共享视频 Socket。 */
         internal fun isConnectionResettableError(error: Throwable): Boolean {

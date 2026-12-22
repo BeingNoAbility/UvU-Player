@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,9 +8,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
@@ -23,6 +28,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,21 +42,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerWidthDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
 /** 纯净播放器封闭首页 3 标签页。 */
 enum class HomeTab(
-    val label: String,
+    @param:StringRes val labelRes: Int,
     val icon: ImageVector,
 ) {
-    MEDIA_SOURCE("媒体源", Icons.Filled.Movie),
-    RECENT("继续观看", Icons.Filled.History),
-    SETTINGS("设置", Icons.Filled.Settings),
+    MEDIA_SOURCE(R.string.ui_tab_media_source, Icons.Filled.Movie),
+    RECENT(R.string.ui_tab_recent, Icons.Filled.History),
+    SETTINGS(R.string.ui_tab_settings, Icons.Filled.Settings),
 }
 
 internal fun resolveStartupHomeTab(startupHome: StartupHome): HomeTab = when (startupHome) {
@@ -111,14 +121,16 @@ fun HomeNavShell(
                         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                     ) {
                         HomeTab.entries.forEach { tab ->
+                            val tabLabel = stringResource(tab.labelRes)
                             NavigationRailItem(
                                 selected = selectedTab == tab,
                                 onClick = { onSelectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
                                 label = {
                                     Text(
-                                        tab.label,
-                                        maxLines = 1,
+                                        tabLabel,
+                                        maxLines = 2,
+                                        textAlign = TextAlign.Center,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 },
@@ -143,29 +155,77 @@ fun HomeNavShell(
             }
         }
     } else {
-        Scaffold(
-            contentWindowInsets = WindowInsets(0),
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                NavigationBar {
-                    HomeTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = selectedTab == tab,
-                            onClick = { onSelectTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = {
-                                Text(
-                                    tab.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+        val useTouchRail = rememberWindowContainerWidthDp() >= 600.dp
+        if (useTouchRail) {
+            // 平板 / 折叠屏（>=600dp 非 TV）：紧凑触控侧栏 NavigationRail（无 TV 48dp Overscan）
+            Scaffold(
+                contentWindowInsets = WindowInsets(0),
+                containerColor = MaterialTheme.colorScheme.background,
+            ) { scaffoldPadding ->
+                Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
+                    NavigationRail(
+                        modifier = Modifier.fillMaxHeight().width(80.dp),
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        windowInsets = WindowInsets.statusBars
+                            .union(WindowInsets.navigationBars)
+                            .union(WindowInsets.displayCutout),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        ) {
+                            HomeTab.entries.forEach { tab ->
+                                val tabLabel = stringResource(tab.labelRes)
+                                NavigationRailItem(
+                                    selected = selectedTab == tab,
+                                    onClick = { onSelectTab(tab) },
+                                    icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                    label = {
+                                        Text(
+                                            tabLabel,
+                                            maxLines = 2,
+                                            textAlign = TextAlign.Center,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
                                 )
-                            },
-                        )
+                            }
+                        }
+                    }
+                    VerticalDivider()
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        content(PaddingValues(0.dp))
                     }
                 }
-            },
-        ) { padding ->
-            content(padding)
+            }
+        } else {
+            Scaffold(
+                contentWindowInsets = WindowInsets(0),
+                containerColor = MaterialTheme.colorScheme.background,
+                bottomBar = {
+                    NavigationBar {
+                        HomeTab.entries.forEach { tab ->
+                            val tabLabel = stringResource(tab.labelRes)
+                            NavigationBarItem(
+                                selected = selectedTab == tab,
+                                onClick = { onSelectTab(tab) },
+                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                label = {
+                                    Text(
+                                        tabLabel,
+                                        maxLines = 2,
+                                        textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                },
+            ) { padding ->
+                content(padding)
+            }
         }
     }
 }

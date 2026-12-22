@@ -12,19 +12,23 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+const val DEFAULT_DANMAKU_PROVIDER_ID: String = "dandanplay"
+
 @Serializable
 data class ManualMatchCacheEntry(
-    val episodeId: Long,
-    val animeId: Long,
-    val animeTitle: String,
+    val episodeId: String,
+    val seriesId: String,
+    val seriesTitle: String,
     val episodeTitle: String,
     val updatedAt: Long,
+    val providerId: String = DEFAULT_DANMAKU_PROVIDER_ID,
     val matchMethod: String? = null,
     val episodeOrdinal: Int? = null,
     val expiresAt: Long? = null,
+    val explicitlyEmpty: Boolean = false,
 ) {
     val isManual: Boolean
-        get() = matchMethod == DanmakuMatchMethod.MANUAL.name
+        get() = explicitlyEmpty || matchMethod == DanmakuMatchMethod.MANUAL.name
 }
 
 /**
@@ -33,8 +37,9 @@ data class ManualMatchCacheEntry(
  */
 @Serializable
 data class FolderDanmakuBinding(
-    val animeId: Long,
-    val animeTitle: String,
+    val seriesId: String,
+    val seriesTitle: String,
+    val providerId: String = DEFAULT_DANMAKU_PROVIDER_ID,
     val episodeOffset: Int = 0,
     val mediaForm: String = MediaFormHint.UNKNOWN.name,
     val sampleFileTitle: String = "",
@@ -76,14 +81,14 @@ fun shouldUseFolderDanmakuBinding(
     }
     val fileTitle = MediaIdentityParser.parse(signals.fileName).seriesRoot
     if (fileTitle.isNotBlank()) {
-        val overlapCached = hasDanmakuTitleOverlap(fileTitle, binding.animeTitle)
+        val overlapCached = hasDanmakuTitleOverlap(fileTitle, binding.seriesTitle)
         val overlapRoot = hasDanmakuTitleOverlap(fileTitle, signals.seriesRoot)
         val overlapSample = binding.sampleFileTitle.isNotBlank() && hasDanmakuTitleOverlap(fileTitle, binding.sampleFileTitle)
         if (!overlapCached && !overlapRoot && !overlapSample) {
             val fileIsPureLatin = isPureLatinDanmakuTitle(fileTitle)
             val sameScriptConflict = if (fileIsPureLatin) {
                 (binding.sampleFileTitle.isNotBlank() && isPureLatinDanmakuTitle(binding.sampleFileTitle)) ||
-                    (binding.animeTitle.isNotBlank() && isPureLatinDanmakuTitle(binding.animeTitle)) ||
+                    (binding.seriesTitle.isNotBlank() && isPureLatinDanmakuTitle(binding.seriesTitle)) ||
                     (signals.seriesRoot.isNotBlank() && isPureLatinDanmakuTitle(signals.seriesRoot))
             } else {
                 true
@@ -138,7 +143,7 @@ class ManualMatchCacheRepository(
     suspend fun load(fileHash: String): ManualMatchCacheEntry? {
         if (fileHash.isBlank()) return null
         val entry = loadAll()[fileHash] ?: return null
-        if (isEntryExpired(entry.isManual, entry.updatedAt, entry.expiresAt, nowMillis())) {
+        if (isEntryExpired(entry.isManual, entry.expiresAt, nowMillis())) {
             clear(fileHash)
             return null
         }
@@ -170,6 +175,27 @@ class ManualMatchCacheRepository(
         }
     }
 
+    suspend fun saveExplicitEmpty(
+        fileHash: String,
+        providerId: String = DEFAULT_DANMAKU_PROVIDER_ID,
+    ) {
+        if (fileHash.isBlank()) return
+        save(
+            fileHash = fileHash,
+            entry = ManualMatchCacheEntry(
+                episodeId = "",
+                seriesId = "",
+                seriesTitle = "",
+                episodeTitle = "",
+                updatedAt = nowMillis(),
+                providerId = providerId,
+                matchMethod = DanmakuMatchMethod.MANUAL.name,
+                expiresAt = null,
+                explicitlyEmpty = true,
+            ),
+        )
+    }
+
     suspend fun clear(fileHash: String) {
         if (fileHash.isBlank()) return
         mutex.withLock {
@@ -183,7 +209,7 @@ class ManualMatchCacheRepository(
     suspend fun loadFolder(folderCacheKey: String): FolderDanmakuBinding? {
         if (folderCacheKey.isBlank()) return null
         val entry = loadAllFolders()[folderCacheKey] ?: return null
-        if (isEntryExpired(entry.manual, entry.updatedAtMs, entry.expiresAt, nowMillis())) {
+        if (isEntryExpired(entry.manual, entry.expiresAt, nowMillis())) {
             clearFolderIfAuto(folderCacheKey)
             return null
         }
@@ -195,7 +221,7 @@ class ManualMatchCacheRepository(
         binding: FolderDanmakuBinding,
         ttlMillis: Long? = null,
     ) {
-        if (folderCacheKey.isBlank() || binding.animeId <= 0L) return
+        if (folderCacheKey.isBlank() || binding.seriesId.isBlank()) return
         mutex.withLock {
             val map = loadAllFolders().toMutableMap()
             val existing = map[folderCacheKey]
@@ -256,18 +282,11 @@ class ManualMatchCacheRepository(
         private const val MAX_FOLDERS = 200
         const val DEFAULT_AUTO_TTL_MS = 14L * 24L * 60L * 60L * 1_000L
         const val SHORT_AUTO_TTL_MS = 24L * 60L * 60L * 1_000L
-        private const val EPOCH_2020_MS = 1_577_836_800_000L
 
         internal fun isEntryExpired(
             isManual: Boolean,
-            updatedAtMs: Long,
             expiresAtMs: Long?,
             nowMs: Long,
-        ): Boolean {
-            if (isManual) return false
-            if (expiresAtMs != null) return nowMs > expiresAtMs
-            // 兼容升级前无 expiresAt 的真实时间戳条目（不误杀单测中如 updatedAt=1000L 的合成夹具）
-            return updatedAtMs > EPOCH_2020_MS && nowMs - updatedAtMs > DEFAULT_AUTO_TTL_MS
-        }
+        ): Boolean = !isManual && expiresAtMs != null && nowMs > expiresAtMs
     }
 }

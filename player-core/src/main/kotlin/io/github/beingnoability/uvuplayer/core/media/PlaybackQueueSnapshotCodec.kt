@@ -131,8 +131,7 @@ object PlaybackQueueSnapshotCodec {
         fileSizeBytes = fileSizeBytes,
         metadataBag = metadataBag?.let { bag ->
             PlaybackMetadataBagSnapshot(
-                tmdbId = bag.tmdbId,
-                bangumiSubjectId = bag.bangumiSubjectId,
+                externalIds = bag.externalIds,
                 seriesTitle = bag.seriesTitle,
                 episodeNumber = bag.episodeNumber,
                 episodeOffset = bag.episodeOffset,
@@ -154,8 +153,7 @@ object PlaybackQueueSnapshotCodec {
             fileSizeBytes = fileSizeBytes,
             metadataBag = metadataBag?.let { bag ->
                 PlaybackMetadataBag(
-                    tmdbId = bag.tmdbId,
-                    bangumiSubjectId = bag.bangumiSubjectId,
+                    externalIds = bag.externalIds,
                     seriesTitle = bag.seriesTitle,
                     episodeNumber = bag.episodeNumber,
                     episodeOffset = bag.episodeOffset,
@@ -168,8 +166,7 @@ object PlaybackQueueSnapshotCodec {
 
     @Serializable
     private data class PlaybackMetadataBagSnapshot(
-        val tmdbId: Long? = null,
-        val bangumiSubjectId: Long? = null,
+        val externalIds: Map<String, String> = emptyMap(),
         val seriesTitle: String? = null,
         val episodeNumber: Int? = null,
         val episodeOffset: Int? = null,

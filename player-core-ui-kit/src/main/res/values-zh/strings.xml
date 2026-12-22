@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uikit_theme_system">跟随系统</string>
+    <string name="uikit_theme_light">浅色</string>
+    <string name="uikit_theme_dark">深色</string>
+    <string name="uikit_collapse">收起</string>
+    <string name="uikit_expand">展开</string>
+    <string name="uikit_advanced_options">高级选项</string>
+    <string name="uikit_collapse_advanced">收起高级选项</string>
+    <string name="uikit_expand_advanced">展开高级选项</string>
+    <string name="uikit_cancel">取消</string>
+    <string name="uikit_selected">已选中</string>
+    <string name="uikit_decrease">减少</string>
+    <string name="uikit_increase">增加</string>
+    <string name="uikit_reset_default">恢复默认</string>
+    <string name="uikit_save">保存</string>
+</resources>

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.view.Surface
 import dev.jdtech.mpv.MPVLib
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
 import io.github.beingnoability.uvuplayer.core.io.LoopbackRangeBridge
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
@@ -12,10 +13,11 @@ import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuNativeLoader
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
-import io.github.beingnoability.uvuplayer.smb.SmbPlaybackSession
+import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +77,7 @@ class MpvPlayerEngine internal constructor(
     private val loopbackEntrySeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var bridgeOwnerSeq: Long = -1L
     private var loopbackBridge: LoopbackRangeBridge? = null
-    private var activeSmbSession: SmbPlaybackSession? = null
+    private var activeByteSession: PlaybackByteSession? = null
     private var activePlaylistFile: File? = null
 
     private val actor: MpvEngineActor = MpvEngineActor(
@@ -84,7 +86,7 @@ class MpvPlayerEngine internal constructor(
             if (customFactory != null) {
                 customFactory.create()
             } else {
-                val ctx = requireNotNull(androidContext) { "Android Context 未提供" }
+                val ctx = requireNotNull(androidContext) { "Android Context not provided" }
                 UvuNativeLoader.ensureMpvLoaded()
                 MPVLib.create(ctx)?.let(::AndroidNativeMpv)
             }
@@ -92,6 +94,7 @@ class MpvPlayerEngine internal constructor(
         isConstrainedMemory = { platformInfo.isConstrainedMemoryDevice },
         logger = logger,
         ioDispatcher = ioDispatcher,
+        androidContext = androidContext,
     )
 
     override val state: StateFlow<PlayerState> = actor.state
@@ -124,12 +127,12 @@ class MpvPlayerEngine internal constructor(
             return releaseDone
         }
         loadSeq.incrementAndGet()
-        val detached = detachLoopbackAndSmbLocked()
+        val detached = detachLoopbackAndSessionLocked()
         runCatching { detached.second?.abortSession() }
         val actorDeferred = actor.releaseAsync()
         ioScope.launch {
             try {
-                closeDetachedLoopbackAndSmb(detached)
+                closeDetachedLoopbackAndSession(detached)
                 actorDeferred.await()
             } finally {
                 releaseDone.complete(Unit)
@@ -158,20 +161,28 @@ class MpvPlayerEngine internal constructor(
         // 同步推进 loadReadyGate 与占位 ActiveLoad，确保 awaitCurrentLoadTerminal()/startPlaybackAt() 绝不撞上上一集残余态
         val loadId = actor.prepareAsyncLoad()
         if (loadId < 0L) return
-        val detached = detachLoopbackAndSmbLocked()
+        val detached = detachLoopbackAndSessionLocked()
         runCatching { detached.second?.abortSession() }
         // 所有 ServerSocket 绑定、.m3u 落盘与旧 SMB/Loopback 释放全部在 ioDispatcher 执行，严禁阻塞主线程
         ioScope.launch {
-            closeDetachedLoopbackAndSmb(detached)
+            closeDetachedLoopbackAndSession(detached)
             if (seq != loadSeq.get() || releaseRequested.get()) return@launch
             val resolved = runCatching { resolvePlayableUrlForMpv(source, seq) }.getOrElse { err ->
                 if (seq == loadSeq.get() && !releaseRequested.get()) {
-                    actor.failPreparedLoad(loadId, "加载准备失败: ${err.message ?: err.javaClass.simpleName}")
+                    val reason = err.message ?: err.javaClass.simpleName
+                    actor.failPreparedLoad(
+                        loadId,
+                        androidContext?.localizedStringOrFallback(
+                            R.string.player_err_mpv_prepare_failed,
+                            "Failed to prepare playback: $reason",
+                            reason,
+                        ) ?: "Failed to prepare playback: $reason",
+                    )
                 }
                 return@launch
             } ?: return@launch
             if (seq != loadSeq.get() || releaseRequested.get()) {
-                closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked(expectedSeq = seq))
+                closeDetachedLoopbackAndSession(detachLoopbackAndSessionLocked(expectedSeq = seq))
                 return@launch
             }
             actor.dispatchPreparedLoad(
@@ -196,6 +207,7 @@ class MpvPlayerEngine internal constructor(
     override fun seekTo(positionMs: Long, exact: Boolean) { actor.postAction { seekOnActor(positionMs, exact) } }
     override fun setVolume(volume: Int) { actor.postAction { setVolumeOnActor(volume) } }
     override fun setMuted(muted: Boolean) { actor.postAction { setMutedOnActor(muted) } }
+    override fun setNightAudioDrc(enabled: Boolean) { actor.postAction { setNightAudioDrcOnActor(enabled) } }
     override fun setRate(rate: Float) { actor.postAction { setRateOnActor(rate) } }
     override fun forceError(message: String) = actor.forceError(message)
 
@@ -223,12 +235,65 @@ class MpvPlayerEngine internal constructor(
                 else -> null
             }
             if (target == null) {
-                actor.emitUserMessage("字幕加载失败：${source.displayName}")
+                actor.emitUserMessage(
+                    androidContext?.localizedStringOrFallback(
+                        R.string.player_toast_sub_load_failed,
+                        "Failed to load subtitle: ${source.displayName}",
+                        source.displayName,
+                    ) ?: "Failed to load subtitle: ${source.displayName}",
+                )
                 return@launch
             }
             if (seq != loadSeq.get()) return@launch
             actor.postAction { addExternalSubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
-            actor.emitUserMessage("已加载字幕：${source.displayName}")
+            actor.emitUserMessage(
+                androidContext?.localizedStringOrFallback(
+                    R.string.player_msg_sub_loaded,
+                    "Subtitle loaded: ${source.displayName}",
+                    source.displayName,
+                ) ?: "Subtitle loaded: ${source.displayName}",
+            )
+        }
+    }
+
+    override fun setSecondarySubtitle(source: ExternalSubtitleSource?) {
+        if (source == null) {
+            actor.postAction { setSecondarySubtitleOnActor(null, null) }
+            return
+        }
+        val seq = loadSeq.get()
+        ioScope.launch {
+            if (seq != loadSeq.get()) return@launch
+            val target = when {
+                !source.localPath.isNullOrBlank() -> source.localPath
+                source.byteSourceFactory != null -> {
+                    val bridge = ensureLoopbackBridgeForSeq(seq)
+                    val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                    val stem = "secsub_${loopbackEntrySeq.incrementAndGet()}"
+                    val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ".srt"
+                    bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
+                }
+                else -> null
+            }
+            if (target == null) {
+                actor.emitUserMessage(
+                    androidContext?.localizedStringOrFallback(
+                        R.string.player_toast_sec_sub_load_failed,
+                        "Failed to load secondary subtitle: ${source.displayName}",
+                        source.displayName,
+                    ) ?: "Failed to load secondary subtitle: ${source.displayName}",
+                )
+                return@launch
+            }
+            if (seq != loadSeq.get()) return@launch
+            actor.postAction { setSecondarySubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+            actor.emitUserMessage(
+                androidContext?.localizedStringOrFallback(
+                    R.string.player_msg_sec_sub_loaded,
+                    "Secondary subtitle loaded: ${source.displayName}",
+                    source.displayName,
+                ) ?: "Secondary subtitle loaded: ${source.displayName}",
+            )
         }
     }
 
@@ -286,13 +351,13 @@ class MpvPlayerEngine internal constructor(
         } else {
             null
         }
-        var createdSmb: SmbPlaybackSession? = null
+        var createdSession: PlaybackByteSession? = null
         val factory: (() -> MediaByteSource)? = when {
-            source.sourceKind == MediaSourceKind.SMB && source.smbConnection != null && source.smbRelativePath != null -> {
-                val session = SmbPlaybackSession(source.smbConnection)
+            source.byteSessionFactory != null -> {
+                val session = source.byteSessionFactory.openSession()
                 val installed = synchronized(bridgeLock) {
                     if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
-                        activeSmbSession = session
+                        activeByteSession = session
                         true
                     } else {
                         false
@@ -303,14 +368,13 @@ class MpvPlayerEngine internal constructor(
                     runCatching { session.close() }
                     return null
                 }
-                createdSmb = session
+                createdSession = session
                 val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) {
                     PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
                 } else {
                     PrefetchingMediaByteSource.DEFAULT_WINDOW_BYTES
                 }
-                val relPath = source.smbRelativePath
-                { PrefetchingMediaByteSource(session.openByteSource(relPath), prefetchBytes) }
+                { PrefetchingMediaByteSource(session.openMainByteSource(), prefetchBytes) }
             }
             source.url.startsWith("http://", ignoreCase = true) ||
                 source.url.startsWith("https://", ignoreCase = true) -> {
@@ -318,6 +382,7 @@ class MpvPlayerEngine internal constructor(
                     initialUrl = source.url,
                     redirectPolicy = source.redirectPolicy,
                     allowInsecureTls = source.allowInsecureTls,
+                    headers = source.headers,
                 )
                 val u = source.url
                 val hdrs = source.headers
@@ -329,7 +394,9 @@ class MpvPlayerEngine internal constructor(
                 val uri = Uri.parse(source.contentUri)
                 val knownLen = source.fileSizeBytes ?: -1L
                 {
-                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) { "无法打开 SAF 文件" }
+                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) {
+                        ctx.localizedStringOrFallback(R.string.player_err_mpv_open_saf, "Unable to open SAF file")
+                    }
                     SafParcelFdByteSource(pfd, if (knownLen > 0L) knownLen else pfd.statSize)
                 }
             }
@@ -353,7 +420,13 @@ class MpvPlayerEngine internal constructor(
                 val sibExt = sibName.substringAfterLast('.', "mkv").lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "mkv" }
                 val sibEntryId = "sib_${loopbackEntrySeq.incrementAndGet()}.$sibExt"
                 bridge.registerEntry(sibEntryId) {
-                    opener(sibName) ?: throw java.io.IOException("无法打开关联章节文件 $sibName")
+                    opener(sibName) ?: throw java.io.IOException(
+                        androidContext?.localizedStringOrFallback(
+                            R.string.player_err_mpv_open_chapter_sibling,
+                            "Unable to open linked chapter file: $sibName",
+                            sibName,
+                        ) ?: "Unable to open linked chapter file: $sibName",
+                    )
                 }
                 entryIds += sibEntryId
             }
@@ -377,36 +450,36 @@ class MpvPlayerEngine internal constructor(
             }
         }
         if (seq != loadSeq.get() || releaseRequested.get()) {
-            if (createdSmb != null) {
-                closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked(expectedSeq = seq))
+            if (createdSession != null) {
+                closeDetachedLoopbackAndSession(detachLoopbackAndSessionLocked(expectedSeq = seq))
             }
             return null
         }
         return mainLoopbackUrl to playlistPath
     }
 
-    private fun detachLoopbackAndSmbLocked(expectedSeq: Long? = null): Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?> =
+    private fun detachLoopbackAndSessionLocked(expectedSeq: Long? = null): Triple<LoopbackRangeBridge?, PlaybackByteSession?, File?> =
         synchronized(bridgeLock) {
             if (expectedSeq != null && bridgeOwnerSeq != expectedSeq) {
                 return@synchronized Triple(null, null, null)
             }
             val b = loopbackBridge; loopbackBridge = null
-            val s = activeSmbSession; activeSmbSession = null
+            val s = activeByteSession; activeByteSession = null
             val m = activePlaylistFile; activePlaylistFile = null
             bridgeOwnerSeq = -1L
             Triple(b, s, m)
         }
 
-    private fun closeDetachedLoopbackAndSmb(detached: Triple<LoopbackRangeBridge?, SmbPlaybackSession?, File?>) {
-        val (oldBridge, oldSmb, oldM3u) = detached
-        runCatching { oldSmb?.abortSession() }
+    private fun closeDetachedLoopbackAndSession(detached: Triple<LoopbackRangeBridge?, PlaybackByteSession?, File?>) {
+        val (oldBridge, oldSession, oldM3u) = detached
+        runCatching { oldSession?.abortSession() }
         runCatching { oldBridge?.close() }
-        runCatching { oldSmb?.close() }
+        runCatching { oldSession?.close() }
         runCatching { oldM3u?.delete() }
     }
 
     private fun abortAndCloseLoopbackAndSmb() {
-        closeDetachedLoopbackAndSmb(detachLoopbackAndSmbLocked())
+        closeDetachedLoopbackAndSession(detachLoopbackAndSessionLocked())
     }
 
     // === Android 原生桥（保持 MpvPlayerEngine$MpvEventBridge / MpvLogBridge 类名与 consumer-rules.pro 严格一致） ===
@@ -530,10 +603,16 @@ internal fun resolveMpvEndFileError(
     awaitingFileLoad: Boolean,
     replacingFile: Boolean,
     released: Boolean,
+    context: Context? = null,
 ): String? {
     val cleanedError = recentLoadError?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanedError != null && !replacingFile) return cleanedError
-    if (awaitingFileLoad && !replacingFile && !released) return "Failed to open media"
+    if (awaitingFileLoad && !replacingFile && !released) {
+        return context?.localizedStringOrFallback(
+            R.string.player_err_mpv_code_open_failed,
+            "Failed to open media",
+        ) ?: "Failed to open media"
+    }
     return null
 }
 

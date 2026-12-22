@@ -104,7 +104,7 @@ class DandanplayApi(
                     throw DandanplayHttpException(
                         statusCode = status,
                         retryAfterSeconds = headerSec ?: bodySec,
-                        message = "dandanplay HTTP $status: ${errorBody.take(300)}",
+                        message = "dandanplay HTTP $status: ${redactDandanErrorBody(errorBody).take(300)}",
                     )
                 } else {
                     readLimitedBody(response.bodyAsChannel(), JSON_RESPONSE_LIMIT_BYTES)
@@ -114,6 +114,11 @@ class DandanplayApi(
             delay(retryDelayMs ?: 1_000L)
         }
     }
+
+    private fun redactDandanErrorBody(raw: String): String = raw
+        .replace(Regex("(?i)(authorization\\s*[:=]\\s*(?:basic|bearer|digest)\\s+)[^\\s,;\\\"']+"), "$1<redacted>")
+        .replace(Regex("(?i)((?:\\\"?(?:x-api-key|api[_-]?key|appsecret|proxyapikey|access[_-]?token|token|password)\\\"?)\\s*[:=]\\s*\\\"?)[^\\s,;&#\\\"']+"), "$1<redacted>")
+        .replace(Regex("\\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\\b"), "<redacted-key>")
 
     private suspend fun readLimitedBody(channel: ByteReadChannel, limit: Int): String = try {
         var bytes = ByteArray(INITIAL_RESPONSE_BUFFER_BYTES.coerceAtMost(limit + 1))

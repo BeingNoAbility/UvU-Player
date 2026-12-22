@@ -64,13 +64,18 @@ class StreamPrefixHashAndHostTest {
         assertNull(StreamPrefixHashProvider.parseContentRangeTotal(null))
     }
 
+    private fun fakeContext(): android.content.Context = object : android.content.ContextWrapper(null) {
+        override fun getApplicationContext(): android.content.Context = this
+    }
+
     @Test
     fun `PlayerExtensionHost exposes storageCacheBuckets and deduplicates extension IDs`() = runBlocking {
         var cleared = false
+        val ctx = fakeContext()
         val ext = object : PlayerExtension {
             override val id: String = "test.ext"
             override val displayName: String = "Test Extension"
-            override fun storageCacheBuckets(): List<ExtensionCacheBucket> = listOf(
+            override fun storageCacheBuckets(context: android.content.Context): List<ExtensionCacheBucket> = listOf(
                 ExtensionCacheBucket(
                     id = "test_bucket",
                     title = "测试缓存",
@@ -92,7 +97,7 @@ class StreamPrefixHashAndHostTest {
         assertFalse(PlayerExtensionHost.registerIfAbsent(ext))
         assertEquals(1, PlayerExtensionHost.extensions.value.count { it.id == "test.ext" })
 
-        val registeredBuckets = PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets() }
+        val registeredBuckets = PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets(ctx) }
         val testBucket = registeredBuckets.singleOrNull { it.id == "test_bucket" }
         assertNotNull(testBucket)
         assertTrue(testBucket.includeInClearAll)
@@ -102,7 +107,7 @@ class StreamPrefixHashAndHostTest {
 
         // pure 态：卸载后不再包含该扩展桶
         PlayerExtensionHost.unregister("test.ext")
-        assertTrue(PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets() }.none { it.id == "test_bucket" })
+        assertTrue(PlayerExtensionHost.extensions.value.flatMap { it.storageCacheBuckets(ctx) }.none { it.id == "test_bucket" })
     }
 
     @Test
@@ -185,13 +190,14 @@ class StreamPrefixHashAndHostTest {
         assertEquals(8, hasNextAttempts)
         assertEquals(8, recorded.size)
 
-        // Differentiated recovery across LinkageError / Exception followed by valid provider
+        // Differentiated recovery across LinkageError / Exception / invalid extension ID followed by valid provider
         PlayerExtensionHost.unregister("test.recovered")
         try {
             val mixedSteps = ArrayDeque<() -> PlayerExtension>(
                 listOf(
                     { throw LinkageError("abi mismatch") },
                     { throw IllegalStateException("bad init") },
+                    { ServiceLoaderTestExtensionWithId("Bad:InvalidId") },
                     { ServiceLoaderTestExtensionWithId("test.recovered") },
                 ),
             )
@@ -202,7 +208,8 @@ class StreamPrefixHashAndHostTest {
             val mixedErrors = mutableListOf<Throwable>()
             val recovered = PlayerExtensionHost.discoverFromIterator(mixedIterator, onError = { mixedErrors += it })
             assertEquals(listOf("test.recovered"), recovered.map { it.id })
-            assertEquals(2, mixedErrors.size)
+            assertEquals(3, mixedErrors.size)
+            assertTrue(mixedErrors[2] is IllegalArgumentException)
         } finally {
             PlayerExtensionHost.unregister("test.recovered")
         }
@@ -226,7 +233,7 @@ class StreamPrefixHashAndHostTest {
             @Composable
             override fun SettingsSectionContent(isTv: Boolean, showMessage: (String) -> Unit) = Unit
         }
-        assertTrue(ext.storageCacheBuckets().isEmpty())
+        assertTrue(ext.storageCacheBuckets(fakeContext()).isEmpty())
     }
 }
 

@@ -103,6 +103,8 @@ internal data class PlayerControlsUiModel(
     val videoAspectMode: VideoAspectMode = VideoAspectMode.FIT,
     val activeVideoZoom: Float = 1f,
     val isScreenLocked: Boolean = false,
+    val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
+    val sleepTimerRemainingSec: Int? = null,
 ) {
     val hasEpisodeQueue: Boolean
         get() = queueSize > 1
@@ -127,6 +129,7 @@ internal data class PlayerControlCallbacks(
     val onToggleScreenLock: () -> Unit = {},
     val onResetPinchZoom: () -> Unit = {},
     val onSelectVideoAspectMode: (VideoAspectMode) -> Unit = {},
+    val onSelectSleepTimer: (SleepTimerMode) -> Unit = {},
     val onSeekToChapter: (ChapterInfo) -> Unit = {},
     val onTriggerExtensionAction: (ControlBarActionSlotItem) -> Unit,
     val onRenewControlsDeadline: (Boolean) -> Unit,

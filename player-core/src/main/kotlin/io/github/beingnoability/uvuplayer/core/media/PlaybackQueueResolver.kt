@@ -23,6 +23,6 @@ suspend fun MediaSource.resolvePlayMediaWithQueue(
         if (entry.path == current.path) currentIndex = resolved.size
         resolved += media
     }
-    check(currentIndex >= 0) { "当前媒体未能加入播放队列" }
+    check(currentIndex >= 0) { "Current media could not be added to playback queue" }
     return resolved[currentIndex].withPlaybackQueue(resolved, currentIndex)
 }

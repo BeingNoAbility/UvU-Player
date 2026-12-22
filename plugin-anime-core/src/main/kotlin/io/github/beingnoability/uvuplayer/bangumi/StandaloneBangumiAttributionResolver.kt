@@ -5,8 +5,6 @@ import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiCommentProvider
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeMapping
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeRef
 import io.github.beingnoability.uvuplayer.bangumi.comment.mapBangumiEpisode
-import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatcher
-import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayApi
 import io.github.beingnoability.uvuplayer.domain.EpisodeNumberExtractor
 import io.github.beingnoability.uvuplayer.domain.MediaFormHint
 import io.github.beingnoability.uvuplayer.domain.MediaIdentityParser
@@ -30,6 +28,7 @@ import kotlin.math.roundToInt
 
 enum class BangumiAttributionSource {
     MANUAL_OVERRIDE,
+    MANUAL_EMPTY,
     EXTERNAL_METADATA,
     LOCAL_CACHE,
     DANDAN_BRIDGE,
@@ -67,6 +66,7 @@ data class BangumiAttributionCacheEntry(
     val animeTitle: String = "",
     val subjectType: Int? = null,
     val manual: Boolean = false,
+    val explicitlyEmpty: Boolean = false,
     val updatedAt: Long,
     val expiresAt: Long? = null,
     val episodeId: Long? = null,
@@ -152,6 +152,29 @@ class BangumiAttributionCacheRepository(
                 episodeId = episodeId?.takeIf { it > 0L },
                 episodeSort = episodeSort,
                 episodeTitle = episodeTitle?.takeIf { it.isNotBlank() },
+            )
+            val trimmed = if (map.size > MAX_ENTRIES) {
+                map.entries.sortedByDescending { it.value.updatedAt }.take(MAX_ENTRIES).associate { it.key to it.value }
+            } else {
+                map
+            }
+            storage.putString(key, json.encodeToString(serializer, trimmed))
+        }
+    }
+
+    suspend fun saveExplicitEmpty(cacheKey: String) {
+        if (cacheKey.isBlank()) return
+        mutex.withLock {
+            val map = loadAll().toMutableMap()
+            val now = nowMillis()
+            map[cacheKey] = BangumiAttributionCacheEntry(
+                subjectId = 0L,
+                animeTitle = "",
+                subjectType = null,
+                manual = true,
+                explicitlyEmpty = true,
+                updatedAt = now,
+                expiresAt = null,
             )
             val trimmed = if (map.size > MAX_ENTRIES) {
                 map.entries.sortedByDescending { it.value.updatedAt }.take(MAX_ENTRIES).associate { it.key to it.value }
@@ -283,7 +306,6 @@ class BangumiAttributionCacheRepository(
 class StandaloneBangumiAttributionResolver(
     private val catalog: BangumiCatalog,
     private val commentProvider: BangumiCommentProviderContract? = null,
-    private val dandanplayApi: DandanplayApi? = null,
     private val cacheRepository: BangumiAttributionCacheRepository = BangumiAttributionCacheRepository(),
 ) {
     private class HttpBudget(private val maxCalls: Int = MAX_HTTP_BUDGET) {
@@ -334,7 +356,7 @@ class StandaloneBangumiAttributionResolver(
         val fallbackSortValue = episodeDecimalHint ?: rawEpisodeNumber?.toDouble()
         val targetSeason = request.seasonHint?.takeIf { it > 0 }
             ?: signals?.seasonHint?.takeIf { it > 0 }
-            ?: request.dandanAnimeTitle?.let(DanmakuMatcher::extractExplicitSeason)
+            ?: request.dandanAnimeTitle?.let(MediaIdentityParser::extractExplicitSeason)
             ?: EpisodeNumberExtractor.extractSeason(request.fileName)
 
         // 1. 手动覆盖最高优先级
@@ -380,6 +402,19 @@ class StandaloneBangumiAttributionResolver(
         }
 
         val cached = request.cacheKey?.takeIf { it.isNotBlank() }?.let { cacheRepository.load(it) }
+        // Tier 1（单集用户手动显式置空）最高优先级：零网络请求直接返回空归属，绝不被外部元数据或目录共识覆盖
+        if (cached != null && cached.manual && cached.explicitlyEmpty) {
+            return StandaloneAttributionResult(
+                subjectId = null,
+                episodeId = null,
+                episodeSort = null,
+                episodeTitle = null,
+                animeTitle = null,
+                source = BangumiAttributionSource.MANUAL_EMPTY,
+                conflict = false,
+                candidates = emptyList(),
+            )
+        }
         // Tier 1（单集用户手动缓存绑定）优先于外部插件元数据
         if (cached != null && cached.manual && cached.subjectId > 0L) {
             val pinnedEpId = cached.episodeId?.takeIf { it > 0L }
@@ -446,19 +481,12 @@ class StandaloneBangumiAttributionResolver(
 
         val allowedTypes = signals?.categoryHint?.primaryBangumiTypes() ?: listOf(BANGUMI_ANIME_TYPE)
 
-        // Tier 3（单集本地自动缓存，含旧缓存错类自愈驱逐护栏）
+        // Tier 3（单集本地自动缓存，零 HTTP 严格类型一致性检查）
         if (cached != null && cached.subjectId > 0L) {
             val cacheKey = request.cacheKey
             val cacheCompatible = isAutoCacheTypeCompatible(
                 cachedSubjectType = cached.subjectType,
-                subjectId = cached.subjectId,
                 allowedTypes = allowedTypes,
-                budget = budget,
-                onBackfill = { verifiedType ->
-                    if (!cacheKey.isNullOrBlank()) {
-                        cacheRepository.save(cacheKey, cached.subjectId, cached.animeTitle, manual = false, subjectType = verifiedType)
-                    }
-                },
                 onEvict = {
                     if (!cacheKey.isNullOrBlank()) cacheRepository.clear(cacheKey)
                 },
@@ -493,22 +521,7 @@ class StandaloneBangumiAttributionResolver(
             if (folderCached != null && folderCached.subjectId > 0L && shouldUseFolderConsensusEntry(folderCached, signals)) {
                 val folderCompatible = folderCached.manual || isAutoCacheTypeCompatible(
                     cachedSubjectType = folderCached.subjectType,
-                    subjectId = folderCached.subjectId,
                     allowedTypes = allowedTypes,
-                    budget = budget,
-                    onBackfill = { verifiedType ->
-                        val form = runCatching { MediaFormHint.valueOf(folderCached.mediaForm) }.getOrDefault(MediaFormHint.UNKNOWN)
-                        cacheRepository.saveFolder(
-                            folderCacheKey = request.folderCacheKey,
-                            subjectId = folderCached.subjectId,
-                            animeTitle = folderCached.animeTitle,
-                            mediaForm = form,
-                            dandanAnimeId = folderCached.dandanAnimeId,
-                            sampleFileTitle = folderCached.sampleFileTitle,
-                            manual = false,
-                            subjectType = verifiedType,
-                        )
-                    },
                     onEvict = { cacheRepository.clearFolder(request.folderCacheKey) },
                 )
                 if (folderCompatible) {
@@ -563,18 +576,9 @@ class StandaloneBangumiAttributionResolver(
             }
         }
 
-        // Tier 5（Dandanplay bangumiUrl 精确直桥，如 https://bangumi.tv/subject/400602）
-        var dandanBangumiUrl = request.dandanBangumiUrl
+        // Tier 5（外部跨源只读线索提供的 Bangumi 条目 URL 精确直桥，如 https://bangumi.tv/subject/400602）
+        val dandanBangumiUrl = request.dandanBangumiUrl
         var dandanTitle = request.dandanAnimeTitle?.trim()?.takeIf { it.isNotEmpty() }
-        if ((dandanBangumiUrl.isNullOrBlank() || dandanTitle == null) && request.dandanAnimeId != null && request.dandanAnimeId > 0L) {
-            val fetched = dandanplayApi?.let { api ->
-                runPluginCatching { api.bangumi(request.dandanAnimeId).bangumi }.getOrNull()
-            }
-            if (fetched != null) {
-                if (dandanTitle == null) dandanTitle = fetched.animeTitle.trim().takeIf { it.isNotEmpty() }
-                if (dandanBangumiUrl.isNullOrBlank()) dandanBangumiUrl = fetched.bangumiUrl
-            }
-        }
         val bridgedSubjectId = extractBangumiSubjectIdFromUrl(dandanBangumiUrl)
         if (bridgedSubjectId != null) {
             val subject = if (budget.spend()) {
@@ -635,7 +639,7 @@ class StandaloneBangumiAttributionResolver(
             dandanTitle?.let(::add)
             signals?.queryCandidates?.forEach(::add)
             if (isEmpty()) {
-                DanmakuMatcher.cleanSearchKeyword(request.fileName).takeIf { it.isNotBlank() }?.let(::add)
+                MediaIdentityParser.cleanSearchKeyword(request.fileName).takeIf { it.isNotBlank() }?.let(::add)
             }
         }.map(String::trim).filter { it.isNotEmpty() }.distinct().take(MAX_SEARCH_QUERIES)
 
@@ -828,33 +832,13 @@ class StandaloneBangumiAttributionResolver(
         cacheRepository.save(cacheKey, subjectId, animeTitle, manual = true)
     }
 
-    /**
-     * 校验非手动自动缓存条目与当前目录 `allowedTypes` 的类型一致性：
-     * - 含已持久化 `subjectType` 时直接零网络比对，不匹配即驱逐；
-     * - 兼容升级前的无 `subjectType` 旧自动缓存：仅在强真人剧目录（`allowedTypes` 不含动画 `2`）中
-     *   执行单次 `getSubject` 自愈校验，确认错类立即驱逐，确认合法则回填 `subjectType`。
-     */
+    /** 校验非手动自动缓存条目与当前目录 `allowedTypes` 的类型一致性（零网络回填，不匹配或缺失类型立即驱逐）。 */
     private suspend fun isAutoCacheTypeCompatible(
         cachedSubjectType: Int?,
-        subjectId: Long,
         allowedTypes: List<Int>,
-        budget: HttpBudget,
-        onBackfill: suspend (Int) -> Unit,
         onEvict: suspend () -> Unit,
     ): Boolean {
-        if (cachedSubjectType != null && cachedSubjectType > 0) {
-            if (cachedSubjectType in allowedTypes) return true
-            onEvict()
-            return false
-        }
-        if (BANGUMI_ANIME_TYPE in allowedTypes) return true
-        if (!budget.spend()) return false
-        val lookup = runPluginCatching { catalog.getSubject(subjectId) }
-        budget.markRateLimitedIfNeeded(lookup.exceptionOrNull())
-        if (lookup.isFailure) return false
-        val resolvedType = lookup.getOrNull()?.type
-        if (resolvedType != null && resolvedType in allowedTypes) {
-            onBackfill(resolvedType)
+        if (cachedSubjectType != null && cachedSubjectType > 0 && cachedSubjectType in allowedTypes) {
             return true
         }
         onEvict()
@@ -1334,8 +1318,8 @@ class StandaloneBangumiAttributionResolver(
         }
 
         private fun extractCandidateSeason(c: BangumiCandidate): Int? =
-            DanmakuMatcher.extractExplicitSeason(c.title)
-                ?: c.originalTitle?.let(DanmakuMatcher::extractExplicitSeason)
+            MediaIdentityParser.extractExplicitSeason(c.title)
+                ?: c.originalTitle?.let(MediaIdentityParser::extractExplicitSeason)
 
         private val CANDIDATE_PART_REGEX = Regex(
             """(?i)(?:\b(?:part|cour)\s*[.\-_]?\s*(0?[1-9]|II|III|IV)\b|第\s*([1-4一二三四])\s*(?:部分|クール))""",

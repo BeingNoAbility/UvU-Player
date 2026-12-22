@@ -1,5 +1,8 @@
 package io.github.beingnoability.uvuplayer.domain
 
+import androidx.annotation.StringRes
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
@@ -10,9 +13,9 @@ internal const val DEFAULT_SUBTITLE_TRACK_PATTERN =
     "zh-Hans-cn|zh-Hans|Simplified Chinese|简体|简中|中文字幕|\\bchs\\b|\\bsc\\b|zh_CN|zho|chi"
 
 /** 纯净播放器首页默认 Tab。 */
-enum class StartupHome {
-    MEDIA_SOURCE,
-    RECENT;
+enum class StartupHome(@param:StringRes val labelRes: Int) {
+    MEDIA_SOURCE(R.string.enum_startup_home_media_source),
+    RECENT(R.string.enum_startup_home_recent);
 
     companion object {
         fun fromStored(value: String?): StartupHome = when (value) {
@@ -22,21 +25,9 @@ enum class StartupHome {
     }
 }
 
-enum class PlaybackEndBehavior(val label: String) {
-    AUTO_NEXT("自动下一集"),
-    PAUSE("播完暂停"),
-}
-
-/** 外观主题模式（手机默认跟随系统，TV 默认深色）。 */
-enum class ThemeMode(val label: String) {
-    SYSTEM("跟随系统"),
-    LIGHT("浅色"),
-    DARK("深色");
-
-    companion object {
-        fun fromStored(value: String?, fallback: ThemeMode): ThemeMode =
-            value?.let { raw -> runCatching { valueOf(raw) }.getOrNull() } ?: fallback
-    }
+enum class PlaybackEndBehavior(@param:StringRes val labelRes: Int) {
+    AUTO_NEXT(R.string.enum_end_behavior_auto_next),
+    PAUSE(R.string.enum_end_behavior_pause),
 }
 
 /**
@@ -46,6 +37,8 @@ data class SettingsState(
     // === 播放 ===
     val enginePreference: EnginePreference = EnginePreference.AUTO,
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
+    val audioVolumeBoostPercent: Int = 100,
+    val nightAudioDrc: Boolean = false,
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
     val hwdec: String = defaultHwdec(),
     val audioOutput: String = defaultAudioOutput(),
@@ -67,15 +60,21 @@ data class SettingsState(
     val subtitleBorderSize: Float = 2.0f,
     val subtitleBold: Boolean = false,
     val subtitleStyleOverride: String = "no",
+    val subtitlePosition: Int = 100,
+    val subtitleBackgroundBox: Boolean = false,
+    val secondarySubtitlePosition: Int = 0,
+    val secondarySubtitleScale: Float = 0.85f,
     val hdrOverlayBrightness: Float = 0.72f,
-    val danmakuAboveSubtitles: Boolean = true,
+    val extensionOverlayAboveSubtitles: Boolean = true,
     val autoLoadSiblingSubtitle: Boolean = true,
     val subtitleLanguagePreference: String = "sc",
     val defaultSubtitleTrackPattern: String = DEFAULT_SUBTITLE_TRACK_PATTERN,
     val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,
 
     // === 界面 ===
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    val autoLandscapeForWideVideo: Boolean = true,
     val dynamicColor: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val startupHome: StartupHome = StartupHome.MEDIA_SOURCE,

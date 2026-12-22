@@ -1,28 +1,12 @@
 package io.github.beingnoability.uvuplayer.bangumi.comment
 
 import io.github.beingnoability.uvuplayer.bangumi.OFFICIAL_BANGUMI_ENDPOINTS
-
-data class BangumiRichText(val nodes: List<BangumiRichTextNode>) {
-    val hasSpoiler: Boolean get() = nodes.any(BangumiRichTextNode::containsSpoiler)
-}
-
-sealed interface BangumiRichTextNode {
-    data class Text(val value: String) : BangumiRichTextNode
-    data class Styled(
-        val style: BangumiTextStyle,
-        val children: List<BangumiRichTextNode>,
-        val value: String? = null,
-    ) : BangumiRichTextNode
-
-    data class Link(val url: String, val children: List<BangumiRichTextNode>) : BangumiRichTextNode
-    data class ImagePlaceholder(val url: String?) : BangumiRichTextNode
-    data class Emoji(val code: String) : BangumiRichTextNode
-}
-
-enum class BangumiTextStyle { BOLD, ITALIC, UNDERLINE, STRIKE, QUOTE, SPOILER, COLOR, SIZE }
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichText
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichTextNode
+import io.github.beingnoability.uvuplayer.comment.contract.CommentTextStyle
 
 object BangumiBbCodeParser {
-    fun parse(source: String, imageBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl): BangumiRichText {
+    fun parse(source: String, imageBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl): CommentRichText {
         val truncated = source.take(MAX_INPUT_LENGTH)
         val root = Frame(tag = "", opening = "")
         val stack = mutableListOf(root)
@@ -30,7 +14,7 @@ object BangumiBbCodeParser {
         while (index < truncated.length && root.totalNodes < MAX_NODES) {
             val emoji = parseEmojiAt(truncated, index)
             if (emoji != null) {
-                stack.last().append(BangumiRichTextNode.Emoji(emoji.first))
+                stack.last().append(CommentRichTextNode.Emoji(emoji.first))
                 index = emoji.second
                 continue
             }
@@ -73,7 +57,7 @@ object BangumiBbCodeParser {
                     index = close + 1
                 } else {
                     val rawUrl = truncated.substring(close + 1, closing).trim()
-                    stack.last().append(BangumiRichTextNode.ImagePlaceholder(safeRemoteUrl(rawUrl)))
+                    stack.last().append(CommentRichTextNode.ImagePlaceholder(safeRemoteUrl(rawUrl)))
                     index = closing + "[/img]".length
                 }
                 continue
@@ -88,7 +72,7 @@ object BangumiBbCodeParser {
                     val url = safePhotoPath(rawPath)?.let { path ->
                         "${imageBaseUrl.trimEnd('/')}/pic/photo/l/$path"
                     }
-                    stack.last().append(BangumiRichTextNode.ImagePlaceholder(url))
+                    stack.last().append(CommentRichTextNode.ImagePlaceholder(url))
                     index = closing + "[/photo]".length
                 }
                 continue
@@ -108,7 +92,7 @@ object BangumiBbCodeParser {
             unfinished.nodes.forEach(stack.last()::append)
         }
         if (source.length > MAX_INPUT_LENGTH) root.appendText("...")
-        return BangumiRichText(root.nodes.toList())
+        return CommentRichText(root.nodes.toList())
     }
 
     fun safePhotoPath(value: String): String? {
@@ -139,26 +123,26 @@ object BangumiBbCodeParser {
         else -> false
     }
 
-    private fun Frame.toNode(): BangumiRichTextNode = when (tag) {
-        "b" -> styled(BangumiTextStyle.BOLD)
-        "i" -> styled(BangumiTextStyle.ITALIC)
-        "u" -> styled(BangumiTextStyle.UNDERLINE)
-        "s" -> styled(BangumiTextStyle.STRIKE)
-        "quote" -> styled(BangumiTextStyle.QUOTE)
-        "mask", "spoiler" -> styled(BangumiTextStyle.SPOILER)
-        "color" -> styled(BangumiTextStyle.COLOR, value)
-        "size" -> styled(BangumiTextStyle.SIZE, value)
+    private fun Frame.toNode(): CommentRichTextNode = when (tag) {
+        "b" -> styled(CommentTextStyle.BOLD)
+        "i" -> styled(CommentTextStyle.ITALIC)
+        "u" -> styled(CommentTextStyle.UNDERLINE)
+        "s" -> styled(CommentTextStyle.STRIKE)
+        "quote" -> styled(CommentTextStyle.QUOTE)
+        "mask", "spoiler" -> styled(CommentTextStyle.SPOILER)
+        "color" -> styled(CommentTextStyle.COLOR, value)
+        "size" -> styled(CommentTextStyle.SIZE, value)
         "url" -> {
             val destination = value?.let(::safeRemoteUrl)
                 ?: safeRemoteUrl(nodes.plainText())
-            destination?.let { BangumiRichTextNode.Link(it, nodes.toList()) }
-                ?: BangumiRichTextNode.Text(opening + nodes.plainText() + "[/url]")
+            destination?.let { CommentRichTextNode.Link(it, nodes.toList()) }
+                ?: CommentRichTextNode.Text(opening + nodes.plainText() + "[/url]")
         }
-        else -> BangumiRichTextNode.Text(opening + nodes.plainText())
+        else -> CommentRichTextNode.Text(opening + nodes.plainText())
     }
 
-    private fun Frame.styled(style: BangumiTextStyle, value: String? = null) =
-        BangumiRichTextNode.Styled(style, nodes.toList(), value)
+    private fun Frame.styled(style: CommentTextStyle, value: String? = null) =
+        CommentRichTextNode.Styled(style, nodes.toList(), value)
 
     private fun parseTag(literal: String): TagToken? {
         val body = literal.substring(1, literal.length - 1).trim()
@@ -195,13 +179,13 @@ object BangumiBbCodeParser {
     private data class TagToken(val name: String, val value: String?, val closing: Boolean)
 
     private class Frame(val tag: String, val opening: String, val value: String? = null) {
-        val nodes = mutableListOf<BangumiRichTextNode>()
+        val nodes = mutableListOf<CommentRichTextNode>()
         var totalNodes: Int = 0
             private set
 
-        fun append(node: BangumiRichTextNode) {
+        fun append(node: CommentRichTextNode) {
             if (totalNodes >= MAX_NODES) return
-            if (node is BangumiRichTextNode.Text) appendText(node.value)
+            if (node is CommentRichTextNode.Text) appendText(node.value)
             else {
                 nodes += node
                 totalNodes++
@@ -211,24 +195,24 @@ object BangumiBbCodeParser {
         fun appendText(text: String) {
             if (text.isEmpty() || totalNodes >= MAX_NODES) return
             val previous = nodes.lastOrNull()
-            if (previous is BangumiRichTextNode.Text) {
+            if (previous is CommentRichTextNode.Text) {
                 nodes[nodes.lastIndex] = previous.copy(value = previous.value + text)
             } else {
-                nodes += BangumiRichTextNode.Text(text)
+                nodes += CommentRichTextNode.Text(text)
                 totalNodes++
             }
         }
     }
 
-    private fun List<BangumiRichTextNode>.plainText(): String = buildString {
-        fun appendNodes(nodes: List<BangumiRichTextNode>) {
+    private fun List<CommentRichTextNode>.plainText(): String = buildString {
+        fun appendNodes(nodes: List<CommentRichTextNode>) {
             nodes.forEach { node ->
                 when (node) {
-                    is BangumiRichTextNode.Text -> append(node.value)
-                    is BangumiRichTextNode.Styled -> appendNodes(node.children)
-                    is BangumiRichTextNode.Link -> appendNodes(node.children)
-                    is BangumiRichTextNode.ImagePlaceholder -> append(node.url.orEmpty())
-                    is BangumiRichTextNode.Emoji -> append('(').append(node.code).append(')')
+                    is CommentRichTextNode.Text -> append(node.value)
+                    is CommentRichTextNode.Styled -> appendNodes(node.children)
+                    is CommentRichTextNode.Link -> appendNodes(node.children)
+                    is CommentRichTextNode.ImagePlaceholder -> append(node.url.orEmpty())
+                    is CommentRichTextNode.Emoji -> append('(').append(node.code).append(')')
                 }
             }
         }
@@ -245,12 +229,6 @@ object BangumiBbCodeParser {
     private const val MAX_TEXT_SIZE = 48
     private const val MAX_PHOTO_PATH_LENGTH = 512
     private val SAFE_COLOR_NAMES = setOf("black", "white", "red", "green", "blue", "gray", "yellow")
-}
-
-private fun BangumiRichTextNode.containsSpoiler(): Boolean = when (this) {
-    is BangumiRichTextNode.Styled -> style == BangumiTextStyle.SPOILER || children.any(BangumiRichTextNode::containsSpoiler)
-    is BangumiRichTextNode.Link -> children.any(BangumiRichTextNode::containsSpoiler)
-    else -> false
 }
 
 fun bangumiEmojiImagePath(code: String): String? {

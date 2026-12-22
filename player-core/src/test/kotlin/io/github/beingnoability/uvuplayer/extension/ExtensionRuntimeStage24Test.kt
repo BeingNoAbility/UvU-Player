@@ -34,8 +34,10 @@ class ExtensionRuntimeStage24Test {
     @Test
     fun `PlaybackMetadataBag and MediaPlaybackContext toString redact sensitive values`() {
         val bag = PlaybackMetadataBag(
-            tmdbId = 114514L,
-            bangumiSubjectId = 1919810L,
+            externalIds = mapOf(
+                ExternalIdKeys.TMDB to "114514",
+                ExternalIdKeys.BANGUMI to "1919810",
+            ),
             seriesTitle = "绝密测试番剧标题",
             episodeNumber = 7,
             episodeOffset = 2,
@@ -63,8 +65,7 @@ class ExtensionRuntimeStage24Test {
         assertFalse(dump.contains("secretpass"))
         assertFalse(dump.contains("Bearer top-secret"))
         assertFalse(dump.contains("content://secret.provider"))
-        assertTrue(dump.contains("hasTmdbId=true"))
-        assertTrue(dump.contains("hasBangumiSubjectId=true"))
+        assertTrue(dump.contains("externalIdKeys=[bangumi, tmdb]"))
         assertTrue(dump.contains("hasSeriesTitle=true"))
         assertTrue(dump.contains("sourceProviderId=ext.media.server"))
         assertTrue(dump.contains("episodeNumber=7"))

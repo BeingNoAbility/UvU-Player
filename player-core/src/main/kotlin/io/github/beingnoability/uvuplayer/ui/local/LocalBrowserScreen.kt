@@ -32,12 +32,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.local.LocalDirectory
 import io.github.beingnoability.uvuplayer.local.LocalDirectoryRepository
 import io.github.beingnoability.uvuplayer.local.LocalSource
@@ -47,6 +51,7 @@ import io.github.beingnoability.uvuplayer.ui.browser.BrowserCrumb
 import io.github.beingnoability.uvuplayer.ui.browser.BrowserIndexOrder
 import io.github.beingnoability.uvuplayer.ui.browser.BrowserSortPresetPicker
 import io.github.beingnoability.uvuplayer.ui.browser.MediaBrowserAdapter
+import io.github.beingnoability.uvuplayer.ui.browser.PinFolderTarget
 import io.github.beingnoability.uvuplayer.ui.browser.UnifiedMediaBrowserScreen
 import io.github.beingnoability.uvuplayer.ui.browser.browserIndexOrderFor
 import io.github.beingnoability.uvuplayer.ui.components.UvUErrorPlaceholder
@@ -57,6 +62,26 @@ import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.launch
 
+internal fun localPathToCrumbs(rootUri: String, rootName: String, initialPath: String?): List<BrowserCrumb> {
+    val rootCrumb = BrowserCrumb(rootUri, rootName)
+    val target = initialPath?.takeIf { it.isNotBlank() && it != rootUri } ?: return listOf(rootCrumb)
+    if (rootUri.startsWith("/") && target.startsWith(rootUri.trimEnd('/') + "/")) {
+        val rel = target.removePrefix(rootUri.trimEnd('/') + "/").trim('/')
+        val segments = rel.split('/').filter { it.isNotEmpty() }
+        val crumbs = ArrayList<BrowserCrumb>(segments.size + 1)
+        crumbs.add(rootCrumb)
+        var acc = rootUri.trimEnd('/')
+        for (seg in segments) {
+            acc = "$acc/$seg"
+            crumbs.add(BrowserCrumb(acc, seg))
+        }
+        return crumbs
+    }
+    val leafName = decodeUrlComponentPreservingPlus(target.trimEnd('/').substringAfterLast('/').substringAfterLast(':'))
+        .ifBlank { rootName }
+    return listOf(rootCrumb, BrowserCrumb(target, leafName))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalBrowserScreen(
@@ -64,6 +89,7 @@ fun LocalBrowserScreen(
     repository: LocalDirectoryRepository,
     playbackRepository: PlaybackRecordRepository? = null,
     initialUri: String,
+    initialPath: String? = null,
     settingsStore: WebDavSettingsStore = WebDavSettingsStoreProvider.get(LocalContext.current.applicationContext),
     onExit: () -> Unit,
 ) {
@@ -87,7 +113,12 @@ fun LocalBrowserScreen(
                     val found = loaded.firstOrNull { it.uri == initialUri }
                     if (found == null) onExit() else selectedDir = found
                 },
-                onFailure = { dirError = "目录读取失败，请重试" },
+                onFailure = {
+                    dirError = context.localizedStringOrFallback(
+                        R.string.ui_local_load_dir_failed,
+                        "Failed to load folder. Please retry",
+                    )
+                },
             )
         } finally {
             dirLoading = false
@@ -102,14 +133,35 @@ fun LocalBrowserScreen(
         val isDirectPath = remember(dir.uri) {
             dir.uri.startsWith("file://", ignoreCase = true) || dir.uri.startsWith("/")
         }
-        val adapter = remember(dir, isDirectPath, settings) {
+        val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
+        val adapter = remember(dir, isDirectPath, settings, normalizedInitialPath, context) {
             object : MediaBrowserAdapter {
-                override val saveKey: String = "local:${dir.uri}"
+                override val saveKey: String = "local:${dir.uri}:${normalizedInitialPath.orEmpty()}"
                 override val sortKey: Any = settings.webdavSortPreset
                 override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
-                override val initialStack: List<BrowserCrumb> = listOf(BrowserCrumb(dir.uri, dir.name))
-                override val emptyTitle: String = "该目录没有视频或子目录"
-                override val playErrorMessage: String = "打开本地视频失败"
+                override val initialStack: List<BrowserCrumb> =
+                    localPathToCrumbs(dir.uri, dir.name, normalizedInitialPath)
+                override val emptyTitle: String
+                    get() = context.localizedStringOrFallback(
+                        R.string.ui_browser_empty_folder,
+                        "No videos or subfolders in this folder",
+                    )
+                override val playErrorMessage: String
+                    get() = context.localizedStringOrFallback(
+                        R.string.ui_local_play_error,
+                        "Failed to open local video",
+                    )
+                override val openedViaPinnedFolder: Boolean get() = normalizedInitialPath != null
+
+                override fun pinTargetFor(stack: List<BrowserCrumb>): PinFolderTarget? {
+                    val leaf = stack.lastOrNull() ?: return null
+                    return PinFolderTarget(
+                        providerId = "LOCAL",
+                        sourceId = dir.uri,
+                        folderPath = leaf.path,
+                        displayName = leaf.name,
+                    )
+                }
 
                 override fun mediaKeyFor(entry: MediaEntry): String = MediaKeys.local(entry.path)
 
@@ -117,7 +169,10 @@ fun LocalBrowserScreen(
                     WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
 
                 override fun formatLoadError(error: Throwable): String =
-                    error.message ?: "读取本地目录失败"
+                    error.message ?: context.localizedStringOrFallback(
+                        R.string.ui_local_read_dir_failed,
+                        "Failed to read local folder",
+                    )
 
                 @Composable
                 override fun TopBarActions(currentPath: String) {
@@ -125,7 +180,10 @@ fun LocalBrowserScreen(
                         onClick = { showSortPicker = true },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "排序")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = stringResource(R.string.ui_action_sort),
+                        )
                     }
                 }
 
@@ -148,7 +206,7 @@ fun LocalBrowserScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                "缺少本地视频读取权限，部分文件可能无法显示",
+                                stringResource(R.string.ui_local_missing_permission_banner),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.weight(1f),
@@ -157,7 +215,7 @@ fun LocalBrowserScreen(
                                 onClick = { permLauncher.launch(requiredStoragePermissionName()) },
                                 modifier = Modifier.tvFocusHighlight(),
                             ) {
-                                Text("授予权限")
+                                Text(stringResource(R.string.ui_local_grant_permission))
                             }
                         }
                         HorizontalDivider()
@@ -188,10 +246,13 @@ fun LocalBrowserScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("本地文件") },
+                title = { Text(stringResource(R.string.ui_local_files_title)) },
                 navigationIcon = {
                     IconButton(onClick = onExit, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.ui_action_back),
+                        )
                     }
                 },
             )

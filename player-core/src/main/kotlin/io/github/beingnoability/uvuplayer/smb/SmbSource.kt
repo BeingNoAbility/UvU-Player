@@ -110,9 +110,9 @@ class SmbSource(
                         "PASSWORD" in statusName ||
                         "ACCOUNT" in statusName ||
                         "ACCESS_DENIED" in statusName ->
-                        ConnectionTestResult.AuthFailed("认证失败：请检查用户名、密码或共享权限")
+                        ConnectionTestResult.AuthFailed()
                     cur.status == NtStatus.STATUS_BAD_NETWORK_NAME ->
-                        ConnectionTestResult.Unreachable("找不到指定共享名，请核对共享名拼写")
+                        ConnectionTestResult.Unreachable("Share name not found; check the share name spelling")
                     else -> ConnectionTestResult.Unreachable(statusName.ifBlank { cur.message })
                 }
             }

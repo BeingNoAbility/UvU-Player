@@ -6,9 +6,12 @@ import io.github.beingnoability.uvuplayer.webdav.WebDavMediaSourceProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.ServiceConfigurationError
+import java.util.ServiceLoader
 
 /**
- * 线程安全的媒体源注册表存储；默认全局单例外，单测可直接构造隔离实例避免交叉污染。
+ * 线程安全的媒体源注册表存储（内置 + `ServiceLoader<MediaSourceProvider>` 动态发现第三方源）；
+ * 默认全局单例外，单测可直接构造隔离实例避免交叉污染。
  */
 class MediaSourceRegistryStore(
     private val defaultProvidersFactory: () -> List<MediaSourceProvider> = ::defaultBuiltInProviders,
@@ -78,6 +81,63 @@ class MediaSourceRegistryStore(
         true
     }
 
+    /**
+     * 通过标准 [ServiceLoader] 从 `META-INF/services/...MediaSourceProvider` 发现并注册第三方媒体源插件。
+     * 带故障隔离与连续 8 次失败熔断保护。
+     */
+    fun discoverAndRegister(
+        classLoader: ClassLoader = MediaSourceProvider::class.java.classLoader ?: ClassLoader.getSystemClassLoader(),
+        onError: ((Throwable) -> Unit)? = null,
+    ): List<MediaSourceProvider> {
+        val iterator = try {
+            ServiceLoader.load(MediaSourceProvider::class.java, classLoader).iterator()
+        } catch (e: ServiceConfigurationError) {
+            onError?.invoke(e)
+            return emptyList()
+        } catch (e: LinkageError) {
+            onError?.invoke(e)
+            return emptyList()
+        } catch (e: Exception) {
+            onError?.invoke(e)
+            return emptyList()
+        }
+        return discoverFromIterator(iterator, onError)
+    }
+
+    fun discoverFromIterator(
+        iterator: Iterator<MediaSourceProvider>,
+        onError: ((Throwable) -> Unit)? = null,
+    ): List<MediaSourceProvider> {
+        val discovered = mutableListOf<MediaSourceProvider>()
+        var consecutiveFailures = 0
+        while (true) {
+            val provider = try {
+                if (!iterator.hasNext()) break
+                iterator.next()
+            } catch (e: ServiceConfigurationError) {
+                consecutiveFailures++
+                onError?.invoke(e)
+                if (consecutiveFailures >= MAX_CONSECUTIVE_DISCOVERY_FAILURES) break
+                continue
+            } catch (e: LinkageError) {
+                consecutiveFailures++
+                onError?.invoke(e)
+                if (consecutiveFailures >= MAX_CONSECUTIVE_DISCOVERY_FAILURES) break
+                continue
+            } catch (e: Exception) {
+                consecutiveFailures++
+                onError?.invoke(e)
+                if (consecutiveFailures >= MAX_CONSECUTIVE_DISCOVERY_FAILURES) break
+                continue
+            }
+            consecutiveFailures = 0
+            if (registerIfAbsent(provider)) {
+                discovered += provider
+            }
+        }
+        return discovered
+    }
+
     fun unregister(providerId: String) {
         synchronized(lock) {
             ensureDefaultsLocked()
@@ -95,6 +155,8 @@ class MediaSourceRegistryStore(
     }
 
     companion object {
+        private const val MAX_CONSECUTIVE_DISCOVERY_FAILURES = 8
+
         fun inferProviderIdFromLocator(
             mediaKey: String?,
             contentUri: String?,
@@ -134,6 +196,11 @@ object MediaSourceRegistry {
     fun register(provider: MediaSourceProvider) = defaultStore.register(provider)
 
     fun registerIfAbsent(provider: MediaSourceProvider): Boolean = defaultStore.registerIfAbsent(provider)
+
+    fun discoverAndRegister(
+        classLoader: ClassLoader = MediaSourceProvider::class.java.classLoader ?: ClassLoader.getSystemClassLoader(),
+        onError: ((Throwable) -> Unit)? = null,
+    ): List<MediaSourceProvider> = defaultStore.discoverAndRegister(classLoader, onError)
 
     fun unregister(providerId: String) = defaultStore.unregister(providerId)
 

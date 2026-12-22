@@ -376,7 +376,7 @@ internal object MediaContainerProbe {
                                     }
                                     chapters += ChapterInfo(
                                         index = chapters.size,
-                                        title = title?.takeIf { it.isNotBlank() } ?: "章节 ${chapters.size + 1}",
+                                        title = title?.takeIf { it.isNotBlank() } ?: "Chapter ${chapters.size + 1}",
                                         timeMs = timeStartNs / 1_000_000L,
                                     )
                                 }

@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.locks.ReentrantReadWriteLock
 
-internal const val PURE_DATABASE_FILENAME = "uvu_pure.db"
+internal const val PURE_DATABASE_FILENAME = "uvu_v1.db"
 private const val DB_COPY_BUFFER_BYTES = 64 * 1024
 
 internal interface DatabaseAccessor {
@@ -204,12 +204,15 @@ object UvuDatabaseProvider {
                 databaseFileFor = { loc -> databaseFile(appContext, loc) },
                 verifyFile = { file ->
                     SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                        check(db.isDatabaseIntegrityOk) { "数据库完整性校验失败" }
+                        check(db.isDatabaseIntegrityOk) { "Database integrity check failed" }
                     }
                 },
                 commitLocation = { loc -> DatabaseLocationStore.set(appContext, loc) },
                 openDatabase = { openDatabaseDriverAndInstance(appContext) },
-                onSwitched = { PlaybackRecordRepositoryImpl.notifyDatabaseSwitched() },
+                onSwitched = {
+                    PlaybackRecordRepositoryImpl.notifyDatabaseSwitched()
+                    PinnedFolderRepositoryImpl.notifyDatabaseSwitched()
+                },
             )
         }
 
@@ -266,7 +269,7 @@ internal fun migrateDatabaseFiles(
         verify(partFile)
         deleteSidecarFiles(toFile)
         if (toFile.exists()) toFile.delete()
-        check(partFile.renameTo(toFile)) { "数据库重命名失败" }
+        check(partFile.renameTo(toFile)) { "Failed to rename database file" }
         val committed = commitLocation()
         if (!committed) return false
         deleteSidecarFiles(fromFile)

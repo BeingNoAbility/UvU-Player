@@ -57,7 +57,7 @@ class PlaybackTempFileSession internal constructor(
     internal fun newFile(prefix: String, extension: String): PlaybackTempFileLease {
         while (true) {
             val current = state.get()
-            check((current and CLOSED_BIT) == 0L) { "播放器临时文件会话已关闭" }
+            check((current and CLOSED_BIT) == 0L) { "Player temp file session is closed" }
             if (state.compareAndSet(current, current + 1L)) break
         }
         return try {
@@ -114,7 +114,7 @@ class PlaybackTempFileSession internal constructor(
         while (true) {
             val current = state.get()
             val count = current and COUNT_MASK
-            check(count > 0L) { "临时文件写入租约计数失衡" }
+            check(count > 0L) { "Temp file writer lease count underflow" }
             val next = (current and CLOSED_BIT) or (count - 1L)
             if (state.compareAndSet(current, next)) {
                 if ((next and CLOSED_BIT) != 0L && (next and COUNT_MASK) == 0L) {

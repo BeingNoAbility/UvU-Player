@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
@@ -12,6 +13,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.NaturalMediaNameComparator
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -37,7 +39,7 @@ class LocalSource(
         configuredDisplayName?.takeIf { it.isNotBlank() }
             ?: directRootDir?.name?.takeIf { it.isNotBlank() }
             ?: treeUri.lastPathSegment?.substringAfterLast('/')
-            ?: "本地"
+            ?: context.localizedStringOrFallback(R.string.player_source_local, "Local")
 
     override suspend fun listFolder(path: String): List<MediaEntry> = withContext(Dispatchers.IO) {
         if (isDirectFilesystem) {
@@ -163,7 +165,7 @@ class LocalSource(
     override suspend fun downloadToFile(path: String, dest: File, maxBytes: Long): Boolean =
         withContext(Dispatchers.IO) {
             val succeeded = runCatching {
-                require(maxBytes >= 0L) { "下载上限不能为负数" }
+                require(maxBytes >= 0L) { "Download limit cannot be negative" }
                 dest.parentFile?.mkdirs()
                 val input = if (isDirectFilesystem) {
                     val file = File(Uri.parse(path).path ?: path)

@@ -116,10 +116,11 @@ class MediaSourceRegistryAndProvidersTest {
         assertTrue(missingBadge.providerMissing)
         assertTrue(missingBadge.label.contains("未安装"))
         assertFalse(missingBadge.label.contains("外部"))
+        assertFalse(missingBadge.label.contains("External"))
 
         val externalBadge = resolveSourceBadgePresentation("EXTERNAL", registry::find)
         assertFalse(externalBadge.providerMissing)
-        assertEquals("外部", externalBadge.label)
+        assertEquals("External", externalBadge.label)
 
         val record = PlaybackRecord(
             id = 1L,
@@ -230,7 +231,6 @@ class MediaSourceRegistryAndProvidersTest {
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}/openlist/dav"
             val canonicalUrl = "$baseUrl/Anime/01.mkv"
-            val dirtySignedUrl = "http://127.0.0.1:${server.address.port}/openlist/p/Anime/01.mkv?sign=expired"
             val mediaKey = "webdav:ol1:/openlist/dav/Anime/01.mkv"
 
             val repo = WebDavConnectionRepository(InMemoryWebDavStore(), FakeCipher())
@@ -284,33 +284,7 @@ class MediaSourceRegistryAndProvidersTest {
             assertEquals(HttpRedirectPolicy.FOLLOW, prepared.httpRedirectPolicy)
             assertTrue(prepared.headers["Authorization"]?.startsWith("Basic ") == true)
 
-            // 3. 历史脏记录（同源但带过期 ?sign= 与 /openlist/p 路径）自动按 mediaKey 自愈回规范路径
-            val healedLaunch = provider.validateRecentLaunchWithRepository(
-                repo,
-                PlaybackPrepareRequest(
-                    url = dirtySignedUrl,
-                    providerId = "WEBDAV",
-                    mediaKey = mediaKey,
-                ),
-            )
-            assertEquals(canonicalUrl, healedLaunch.url)
-            assertEquals(canonicalUrl, healedLaunch.recordUrl)
-            assertEquals(0, davHits.get(), "自愈预校验仍不发网络请求")
-
-            val healedPrepare = provider.preparePlaybackWithRepository(
-                repo,
-                PlaybackPrepareRequest(
-                    url = dirtySignedUrl,
-                    providerId = "WEBDAV",
-                    mediaKey = mediaKey,
-                ),
-            )
-            assertEquals(0, davHits.get())
-            assertEquals(canonicalUrl, healedPrepare.recordUrl)
-            assertEquals(canonicalUrl, healedPrepare.url)
-            assertEquals(HttpRedirectPolicy.FOLLOW, healedPrepare.httpRedirectPolicy)
-
-            // 4. 跨源脏记录即使 mediaKey 指向有效 connId 也必须严格拒绝，严禁自愈放行
+            // 3. 跨源 URL 即使 mediaKey 指向有效 connId 也必须严格拒绝
             assertFailsWith<IllegalStateException> {
                 provider.validateRecentLaunchWithRepository(
                     repo,
@@ -455,7 +429,10 @@ class MediaSourceRegistryAndProvidersTest {
         assertEquals("smb:c1:Anime/01.mkv", smb.stableRemoteKey(smbTarget))
         val smbCredErr = smb.formatPlaybackError("SMB 凭据不可用，请重新输入密码")
         assertNotNull(smbCredErr)
-        assertEquals("SMB 凭据不可用", smbCredErr.first)
+        assertEquals("SMB credentials unavailable", smbCredErr.first)
+        val smbCredErrEn = smb.formatPlaybackError("SMB credentials unavailable. Please re-enter the password.")
+        assertNotNull(smbCredErrEn)
+        assertEquals("SMB credentials unavailable", smbCredErrEn.first)
 
         val localTarget = PreparedPlaybackTarget(
             url = "content://doc/1",
@@ -528,14 +505,7 @@ class MediaSourceRegistryAndProvidersTest {
                 url = smbUrl,
                 recordUrl = smbUrl,
                 providerId = "SMB",
-                smbConnection = SmbConnection(
-                    id = "smb-1",
-                    name = "NAS",
-                    host = "10.0.0.5",
-                    share = "Media",
-                    username = "u",
-                    password = "p",
-                ),
+                logicalPath = "Media/动画/鬼灭之刃/4.第三季 游郭篇/34.mkv",
             ),
         )
         assertEquals("Media/动画/鬼灭之刃/4.第三季 游郭篇/34.mkv", smbLogical)

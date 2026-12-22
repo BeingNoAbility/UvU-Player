@@ -35,9 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
@@ -145,7 +147,7 @@ fun UvUMediaSourceRow(
                         enabled = enabled,
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "媒体源操作")
+                        Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.ui_source_actions_cd))
                     }
                     DropdownMenu(
                         expanded = menuExpanded,
@@ -153,7 +155,7 @@ fun UvUMediaSourceRow(
                     ) {
                         if (onEdit != null) {
                             DropdownMenuItem(
-                                text = { Text("编辑连接") },
+                                text = { Text(stringResource(R.string.ui_source_edit_connection)) },
                                 leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -163,7 +165,7 @@ fun UvUMediaSourceRow(
                         }
                         if (onRemove != null) {
                             DropdownMenuItem(
-                                text = { Text("移除") },
+                                text = { Text(stringResource(R.string.ui_action_remove)) },
                                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -273,14 +275,13 @@ fun UvUMediaEntryRow(
                         Spacer(Modifier.height(6.dp))
                         val pct = (progress * 100).toInt().coerceIn(0, 100)
                         val statusLabel = if (playbackRecord.duration_ms > 0L) {
-                            val remaining = formatRemainingTime(playbackRecord.position_ms, playbackRecord.duration_ms)
-                            if (remaining == "已看完") {
-                                "已看完"
+                            if (isMediaWatched(playbackRecord.position_ms, playbackRecord.duration_ms)) {
+                                stringResource(R.string.ui_remaining_watched)
                             } else {
                                 "${formatTimeMs(playbackRecord.position_ms)} / ${formatTimeMs(playbackRecord.duration_ms)} · $pct%"
                             }
                         } else {
-                            "已看 $pct%"
+                            stringResource(R.string.ui_entry_watched_percent, pct)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

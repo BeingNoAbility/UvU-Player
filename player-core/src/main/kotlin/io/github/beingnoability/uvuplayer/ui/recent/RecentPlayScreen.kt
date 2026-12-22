@@ -22,17 +22,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -42,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -78,17 +84,21 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistryStore
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
@@ -102,7 +112,9 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUProtocolIconBadge
 import io.github.beingnoability.uvuplayer.ui.components.cleanMediaDisplayTitle
 import io.github.beingnoability.uvuplayer.ui.components.formatEpisodeBadge
 import io.github.beingnoability.uvuplayer.ui.components.formatRemainingTime
+import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerWidthDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.util.formatTimeMs
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +126,27 @@ internal data class SourceBadgePresentation(
     val providerMissing: Boolean,
 )
 
+internal fun resolveSourceBadgePresentation(
+    context: Context,
+    providerId: String,
+    findProvider: (String) -> MediaSourceProvider? = MediaSourceRegistry::find,
+): SourceBadgePresentation {
+    val provider = findProvider(providerId)
+    return if (provider != null) {
+        SourceBadgePresentation(label = provider.resolveDisplayName(context), providerMissing = false)
+    } else {
+        SourceBadgePresentation(
+            label = context.localizedStringOrFallback(
+                R.string.ui_recent_plugin_not_installed,
+                "Plugin not installed ($providerId)",
+                providerId,
+            ),
+            providerMissing = true,
+        )
+    }
+}
+
+// Pure-JVM overload retained for existing unit tests; UI always calls resolveSourceBadgePresentation(context, ...).
 internal fun resolveSourceBadgePresentation(
     providerId: String,
     findProvider: (String) -> MediaSourceProvider? = MediaSourceRegistry::find,
@@ -135,7 +168,11 @@ internal suspend fun prepareRecentRecordLaunch(
     context: Context,
     record: PlaybackRecord,
     registry: MediaSourceRegistryStore? = null,
-): RecentRecordLaunchResult = prepareRecentRecordLaunch(record, registry) { provider, req ->
+): RecentRecordLaunchResult = prepareRecentRecordLaunchInternal(
+    record = record,
+    registry = registry,
+    context = context,
+) { provider, req ->
     provider.validateRecentLaunch(context, req)
 }
 
@@ -143,13 +180,29 @@ internal suspend fun prepareRecentRecordLaunch(
     record: PlaybackRecord,
     registry: MediaSourceRegistryStore? = null,
     prepareWithProvider: suspend (MediaSourceProvider, PlaybackPrepareRequest) -> io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget,
+): RecentRecordLaunchResult = prepareRecentRecordLaunchInternal(
+    record = record,
+    registry = registry,
+    context = null,
+    prepareWithProvider = prepareWithProvider,
+)
+
+private suspend fun prepareRecentRecordLaunchInternal(
+    record: PlaybackRecord,
+    registry: MediaSourceRegistryStore? = null,
+    context: Context? = null,
+    prepareWithProvider: suspend (MediaSourceProvider, PlaybackPrepareRequest) -> io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget,
 ): RecentRecordLaunchResult {
     val provider = if (registry != null) {
         registry.find(record.source_kind)
     } else {
         MediaSourceRegistry.find(record.source_kind)
     } ?: return RecentRecordLaunchResult.Unavailable(
-        "来源插件未安装（${record.source_kind}），无法播放此历史记录",
+        context?.localizedStringOrFallback(
+            R.string.ui_recent_plugin_missing_error,
+            "Source plugin not installed (${record.source_kind}); cannot play this history item",
+            record.source_kind,
+        ) ?: "来源插件未安装（${record.source_kind}），无法播放此历史记录",
     )
 
     val prepared = runSuspendCatching {
@@ -166,8 +219,15 @@ internal suspend fun prepareRecentRecordLaunch(
             )
         }
     }.getOrElse { err ->
+        val providerName = context?.let { provider.resolveDisplayName(it) } ?: provider.displayName
         return RecentRecordLaunchResult.Unavailable(
-            err.message ?: "准备 ${provider.displayName} 播放失败",
+            err.message ?: (
+                context?.localizedStringOrFallback(
+                    R.string.ui_recent_prepare_failed,
+                    "Failed to prepare $providerName playback",
+                    providerName,
+                ) ?: "Failed to prepare $providerName playback"
+                ),
         )
     }
 
@@ -206,7 +266,8 @@ fun RecentPlayScreen(
     recentPlayViewModel: RecentPlayViewModel? = null,
     onNavigateToMediaSource: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current.applicationContext
+    val uiContext = LocalContext.current
+    val context = uiContext.applicationContext
     val thumbnailStore = remember(context) { PlaybackThumbnailStoreProvider.get(context) }
     val thumbVersion by thumbnailStore.version.collectAsStateWithLifecycle()
     val viewModel = recentPlayViewModel ?: viewModel(
@@ -215,10 +276,33 @@ fun RecentPlayScreen(
         },
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val visibleRecords = uiState.visibleRecords
+    val resolvedErrorMessage = uiState.errorMessage
+        ?: uiState.errorMessageRes?.let { stringResource(it) }
+    val allVisibleRecords = uiState.visibleRecords
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val showSearchEntry = allVisibleRecords.size >= RECENT_SEARCH_THRESHOLD || searchActive
+    val visibleRecords = remember(allVisibleRecords, searchActive, searchQuery) {
+        val kw = if (searchActive) searchQuery.trim() else ""
+        if (kw.isEmpty()) {
+            allVisibleRecords
+        } else {
+            allVisibleRecords.filter { rec ->
+                rec.title.contains(kw, ignoreCase = true) ||
+                    cleanMediaDisplayTitle(rec.title).contains(kw, ignoreCase = true)
+            }
+        }
+    }
     val changeVersion by playbackRepo.changeVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
+    val windowWidthDp = rememberWindowContainerWidthDp()
+    val nonTvGridColumns = when {
+        isTv -> 3
+        windowWidthDp >= 840.dp -> 3
+        windowWidthDp >= 600.dp -> 2
+        else -> 1
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -228,8 +312,24 @@ fun RecentPlayScreen(
     var pendingFocusEmptyAction by remember { mutableStateOf(false) }
     var initialAutoFocused by rememberSaveable { mutableStateOf(false) }
     val emptyActionFocusRequester = remember { FocusRequester() }
+    val searchInputFocusRequester = remember { FocusRequester() }
     val cardFocusRequesters = remember(visibleRecords.map { it.media_key }) {
         List(visibleRecords.size) { FocusRequester() }
+    }
+
+    LaunchedEffect(isTv, searchActive) {
+        if (isTv && searchActive) {
+            withFrameNanos { }
+            runCatching { searchInputFocusRequester.requestFocus() }
+        }
+    }
+
+    AppBackHandler(enabled = searchActive) {
+        searchActive = false
+        searchQuery = ""
+        if (isTv) {
+            pendingRefocusIndex = 0
+        }
     }
 
     LaunchedEffect(viewModel, changeVersion) {
@@ -241,7 +341,7 @@ fun RecentPlayScreen(
         onDispose { viewModel.flushPendingDeletes() }
     }
 
-    LaunchedEffect(isTv, visibleRecords.size, pendingFocusEmptyAction) {
+    LaunchedEffect(isTv, visibleRecords.size, pendingFocusEmptyAction, pendingRefocusIndex) {
         if (!isTv) return@LaunchedEffect
         if (visibleRecords.isEmpty()) {
             // 仅在删光最后一条或清空全部后落焦「前往媒体源」，首次空态进入不抢左侧 NavigationRail 首焦
@@ -268,7 +368,7 @@ fun RecentPlayScreen(
     suspend fun launchRecord(record: PlaybackRecord, fromStart: Boolean = false) {
         viewModel.flushPendingDeletes()
         viewModel.reportError(null)
-        when (val result = prepareRecentRecordLaunch(context, record)) {
+        when (val result = prepareRecentRecordLaunch(uiContext, record)) {
             is RecentRecordLaunchResult.Ready -> {
                 if (fromStart) {
                     viewModel.resetProgressForRestart(record)
@@ -283,9 +383,14 @@ fun RecentPlayScreen(
         viewModel.scheduleUndoableDelete(record.media_key)
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
+            val cleanTitle = cleanMediaDisplayTitle(record.title)
             val result = snackbarHostState.showSnackbar(
-                message = "已移除「${cleanMediaDisplayTitle(record.title)}」",
-                actionLabel = "撤销",
+                message = uiContext.localizedStringOrFallback(
+                    R.string.ui_recent_removed_snackbar,
+                    "Removed \"$cleanTitle\"",
+                    cleanTitle,
+                ),
+                actionLabel = uiContext.localizedStringOrFallback(R.string.ui_action_undo, "Undo"),
                 duration = SnackbarDuration.Short,
             )
             if (result == SnackbarResult.ActionPerformed) {
@@ -303,12 +408,31 @@ fun RecentPlayScreen(
         topBar = {
             if (!isTv) {
                 TopAppBar(
-                    title = { Text("继续观看") },
+                    title = { Text(stringResource(R.string.ui_tab_recent)) },
                     windowInsets = TopAppBarDefaults.windowInsets,
                     actions = {
-                        if (visibleRecords.isNotEmpty()) {
+                        if (showSearchEntry) {
+                            IconButton(
+                                onClick = {
+                                    if (searchActive) {
+                                        searchActive = false
+                                        searchQuery = ""
+                                    } else {
+                                        searchActive = true
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = stringResource(
+                                        if (searchActive) R.string.ui_recent_close_search_cd else R.string.ui_recent_search_cd,
+                                    ),
+                                )
+                            }
+                        }
+                        if (allVisibleRecords.isNotEmpty()) {
                             TextButton(onClick = { showClearConfirm = true }) {
-                                Text("清空")
+                                Text(stringResource(R.string.ui_action_clear))
                             }
                         }
                     },
@@ -324,29 +448,93 @@ fun RecentPlayScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = "继续观看", style = MaterialTheme.typography.headlineMedium)
-                    if (visibleRecords.isNotEmpty()) {
+                    Text(text = stringResource(R.string.ui_tab_recent), style = MaterialTheme.typography.headlineMedium)
+                    if (allVisibleRecords.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "长按确认键编辑或更多操作",
+                                text = stringResource(R.string.ui_tv_long_press_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (showSearchEntry) {
+                                TextButton(
+                                    onClick = {
+                                        if (searchActive) {
+                                            searchActive = false
+                                            searchQuery = ""
+                                        } else {
+                                            searchActive = true
+                                        }
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(),
+                                ) {
+                                    Icon(
+                                        imageVector = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        stringResource(
+                                            if (searchActive) R.string.ui_recent_collapse_search else R.string.ui_action_search,
+                                        ),
+                                    )
+                                }
+                            }
                             TextButton(
                                 onClick = { showClearConfirm = true },
                                 modifier = Modifier.tvFocusHighlight(),
                             ) {
-                                Text("清空全部")
+                                Text(stringResource(R.string.ui_action_clear_all))
                             }
                         }
                     }
                 }
             }
 
-            uiState.errorMessage?.let { err ->
+            if (searchActive) {
+                if (isTv) {
+                    TvFriendlyOutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text(stringResource(R.string.ui_recent_search_placeholder)) },
+                        singleLine = true,
+                        downFocusRequester = cardFocusRequesters.firstOrNull(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .focusRequester(searchInputFocusRequester),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text(stringResource(R.string.ui_recent_search_placeholder)) },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.ui_recent_clear_query_cd),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            resolvedErrorMessage?.let { err ->
                 if (visibleRecords.isNotEmpty()) {
                     Text(
                         text = err,
@@ -361,12 +549,27 @@ fun RecentPlayScreen(
                 when {
                     uiState.loading && visibleRecords.isEmpty() -> UvULoadingPlaceholder()
                     visibleRecords.isEmpty() -> UvUEmptyPlaceholder(
-                        title = uiState.errorMessage ?: "暂无观看记录",
-                        subtitle = "从「媒体源」打开视频或通过外部应用拉起后，会在此自动保留续播进度",
-                        isErrorTitle = uiState.errorMessage != null,
-                        actionLabel = if (onNavigateToMediaSource != null) "前往媒体源" else null,
+                        title = when {
+                            searchActive && searchQuery.isNotBlank() -> stringResource(R.string.ui_recent_search_empty_title)
+                            else -> resolvedErrorMessage ?: stringResource(R.string.ui_recent_empty_title)
+                        },
+                        subtitle = if (searchActive && searchQuery.isNotBlank()) {
+                            stringResource(R.string.ui_recent_search_empty_subtitle)
+                        } else {
+                            stringResource(R.string.ui_recent_empty_subtitle)
+                        },
+                        isErrorTitle = resolvedErrorMessage != null && !searchActive,
+                        actionLabel = when {
+                            searchActive && searchQuery.isNotBlank() -> stringResource(R.string.ui_recent_clear_filter)
+                            onNavigateToMediaSource != null -> stringResource(R.string.ui_recent_go_to_sources)
+                            else -> null
+                        },
                         actionButtonModifier = Modifier.focusRequester(emptyActionFocusRequester),
-                        onAction = onNavigateToMediaSource,
+                        onAction = if (searchActive && searchQuery.isNotBlank()) {
+                            { searchQuery = "" }
+                        } else {
+                            onNavigateToMediaSource
+                        },
                     )
                     isTv -> {
                         // TV 10-Foot 3 列 16:9 媒体大卡片网格（10dp 缓冲边距防 1.04f 缩放裁切）
@@ -390,6 +593,66 @@ fun RecentPlayScreen(
                                     modifier = cardFocusRequesters.getOrNull(index)
                                         ?.let { Modifier.focusRequester(it) } ?: Modifier,
                                 )
+                            }
+                        }
+                    }
+                    nonTvGridColumns > 1 -> {
+                        val heroRecord = remember(visibleRecords) { selectHeroContinueRecord(visibleRecords) }
+                        val restRecords = remember(visibleRecords, heroRecord) {
+                            if (heroRecord == null) visibleRecords
+                            else visibleRecords.filterNot { it.media_key == heroRecord.media_key }
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(nonTvGridColumns),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (heroRecord != null) {
+                                item(
+                                    key = "hero:${heroRecord.media_key}",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
+                                            PhoneHeroContinueCard(
+                                                record = heroRecord,
+                                                thumbnailStore = thumbnailStore,
+                                                thumbVersion = thumbVersion,
+                                                onContinue = { scope.launch { launchRecord(heroRecord) } },
+                                                onPlayFromStart = { scope.launch { launchRecord(heroRecord, fromStart = true) } },
+                                                onRemove = { requestPhoneUndoableDelete(heroRecord) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (restRecords.isNotEmpty()) {
+                                item(
+                                    key = "recent_list_header",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ui_recent_more_records),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                    )
+                                }
+                                items(restRecords, key = { it.media_key }) { record ->
+                                    PhoneRecentCard(
+                                        record = record,
+                                        thumbnailStore = thumbnailStore,
+                                        thumbVersion = thumbVersion,
+                                        onContinue = { scope.launch { launchRecord(record) } },
+                                        onPlayFromStart = { scope.launch { launchRecord(record, fromStart = true) } },
+                                        onRemove = { requestPhoneUndoableDelete(record) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -419,7 +682,7 @@ fun RecentPlayScreen(
                             if (restRecords.isNotEmpty()) {
                                 item(key = "recent_list_header") {
                                     Text(
-                                        text = "更多记录",
+                                        text = stringResource(R.string.ui_recent_more_records),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(top = 4.dp, start = 4.dp),
@@ -457,7 +720,7 @@ fun RecentPlayScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TvRecordActionItem(
                         icon = Icons.Rounded.PlayArrow,
-                        label = "继续播放",
+                        label = stringResource(R.string.ui_recent_action_resume),
                         onClick = {
                             tvActionRecord = null
                             scope.launch { launchRecord(target, fromStart = false) }
@@ -465,7 +728,7 @@ fun RecentPlayScreen(
                     )
                     TvRecordActionItem(
                         icon = Icons.Rounded.Replay,
-                        label = "从头播放",
+                        label = stringResource(R.string.ui_recent_action_restart),
                         onClick = {
                             tvActionRecord = null
                             scope.launch { launchRecord(target, fromStart = true) }
@@ -473,7 +736,7 @@ fun RecentPlayScreen(
                     )
                     TvRecordActionItem(
                         icon = Icons.Rounded.DeleteOutline,
-                        label = "移除此记录",
+                        label = stringResource(R.string.ui_recent_action_remove_this),
                         isDestructive = true,
                         onClick = {
                             val idx = tvActionRecordIndex
@@ -491,7 +754,7 @@ fun RecentPlayScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { tvActionRecord = null }, modifier = Modifier.tvFocusHighlight()) {
-                    Text("关闭")
+                    Text(stringResource(R.string.ui_action_close))
                 }
             },
         )
@@ -500,8 +763,8 @@ fun RecentPlayScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("清空播放记录") },
-            text = { Text("将清除全部文件播放进度记录（不删除媒体源文件），是否继续？") },
+            title = { Text(stringResource(R.string.ui_recent_clear_dialog_title)) },
+            text = { Text(stringResource(R.string.ui_recent_clear_dialog_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -510,13 +773,13 @@ fun RecentPlayScreen(
                         viewModel.clearAll()
                     },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("清空") }
+                ) { Text(stringResource(R.string.ui_action_clear)) }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showClearConfirm = false },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
             },
         )
     }
@@ -544,11 +807,10 @@ private fun PhoneHeroContinueCard(
     onPlayFromStart: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val context = LocalContext.current
     val displayTitle = remember(record.title) { cleanMediaDisplayTitle(record.title) }
     val episodeBadge = remember(record.title) { formatEpisodeBadge(record.title) }
-    val remainingText = remember(record.position_ms, record.duration_ms) {
-        formatRemainingTime(record.position_ms, record.duration_ms)
-    }
+    val remainingText = formatRemainingTime(context, record.position_ms, record.duration_ms)
     val thumbnail = rememberPlaybackThumbnail(thumbnailStore, record.media_key, thumbVersion)
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -671,18 +933,21 @@ private fun PhoneHeroContinueCard(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("继续播放")
+                        Text(stringResource(R.string.ui_recent_action_resume))
                     }
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.ui_action_more_options_cd),
+                            )
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("从头播放") },
+                                text = { Text(stringResource(R.string.ui_recent_action_restart)) },
                                 leadingIcon = { Icon(Icons.Rounded.Replay, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -690,7 +955,7 @@ private fun PhoneHeroContinueCard(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("移除记录") },
+                                text = { Text(stringResource(R.string.ui_recent_action_remove)) },
                                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -714,11 +979,10 @@ private fun PhoneRecentCard(
     onPlayFromStart: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val context = LocalContext.current
     val displayTitle = remember(record.title) { cleanMediaDisplayTitle(record.title) }
     val episodeBadge = remember(record.title) { formatEpisodeBadge(record.title) }
-    val remainingText = remember(record.position_ms, record.duration_ms) {
-        formatRemainingTime(record.position_ms, record.duration_ms)
-    }
+    val remainingText = formatRemainingTime(context, record.position_ms, record.duration_ms)
     val thumbnail = rememberPlaybackThumbnail(thumbnailStore, record.media_key, thumbVersion)
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -805,14 +1069,17 @@ private fun PhoneRecentCard(
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.ui_action_more_options_cd),
+                    )
                 }
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("继续播放") },
+                        text = { Text(stringResource(R.string.ui_recent_action_resume)) },
                         leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
@@ -820,7 +1087,7 @@ private fun PhoneRecentCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("从头播放") },
+                        text = { Text(stringResource(R.string.ui_recent_action_restart)) },
                         leadingIcon = { Icon(Icons.Rounded.Replay, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
@@ -828,7 +1095,7 @@ private fun PhoneRecentCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("移除记录") },
+                        text = { Text(stringResource(R.string.ui_recent_action_remove)) },
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
@@ -851,11 +1118,10 @@ private fun TvContinueWatchingCard(
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val displayTitle = remember(record.title) { cleanMediaDisplayTitle(record.title) }
     val episodeBadge = remember(record.title) { formatEpisodeBadge(record.title) }
-    val remainingText = remember(record.position_ms, record.duration_ms) {
-        formatRemainingTime(record.position_ms, record.duration_ms)
-    }
+    val remainingText = formatRemainingTime(context, record.position_ms, record.duration_ms)
     val thumbnail = rememberPlaybackThumbnail(thumbnailStore, record.media_key, thumbVersion)
 
     Surface(
@@ -987,9 +1253,12 @@ private fun TvRecordActionItem(
     }
 }
 
+private const val RECENT_SEARCH_THRESHOLD = 15
+
 @Composable
 private fun SourceTagBadge(providerId: String) {
-    val presentation = remember(providerId) { resolveSourceBadgePresentation(providerId) }
+    val context = LocalContext.current
+    val presentation = resolveSourceBadgePresentation(context, providerId)
     Surface(
         color = if (presentation.providerMissing) {
             MaterialTheme.colorScheme.errorContainer

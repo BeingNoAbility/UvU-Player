@@ -37,7 +37,7 @@ class SiblingSubtitleLoader(
         var completed = false
         try {
             val parent = destination.parentFile
-            check(parent == null || parent.isDirectory || parent.mkdirs()) { "无法创建字幕临时目录" }
+            check(parent == null || parent.isDirectory || parent.mkdirs()) { "Failed to create subtitle temp directory" }
             if (candidate.fetch(destination)) {
                 completed = true
                 destination

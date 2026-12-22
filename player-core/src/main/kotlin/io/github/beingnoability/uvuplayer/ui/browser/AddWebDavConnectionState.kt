@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+import io.github.beingnoability.uvuplayer.domain.WebDavCustomHeaders
 import io.github.beingnoability.uvuplayer.webdav.WebDavUrlValidation
 import io.github.beingnoability.uvuplayer.webdav.validateWebDavBaseUrl
 
@@ -12,7 +13,7 @@ internal data class AddWebDavConnectionSubmission(
     val allowCleartext: Boolean,
 )
 
-/** 添加/编辑 WebDAV 连接表单状态；对齐 SMB 编辑态（留空保持原密码 + 使用空密码）与单连接自签 HTTPS。 */
+/** 添加/编辑 WebDAV 连接表单状态；对齐 SMB 编辑态（留空保持原密码 + 使用空密码）、单连接自签 HTTPS 与每连接自定义请求头。 */
 internal class AddWebDavConnectionState private constructor(
     private val connectionId: String,
     initialConnection: WebDavConnection? = null,
@@ -36,6 +37,12 @@ internal class AddWebDavConnectionState private constructor(
     var useEmptyPassword by mutableStateOf(false)
     // 编辑 URL 协议头时不破坏性抹零，仅在非 https:// 时隐藏控件并在测试/提交时按 isHttps 归一化
     var allowInsecureTls by mutableStateOf(initialConnection?.allowInsecureTls ?: false)
+    var customUserAgent by mutableStateOf(
+        initialConnection?.customHeaders?.let(WebDavCustomHeaders::extractUserAgent).orEmpty(),
+    )
+    var extraHeadersText by mutableStateOf(
+        initialConnection?.customHeaders?.let(WebDavCustomHeaders::formatExtraHeadersWithoutUserAgent).orEmpty(),
+    )
 
     private val requiresCredentialRecovery = initialConnection?.credentialUnavailable == true
 
@@ -44,6 +51,15 @@ internal class AddWebDavConnectionState private constructor(
 
     val urlValidation: WebDavUrlValidation
         get() = validateWebDavBaseUrl(baseUrl)
+
+    val customHeadersParse: WebDavCustomHeaders.ParseResult
+        get() = WebDavCustomHeaders.buildFromForm(customUserAgent, extraHeadersText)
+
+    val customHeadersError: String?
+        get() = customHeadersParse.errorMessage
+
+    val hasCustomHeadersConfigured: Boolean
+        get() = customUserAgent.isNotBlank() || extraHeadersText.isNotBlank()
 
     val isHttpsScheme: Boolean
         get() = baseUrl.trim().startsWith("https://", ignoreCase = true)
@@ -64,6 +80,7 @@ internal class AddWebDavConnectionState private constructor(
 
     val canTest: Boolean
         get() = urlValidation.isValid &&
+            customHeadersError == null &&
             (!requiresCredentialRecovery || password.isNotEmpty() || useEmptyPassword)
 
     val canSubmit: Boolean
@@ -73,6 +90,8 @@ internal class AddWebDavConnectionState private constructor(
     fun buildDraftForTest(): WebDavConnection? {
         val validation = urlValidation
         val normalizedUrl = validation.normalizedUrl ?: return null
+        val parsedHeaders = customHeadersParse
+        if (parsedHeaders.errorMessage != null) return null
         if (requiresCredentialRecovery && password.isEmpty() && !useEmptyPassword) return null
         return WebDavConnection(
             id = connectionId,
@@ -81,6 +100,7 @@ internal class AddWebDavConnectionState private constructor(
             username = username.trim(),
             password = effectivePassword,
             allowInsecureTls = normalizedUrl.startsWith("https://", ignoreCase = true) && allowInsecureTls,
+            customHeaders = parsedHeaders.headers,
         )
     }
 
@@ -88,6 +108,8 @@ internal class AddWebDavConnectionState private constructor(
     fun requestSubmit(): AddWebDavConnectionSubmission? {
         val validation = urlValidation
         val normalizedUrl = validation.normalizedUrl ?: return null
+        val parsedHeaders = customHeadersParse
+        if (parsedHeaders.errorMessage != null) return null
         if (name.isBlank()) return null
         if (requiresCredentialRecovery && password.isEmpty() && !useEmptyPassword) return null
         val connection = WebDavConnection(
@@ -97,6 +119,7 @@ internal class AddWebDavConnectionState private constructor(
             username = username.trim(),
             password = effectivePassword,
             allowInsecureTls = normalizedUrl.startsWith("https://", ignoreCase = true) && allowInsecureTls,
+            customHeaders = parsedHeaders.headers,
         )
         return if (validation.requiresCleartextConfirmation) {
             pendingCleartextConnection = connection

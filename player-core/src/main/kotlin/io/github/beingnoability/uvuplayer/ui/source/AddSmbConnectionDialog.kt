@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.source
 
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,11 +54,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.toDisplayMessage
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.smb.DiscoveredSmbService
 import io.github.beingnoability.uvuplayer.smb.SmbSource
+import io.github.beingnoability.uvuplayer.smb.rememberDiscoveredSmbServices
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
@@ -72,6 +80,7 @@ internal fun AddSmbConnectionDialog(
     busy: Boolean = false,
     operationError: String? = null,
 ) {
+    val context = LocalContext.current
     val isTv = rememberIsTvDevice()
     val scope = rememberCoroutineScope()
     var name by remember(initialConnection) { mutableStateOf(initialConnection?.name.orEmpty()) }
@@ -90,10 +99,11 @@ internal fun AddSmbConnectionDialog(
     var testHint by remember(initialConnection) { mutableStateOf<String?>(null) }
     var testJob by remember(initialConnection) { mutableStateOf<Job?>(null) }
     val initialFocusRequester = remember { FocusRequester() }
+    val discoveredServices by rememberDiscoveredSmbServices(enabled = !busy)
 
     val parsedPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
     val validPort = parsedPort != null
-    val canTest = host.isNotBlank() && share.isNotBlank() && username.isNotBlank() && validPort &&
+    val canTest = host.isNotBlank() && share.isNotBlank() && validPort &&
         smbPasswordReady(initialConnection, password, useEmptyPassword)
     val valid = name.isNotBlank() && canTest
 
@@ -114,9 +124,17 @@ internal fun AddSmbConnectionDialog(
         }
     }
 
+    fun applyDiscoveredService(svc: DiscoveredSmbService) {
+        host = svc.host
+        port = svc.port.toString()
+        if (name.isBlank()) name = svc.serviceName
+        testResult = null
+        testHint = null
+    }
+
     fun buildConnectionDraft(fallbackName: String = "SMB"): SmbConnection? {
         val portNum = parsedPort ?: return null
-        if (host.isBlank() || share.isBlank() || username.isBlank()) return null
+        if (host.isBlank() || share.isBlank()) return null
         return SmbConnection(
             id = initialConnection?.id ?: randomId(),
             name = name.trim().ifBlank { fallbackName },
@@ -139,7 +157,10 @@ internal fun AddSmbConnectionDialog(
         val draft = buildConnectionDraft()
         if (!canTest || draft == null) {
             testResult = null
-            testHint = "请先填写主机、端口、共享名与用户名"
+            testHint = context.localizedStringOrFallback(
+                R.string.ui_smb_test_incomplete_hint,
+                "Enter host, port, and share name first (leave username blank for guest access)",
+            )
             return
         }
         testResult = null
@@ -166,15 +187,17 @@ internal fun AddSmbConnectionDialog(
         }
     }
 
-    val titleText = if (initialConnection == null) "添加 SMB 连接" else "编辑 SMB 连接"
+    val titleText = stringResource(
+        if (initialConnection == null) R.string.ui_smb_add_title else R.string.ui_smb_edit_title,
+    )
     val submitAction: () -> Unit = {
         cancelTest()
         buildConnectionDraft(fallbackName = "")?.takeIf { it.name.isNotBlank() }?.let(onConfirm)
     }
 
     val testFeedbackText: String? = when {
-        isTesting -> "正在测试连接..."
-        testResult != null -> testResult!!.toDisplayMessage(isWebDavHttps = false)
+        isTesting -> stringResource(R.string.ui_conn_testing_status)
+        testResult != null -> testResult!!.toDisplayMessage(context, isWebDavHttps = false)
         else -> testHint
     }
     val testFeedbackColor = when (testResult) {
@@ -191,7 +214,9 @@ internal fun AddSmbConnectionDialog(
         ) {
             Icon(
                 imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                contentDescription = stringResource(
+                    if (passwordVisible) R.string.ui_conn_hide_password else R.string.ui_conn_show_password,
+                ),
             )
         }
     }
@@ -225,18 +250,32 @@ internal fun AddSmbConnectionDialog(
                             .imePadding(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (discoveredServices.isNotEmpty()) {
+                            SmbLanDiscoveryStrip(
+                                services = discoveredServices,
+                                enabled = !busy,
+                                onSelect = ::applyDiscoveredService,
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             SmbFormField(
-                                label = "名称",
+                                label = stringResource(R.string.ui_smb_field_name),
                                 value = name,
                                 modifier = Modifier.weight(1f).focusRequester(initialFocusRequester),
                                 enabled = !busy,
                                 isTv = true,
                             ) { name = it }
-                            SmbFormField("主机或 IP", host, modifier = Modifier.weight(1f), keyboardType = KeyboardType.Uri, enabled = !busy, isTv = true) {
+                            SmbFormField(
+                                stringResource(R.string.ui_smb_field_host),
+                                host,
+                                modifier = Modifier.weight(1f),
+                                keyboardType = KeyboardType.Uri,
+                                enabled = !busy,
+                                isTv = true,
+                            ) {
                                 host = it
                                 testResult = null
                             }
@@ -245,11 +284,24 @@ internal fun AddSmbConnectionDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            SmbFormField("端口", port, modifier = Modifier.weight(0.65f), keyboardType = KeyboardType.Number, enabled = !busy, isTv = true) {
+                            SmbFormField(
+                                stringResource(R.string.ui_smb_field_port),
+                                port,
+                                modifier = Modifier.weight(0.65f),
+                                keyboardType = KeyboardType.Number,
+                                enabled = !busy,
+                                isTv = true,
+                            ) {
                                 port = it
                                 testResult = null
                             }
-                            SmbFormField("共享名", share, modifier = Modifier.weight(1.35f), enabled = !busy, isTv = true) {
+                            SmbFormField(
+                                stringResource(R.string.ui_smb_field_share),
+                                share,
+                                modifier = Modifier.weight(1.35f),
+                                enabled = !busy,
+                                isTv = true,
+                            ) {
                                 share = it
                                 testResult = null
                             }
@@ -258,7 +310,14 @@ internal fun AddSmbConnectionDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            SmbFormField("用户名", username, modifier = Modifier.weight(1f), keyboardType = KeyboardType.Ascii, enabled = !busy, isTv = true) {
+                            SmbFormField(
+                                stringResource(R.string.ui_smb_field_username_guest_short),
+                                username,
+                                modifier = Modifier.weight(1f),
+                                keyboardType = KeyboardType.Ascii,
+                                enabled = !busy,
+                                isTv = true,
+                            ) {
                                 username = it
                                 testResult = null
                             }
@@ -269,7 +328,17 @@ internal fun AddSmbConnectionDialog(
                                     if (it.isNotEmpty()) useEmptyPassword = false
                                     testResult = null
                                 },
-                                label = { Text(if (initialConnection == null) "密码" else "密码（留空不变）") },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (initialConnection == null) {
+                                                R.string.ui_conn_field_password
+                                            } else {
+                                                R.string.ui_conn_field_password_keep_short
+                                            },
+                                        ),
+                                    )
+                                },
                                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = passwordEyeIcon,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
@@ -285,7 +354,7 @@ internal fun AddSmbConnectionDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SmbFormField(
-                                label = "域（可选）",
+                                label = stringResource(R.string.ui_smb_field_domain),
                                 value = domain,
                                 modifier = Modifier.weight(1f),
                                 keyboardType = KeyboardType.Ascii,
@@ -315,7 +384,10 @@ internal fun AddSmbConnectionDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Checkbox(checked = requireEncryption, onCheckedChange = null, enabled = !busy)
-                                    Text("要求 SMB3 加密", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        stringResource(R.string.ui_smb_require_encryption),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
                                 }
                                 if (initialConnection != null) {
                                     Row(
@@ -336,7 +408,10 @@ internal fun AddSmbConnectionDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Checkbox(checked = useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                                        Text("使用空密码", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            stringResource(R.string.ui_conn_use_empty_password),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
                                     }
                                 }
                             }
@@ -366,18 +441,30 @@ internal fun AddSmbConnectionDialog(
                             enabled = !busy,
                             onClick = ::runConnectionTest,
                             modifier = Modifier.tvFocusHighlight(),
-                        ) { Text(if (isTesting) "测试中..." else "测试连接") }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
+                                ),
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 enabled = !busy,
                                 onClick = safeDismiss,
                                 modifier = Modifier.tvFocusHighlight(),
-                            ) { Text("取消") }
+                            ) { Text(stringResource(R.string.ui_action_cancel)) }
                             TextButton(
                                 enabled = valid && !busy,
                                 onClick = submitAction,
                                 modifier = Modifier.tvFocusHighlight(),
-                            ) { Text(if (busy) "保存中..." else "确定") }
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -391,11 +478,18 @@ internal fun AddSmbConnectionDialog(
         title = { Text(titleText) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding()) {
-                SmbFormField("名称", name, enabled = !busy) { name = it }
-                SmbFormField("主机或 IP", host, keyboardType = KeyboardType.Uri, enabled = !busy) { host = it; testResult = null }
-                SmbFormField("端口", port, keyboardType = KeyboardType.Number, enabled = !busy) { port = it; testResult = null }
-                SmbFormField("共享名", share, enabled = !busy) { share = it; testResult = null }
-                SmbFormField("用户名", username, keyboardType = KeyboardType.Ascii, enabled = !busy) { username = it; testResult = null }
+                if (discoveredServices.isNotEmpty()) {
+                    SmbLanDiscoveryStrip(
+                        services = discoveredServices,
+                        enabled = !busy,
+                        onSelect = ::applyDiscoveredService,
+                    )
+                }
+                SmbFormField(stringResource(R.string.ui_smb_field_name), name, enabled = !busy) { name = it }
+                SmbFormField(stringResource(R.string.ui_smb_field_host), host, keyboardType = KeyboardType.Uri, enabled = !busy) { host = it; testResult = null }
+                SmbFormField(stringResource(R.string.ui_smb_field_port), port, keyboardType = KeyboardType.Number, enabled = !busy) { port = it; testResult = null }
+                SmbFormField(stringResource(R.string.ui_smb_field_share), share, enabled = !busy) { share = it; testResult = null }
+                SmbFormField(stringResource(R.string.ui_smb_field_username_guest), username, keyboardType = KeyboardType.Ascii, enabled = !busy) { username = it; testResult = null }
                 val focusManager = LocalFocusManager.current
                 TvFriendlyOutlinedTextField(
                     value = password,
@@ -404,7 +498,17 @@ internal fun AddSmbConnectionDialog(
                         if (it.isNotEmpty()) useEmptyPassword = false
                         testResult = null
                     },
-                    label = { Text(if (initialConnection == null) "密码" else "密码（留空保持不变）") },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (initialConnection == null) {
+                                    R.string.ui_conn_field_password
+                                } else {
+                                    R.string.ui_conn_field_password_keep
+                                },
+                            ),
+                        )
+                    },
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = passwordEyeIcon,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
@@ -429,10 +533,10 @@ internal fun AddSmbConnectionDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked = useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                        Text("使用空密码")
+                        Text(stringResource(R.string.ui_conn_use_empty_password))
                     }
                 }
-                SmbFormField("域（可选）", domain, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done, enabled = !busy) { domain = it; testResult = null }
+                SmbFormField(stringResource(R.string.ui_smb_field_domain), domain, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done, enabled = !busy) { domain = it; testResult = null }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -446,10 +550,10 @@ internal fun AddSmbConnectionDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(checked = requireEncryption, onCheckedChange = null, enabled = !busy)
-                    Text("要求 SMB3 加密")
+                    Text(stringResource(R.string.ui_smb_require_encryption))
                 }
                 Text(
-                    "默认启用签名协商；勾选后服务端不支持 SMB3 加密时连接会失败。",
+                    stringResource(R.string.ui_smb_encryption_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -480,13 +584,31 @@ internal fun AddSmbConnectionDialog(
                 TextButton(
                     enabled = canTest && !busy && !isTesting,
                     onClick = ::runConnectionTest,
-                ) { Text(if (isTesting) "测试中..." else "测试连接", maxLines = 1, softWrap = false) }
+                ) {
+                    Text(
+                        stringResource(
+                            if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy, onClick = safeDismiss) { Text("取消", maxLines = 1, softWrap = false) }
+                    TextButton(enabled = !busy, onClick = safeDismiss) {
+                        Text(stringResource(R.string.ui_action_cancel), maxLines = 1, softWrap = false)
+                    }
                     TextButton(
                         enabled = valid && !busy,
                         onClick = submitAction,
-                    ) { Text(if (busy) "保存中..." else "确定", maxLines = 1, softWrap = false) }
+                    ) {
+                        Text(
+                            stringResource(
+                                if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         },
@@ -498,8 +620,49 @@ internal fun smbPasswordReady(
     initialConnection: SmbConnection?,
     enteredPassword: String,
     useEmptyPassword: Boolean,
-): Boolean = initialConnection == null || useEmptyPassword ||
-    enteredPassword.isNotEmpty() || initialConnection.password.isNotEmpty()
+): Boolean = initialConnection == null ||
+    !initialConnection.credentialUnavailable ||
+    useEmptyPassword ||
+    enteredPassword.isNotEmpty() ||
+    initialConnection.password.isNotEmpty()
+
+@Composable
+private fun SmbLanDiscoveryStrip(
+    services: List<DiscoveredSmbService>,
+    enabled: Boolean,
+    onSelect: (DiscoveredSmbService) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.ui_smb_lan_discovery_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            services.forEach { svc ->
+                AssistChip(
+                    onClick = { onSelect(svc) },
+                    enabled = enabled,
+                    label = {
+                        val portSuffix = if (svc.port != 445) ":${svc.port}" else ""
+                        Text("${svc.serviceName} (${svc.host}$portSuffix)", maxLines = 1)
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                )
+            }
+        }
+    }
+}
 
 internal fun effectiveSmbPassword(
     enteredPassword: String,

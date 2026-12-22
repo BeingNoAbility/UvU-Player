@@ -19,7 +19,7 @@ class AndroidCredentialCipher : CredentialCipher {
 
         val iv = cipher.iv
         if (iv.size != IV_LENGTH_BYTES) {
-            throw IllegalStateException("Android Keystore 返回了非预期长度的 IV")
+            throw IllegalStateException("Android Keystore returned unexpected IV length")
         }
         val protectedBytes = iv + cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         PROTECTED_CREDENTIAL_PREFIX + Base64.encodeToString(protectedBytes, Base64.NO_WRAP)
@@ -36,7 +36,7 @@ class AndroidCredentialCipher : CredentialCipher {
             val encoded = protectedValue.removePrefix(PROTECTED_CREDENTIAL_PREFIX)
             val protectedBytes = Base64.decode(encoded, Base64.NO_WRAP)
             if (protectedBytes.size < IV_LENGTH_BYTES + GCM_TAG_LENGTH_BYTES) {
-                throw IllegalArgumentException("加密载荷过短")
+                throw IllegalArgumentException("Encrypted payload too short")
             }
 
             val iv = protectedBytes.copyOfRange(0, IV_LENGTH_BYTES)
@@ -55,7 +55,7 @@ class AndroidCredentialCipher : CredentialCipher {
         val existingKey = keyStore.getKey(KEY_ALIAS, null)
         if (existingKey != null) {
             return@synchronized existingKey as? SecretKey
-                ?: throw IllegalStateException("Android Keystore 中的凭据密钥类型无效")
+                ?: throw IllegalStateException("Invalid credential key type in Android Keystore")
         }
 
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER).run {
@@ -81,8 +81,8 @@ class AndroidCredentialCipher : CredentialCipher {
         const val IV_LENGTH_BYTES = 12
         const val GCM_TAG_LENGTH_BITS = 128
         const val GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8
-        const val PROTECT_ERROR_MESSAGE = "凭据加密失败"
-        const val UNPROTECT_ERROR_MESSAGE = "凭据解密失败"
+        const val PROTECT_ERROR_MESSAGE = "Failed to encrypt credentials"
+        const val UNPROTECT_ERROR_MESSAGE = "Failed to decrypt credentials"
         val KEY_LOCK = Any()
     }
 }

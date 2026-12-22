@@ -20,8 +20,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.launch
@@ -39,7 +41,7 @@ fun SettingsLoadingScreen() {
         ) {
             CircularProgressIndicator()
             Spacer(Modifier.height(12.dp))
-            Text("正在加载设置…")
+            Text(stringResource(R.string.ui_settings_loading))
         }
     }
 }
@@ -49,8 +51,8 @@ fun SettingsLoadErrorScreen(
     message: String,
     onRetry: () -> Unit,
     onUseDefaults: (() -> Unit)? = null,
-    title: String = "设置加载失败",
-    recoveryHint: String = "可重试，或使用默认设置继续（原设置不会在此刻被覆盖）",
+    title: String = stringResource(R.string.ui_settings_load_error_title),
+    recoveryHint: String = stringResource(R.string.ui_settings_load_error_hint),
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -80,12 +82,12 @@ fun SettingsLoadErrorScreen(
             )
             Spacer(Modifier.height(24.dp))
             Button(onClick = onRetry, modifier = Modifier.tvFocusHighlight()) {
-                Text("重试")
+                Text(stringResource(R.string.ui_action_retry))
             }
             if (onUseDefaults != null) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onUseDefaults, modifier = Modifier.tvFocusHighlight()) {
-                    Text("使用默认设置继续")
+                    Text(stringResource(R.string.ui_settings_use_defaults))
                 }
             }
         }
@@ -100,18 +102,18 @@ fun SettingsWriteFailureDialog(repository: SettingsRepository) {
 
     AlertDialog(
         onDismissRequest = { scope.launch { repository.dismissWriteFailure() } },
-        title = { Text("设置未保存") },
+        title = { Text(stringResource(R.string.ui_settings_save_failed_title)) },
         text = { Text(current.message) },
         confirmButton = {
             if (current.retryAvailable) {
                 TextButton(onClick = { scope.launch { repository.retryLastUpdate() } }) {
-                    Text("重试")
+                    Text(stringResource(R.string.ui_action_retry))
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = { scope.launch { repository.dismissWriteFailure() } }) {
-                Text("关闭")
+                Text(stringResource(R.string.ui_action_close))
             }
         },
     )

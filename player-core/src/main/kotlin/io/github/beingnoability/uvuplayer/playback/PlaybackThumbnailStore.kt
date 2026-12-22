@@ -241,7 +241,7 @@ class PlaybackThumbnailStore(
     private fun replaceAtomically(part: File, target: File) {
         if (part.renameTo(target)) return
         if (target.exists()) target.delete()
-        check(part.renameTo(target)) { "无法原子写入缩略图" }
+        check(part.renameTo(target)) { "Failed to write thumbnail atomically" }
     }
 
     private fun bumpVersion() {

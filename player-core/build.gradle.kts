@@ -65,6 +65,7 @@ android {
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -98,12 +99,20 @@ android {
         compose = true
     }
 
+    lint {
+        error += listOf("MissingTranslation", "StringFormatInvalid")
+        abortOnError = true
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
 }
 
 dependencies {
+    api(project(":player-core-spi"))
+    api(project(":player-core-ui-kit"))
+
     implementation(libs.kotlin.stdlib)
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
@@ -145,12 +154,19 @@ dependencies {
     testImplementation(kotlin("test-junit"))
     testImplementation("net.sf.kxml:kxml2:2.3.0")
     testImplementation(libs.sqldelight.sqlite.driver)
+
+    androidTestImplementation(kotlin("test"))
+    androidTestImplementation(libs.androidx.test.core.ktx)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 }
 
 sqldelight {
     databases {
         create("UvuPureDatabase") {
             packageName.set("io.github.beingnoability.uvuplayer.playback")
+            schemaOutputDirectory.set(file("src/main/sqldelight/databases"))
+            verifyMigrations.set(true)
         }
     }
 }

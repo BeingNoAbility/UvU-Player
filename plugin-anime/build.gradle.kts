@@ -23,6 +23,11 @@ android {
         compose = true
     }
 
+    lint {
+        error += listOf("MissingTranslation", "StringFormatInvalid")
+        abortOnError = true
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -30,7 +35,8 @@ android {
 
 dependencies {
     api(project(":plugin-anime-core"))
-    implementation(project(":player-core"))
+    implementation(project(":player-core-spi"))
+    implementation(project(":player-core-ui-kit"))
 
     implementation(libs.kotlin.stdlib)
     implementation(libs.coroutines.core)
@@ -62,9 +68,11 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
+    testImplementation(libs.ktor.okhttp)
 }
 
 tasks.withType<Test>().configureEach {
     outputs.file(layout.buildDirectory.file("spec-parity/canonical-settings-android.json"))
     outputs.file(layout.buildDirectory.file("spec-parity/canonical-spi-android.json"))
+    outputs.file(layout.buildDirectory.file("spec-parity/canonical-anime-plugin-android.json"))
 }

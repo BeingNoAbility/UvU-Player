@@ -101,10 +101,10 @@ class UvuNavRouteAndInitTest {
         )
         assertEquals(HomeRoute, homeRestored)
 
-        // 直接构造未编码旧值兼容
-        val direct = MediaBrowserRoute(providerId = "LOCAL", itemId = "/storage/emulated/0")
-        assertEquals("LOCAL", direct.decodeProviderId())
-        assertEquals("/storage/emulated/0", direct.decodeItemId())
+        // 未经编码的非法参数不再兼容，直接拒绝
+        val invalid = MediaBrowserRoute(providerId = "LOCAL", itemId = "/storage/emulated/0")
+        assertTrue(runCatching { invalid.decodeProviderId() }.isFailure)
+        assertTrue(runCatching { invalid.decodeItemId() }.isFailure)
     }
 
     @Test
@@ -155,11 +155,11 @@ class UvuNavRouteAndInitTest {
         PlayerExtensionHost.resetInitializationForTest()
         val extACount = AtomicInteger(0)
         val extBCount = AtomicInteger(0)
-        val extA = fakeExtension("test_nav_ext_a") {
+        val extA = fakeExtension("test.nav.ext_a") {
             delay(40)
             extACount.incrementAndGet()
         }
-        val extB = fakeExtension("test_nav_ext_b") {
+        val extB = fakeExtension("test.nav.ext_b") {
             extBCount.incrementAndGet()
         }
         registeredIds += extA.id
@@ -215,6 +215,7 @@ class UvuNavRouteAndInitTest {
         @Composable
         override fun BrowserContent(
             itemId: String,
+            initialPath: String?,
             onPlay: (PlayableMedia) -> Unit,
             onExit: () -> Unit,
         ) = Unit
@@ -274,6 +275,7 @@ class UvuNavRouteAndInitTest {
             storage = storage,
             secretStorage = secretStorage,
             appFilesDir = File(System.getProperty("java.io.tmpdir") ?: "/tmp"),
+            httpClientProvider = io.github.beingnoability.uvuplayer.extension.ExtensionHttpTlsRuntime,
         )
     }
 }

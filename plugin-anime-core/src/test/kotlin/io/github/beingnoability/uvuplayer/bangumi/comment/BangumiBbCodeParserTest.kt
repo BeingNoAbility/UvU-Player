@@ -1,5 +1,7 @@
 package io.github.beingnoability.uvuplayer.bangumi.comment
 
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichText
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichTextNode
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -14,10 +16,10 @@ class BangumiBbCodeParserTest {
             "[b]粗体[i]斜体[/i][/b] [url=https://bgm.tv/subject/1]链接[/url] [mask]剧透[/mask] (bgm38) (musume_04)",
         )
 
-        assertIs<BangumiRichTextNode.Styled>(parsed.nodes.first())
+        assertIs<CommentRichTextNode.Styled>(parsed.nodes.first())
         assertTrue(parsed.hasSpoiler)
-        assertTrue(parsed.nodes.any { it is BangumiRichTextNode.Link })
-        assertEquals(2, parsed.nodes.count { it is BangumiRichTextNode.Emoji })
+        assertTrue(parsed.nodes.any { it is CommentRichTextNode.Link })
+        assertEquals(2, parsed.nodes.count { it is CommentRichTextNode.Emoji })
     }
 
     @Test
@@ -36,8 +38,8 @@ class BangumiBbCodeParserTest {
             "[url=javascript:alert(1)]危险[/url][img]https://example.com/a.png[/img][img]file:///tmp/a.png[/img]",
         )
 
-        assertTrue(parsed.nodes.none { it is BangumiRichTextNode.Link })
-        val images = parsed.nodes.filterIsInstance<BangumiRichTextNode.ImagePlaceholder>()
+        assertTrue(parsed.nodes.none { it is CommentRichTextNode.Link })
+        val images = parsed.nodes.filterIsInstance<CommentRichTextNode.ImagePlaceholder>()
         assertEquals("https://example.com/a.png", images[0].url)
         assertNull(images[1].url)
     }
@@ -104,7 +106,7 @@ class BangumiBbCodeParserTest {
     @Test
     fun `文字表情含特殊字符被解析为Emoji节点`() {
         val parsed = BangumiBbCodeParser.parse("哈哈哈 (=w=) (= =') (T_T) (bgm1) (blake_03)")
-        val emojis = parsed.nodes.filterIsInstance<BangumiRichTextNode.Emoji>()
+        val emojis = parsed.nodes.filterIsInstance<CommentRichTextNode.Emoji>()
         assertEquals(listOf("=w=", "= ='", "T_T", "bgm1", "blake_03"), emojis.map { it.code })
     }
 
@@ -116,7 +118,7 @@ class BangumiBbCodeParserTest {
             "[photo=162794]89/20/905741_IhKxi.jpg[/photo]",
             imageBaseUrl = "https://lain.bgm.tv",
         )
-        val image = assertIs<BangumiRichTextNode.ImagePlaceholder>(parsed.nodes.single())
+        val image = assertIs<CommentRichTextNode.ImagePlaceholder>(parsed.nodes.single())
         assertEquals("https://lain.bgm.tv/pic/photo/l/89/20/905741_IhKxi.jpg", image.url)
     }
 
@@ -126,7 +128,7 @@ class BangumiBbCodeParserTest {
             "[photo]89/20/905741_IhKxi.jpg[/photo]",
             imageBaseUrl = "https://lain.bangumi.lol",
         )
-        val image = assertIs<BangumiRichTextNode.ImagePlaceholder>(parsed.nodes.single())
+        val image = assertIs<CommentRichTextNode.ImagePlaceholder>(parsed.nodes.single())
         assertEquals("https://lain.bangumi.lol/pic/photo/l/89/20/905741_IhKxi.jpg", image.url)
     }
 
@@ -136,7 +138,7 @@ class BangumiBbCodeParserTest {
             "[photo]../../etc/passwd[/photo][photo]/abs/path.jpg[/photo][photo]https://evil.com/x.jpg[/photo][photo]a//b.jpg[/photo]",
         )
         // 与 img 语义一致: 标签合法但路径校验失败 → ImagePlaceholder(null), 渲染为"[无效图片]"
-        val images = parsed.nodes.filterIsInstance<BangumiRichTextNode.ImagePlaceholder>()
+        val images = parsed.nodes.filterIsInstance<CommentRichTextNode.ImagePlaceholder>()
         assertEquals(4, images.size)
         assertTrue(images.all { it.url == null }, "危险路径不产出有效图片 URL")
     }
@@ -144,19 +146,19 @@ class BangumiBbCodeParserTest {
     @Test
     fun `photo无闭合回落文本`() {
         val parsed = BangumiBbCodeParser.parse("[photo=1]89/20/x.jpg 没有闭合")
-        assertTrue(parsed.nodes.none { it is BangumiRichTextNode.ImagePlaceholder })
+        assertTrue(parsed.nodes.none { it is CommentRichTextNode.ImagePlaceholder })
         assertTrue(parsed.plainText().contains("[photo=1]"))
     }
 
-    private fun BangumiRichText.plainText(): String = buildString {
-        fun appendNodes(nodes: List<BangumiRichTextNode>) {
+    private fun CommentRichText.plainText(): String = buildString {
+        fun appendNodes(nodes: List<CommentRichTextNode>) {
             nodes.forEach { node ->
                 when (node) {
-                    is BangumiRichTextNode.Text -> append(node.value)
-                    is BangumiRichTextNode.Styled -> appendNodes(node.children)
-                    is BangumiRichTextNode.Link -> appendNodes(node.children)
-                    is BangumiRichTextNode.ImagePlaceholder -> append(node.url.orEmpty())
-                    is BangumiRichTextNode.Emoji -> append(node.code)
+                    is CommentRichTextNode.Text -> append(node.value)
+                    is CommentRichTextNode.Styled -> appendNodes(node.children)
+                    is CommentRichTextNode.Link -> appendNodes(node.children)
+                    is CommentRichTextNode.ImagePlaceholder -> append(node.url.orEmpty())
+                    is CommentRichTextNode.Emoji -> append(node.code)
                 }
             }
         }

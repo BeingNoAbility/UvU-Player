@@ -15,8 +15,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
@@ -34,6 +36,9 @@ internal fun SiblingSubtitleDialog(
     playTitle: String,
     onSelect: (SiblingSubtitleLoader.Candidate) -> Unit,
     onDismiss: () -> Unit,
+    title: String = stringResource(R.string.player_sibling_sub_title),
+    emptyMessage: String = stringResource(R.string.player_sibling_sub_empty),
+    onPickLocalFile: (() -> Unit)? = null,
 ) {
     val currentEpisode = remember(playTitle) { extractSimpleEpisodeToken(playTitle) }
     val ordered = remember(candidates, currentEpisode) {
@@ -52,11 +57,11 @@ internal fun SiblingSubtitleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择同目录字幕") },
+        title = { Text(title) },
         text = {
             if (ordered.isEmpty()) {
                 Text(
-                    text = "当前目录未找到可加载的字幕文件",
+                    text = emptyMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -87,7 +92,19 @@ internal fun SiblingSubtitleDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            if (onPickLocalFile != null) {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onPickLocalFile()
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text(stringResource(R.string.player_sibling_sub_pick_local))
+                }
+            }
+        },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
@@ -95,7 +112,7 @@ internal fun SiblingSubtitleDialog(
                     .then(if (ordered.isEmpty()) Modifier.focusRequester(initialFocusRequester) else Modifier)
                     .tvFocusHighlight(),
             ) {
-                Text("取消")
+                Text(stringResource(R.string.player_btn_cancel))
             }
         },
     )

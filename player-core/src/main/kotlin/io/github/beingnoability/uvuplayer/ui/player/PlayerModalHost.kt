@@ -3,7 +3,10 @@ package io.github.beingnoability.uvuplayer.ui.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
 import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -49,12 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
@@ -166,10 +172,31 @@ internal fun ColumnScope.PlayerPortraitCompanionPane(
     onSelectCompanionExtId: (String) -> Unit,
     collapsed: Boolean = false,
 ) {
+    val context = LocalContext.current
     val companionCtrl = activeCompanionId?.let { controllers[it] } ?: return
     if (collapsed) {
-        Box(modifier = Modifier.fillMaxWidth().wrapContentHeight()) {
-            companionCtrl.PortraitCompanionContent(Modifier.fillMaxWidth())
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        ) {
+            if (portraitCompanionExtIds.size > 1) {
+                val selectedTabIdx = portraitCompanionExtIds.indexOf(activeCompanionId).coerceAtLeast(0)
+                SecondaryTabRow(selectedTabIndex = selectedTabIdx) {
+                    portraitCompanionExtIds.forEach { extId ->
+                        val title = extensions.firstOrNull { it.id == extId }?.resolveShortDisplayName(context) ?: extId
+                        Tab(
+                            selected = extId == activeCompanionId,
+                            onClick = { onSelectCompanionExtId(extId) },
+                            text = { Text(title, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().wrapContentHeight()) {
+                companionCtrl.PortraitCompanionContent(Modifier.fillMaxWidth())
+            }
         }
         return
     }
@@ -185,7 +212,7 @@ internal fun ColumnScope.PlayerPortraitCompanionPane(
             val selectedTabIdx = portraitCompanionExtIds.indexOf(activeCompanionId).coerceAtLeast(0)
             SecondaryTabRow(selectedTabIndex = selectedTabIdx) {
                 portraitCompanionExtIds.forEach { extId ->
-                    val title = extensions.firstOrNull { it.id == extId }?.displayName ?: extId
+                    val title = extensions.firstOrNull { it.id == extId }?.resolveShortDisplayName(context) ?: extId
                     Tab(
                         selected = extId == activeCompanionId,
                         onClick = { onSelectCompanionExtId(extId) },
@@ -341,7 +368,13 @@ internal fun BoxScope.PlayerGlobalOverlays(
             } else {
                 PlaybackEngineKind.MEDIA3
             }
-            val alternateLabel = if (targetEngine == PlaybackEngineKind.MPV) "兼容内核 (MPV)" else "Media3 主核"
+            val alternateLabel = stringResource(
+                if (targetEngine == PlaybackEngineKind.MPV) {
+                    R.string.player_engine_mpv_label
+                } else {
+                    R.string.player_engine_media3_label
+                },
+            )
             PlaybackErrorOverlay(
                 error = err,
                 onRetry = onRetry,
@@ -372,7 +405,8 @@ internal fun PlayerModalHost(
     onDismissMoreActionsDrawer: () -> Unit = {},
     controlsUiModel: PlayerControlsUiModel? = null,
     controlCallbacks: PlayerControlCallbacks? = null,
-    onPickExternalSubtitle: () -> Unit,
+    onPickExternalSubtitle: (() -> Unit)?,
+    onPickSecondaryLocalSubtitle: (() -> Unit)? = null,
     mediaInfo: MediaInfo? = null,
     hasExtensions: Boolean = false,
     onSwitchSessionEngine: ((PlaybackEngineKind) -> Unit)? = null,
@@ -382,8 +416,7 @@ internal fun PlayerModalHost(
     UvUPlayerOverlayTheme(isTv = isTv) {
         val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         val useRightDrawer = isTv || isLandscape
-        val showHdrBrightnessSlider = mediaInfo?.hdrInfo?.isHDR == true &&
-            (activeEngineKind == PlaybackEngineKind.MEDIA3 || hasExtensions)
+        val showHdrBrightnessSlider = mediaInfo?.hdrInfo?.isHDR == true
 
         if (useRightDrawer) {
             AnimatedVisibility(
@@ -402,6 +435,18 @@ internal fun PlayerModalHost(
                     onPickSiblingSubtitle = {
                         viewModel.openSiblingSubtitlePicker(onDismissSettingsSheet)
                     },
+                    onPickSecondarySubtitle = {
+                        viewModel.openSecondarySiblingSubtitlePicker(
+                            onOpened = onDismissSettingsSheet,
+                            onFallbackLocalPicker = onPickSecondaryLocalSubtitle,
+                        )
+                    },
+                    onClearSecondarySubtitle = viewModel::clearSecondarySubtitle,
+                    secondarySubName = sessionState.secondarySubName,
+                    secondarySubPosition = sessionState.secondarySubPosition,
+                    onSecondarySubPositionChange = viewModel::updateSecondarySubPosition,
+                    secondarySubScale = sessionState.secondarySubScale,
+                    onSecondarySubScaleChange = viewModel::updateSecondarySubScale,
                     onSelectSubtitle = viewModel::selectSubtitleTrack,
                     onSelectAudio = viewModel::selectAudioTrack,
                     onSelectSpeed = viewModel::selectSpeed,
@@ -409,12 +454,18 @@ internal fun PlayerModalHost(
                     onSelectAudioOutput = viewModel::selectAudioOutput,
                     onDismiss = onDismissSettingsSheet,
                     scale = sessionState.subScale,
+                    subColor = sessionState.subColor,
                     borderSize = sessionState.subBorder,
                     bold = sessionState.subBold,
+                    subPosition = sessionState.subPosition,
+                    subBackgroundBox = sessionState.subBackgroundBox,
                     subStyleOverride = sessionState.subStyleOverride,
                     onScaleChange = viewModel::updateSubScale,
+                    onSubColorChange = viewModel::updateSubColor,
                     onBorderChange = viewModel::updateSubBorder,
                     onBoldChange = viewModel::updateSubBold,
+                    onSubPositionChange = viewModel::updateSubPosition,
+                    onSubBackgroundBoxChange = viewModel::updateSubBackgroundBox,
                     onSubStyleOverrideChange = viewModel::updateSubStyleOverride,
                     subDelaySec = sessionState.subDelaySec,
                     onAdjustSubDelay = viewModel::adjustSubDelay,
@@ -422,6 +473,11 @@ internal fun PlayerModalHost(
                     audioDelayMs = sessionState.audioDelayMs,
                     onAdjustAudioDelayMs = viewModel::adjustAudioDelayMs,
                     onResetAudioDelayMs = viewModel::resetAudioDelayMs,
+                    audioVolumeBoostPercent = sessionState.audioVolumeBoostPercent,
+                    onAudioVolumeBoostChange = viewModel::updateAudioVolumeBoostPercent,
+                    nightAudioDrc = sessionState.nightAudioDrc,
+                    onNightAudioDrcChange = viewModel::updateNightAudioDrc,
+                    audioPassthroughActive = mediaInfo?.audioPassthroughActive == true,
                     showHdrBrightnessSlider = showHdrBrightnessSlider,
                     hdrOverlayBrightness = sessionState.hdrOverlayBrightness,
                     onHdrOverlayBrightnessChange = viewModel::updateHdrOverlayBrightness,
@@ -450,6 +506,18 @@ internal fun PlayerModalHost(
                 onPickSiblingSubtitle = {
                     viewModel.openSiblingSubtitlePicker(onDismissSettingsSheet)
                 },
+                onPickSecondarySubtitle = {
+                    viewModel.openSecondarySiblingSubtitlePicker(
+                        onOpened = onDismissSettingsSheet,
+                        onFallbackLocalPicker = onPickSecondaryLocalSubtitle,
+                    )
+                },
+                onClearSecondarySubtitle = viewModel::clearSecondarySubtitle,
+                secondarySubName = sessionState.secondarySubName,
+                secondarySubPosition = sessionState.secondarySubPosition,
+                onSecondarySubPositionChange = viewModel::updateSecondarySubPosition,
+                secondarySubScale = sessionState.secondarySubScale,
+                onSecondarySubScaleChange = viewModel::updateSecondarySubScale,
                 onSelectSubtitle = viewModel::selectSubtitleTrack,
                 onSelectAudio = viewModel::selectAudioTrack,
                 onSelectSpeed = viewModel::selectSpeed,
@@ -457,12 +525,18 @@ internal fun PlayerModalHost(
                 onSelectAudioOutput = viewModel::selectAudioOutput,
                 onDismiss = onDismissSettingsSheet,
                 scale = sessionState.subScale,
+                subColor = sessionState.subColor,
                 borderSize = sessionState.subBorder,
                 bold = sessionState.subBold,
+                subPosition = sessionState.subPosition,
+                subBackgroundBox = sessionState.subBackgroundBox,
                 subStyleOverride = sessionState.subStyleOverride,
                 onScaleChange = viewModel::updateSubScale,
+                onSubColorChange = viewModel::updateSubColor,
                 onBorderChange = viewModel::updateSubBorder,
                 onBoldChange = viewModel::updateSubBold,
+                onSubPositionChange = viewModel::updateSubPosition,
+                onSubBackgroundBoxChange = viewModel::updateSubBackgroundBox,
                 onSubStyleOverrideChange = viewModel::updateSubStyleOverride,
                 subDelaySec = sessionState.subDelaySec,
                 onAdjustSubDelay = viewModel::adjustSubDelay,
@@ -470,6 +544,11 @@ internal fun PlayerModalHost(
                 audioDelayMs = sessionState.audioDelayMs,
                 onAdjustAudioDelayMs = viewModel::adjustAudioDelayMs,
                 onResetAudioDelayMs = viewModel::resetAudioDelayMs,
+                audioVolumeBoostPercent = sessionState.audioVolumeBoostPercent,
+                onAudioVolumeBoostChange = viewModel::updateAudioVolumeBoostPercent,
+                nightAudioDrc = sessionState.nightAudioDrc,
+                onNightAudioDrcChange = viewModel::updateNightAudioDrc,
+                audioPassthroughActive = mediaInfo?.audioPassthroughActive == true,
                 showHdrBrightnessSlider = showHdrBrightnessSlider,
                 hdrOverlayBrightness = sessionState.hdrOverlayBrightness,
                 onHdrOverlayBrightnessChange = viewModel::updateHdrOverlayBrightness,
@@ -531,7 +610,7 @@ internal fun PlayerModalHost(
                     containerWidthDp = containerWidthDp,
                     hasQueue = controlCallbacks.onOpenEpisodeQueue != null,
                 )
-                controlsUiModel.visibleExtensionActions.drop(directCount)
+                partitionTvExtensionActions(controlsUiModel.visibleExtensionActions, directCount).overflowActions
             } else {
                 emptyList()
             }
@@ -547,6 +626,7 @@ internal fun PlayerModalHost(
                         overflowExtensionActions = overflowExt,
                         onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
                         onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
+                        onSelectSleepTimer = controlCallbacks.onSelectSleepTimer,
                         onSeekToChapter = controlCallbacks.onSeekToChapter,
                         onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
                         onToggleInfo = controlCallbacks.onToggleInfo,
@@ -565,6 +645,7 @@ internal fun PlayerModalHost(
                     overflowExtensionActions = overflowExt,
                     onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
                     onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
+                    onSelectSleepTimer = controlCallbacks.onSelectSleepTimer,
                     onSeekToChapter = controlCallbacks.onSeekToChapter,
                     onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
                     onToggleInfo = controlCallbacks.onToggleInfo,
@@ -575,9 +656,17 @@ internal fun PlayerModalHost(
         }
 
         if (sessionState.showSiblingSubDialog) {
+            val forSecondary = sessionState.siblingSubDialogForSecondary
             SiblingSubtitleDialog(
                 candidates = sessionState.siblingSubs,
                 playTitle = playTitle,
+                title = stringResource(
+                    if (forSecondary) R.string.player_sibling_sub_secondary_title else R.string.player_sibling_sub_title,
+                ),
+                emptyMessage = stringResource(
+                    if (forSecondary) R.string.player_sibling_sub_secondary_empty else R.string.player_sibling_sub_empty,
+                ),
+                onPickLocalFile = if (forSecondary) onPickSecondaryLocalSubtitle else onPickExternalSubtitle,
                 onSelect = viewModel::selectSiblingSubtitle,
                 onDismiss = { viewModel.setShowSiblingSubDialog(false) },
             )
@@ -592,6 +681,7 @@ internal fun PlayerModalHost(
 @Stable
 internal class PortraitOrientationController(
     private val activity: Activity?,
+    private val isInPipModeProvider: () -> Boolean = { false },
 ) {
     var fullscreenRequested by mutableStateOf(false)
         private set
@@ -601,18 +691,24 @@ internal class PortraitOrientationController(
     fun enterFullscreen() {
         fullscreenRequested = true
         awaitingPortraitRelease = false
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (!isInPipModeProvider()) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
     }
 
     fun exitFullscreen() {
         fullscreenRequested = false
         awaitingPortraitRelease = true
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        if (!isInPipModeProvider()) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
     }
 
     fun releaseOrientationLock() {
         awaitingPortraitRelease = false
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (!isInPipModeProvider()) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
 }
 
@@ -620,10 +716,12 @@ internal class PortraitOrientationController(
 internal fun rememberPortraitOrientationController(
     activity: Activity?,
     orientation: Int,
+    isInPipMode: Boolean = false,
 ): PortraitOrientationController {
-    val controller = remember(activity) { PortraitOrientationController(activity) }
-    LaunchedEffect(orientation, controller.awaitingPortraitRelease) {
-        if (controller.awaitingPortraitRelease && orientation == Configuration.ORIENTATION_PORTRAIT) {
+    val latestPipMode = androidx.compose.runtime.rememberUpdatedState(isInPipMode)
+    val controller = remember(activity) { PortraitOrientationController(activity) { latestPipMode.value } }
+    LaunchedEffect(orientation, controller.awaitingPortraitRelease, isInPipMode) {
+        if (!isInPipMode && controller.awaitingPortraitRelease && orientation == Configuration.ORIENTATION_PORTRAIT) {
             delay(350)
             controller.releaseOrientationLock()
         }
@@ -643,6 +741,8 @@ internal fun PlayerWindowSideEffects(
     mediaInfo: MediaInfo?,
     isTv: Boolean = false,
     tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
+    activeEngineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3,
+    videoSurfaceView: SurfaceView? = null,
 ) {
     DisposableEffect(state.paused, state.status) {
         activity?.window?.let { window ->
@@ -692,6 +792,43 @@ internal fun PlayerWindowSideEffects(
             }
         }
     }
+    // TV 端 MPV 兼容核无黑屏刷新率匹配（API 31+ `CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS`，API 30 使用 2 参 `setFrameRate`）
+    LaunchedEffect(isTv, activeEngineKind, tvRefreshRateMode, videoFps, videoSurfaceView) {
+        if (!isTv || activeEngineKind != PlaybackEngineKind.MPV || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return@LaunchedEffect
+        }
+        val surface = videoSurfaceView?.holder?.surface?.takeIf { it.isValid } ?: return@LaunchedEffect
+        runCatching {
+            if (tvRefreshRateMode == TvRefreshRateMode.SEAMLESS_ONLY && videoFps > 10.0) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    surface.setFrameRate(
+                        videoFps.toFloat(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                    )
+                } else {
+                    surface.setFrameRate(
+                        videoFps.toFloat(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    )
+                }
+            } else if (tvRefreshRateMode == TvRefreshRateMode.OFF) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    surface.setFrameRate(
+                        0f,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                    )
+                } else {
+                    surface.setFrameRate(
+                        0f,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    )
+                }
+            }
+        }
+    }
+
     DisposableEffect(activity, isTv) {
         onDispose {
             if (isTv && activity != null) {
@@ -780,6 +917,7 @@ internal fun BoxScope.PlayerControlsLayer(
             gestureState = gestureState,
             longPressSpeed = uiModel.longPressSpeed,
             isPortraitCompanion = uiModel.isPortraitCompanion,
+            chapters = uiModel.chapters,
         )
     }
 }
@@ -796,7 +934,9 @@ internal fun executeTopOverlayClose(
     onCloseAutoNextCountdown: () -> Unit = {},
     onClosePlaybackError: () -> Unit,
 ): Boolean = when (resolveTopOverlayCloseAction(overlayState)) {
-    TopOverlayCloseAction.CLOSE_EXTENSION_MODAL -> controllers.values.any { it.requestCloseModal() }
+    TopOverlayCloseAction.CLOSE_EXTENSION_MODAL -> controllers.values.any {
+        runCatching { it.requestCloseModal() }.getOrDefault(false)
+    }
     TopOverlayCloseAction.CLOSE_SIDE_DRAWER -> {
         onCloseSideDrawer()
         true
@@ -839,6 +979,10 @@ internal fun dispatchPlayerHardwareKeyDown(
     state: PlayerState,
     showControls: Boolean,
     overlayState: PlayerOverlayState,
+    hasPendingBlindSeek: Boolean = false,
+    onStepBlindSeek: ((Long) -> Unit)? = null,
+    onCancelBlindSeek: () -> Boolean = { false },
+    onStopAndExit: () -> Unit = {},
     onSetShowControls: (Boolean) -> Unit,
     onSetShowInfoPanel: (Boolean) -> Unit,
     onCloseTopOverlay: () -> Boolean,
@@ -852,6 +996,7 @@ internal fun dispatchPlayerHardwareKeyDown(
         hudVisible = showControls,
         hasModalOrDrawer = overlayState.hasAnyModal,
         infoPanelOnlyOpen = overlayState.infoPanelOnlyOpen,
+        hasPendingBlindSeek = hasPendingBlindSeek,
     )
     return when (action.command) {
         TvRemoteKeyCommand.PLAY_PAUSE -> {
@@ -869,20 +1014,32 @@ internal fun dispatchPlayerHardwareKeyDown(
             onRenewControlsDeadline(true)
             true
         }
+        TvRemoteKeyCommand.STOP_AND_EXIT -> {
+            onCancelBlindSeek()
+            viewModel.prepareForExit()
+            onStopAndExit()
+            true
+        }
         TvRemoteKeyCommand.SEEK_DELTA -> {
-            val base = viewModel.engine.position.value
-            val target = (base + action.seekDeltaMs).coerceIn(0L, state.durationMs.coerceAtLeast(0L))
-            viewModel.performSeekTo(target)
-            viewModel.showToast("跳转至 ${formatTimeMs(target)}")
+            if (onStepBlindSeek != null) {
+                onStepBlindSeek(action.seekDeltaMs)
+            } else {
+                val base = viewModel.engine.position.value
+                val target = (base + action.seekDeltaMs).coerceIn(0L, state.durationMs.coerceAtLeast(0L))
+                viewModel.performSeekTo(target)
+                viewModel.showSeekToast(target)
+            }
             onRenewControlsDeadline(false)
             true
         }
         TvRemoteKeyCommand.PREVIOUS_EPISODE -> {
+            onCancelBlindSeek()
             viewModel.selectPreviousEpisode()
             onRenewControlsDeadline(false)
             true
         }
         TvRemoteKeyCommand.NEXT_EPISODE -> {
+            onCancelBlindSeek()
             viewModel.selectNextEpisode()
             onRenewControlsDeadline(false)
             true
@@ -906,6 +1063,7 @@ internal fun dispatchPlayerHardwareKeyDown(
         }
         TvRemoteKeyCommand.CLOSE_TOP_OVERLAY -> {
             when {
+                onCancelBlindSeek() -> Unit
                 onCloseTopOverlay() -> Unit
                 onCancelActiveScrub() -> Unit
                 showControls -> onSetShowControls(false)
@@ -913,7 +1071,9 @@ internal fun dispatchPlayerHardwareKeyDown(
             true
         }
         TvRemoteKeyCommand.FORWARD_TO_EXTENSION -> {
-            sessionState.controllers.values.any { ctrl -> ctrl.onKeyEvent(keyEvent.keyCode) }
+            sessionState.controllers.values.any { ctrl ->
+                runCatching { ctrl.onKeyEvent(keyEvent.keyCode) }.getOrDefault(false)
+            }
         }
         TvRemoteKeyCommand.NONE -> {
             if (showControls && !overlayState.hasAnyModal) {

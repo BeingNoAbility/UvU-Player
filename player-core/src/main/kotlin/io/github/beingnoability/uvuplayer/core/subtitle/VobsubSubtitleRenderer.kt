@@ -374,12 +374,16 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
         }
     }
 
-    fun openExternal(idxText: String, subByteSource: MediaByteSource) {
+    fun openExternal(
+        idxText: String,
+        subByteSource: MediaByteSource,
+        requestedTrackIndex: Int? = null,
+    ) {
         synchronized(ioLock) {
             runCatching { subSource?.close() }
             synchronized(stateLock) {
                 clearInternalLocked()
-                header = parseIdx(idxText)
+                header = parseIdx(idxText, requestedTrackIndex = requestedTrackIndex)
             }
             subSource = subByteSource
         }

@@ -101,7 +101,7 @@ class AndroidLocalDirectoryRepository internal constructor(
             }
         } else {
             mutationMutex.withLock {
-                require(uri.isNotBlank()) { "LOCAL 媒体库必须提供非空 SAF URI" }
+                require(uri.isNotBlank()) { "LOCAL media library requires a non-blank SAF URI" }
                 val alreadyGranted = grantAccess.hasReadGrant(uri)
                 var grantedByThisCall = false
                 if (!alreadyGranted) {
@@ -138,7 +138,7 @@ class AndroidLocalDirectoryRepository internal constructor(
             }
         } else {
             mutationMutex.withLock {
-                require(uri.isNotBlank()) { "LOCAL 媒体库必须提供非空 SAF URI" }
+                require(uri.isNotBlank()) { "LOCAL media library requires a non-blank SAF URI" }
                 val result = try {
                     val newList = loadAllLocked().filterNot { it.uri == uri }
                     saveLocked(newList)

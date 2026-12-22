@@ -121,6 +121,7 @@ internal class UvuSubtitleRenderer(
             MimeTypes.APPLICATION_VOBSUB,
             MimeTypes.APPLICATION_SUBRIP,
             MimeTypes.TEXT_VTT,
+            MimeTypes.APPLICATION_TX3G,
             -> true
             else -> false
         }

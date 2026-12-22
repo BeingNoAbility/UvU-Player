@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="enum_startup_home_media_source">媒体源</string>
+    <string name="enum_startup_home_recent">继续观看</string>
+
+    <string name="enum_end_behavior_auto_next">自动下一集</string>
+    <string name="enum_end_behavior_pause">播完暂停</string>
+
+    <string name="enum_engine_auto">自动（推荐）</string>
+    <string name="enum_engine_media3">Media3（硬解 / HDR / 省电）</string>
+    <string name="enum_engine_mpv">兼容内核 (MPV)</string>
+
+    <string name="enum_passthrough_auto">自动探测</string>
+    <string name="enum_passthrough_force">强制直通</string>
+    <string name="enum_passthrough_off">关闭（始终解码为 PCM）</string>
+
+    <string name="enum_refresh_rate_seamless">仅无黑屏切换（推荐）</string>
+    <string name="enum_refresh_rate_always">强制匹配（可能短暂黑屏）</string>
+    <string name="enum_refresh_rate_off">关闭</string>
+
+    <string name="enum_sort_default">默认</string>
+    <string name="enum_sort_default_desc">文件夹在前, 名称 A-Z</string>
+    <string name="enum_sort_name_asc">名称 A-Z</string>
+    <string name="enum_sort_name_asc_desc">所有项目按名称升序</string>
+    <string name="enum_sort_name_desc">名称 Z-A</string>
+    <string name="enum_sort_name_desc_desc">所有项目按名称降序</string>
+    <string name="enum_sort_modified_desc">最新修改</string>
+    <string name="enum_sort_modified_desc_desc">最近修改的项目在前</string>
+    <string name="enum_sort_modified_asc">最旧修改</string>
+    <string name="enum_sort_modified_asc_desc">最早修改的项目在前</string>
+    <string name="enum_sort_size_desc">最大文件</string>
+    <string name="enum_sort_size_desc_desc">文件大小从大到小</string>
+    <string name="enum_sort_size_asc">最小文件</string>
+    <string name="enum_sort_size_asc_desc">文件大小从小到大</string>
+
+    <string name="enum_search_target_folder">文件夹</string>
+    <string name="enum_search_target_video">视频文件</string>
+    <string name="enum_search_depth_current">仅当前</string>
+    <string name="enum_search_depth_levels">%1$d 层</string>
+
+    <string name="enum_hwdec_auto_copy">自动安全硬解 (auto-copy)</string>
+    <string name="enum_hwdec_mediacodec_copy">MediaCodec 拷回</string>
+    <string name="enum_hwdec_mediacodec">MediaCodec 零拷贝直出</string>
+    <string name="enum_hwdec_no">软件解码</string>
+
+    <string name="enum_audio_out_audiotrack">AudioTrack (兼容性最佳)</string>
+    <string name="enum_audio_out_aaudio">AAudio (低延迟)</string>
+
+    <string name="enum_sub_style_no">保留特效 (推荐)</string>
+    <string name="enum_sub_style_scale">仅缩放字号</string>
+    <string name="enum_sub_style_force">强制统一风格</string>
+</resources>

@@ -71,7 +71,7 @@ class PlaybackProgressWriter internal constructor(
             runCatching {
                 op.logger?.appEvent(
                     "player",
-                    "${op.description}失败: ${error.javaClass.simpleName}: ${error.message}",
+                    "${op.description} failed: ${error.javaClass.simpleName}: ${error.message}",
                     LogLevel.WARN,
                 )
             }
@@ -90,7 +90,7 @@ class PlaybackProgressWriter internal constructor(
 
     /** 非阻塞入队一次进度写入，安全适用于主线程 ON_STOP / onCleared 与周期写。 */
     fun enqueueWrite(
-        description: String = "写入播放进度",
+        description: String = "write playback progress",
         logger: AppLogger? = null,
         action: suspend () -> Unit,
     ): Boolean = channel.trySend(ProgressOp.Write(description, logger, action)).isSuccess

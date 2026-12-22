@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="enum_startup_home_media_source">Media Sources</string>
+    <string name="enum_startup_home_recent">Continue Watching</string>
+
+    <string name="enum_end_behavior_auto_next">Auto-play next</string>
+    <string name="enum_end_behavior_pause">Pause on finish</string>
+
+    <string name="enum_engine_auto">Auto (Recommended)</string>
+    <string name="enum_engine_media3">Media3 (HW / HDR / Power-saving)</string>
+    <string name="enum_engine_mpv">Compatibility Core (MPV)</string>
+
+    <string name="enum_passthrough_auto">Auto-detect</string>
+    <string name="enum_passthrough_force">Force passthrough</string>
+    <string name="enum_passthrough_off">Off (Always decode to PCM)</string>
+
+    <string name="enum_refresh_rate_seamless">Seamless only (Recommended)</string>
+    <string name="enum_refresh_rate_always">Always match (May blink briefly)</string>
+    <string name="enum_refresh_rate_off">Off</string>
+
+    <string name="enum_sort_default">Default</string>
+    <string name="enum_sort_default_desc">Folders first, Name A-Z</string>
+    <string name="enum_sort_name_asc">Name A-Z</string>
+    <string name="enum_sort_name_asc_desc">All items ascending by name</string>
+    <string name="enum_sort_name_desc">Name Z-A</string>
+    <string name="enum_sort_name_desc_desc">All items descending by name</string>
+    <string name="enum_sort_modified_desc">Newest modified</string>
+    <string name="enum_sort_modified_desc_desc">Most recently modified first</string>
+    <string name="enum_sort_modified_asc">Oldest modified</string>
+    <string name="enum_sort_modified_asc_desc">Earliest modified first</string>
+    <string name="enum_sort_size_desc">Largest files</string>
+    <string name="enum_sort_size_desc_desc">Largest to smallest file size</string>
+    <string name="enum_sort_size_asc">Smallest files</string>
+    <string name="enum_sort_size_asc_desc">Smallest to largest file size</string>
+
+    <string name="enum_search_target_folder">Folders</string>
+    <string name="enum_search_target_video">Video files</string>
+    <string name="enum_search_depth_current">Current only</string>
+    <string name="enum_search_depth_levels">%1$d levels</string>
+
+    <string name="enum_hwdec_auto_copy">Auto safe HW (auto-copy)</string>
+    <string name="enum_hwdec_mediacodec_copy">MediaCodec copy-back</string>
+    <string name="enum_hwdec_mediacodec">MediaCodec zero-copy</string>
+    <string name="enum_hwdec_no">Software decoding</string>
+
+    <string name="enum_audio_out_audiotrack">AudioTrack (Best compatibility)</string>
+    <string name="enum_audio_out_aaudio">AAudio (Low latency)</string>
+    <string name="enum_audio_out_opensles" translatable="false">OpenSL ES</string>
+
+    <string name="enum_sub_style_no">Keep effects (Recommended)</string>
+    <string name="enum_sub_style_scale">Scale font size only</string>
+    <string name="enum_sub_style_force">Force uniform style</string>
+</resources>

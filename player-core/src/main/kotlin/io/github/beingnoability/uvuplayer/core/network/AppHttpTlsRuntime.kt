@@ -3,13 +3,16 @@ package io.github.beingnoability.uvuplayer.core.network
 import android.net.http.X509TrustManagerExtensions
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
 import io.github.beingnoability.uvuplayer.extension.ValidatedPluginProxy
+import io.github.beingnoability.uvuplayer.extension.isPluginLoopbackHost
 import io.github.beingnoability.uvuplayer.extension.parsePluginNetworkProxyUrl
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -39,6 +42,39 @@ fun parseHttpsAuthority(url: String?): TlsAuthority? {
     val normalizedHost = normalizeTlsHost(parsed.host)
     if (normalizedHost.isEmpty() || parsed.port !in 1..65535) return null
     return TlsAuthority(host = normalizedHost, port = parsed.port)
+}
+
+/** 解析任意 HTTP/HTTPS URL 的规范 `(host, port)`，用于用户显式授权的自定义镜像源校验。 */
+internal fun parseHttpOrHttpsAuthority(url: String?): TlsAuthority? {
+    val trimmed = url?.trim().orEmpty()
+    if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
+        return null
+    }
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    val normalizedHost = normalizeTlsHost(parsed.host)
+    if (normalizedHost.isEmpty() || parsed.port !in 1..65535) return null
+    return TlsAuthority(host = normalizedHost, port = parsed.port)
+}
+
+/**
+ * 插件流量默认强制 HTTPS 拦截器：
+ * - `https://` 始终放行；
+ * - `http://` 仅放行本机回环（localhost / 127.0.0.1 / ::1）或用户显式授权的自定义镜像 `(host, port)`；
+ * - 其余明文 HTTP 请求立即阻断，防止第三方插件明文泄露凭据或遭中间人劫持。
+ */
+internal fun createPluginHttpsEnforcementInterceptor(
+    allowedCleartextAuthorities: Set<TlsAuthority> = emptySet(),
+): Interceptor = Interceptor { chain ->
+    val request = chain.request()
+    val url = request.url
+    if (!url.isHttps) {
+        val normalizedHost = normalizeTlsHost(url.host)
+        val authority = TlsAuthority(normalizedHost, url.port)
+        if (!isPluginLoopbackHost(normalizedHost) && authority !in allowedCleartextAuthorities) {
+            throw IOException("Cleartext HTTP blocked for extension request (only HTTPS, localhost loopback, or explicitly allowed mirror permitted): ${url.host}")
+        }
+    }
+    chain.proceed(request)
 }
 
 internal fun normalizeTlsHost(raw: String): String {
@@ -71,6 +107,8 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     private data class OriginClientCacheKey(
         val authorities: Set<TlsAuthority>,
+        val allowedCleartextAuthorities: Set<TlsAuthority>,
+        val enforceHttps: Boolean,
         val proxyCanonicalUrl: String?,
     )
 
@@ -92,10 +130,14 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         val customPool: ConnectionPool,
         val strictNoRedirect: HttpClient,
         val strictFollow: HttpClient,
+        val pluginHttpsStrictNoRedirect: HttpClient,
+        val pluginHttpsStrictFollow: HttpClient,
     ) {
         fun closeQuietly() {
             runCatching { strictNoRedirect.close() }
             runCatching { strictFollow.close() }
+            runCatching { pluginHttpsStrictNoRedirect.close() }
+            runCatching { pluginHttpsStrictFollow.close() }
             runCatching { strictPool.evictAll() }
             runCatching { customPool.evictAll() }
         }
@@ -110,16 +152,22 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         factory.init(null as KeyStore?)
         factory.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
-            ?: error("无法获取系统默认 X509TrustManager")
+            ?: error("Unable to obtain system default X509TrustManager")
     }
 
     private val strictHostnameVerifier = OkHttpClient().hostnameVerifier
 
     private val strictNoRedirectClient by lazy {
-        buildStrictClient(followRedirects = false, pool = strictConnectionPool, proxy = null)
+        buildStrictClient(followRedirects = false, pool = strictConnectionPool, proxy = null, enforceHttps = false)
     }
     private val strictFollowClient by lazy {
-        buildStrictClient(followRedirects = true, pool = strictConnectionPool, proxy = null)
+        buildStrictClient(followRedirects = true, pool = strictConnectionPool, proxy = null, enforceHttps = false)
+    }
+    private val pluginHttpsStrictNoRedirectClient by lazy {
+        buildStrictClient(followRedirects = false, pool = strictConnectionPool, proxy = null, enforceHttps = true)
+    }
+    private val pluginHttpsStrictFollowClient by lazy {
+        buildStrictClient(followRedirects = true, pool = strictConnectionPool, proxy = null, enforceHttps = true)
     }
 
     val rawStrictOkHttpClient: OkHttpClient by lazy {
@@ -144,27 +192,92 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
     fun okHttpClientForOrigin(url: String, allowInsecureTls: Boolean): OkHttpClient {
         if (!allowInsecureTls) return rawStrictOkHttpClient
         val authority = parseHttpsAuthority(url) ?: return rawStrictOkHttpClient
-        return getOrCreateOriginSlot(setOf(authority), validatedProxy = null).okHttpClient
+        return getOrCreateOriginSlot(
+            authorities = setOf(authority),
+            allowedCleartextAuthorities = emptySet(),
+            enforceHttps = false,
+            validatedProxy = null,
+        ).okHttpClient
     }
 
-    override fun createStrictClient(followRedirects: Boolean, proxyUrl: String?): HttpClient {
+    override fun createStrictClient(followRedirects: Boolean, proxyUrl: String?): HttpClient =
+        createStrictClientInternal(followRedirects = followRedirects, proxyUrl = proxyUrl, enforceHttps = false)
+
+    internal fun createPluginStrictClient(followRedirects: Boolean, proxyUrl: String?): HttpClient =
+        createStrictClientInternal(followRedirects = followRedirects, proxyUrl = proxyUrl, enforceHttps = true)
+
+    private fun createStrictClientInternal(
+        followRedirects: Boolean,
+        proxyUrl: String?,
+        enforceHttps: Boolean,
+    ): HttpClient {
         val validated = parsePluginNetworkProxyUrl(proxyUrl)
-            ?: return if (followRedirects) strictFollowClient else strictNoRedirectClient
+            ?: return when {
+                enforceHttps && followRedirects -> pluginHttpsStrictFollowClient
+                enforceHttps -> pluginHttpsStrictNoRedirectClient
+                followRedirects -> strictFollowClient
+                else -> strictNoRedirectClient
+            }
         val slot = getOrReplaceProxySlot(validated)
-        return if (followRedirects) slot.strictFollow else slot.strictNoRedirect
+        return when {
+            enforceHttps && followRedirects -> slot.pluginHttpsStrictFollow
+            enforceHttps -> slot.pluginHttpsStrictNoRedirect
+            followRedirects -> slot.strictFollow
+            else -> slot.strictNoRedirect
+        }
     }
 
     override fun createOriginScopedTlsClient(
         insecureOriginUrls: Set<String>,
         followRedirects: Boolean,
         proxyUrl: String?,
+    ): HttpClient = createOriginScopedClientInternal(
+        insecureOriginUrls = insecureOriginUrls,
+        followRedirects = followRedirects,
+        proxyUrl = proxyUrl,
+        enforceHttps = false,
+    )
+
+    internal fun createPluginOriginScopedTlsClient(
+        insecureOriginUrls: Set<String>,
+        followRedirects: Boolean,
+        proxyUrl: String?,
+    ): HttpClient = createOriginScopedClientInternal(
+        insecureOriginUrls = insecureOriginUrls,
+        followRedirects = followRedirects,
+        proxyUrl = proxyUrl,
+        enforceHttps = true,
+    )
+
+    private fun createOriginScopedClientInternal(
+        insecureOriginUrls: Set<String>,
+        followRedirects: Boolean,
+        proxyUrl: String?,
+        enforceHttps: Boolean,
     ): HttpClient {
         val authorities = insecureOriginUrls.mapNotNull(::parseHttpsAuthority).toSet()
-        if (authorities.isEmpty()) {
-            return createStrictClient(followRedirects = followRedirects, proxyUrl = proxyUrl)
+        val cleartextAuthorities = if (enforceHttps) {
+            insecureOriginUrls
+                .filter { it.trim().startsWith("http://", ignoreCase = true) }
+                .mapNotNull(::parseHttpOrHttpsAuthority)
+                .toSet()
+        } else {
+            emptySet()
+        }
+        if (authorities.isEmpty() && cleartextAuthorities.isEmpty()) {
+            return createStrictClientInternal(
+                followRedirects = followRedirects,
+                proxyUrl = proxyUrl,
+                enforceHttps = enforceHttps,
+            )
         }
         val validatedProxy = parsePluginNetworkProxyUrl(proxyUrl)
-        val slot = getOrCreateOriginSlot(authorities, validatedProxy)
+        val slot = getOrCreateOriginSlot(
+            authorities = authorities,
+            allowedCleartextAuthorities = cleartextAuthorities,
+            enforceHttps = enforceHttps,
+            validatedProxy = validatedProxy,
+        )
         return if (followRedirects) slot.ktorFollow else slot.ktorNoRedirect
     }
 
@@ -175,7 +288,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
             val iterator = originSlots.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (authority in entry.key.authorities) {
+                if (authority in entry.key.authorities || authority in entry.key.allowedCleartextAuthorities) {
                     retired += entry.value
                     iterator.remove()
                 }
@@ -187,7 +300,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
     }
 
     override fun evictOriginByUrl(url: String?) {
-        parseHttpsAuthority(url)?.let(::evictOrigin)
+        parseHttpOrHttpsAuthority(url)?.let(::evictOrigin)
     }
 
     internal fun evictAllOriginScopedClientsForTest() {
@@ -208,11 +321,15 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     private fun getOrCreateOriginSlot(
         authorities: Set<TlsAuthority>,
+        allowedCleartextAuthorities: Set<TlsAuthority>,
+        enforceHttps: Boolean,
         validatedProxy: ValidatedPluginProxy?,
     ): OriginClientSlot {
         val proxySlot = validatedProxy?.let(::getOrReplaceProxySlot)
         val key = OriginClientCacheKey(
             authorities = authorities,
+            allowedCleartextAuthorities = allowedCleartextAuthorities,
+            enforceHttps = enforceHttps,
             proxyCanonicalUrl = proxySlot?.canonicalUrl,
         )
         var evicted: OriginClientSlot? = null
@@ -221,6 +338,8 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
             val pool = proxySlot?.customPool ?: customTlsConnectionPool
             val created = buildOriginSlot(
                 authorities = authorities,
+                allowedCleartextAuthorities = allowedCleartextAuthorities,
+                enforceHttps = enforceHttps,
                 pool = pool,
                 proxy = proxySlot?.javaProxy,
             )
@@ -269,8 +388,10 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 javaProxy = javaProxy,
                 strictPool = strictPool,
                 customPool = customPool,
-                strictNoRedirect = buildStrictClient(followRedirects = false, pool = strictPool, proxy = javaProxy),
-                strictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy),
+                strictNoRedirect = buildStrictClient(followRedirects = false, pool = strictPool, proxy = javaProxy, enforceHttps = false),
+                strictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy, enforceHttps = false),
+                pluginHttpsStrictNoRedirect = buildStrictClient(followRedirects = false, pool = strictPool, proxy = javaProxy, enforceHttps = true),
+                pluginHttpsStrictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy, enforceHttps = true),
             ).also { activeProxySlot = it }
         }
         retiredOriginSlots.forEach { it.closeQuietly() }
@@ -280,6 +401,8 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     private fun buildOriginSlot(
         authorities: Set<TlsAuthority>,
+        allowedCleartextAuthorities: Set<TlsAuthority>,
+        enforceHttps: Boolean,
         pool: ConnectionPool,
         proxy: Proxy?,
     ): OriginClientSlot {
@@ -302,6 +425,13 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                     strictHostnameVerifier.verify(host, session)
                 }
             }
+        if (enforceHttps) {
+            // Application interceptor fails fast before DNS/TCP on initial cleartext URLs;
+            // Network interceptor re-checks every redirect hop so an allowed cleartext host cannot redirect to a public http:// host.
+            val httpsInterceptor = createPluginHttpsEnforcementInterceptor(allowedCleartextAuthorities)
+            baseBuilder.addInterceptor(httpsInterceptor)
+            baseBuilder.addNetworkInterceptor(httpsInterceptor)
+        }
         if (proxy != null) {
             baseBuilder.proxy(proxy)
         }
@@ -331,7 +461,12 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         )
     }
 
-    private fun buildStrictClient(followRedirects: Boolean, pool: ConnectionPool, proxy: Proxy?): HttpClient = HttpClient(OkHttp) {
+    private fun buildStrictClient(
+        followRedirects: Boolean,
+        pool: ConnectionPool,
+        proxy: Proxy?,
+        enforceHttps: Boolean,
+    ): HttpClient = HttpClient(OkHttp) {
         this.followRedirects = followRedirects
         engine {
             config {
@@ -341,6 +476,11 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 followSslRedirects(false)
                 connectionPool(pool)
                 hostnameVerifier(strictHostnameVerifier)
+                if (enforceHttps) {
+                    val httpsInterceptor = createPluginHttpsEnforcementInterceptor()
+                    addInterceptor(httpsInterceptor)
+                    addNetworkInterceptor(httpsInterceptor)
+                }
                 if (proxy != null) {
                     proxy(proxy)
                 }

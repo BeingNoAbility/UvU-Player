@@ -92,6 +92,24 @@ internal class FilePluginKeyValueStorage(
         }
     }
 
+    /** 导出全部插件绑定缓存快照 JSON（供 SPI v1 统一备份归档调用）。 */
+    suspend fun exportSnapshotJson(): String = mutex.withLock {
+        val map = ensureLoadedLocked()
+        json.encodeToString(mapSerializer, map)
+    }
+
+    /** 合并导入插件绑定缓存快照 JSON。 */
+    suspend fun importSnapshotJson(raw: String) {
+        if (raw.isBlank()) return
+        val incoming = runCatching { json.decodeFromString(mapSerializer, raw) }.getOrNull() ?: return
+        if (incoming.isEmpty()) return
+        mutex.withLock {
+            val map = ensureLoadedLocked()
+            map.putAll(incoming)
+            persistLocked(map)
+        }
+    }
+
     private suspend fun ensureLoadedLocked(): MutableMap<String, String> {
         loadedCache?.let { return it }
         val map = withContext(Dispatchers.IO) {

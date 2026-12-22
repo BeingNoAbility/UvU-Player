@@ -1,14 +1,23 @@
 package io.github.beingnoability.uvuplayer.domain
 
+import android.content.Context
+import androidx.annotation.StringRes
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+
 /** 跨协议文件排序预设（WebDAV / SMB / Local 共享）。 */
-enum class WebDavSortPreset(val value: String, val displayName: String, val description: String) {
-    DEFAULT("default", "默认", "文件夹在前, 名称 A-Z"),
-    NAME_ASC("name_asc", "名称 A-Z", "所有项目按名称升序"),
-    NAME_DESC("name_desc", "名称 Z-A", "所有项目按名称降序"),
-    MODIFIED_DESC("modified_desc", "最新修改", "最近修改的项目在前"),
-    MODIFIED_ASC("modified_asc", "最旧修改", "最早修改的项目在前"),
-    SIZE_DESC("size_desc", "最大文件", "文件大小从大到小"),
-    SIZE_ASC("size_asc", "最小文件", "文件大小从小到大");
+enum class WebDavSortPreset(
+    val value: String,
+    @param:StringRes val displayNameRes: Int,
+    @param:StringRes val descriptionRes: Int,
+) {
+    DEFAULT("default", R.string.enum_sort_default, R.string.enum_sort_default_desc),
+    NAME_ASC("name_asc", R.string.enum_sort_name_asc, R.string.enum_sort_name_asc_desc),
+    NAME_DESC("name_desc", R.string.enum_sort_name_desc, R.string.enum_sort_name_desc_desc),
+    MODIFIED_DESC("modified_desc", R.string.enum_sort_modified_desc, R.string.enum_sort_modified_desc_desc),
+    MODIFIED_ASC("modified_asc", R.string.enum_sort_modified_asc, R.string.enum_sort_modified_asc_desc),
+    SIZE_DESC("size_desc", R.string.enum_sort_size_desc, R.string.enum_sort_size_desc_desc),
+    SIZE_ASC("size_asc", R.string.enum_sort_size_asc, R.string.enum_sort_size_asc_desc);
 
     companion object {
         fun fromValue(v: String?): WebDavSortPreset =
@@ -17,9 +26,12 @@ enum class WebDavSortPreset(val value: String, val displayName: String, val desc
 }
 
 /** 目录搜索目标过滤。 */
-enum class WebDavSearchTarget(val value: String, val displayName: String) {
-    FOLDER("folder", "文件夹"),
-    VIDEO("video", "视频文件");
+enum class WebDavSearchTarget(
+    val value: String,
+    @param:StringRes val displayNameRes: Int,
+) {
+    FOLDER("folder", R.string.enum_search_target_folder),
+    VIDEO("video", R.string.enum_search_target_video);
 
     companion object {
         val DEFAULT: Set<WebDavSearchTarget> = setOf(FOLDER, VIDEO)
@@ -37,9 +49,16 @@ fun snapBrowserSearchDepthLimit(raw: Int): Int = when {
     else -> 5
 }
 
-fun formatBrowserSearchDepthLabel(depth: Int): String = when (snapBrowserSearchDepthLimit(depth)) {
-    0 -> "仅当前"
-    2 -> "2 层"
-    3 -> "3 层"
-    else -> "5 层"
+fun formatBrowserSearchDepthLabel(context: Context, depth: Int): String {
+    val snapped = snapBrowserSearchDepthLimit(depth)
+    return if (snapped == 0) {
+        context.localizedStringOrFallback(R.string.enum_search_depth_current, "Current only")
+    } else {
+        context.localizedStringOrFallback(R.string.enum_search_depth_levels, "$snapped levels", snapped)
+    }
+}
+
+fun formatBrowserSearchDepthLabel(depth: Int): String = when (val snapped = snapBrowserSearchDepthLimit(depth)) {
+    0 -> "Current only"
+    else -> "$snapped levels"
 }

@@ -3,18 +3,22 @@ package io.github.beingnoability.uvuplayer.ui.player
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.TrackInfo
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.matchesTrackPattern
+import io.github.beingnoability.uvuplayer.core.subtitle.SrtToAssConverter
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
+import io.github.beingnoability.uvuplayer.extension.ExtensionSubtitleText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -78,24 +82,44 @@ internal fun shouldAutoLoadSiblingSubtitle(
     return embeddedSubtitles.none { it.matchesTrackPattern(pattern) && !isForcedSubtitleTrack(it) }
 }
 
+internal val SECONDARY_TEXT_SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa")
+
+/** 校验副字幕文件名（副字幕仅支持文本字幕 `.srt` / `.vtt` / `.ass` / `.ssa`）。 */
+internal fun validateSecondarySubtitleFileName(
+    displayName: String?,
+    context: Context? = null,
+): Result<String> {
+    val trimmed = displayName?.trim().orEmpty()
+    val ext = trimmed.substringAfterLast('.', "").lowercase()
+    if (trimmed.isEmpty() || '.' !in trimmed || ext !in SECONDARY_TEXT_SUBTITLE_EXTENSIONS) {
+        val fallback = "Secondary subtitles only support text formats (.srt / .vtt / .ass / .ssa)"
+        val msg = context?.localizedStringOrFallback(R.string.player_err_sub_secondary_text_only, fallback) ?: fallback
+        return Result.failure(IllegalArgumentException(msg))
+    }
+    return Result.success(ext)
+}
+
 /** 严格校验 SAF 外挂字幕扩展名（放宽 OpenDocument 全部文件过滤后严禁静默 fallback 为 ass）。 */
-internal fun validateExternalSubtitleFileName(displayName: String?): Result<String> {
+internal fun validateExternalSubtitleFileName(
+    displayName: String?,
+    context: Context? = null,
+): Result<String> {
     val trimmed = displayName?.trim().orEmpty()
     val ext = trimmed.substringAfterLast('.', "").lowercase()
     if (trimmed.isEmpty() || '.' !in trimmed || ext.isEmpty()) {
-        return Result.failure(
-            IllegalArgumentException("无法识别字幕文件格式，请选择 .ass / .ssa / .srt / .vtt / .sup 字幕文件"),
-        )
+        val fallback = "Unrecognized subtitle format. Choose an .ass / .ssa / .srt / .vtt / .sup file."
+        val msg = context?.localizedStringOrFallback(R.string.player_err_sub_unrecognized_format, fallback) ?: fallback
+        return Result.failure(IllegalArgumentException(msg))
     }
     if (ext == "idx" || ext == "sub") {
-        return Result.failure(
-            IllegalArgumentException("VobSub (.idx / .sub) 需要同目录配对文件，请使用「从同目录选择字幕」加载 .idx"),
-        )
+        val fallback = "VobSub (.idx / .sub) requires paired files in the same folder. Use \"Pick from Folder\" to load the .idx file."
+        val msg = context?.localizedStringOrFallback(R.string.player_err_sub_vobsub_needs_folder, fallback) ?: fallback
+        return Result.failure(IllegalArgumentException(msg))
     }
     if (ext !in SiblingSubtitleMatcher.extensions) {
-        return Result.failure(
-            IllegalArgumentException("不支持的字幕格式 .$ext（仅支持 .ass / .ssa / .srt / .vtt / .sup）"),
-        )
+        val fallback = "Unsupported subtitle format .$ext (only .ass / .ssa / .srt / .vtt / .sup supported)"
+        val msg = context?.localizedStringOrFallback(R.string.player_err_sub_unsupported_format, fallback, ext) ?: fallback
+        return Result.failure(IllegalArgumentException(msg))
     }
     return Result.success(ext)
 }
@@ -200,6 +224,10 @@ internal class SubtitleAndTrackCoordinator(
             previous.subtitleBorderSize != effective.subtitleBorderSize ||
             previous.subtitleBold != effective.subtitleBold ||
             previous.subtitleStyleOverride != effective.subtitleStyleOverride ||
+            previous.subtitlePosition != effective.subtitlePosition ||
+            previous.subtitleBackgroundBox != effective.subtitleBackgroundBox ||
+            previous.secondarySubtitlePosition != effective.secondarySubtitlePosition ||
+            previous.secondarySubtitleScale != effective.secondarySubtitleScale ||
             previous.hdrOverlayBrightness != effective.hdrOverlayBrightness
         ) {
             engine.applySubtitleStyle(effective.toSubtitleStyleConfig())
@@ -283,17 +311,111 @@ internal class SubtitleAndTrackCoordinator(
             }
         }
 
-    suspend fun importExternalSubtitle(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun readFirstSiblingTextSubtitle(
+        prepared: PreparedEpisodeInfo,
+        preference: String,
+        maxBytes: Long,
+    ): ExtensionSubtitleText? = withContext(Dispatchers.IO) {
+        val boundedMax = maxBytes.coerceIn(1_024L, 8L * 1024L * 1024L)
+        val prioritized = runSuspendCatching {
+            siblingSubtitleLoader.listCandidates(
+                mediaKey = prepared.mediaKey,
+                contentUri = prepared.contentUri,
+                videoTitle = prepared.playTitle,
+                preference = preference,
+                providerId = prepared.providerId,
+            )
+        }.getOrDefault(emptyList())
+        val fallback = if (prioritized.isEmpty()) listAllSiblingSubtitles(prepared) else emptyList()
+        val textCandidate = (prioritized + fallback).firstOrNull { cand ->
+            val ext = cand.displayName.substringAfterLast('.', "").lowercase()
+            ext in SUPPORTED_GENERATED_SUBTITLE_FORMATS
+        } ?: return@withContext null
+        val file = downloadSiblingSubtitle(textCandidate) ?: return@withContext null
+        if (!file.isFile || file.length() > boundedMax) return@withContext null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
+        val ext = textCandidate.displayName.substringAfterLast('.', "srt").lowercase()
+        val decoded = SrtToAssConverter.decodeTextBytes(bytes, textCandidate.displayName)
+        ExtensionSubtitleText(
+            displayName = textCandidate.displayName,
+            format = ext,
+            content = decoded,
+        )
+    }
+
+    suspend fun writeGeneratedTextSubtitle(
+        displayName: String,
+        format: String,
+        content: String,
+    ): File? = withContext(Dispatchers.IO) {
+        val ext = format.trim().trimStart('.').lowercase()
+        if (ext !in SUPPORTED_GENERATED_SUBTITLE_FORMATS) return@withContext null
+        val rawBytes = content.toByteArray(Charsets.UTF_8)
+        if (rawBytes.isEmpty() || rawBytes.size > 8 * 1024 * 1024) return@withContext null
+        val lease = tempFileSession.newFile("sub_ext", ext)
+        var ok = false
+        try {
+            lease.file.writeBytes(rawBytes)
+            ok = true
+            lease.file
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (!ok) runCatching { lease.file.delete() }
+            lease.close()
+        }
+    }
+
+    suspend fun importExternalSubtitle(uri: Uri): Result<File> =
+        importSubtitleWithValidator(uri, prefix = "sub_import") { name ->
+            validateExternalSubtitleFileName(name, appContext)
+        }
+
+    suspend fun importSecondarySubtitle(uri: Uri): Result<Pair<File, String>> = withContext(Dispatchers.IO) {
         runSuspendCatching {
             val displayName = resolveSubtitleDisplayName(uri)
-            val ext = validateExternalSubtitleFileName(displayName).getOrThrow()
-            val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "import.$ext")
-            val lease = tempFileSession.newFile("sub_import", ext)
+            val ext = validateSecondarySubtitleFileName(displayName, appContext).getOrThrow()
+            val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "sec.$ext")
+            val lease = tempFileSession.newFile("sub_sec", ext)
             var ok = false
             try {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
                     lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
-                } ?: error("无法读取字幕文件")
+                } ?: error(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_err_sub_read_failed,
+                        "Unable to read subtitle file",
+                    ),
+                )
+                ok = true
+                lease.file to (displayName ?: lease.file.name)
+            } finally {
+                if (!ok) runCatching { lease.file.delete() }
+                lease.close()
+            }
+        }
+    }
+
+    private suspend fun importSubtitleWithValidator(
+        uri: Uri,
+        prefix: String,
+        validator: (String?) -> Result<String>,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runSuspendCatching {
+            val displayName = resolveSubtitleDisplayName(uri)
+            val ext = validator(displayName).getOrThrow()
+            val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "import.$ext")
+            val lease = tempFileSession.newFile(prefix, ext)
+            var ok = false
+            try {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
+                } ?: error(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_err_sub_read_failed,
+                        "Unable to read subtitle file",
+                    ),
+                )
                 ok = true
                 lease.file
             } finally {
@@ -331,12 +453,22 @@ internal class SubtitleAndTrackCoordinator(
                             if (n <= 0) break
                             total += n
                             if (total > MAX_EXTENSION_EXTERNAL_FILE_BYTES) {
-                                throw IllegalArgumentException("外部文件超过 16 MB 上限")
+                                throw IllegalArgumentException(
+                                    appContext.localizedStringOrFallback(
+                                        R.string.player_err_ext_file_too_large,
+                                        "External file exceeds the 16 MB limit",
+                                    ),
+                                )
                             }
                             out.write(buf, 0, n)
                         }
                     }
-                } ?: error("无法读取文件")
+                } ?: error(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_err_file_read_failed,
+                        "Unable to read file",
+                    ),
+                )
                 ok = true
                 lease.file
             } finally {
@@ -348,6 +480,7 @@ internal class SubtitleAndTrackCoordinator(
 
     private companion object {
         const val MAX_EXTENSION_EXTERNAL_FILE_BYTES = 16L * 1024L * 1024L
+        val SUPPORTED_GENERATED_SUBTITLE_FORMATS = setOf("srt", "vtt", "ass", "ssa")
     }
 
     fun clearEpisodeTempSubtitles() {

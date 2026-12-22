@@ -137,7 +137,7 @@ internal class PlaybackProgressCoordinator(
         logger: AppLogger?,
     ) {
         if (closed.get()) return
-        progressWriter.enqueueWrite("切集保存上一集进度", logger) {
+        progressWriter.enqueueWrite("save previous episode progress on switch", logger) {
             persistEpisodePlaybackProgress(
                 episode = previousEpisode,
                 positionMs = positionMs,
@@ -157,7 +157,7 @@ internal class PlaybackProgressCoordinator(
         if (closed.get()) return
         val episode = activeEpisode ?: return
         if (positionMs <= 0L && episode.lastValidPositionMs <= 0L && !eof) return
-        progressWriter.enqueueWrite("ON_STOP 进度落盘", logger) {
+        progressWriter.enqueueWrite("persist progress on ON_STOP", logger) {
             persistEpisodePlaybackProgress(
                 episode = episode,
                 positionMs = positionMs,
@@ -185,7 +185,7 @@ internal class PlaybackProgressCoordinator(
         val initDuration = engine.state.value.durationMs
         val initProgress = if (initDuration > 0L) (initPos.toDouble() / initDuration).coerceIn(0.0, 1.0) else 0.0
         val initTimestamp = nextPlaybackWriteTimestamp()
-        progressWriter.enqueueWrite("初始化播放记录", logger) {
+        progressWriter.enqueueWrite("initialize playback record", logger) {
             if (!closed.get() && isRequestActive()) {
                 recordRepo.upsert(
                     PlaybackRecord(
@@ -215,7 +215,7 @@ internal class PlaybackProgressCoordinator(
             if (currentState.shouldPersistPeriodicPlayback(pos, lastPersistedPositionMs)) {
                 val recordedAt = nextPlaybackWriteTimestamp()
                 val progress = (pos.toDouble() / dur).coerceIn(0.0, 1.0)
-                val accepted = progressWriter.enqueueWrite("播放进度", logger) {
+                val accepted = progressWriter.enqueueWrite("periodic playback progress", logger) {
                     if (!closed.get() && isRequestActive()) {
                         recordRepo.updatePosition(episode.recordKey, pos, progress, recordedAt)
                     }
@@ -237,7 +237,7 @@ internal class PlaybackProgressCoordinator(
     ) {
         if (!closed.compareAndSet(false, true)) return
         val episode = finalEpisode ?: return
-        progressWriter.enqueueWrite("退出保存播放记录", logger) {
+        progressWriter.enqueueWrite("persist playback record on exit", logger) {
             persistEpisodePlaybackProgress(
                 episode = episode,
                 positionMs = finalPos,

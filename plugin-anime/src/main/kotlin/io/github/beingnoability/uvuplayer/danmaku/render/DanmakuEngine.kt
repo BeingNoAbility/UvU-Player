@@ -11,10 +11,7 @@ interface DanmakuEngine {
     fun setConfig(config: DanmakuConfig)
     fun setRate(rate: Float) {}
     fun setPaused(paused: Boolean) {}
-    fun setFontScalePx(px: Float) {}
-    fun setDisplayMetrics(density: Float, fontScalePx: Float) {
-        setFontScalePx(fontScalePx)
-    }
+    fun setDisplayMetrics(density: Float, fontScalePx: Float) {}
     fun setOverlayBrightness(brightness: Float) {}
     fun onSeek(positionMs: Long)
     fun onFrame(positionMs: Long, screenW: Float, screenH: Float, deltaSec: Float): Boolean
@@ -37,13 +34,4 @@ interface DanmakuEngine {
 sealed interface DanmakuFrameSchedule {
     data object Continuous : DanmakuFrameSchedule
     data class Suspend(val wakePositionMs: Long?) : DanmakuFrameSchedule
-}
-
-internal fun prepareDanmakuEntries(entries: List<DanmakuEntry>): List<DanmakuEntry> {
-    for (index in 1 until entries.size) {
-        if (entries[index - 1].timeSec > entries[index].timeSec) {
-            return entries.sortedBy { it.timeSec }
-        }
-    }
-    return entries
 }

@@ -54,10 +54,24 @@ class AnimePluginMatchCacheAndSettingsTest {
 
             matchRepo1.save(
                 "hash-abc",
-                ManualMatchCacheEntry(101L, 202L, "番剧A", "第1话", 1000L, DanmakuMatchMethod.HASH.name),
+                ManualMatchCacheEntry(
+                    episodeId = "101",
+                    seriesId = "202",
+                    seriesTitle = "番剧A",
+                    episodeTitle = "第1话",
+                    updatedAt = 1000L,
+                    matchMethod = DanmakuMatchMethod.HASH.name,
+                ),
             )
+            matchRepo1.saveExplicitEmpty("local:/movies/ep-empty.mkv")
             attrRepo1.save("local:/movies/ep1.mkv", 555L, "番剧A", manual = true)
+            attrRepo1.saveExplicitEmpty("local:/movies/ep-empty.mkv")
             index1.link("local:/movies/ep1.mkv", matchCacheKey = "hash-abc", attributionCacheKey = "local:/movies/ep1.mkv")
+            index1.link(
+                "local:/movies/ep-empty.mkv",
+                matchCacheKey = "local:/movies/ep-empty.mkv",
+                attributionCacheKey = "local:/movies/ep-empty.mkv",
+            )
 
             val storage2 = FilePluginKeyValueStorage(file)
             val matchRepo2 = ManualMatchCacheRepository(storage2)
@@ -65,14 +79,21 @@ class AnimePluginMatchCacheAndSettingsTest {
             val index2 = AnimePluginMediaKeyIndex(storage2)
 
             assertNotNull(matchRepo2.load("hash-abc"))
+            assertEquals(true, matchRepo2.load("local:/movies/ep-empty.mkv")?.explicitlyEmpty)
             assertEquals(555L, attrRepo2.load("local:/movies/ep1.mkv")?.subjectId)
+            assertEquals(true, attrRepo2.load("local:/movies/ep-empty.mkv")?.explicitlyEmpty)
 
             val (matchKeys, attrKeys) = index2.consumeForRemoval("local:/movies/ep1.mkv")
             matchKeys.forEach { matchRepo2.clear(it) }
             attrKeys.forEach { attrRepo2.clear(it) }
+            val (emptyMatchKeys, emptyAttrKeys) = index2.consumeForRemoval("local:/movies/ep-empty.mkv")
+            emptyMatchKeys.forEach { matchRepo2.clear(it) }
+            emptyAttrKeys.forEach { attrRepo2.clear(it) }
 
             assertNull(matchRepo2.load("hash-abc"))
             assertNull(attrRepo2.load("local:/movies/ep1.mkv"))
+            assertNull(matchRepo2.load("local:/movies/ep-empty.mkv"))
+            assertNull(attrRepo2.load("local:/movies/ep-empty.mkv"))
         } finally {
             dir.deleteRecursively()
         }
@@ -82,7 +103,6 @@ class AnimePluginMatchCacheAndSettingsTest {
     fun `插件设置持久化与默认值解析正常`() = runBlocking {
         val fakeStorage = InMemoryStorage().apply {
             putString("dandanplayAppId", "demo-app-id")
-            putString("danmakuEngine", "COMPOSE")
             putString("danmakuStrokeWidth", "3.5")
             putString("bangumiSourcePreset", "CUSTOM")
             putString("danmakuMatchPriority", "HASH")
@@ -100,7 +120,7 @@ class AnimePluginMatchCacheAndSettingsTest {
 
         assertEquals("demo-app-id", loaded.dandanplayAppId)
         assertEquals("demo-secret", loaded.dandanplayAppSecret)
-        assertEquals(DanmakuEngineType.COMPOSE, loaded.toDanmakuConfig().engineType)
+        assertEquals(DanmakuEngineType.ATLAS, loaded.toDanmakuConfig().engineType)
         assertEquals(3.5f, loaded.danmakuStrokeWidth)
         assertEquals(0.75f, loaded.danmakuDisplayArea)
         assertTrue(loaded.danmakuHideTop)
@@ -159,13 +179,20 @@ class AnimePluginMatchCacheAndSettingsTest {
             // 保存自动缓存（14 天 TTL）与手动目录绑定（永久）
             matchRepo.save(
                 "ep1-key",
-                ManualMatchCacheEntry(1001L, 50L, "某番", "第1话", nowMs, DanmakuMatchMethod.HASH.name),
+                ManualMatchCacheEntry(
+                    episodeId = "1001",
+                    seriesId = "50",
+                    seriesTitle = "某番",
+                    episodeTitle = "第1话",
+                    updatedAt = nowMs,
+                    matchMethod = DanmakuMatchMethod.HASH.name,
+                ),
             )
             matchRepo.saveFolder(
                 folderKey,
                 io.github.beingnoability.uvuplayer.danmaku.source.FolderDanmakuBinding(
-                    animeId = 50L,
-                    animeTitle = "某番",
+                    seriesId = "50",
+                    seriesTitle = "某番",
                     episodeOffset = 1,
                     updatedAtMs = nowMs,
                     manual = true,
@@ -220,7 +247,7 @@ class AnimePluginMatchCacheAndSettingsTest {
             .mapNotNull { method ->
                 val name = method.name
                 when {
-                    name == "getId" || name == "getDisplayName" || name.contains('$') -> null
+                    name == "getId" || name == "getDisplayName" || name == "getShortDisplayName" || name.contains('$') -> null
                     else -> name
                 }
             }
@@ -236,6 +263,11 @@ class AnimePluginMatchCacheAndSettingsTest {
             }
             .distinct()
             .sorted()
+        val subtitleHooks = ExtensionPlayerSession::class.java.declaredMethods
+            .map { it.name }
+            .filter { it == "readActiveOrSiblingTextSubtitle" || it == "attachGeneratedSubtitle" }
+            .distinct()
+            .sorted()
         val mediaCtx = MediaPlaybackContext(
             mediaKey = "webdav:c1:/anime/Frieren_05.mkv",
             fileName = "Frieren_05.mkv",
@@ -249,8 +281,10 @@ class AnimePluginMatchCacheAndSettingsTest {
                 mapOf("Authorization" to "Basic secret", "User-Agent" to "UvU/1.0"),
             ),
             metadataBag = io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag(
-                tmdbId = 209867L,
-                bangumiSubjectId = 400602L,
+                externalIds = mapOf(
+                    io.github.beingnoability.uvuplayer.extension.ExternalIdKeys.TMDB to "209867",
+                    io.github.beingnoability.uvuplayer.extension.ExternalIdKeys.BANGUMI to "400602",
+                ),
                 seriesTitle = "葬送的芙莉莲",
                 episodeNumber = 5,
                 episodeOffset = 0,
@@ -288,14 +322,16 @@ class AnimePluginMatchCacheAndSettingsTest {
         )
         val renderCfg = DanmakuConfig()
         val metadataBagJson = buildJsonObject {
-            put("tmdbId", mediaCtx.metadataBag.tmdbId)
-            put("bangumiSubjectId", mediaCtx.metadataBag.bangumiSubjectId)
+            putJsonObject("externalIds") {
+                mediaCtx.metadataBag.externalIds.forEach { (k, v) -> put(k, v) }
+            }
             put("seriesTitle", mediaCtx.metadataBag.seriesTitle)
             put("episodeNumber", mediaCtx.metadataBag.episodeNumber)
             put("episodeOffset", mediaCtx.metadataBag.episodeOffset)
             put("sourceProviderId", mediaCtx.metadataBag.sourceProviderId)
         }
         val spiSample = buildJsonObject {
+            put("spiVersion", io.github.beingnoability.uvuplayer.extension.SPI_VERSION)
             putJsonObject("mediaContext") {
                 put("mediaKey", mediaCtx.mediaKey)
                 put("fileName", mediaCtx.fileName)
@@ -315,6 +351,44 @@ class AnimePluginMatchCacheAndSettingsTest {
                 }
                 put("prefixMd5MaxBytes", PREFIX_HASH_MAX_BYTES)
             }
+            putJsonObject("playerExtension") {
+                put("id", registeredExt.id)
+                put("displayName", registeredExt.displayName)
+                put("shortDisplayName", registeredExt.shortDisplayName)
+                putJsonArray("lifecycleHooks") {
+                    lifecycleHooks.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                }
+            }
+            putJsonObject("playerSession") {
+                put("media", buildJsonObject {
+                    put("mediaKey", mediaCtx.mediaKey)
+                    put("fileName", mediaCtx.fileName)
+                    put("sourceKind", mediaCtx.sourceKind.name)
+                    put("sourceProviderId", mediaCtx.sourceProviderId ?: mediaCtx.sourceKind.name)
+                    put("metadataBag", metadataBagJson)
+                })
+                put("isTvDevice", false)
+                putJsonArray("channels") {
+                    sessionChannels.forEach {
+                        add(kotlinx.serialization.json.JsonPrimitive(it))
+                    }
+                }
+                putJsonArray("subtitleHooks") {
+                    subtitleHooks.forEach {
+                        add(kotlinx.serialization.json.JsonPrimitive(it))
+                    }
+                }
+            }
+            putJsonObject("controlAction") {
+                put("actionId", "danmaku_toggle")
+                put("label", "开启弹幕")
+                put("shortLabel", "弹幕开")
+                put("priority", 30)
+                put("placement", io.github.beingnoability.uvuplayer.extension.ExtensionActionPlacement.PRIMARY.name)
+                put("opensSideDrawer", false)
+            }
+        }
+        val animeDomainSample = buildJsonObject {
             putJsonObject("matchResult") {
                 put("episodeId", matchRes.episodeId)
                 put("animeId", matchRes.animeId)
@@ -355,35 +429,15 @@ class AnimePluginMatchCacheAndSettingsTest {
                 put("strokeWidth", renderCfg.strokeWidth.toDouble())
                 put("timeOffsetSec", renderCfg.timeOffsetSec)
             }
-            putJsonObject("playerExtension") {
-                put("id", registeredExt.id)
-                put("displayName", registeredExt.displayName)
-                putJsonArray("lifecycleHooks") {
-                    lifecycleHooks.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
-                }
-            }
-            putJsonObject("playerSession") {
-                put("media", buildJsonObject {
-                    put("mediaKey", mediaCtx.mediaKey)
-                    put("fileName", mediaCtx.fileName)
-                    put("sourceKind", mediaCtx.sourceKind.name)
-                    put("sourceProviderId", mediaCtx.sourceProviderId ?: mediaCtx.sourceKind.name)
-                    put("metadataBag", metadataBagJson)
-                })
-                put("isTvDevice", false)
-                putJsonArray("channels") {
-                    sessionChannels.forEach {
-                        add(kotlinx.serialization.json.JsonPrimitive(it))
-                    }
-                }
-            }
         }
         val spiJson = prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), spiSample)
+        val animeDomainJson = prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), animeDomainSample)
         val outDir = (File("plugin-anime/build").takeIf { File("plugin-anime").isDirectory } ?: File("build"))
             .resolve("spec-parity")
         outDir.mkdirs()
         outDir.resolve("canonical-settings-android.json").writeText(canonicalSettings)
         outDir.resolve("canonical-spi-android.json").writeText(spiJson)
+        outDir.resolve("canonical-anime-plugin-android.json").writeText(animeDomainJson)
     }
 
     @Test
@@ -437,7 +491,10 @@ class AnimePluginMatchCacheAndSettingsTest {
         assertEquals(setOf("https://dandan.local.invalid:8443"), customDirect.dandanplayInsecureOriginUrls())
 
         // 4. 匹配缓存桶声明纳入一键清理且单条手点需二次确认
-        val buckets = AnimePlayerExtension().storageCacheBuckets()
+        val fakeCtx = object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext(): android.content.Context = this
+        }
+        val buckets = AnimePlayerExtension().storageCacheBuckets(fakeCtx)
         val matchBucket = buckets.singleOrNull { it.id == "anime_match_cache" }
         assertTrue(matchBucket != null && matchBucket.includeInClearAll && matchBucket.requiresConfirm)
     }

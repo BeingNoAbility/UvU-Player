@@ -48,14 +48,21 @@ jobs:
       - name: Run full Gradle unit test & lint suite
         run: |
           ./gradlew --no-daemon \
+            :player-core-spi:testDebugUnitTest \
+            :player-core-ui-kit:testDebugUnitTest \
             :plugin-anime-core:test \
             :player-core:testDebugUnitTest \
             :plugin-anime:testDebugUnitTest \
             :androidApp:testPureDebugUnitTest \
             :androidApp:testFullDebugUnitTest \
+            :player-core-spi:lintDebug \
+            :player-core-ui-kit:lintDebug \
             :player-core:lintDebug \
             :plugin-anime:lintDebug \
-            :androidApp:lintDebug
+            :androidApp:lintDebug \
+            :player-core:verifySqlDelightMigration \
+            :player-core:assembleDebugAndroidTest \
+            :androidApp:assembleFullDebugAndroidTest
 
       - name: Run Android spec schema & golden fixture contract gate
         run: ./scripts/check-contracts.sh --skip-gradle

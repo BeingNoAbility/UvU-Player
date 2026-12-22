@@ -95,15 +95,15 @@ class PlayerSessionAndOverlayPolicyTest {
         val actions = listOf(
             ControlBarActionSlotItem(
                 extensionId = "anime-danmaku",
-                action = ExtensionControlAction("toggle", "弹幕", ExtensionActionIcon.SUBTITLES, onClick = {}),
+                action = ExtensionControlAction("toggle", "弹幕", ExtensionActionIcon.Subtitles, onClick = {}),
             ),
             ControlBarActionSlotItem(
                 extensionId = "anime-danmaku",
-                action = ExtensionControlAction("comments", "评论", ExtensionActionIcon.COMMENT, opensSideDrawer = true, onClick = {}),
+                action = ExtensionControlAction("comments", "评论", ExtensionActionIcon.Comment, opensSideDrawer = true, onClick = {}),
             ),
             ControlBarActionSlotItem(
                 extensionId = "other-ext",
-                action = ExtensionControlAction("other-drawer", "侧栏", ExtensionActionIcon.EXTENSION, opensSideDrawer = true, onClick = {}),
+                action = ExtensionControlAction("other-drawer", "侧栏", ExtensionActionIcon.Extension, opensSideDrawer = true, onClick = {}),
             ),
         )
 

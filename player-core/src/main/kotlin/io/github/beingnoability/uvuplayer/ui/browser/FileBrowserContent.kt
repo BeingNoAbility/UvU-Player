@@ -39,9 +39,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
@@ -90,17 +92,15 @@ internal fun BrowserSortPresetPicker(
     onDismiss: () -> Unit,
     isTv: Boolean = rememberIsTvDevice(),
 ) {
-    val sortOptions = remember {
-        WebDavSortPreset.entries.map { preset ->
-            UvUPickerOption(
-                value = preset,
-                label = preset.displayName,
-                subtitle = preset.description,
-            )
-        }
+    val sortOptions = WebDavSortPreset.entries.map { preset ->
+        UvUPickerOption(
+            value = preset,
+            label = stringResource(preset.displayNameRes),
+            subtitle = stringResource(preset.descriptionRes),
+        )
     }
     UvUOptionPickerSheetOrDialog(
-        title = "排序方式",
+        title = stringResource(R.string.ui_browser_sort_title),
         options = sortOptions,
         selectedValue = selectedPreset,
         onSelect = onSelect,
@@ -198,12 +198,17 @@ internal fun RemoteSearchPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val statusText = when {
-                isSearching -> "搜索中... 已扫 $searchedCount 项，找到 ${results.size} 个"
-                results.isEmpty() -> "未找到结果"
-                else -> "找到 ${results.size} 个结果" + if (maxResultsReached) "（已达上限）" else ""
+                isSearching -> stringResource(R.string.ui_search_status_searching, searchedCount, results.size)
+                results.isEmpty() -> stringResource(R.string.ui_search_status_empty)
+                maxResultsReached -> stringResource(R.string.ui_search_status_found_limit, results.size)
+                else -> stringResource(R.string.ui_search_status_found, results.size)
             }
             Text(
-                text = if (isTv && results.isNotEmpty()) "$statusText · 长按或按菜单键跳转所在目录" else statusText,
+                text = if (isTv && results.isNotEmpty()) {
+                    stringResource(R.string.ui_search_tv_open_folder_hint, statusText)
+                } else {
+                    statusText
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -222,7 +227,7 @@ internal fun RemoteSearchPanel(
                             },
                         )
                         .tvFocusHighlight(),
-                ) { Text("停止") }
+                ) { Text(stringResource(R.string.ui_action_stop)) }
             }
         }
         if (isSearching) {
@@ -245,7 +250,7 @@ internal fun RemoteSearchPanel(
                             },
                         )
                         .tvFocusHighlight(),
-                ) { Text("重试") }
+                ) { Text(stringResource(R.string.ui_action_retry)) }
             }
         }
         LazyColumn(
@@ -316,7 +321,9 @@ internal fun RemoteSearchPanel(
                             displayName = displayName,
                             displayRelativePath = displayRelativePath,
                             trailingActions = {
-                                TextButton(onClick = { onNavigate(result) }) { Text("目录") }
+                                TextButton(onClick = { onNavigate(result) }) {
+                                    Text(stringResource(R.string.ui_search_action_folder))
+                                }
                             },
                         )
                     }

@@ -7,6 +7,7 @@ package io.github.beingnoability.uvuplayer.core.player
 data class PlayerConfig(
     val hwdec: String = "auto-copy",        // 见 11.1, 默认安全拷回硬解
     val audioOutput: String = "audiotrack", // 见 11.2, 默认保留系统后处理
+    val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
     val maxSpeed: Float = 16f,              // scaletempo2 max-speed
     val minSpeed: Float = 0.1f,             // scaletempo2 min-speed
     val cacheSize: Int = 64,                // MiB, demuxer-max-bytes(默认 64, 适配 4K Remux)
@@ -36,6 +37,10 @@ data class PlayerConfig(
     val subtitleBorderSize: Float = 2.0f,
     val subtitleBold: Boolean = false,
     val subtitleStyleOverride: String = "no",
+    val subtitlePosition: Int = 100,
+    val subtitleBackgroundBox: Boolean = false,
+    val secondarySubtitlePosition: Int = 0,
+    val secondarySubtitleScale: Float = 0.85f,
 ) {
     /** 生效的重定向策略: 携带重定向敏感认证头(WebDAV Basic / 媒体服务器 token)时无条件 DENY——
      *  FFmpeg http 协议重定向会原样重发自定义认证头且不做同源校验, FOLLOW 会把凭据转发给第三方。
@@ -47,13 +52,6 @@ data class PlayerConfig(
         "PlayerConfig(hwdec=$hwdec, audioOutput=$audioOutput, cacheSize=$cacheSize, " +
             "cacheSecs=$cacheSecs, vo=$vo, httpHeaders=<redacted>, httpRedirectPolicy=$httpRedirectPolicy, " +
             "enableLogs=$enableLogs, logLevel=$logLevel)"
-}
-
-enum class HttpRedirectPolicy {
-    FOLLOW,
-    /** 仅用于已经移除认证头的临时地址，显式限制 FFmpeg 最多继续跟随 5 跳。 */
-    FOLLOW_LIMITED,
-    DENY,
 }
 
 /** 认证头是否属于"重定向敏感"(转发会给第三方泄密): WebDAV Basic 与媒体服务器 token 头。 */

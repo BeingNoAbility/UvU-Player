@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,8 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
@@ -53,16 +57,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val DB_LOCATION_OPTIONS = listOf(
-    UvUPickerOption(
+private data class DbLocationDescriptor(
+    val value: String,
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val subtitleRes: Int,
+)
+
+private val DB_LOCATION_DESCRIPTORS = listOf(
+    DbLocationDescriptor(
         value = DatabaseLocationStore.INTERNAL,
-        label = "应用私有目录",
-        subtitle = "推荐，隐私性高且无需外部存储权限",
+        labelRes = R.string.ui_storage_db_internal_label,
+        subtitleRes = R.string.ui_storage_db_internal_subtitle,
     ),
-    UvUPickerOption(
+    DbLocationDescriptor(
         value = DatabaseLocationStore.EXTERNAL,
-        label = "外部可管理目录",
-        subtitle = "保存在 Android/data 下便于手动备份",
+        labelRes = R.string.ui_storage_db_external_label,
+        subtitleRes = R.string.ui_storage_db_external_subtitle,
     ),
 )
 
@@ -113,8 +123,14 @@ fun StorageSectionSlot(
                 add(
                     StorageBucketUiEntry(
                         id = "temp_files",
-                        title = "播放临时缓存",
-                        subtitle = "临时缓冲、字幕与截帧文件",
+                        title = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_temp_title,
+                            "Playback temp cache",
+                        ),
+                        subtitle = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_temp_subtitle,
+                            "Temporary buffers, subtitles, and frame captures",
+                        ),
                         sizeBytes = sizeOfTempFiles(context),
                         includeInClearAll = true,
                         requiresConfirm = false,
@@ -124,8 +140,14 @@ fun StorageSectionSlot(
                 add(
                     StorageBucketUiEntry(
                         id = "diagnostic_logs",
-                        title = "诊断日志文件",
-                        subtitle = "本地排障日志",
+                        title = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_logs_title,
+                            "Diagnostic log files",
+                        ),
+                        subtitle = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_logs_subtitle,
+                            "Local troubleshooting logs",
+                        ),
                         sizeBytes = logger.logsSize(),
                         includeInClearAll = true,
                         requiresConfirm = false,
@@ -149,8 +171,14 @@ fun StorageSectionSlot(
                 add(
                     StorageBucketUiEntry(
                         id = "playback_thumbnails",
-                        title = "继续观看缩略图",
-                        subtitle = "历史记录封面图（清理后下次播放重新截取）",
+                        title = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_thumbs_title,
+                            "Continue Watching thumbnails",
+                        ),
+                        subtitle = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_thumbs_subtitle,
+                            "History cover frames (recaptured on next playback)",
+                        ),
                         sizeBytes = PlaybackThumbnailStoreProvider.get(context).totalBytes(),
                         includeInClearAll = false,
                         requiresConfirm = true,
@@ -164,8 +192,14 @@ fun StorageSectionSlot(
                 add(
                     StorageBucketUiEntry(
                         id = "subtitle_fonts",
-                        title = "已导入字幕字体",
-                        subtitle = "手动导入的自定义字体（清理后需重新导入）",
+                        title = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_fonts_title,
+                            "Imported subtitle fonts",
+                        ),
+                        subtitle = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_fonts_subtitle,
+                            "Manually imported custom fonts (must re-import if cleared)",
+                        ),
                         sizeBytes = SystemFonts.fontDir(context).listFiles()?.sumOf { it.length() } ?: 0L,
                         includeInClearAll = false,
                         requiresConfirm = true,
@@ -196,9 +230,11 @@ fun StorageSectionSlot(
         pendingRefocusBucketId = null
     }
 
-    val clearAllTitles = remember(entries) {
+    val defaultTempTitle = stringResource(R.string.ui_storage_bucket_temp_title)
+    val defaultLogsTitle = stringResource(R.string.ui_storage_bucket_logs_title)
+    val clearAllTitles = remember(entries, defaultTempTitle, defaultLogsTitle) {
         entries.filter { it.includeInClearAll }.map { it.title }.ifEmpty {
-            listOf("播放临时缓存", "诊断日志文件")
+            listOf(defaultTempTitle, defaultLogsTitle)
         }
     }
 
@@ -211,10 +247,14 @@ fun StorageSectionSlot(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text("缓存与本地存储", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.ui_storage_header_title), style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "可一键清理 ${formatStorageBytes(clearableSize)} · 总占用 ${formatStorageBytes(totalSize)}",
+                    stringResource(
+                        R.string.ui_storage_header_summary,
+                        formatStorageBytes(clearableSize),
+                        formatStorageBytes(totalSize),
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -224,7 +264,12 @@ fun StorageSectionSlot(
                 enabled = isTv || clearableSize > 0L,
                 onClick = {
                     if (clearableSize <= 0L) {
-                        showMessage?.invoke("当前没有可一键清理的缓存")
+                        showMessage?.invoke(
+                            context.localizedStringOrFallback(
+                                R.string.ui_storage_nothing_to_clear,
+                                "No cache available to quick clear",
+                            ),
+                        )
                     } else {
                         showClearAllConfirm = true
                     }
@@ -239,13 +284,17 @@ fun StorageSectionSlot(
                     )
                     .tvFocusHighlight(),
             ) {
-                Text("一键清理")
+                Text(stringResource(R.string.ui_storage_clear_all))
             }
         }
 
         UvUAdvancedFoldout(
-            title = "按项管理缓存",
-            summary = if (entries.isEmpty()) "加载中..." else "共 ${entries.size} 项 · 含字体与缩略图手动管理",
+            title = stringResource(R.string.ui_storage_manage_by_item),
+            summary = if (entries.isEmpty()) {
+                stringResource(R.string.ui_loading)
+            } else {
+                stringResource(R.string.ui_storage_manage_summary, entries.size)
+            },
             expanded = detailsExpanded,
             onToggle = { detailsExpanded = !detailsExpanded },
         ) {
@@ -260,18 +309,34 @@ fun StorageSectionSlot(
                     UvUActionRow(
                         title = entry.title,
                         subtitle = entry.subtitle,
-                        trailingText = if (entry.sizeBytes > 0L) FileFormatUtil.formatSize(entry.sizeBytes) else "已清空",
+                        trailingText = if (entry.sizeBytes > 0L) {
+                            FileFormatUtil.formatSize(entry.sizeBytes)
+                        } else {
+                            stringResource(R.string.ui_storage_empty_badge)
+                        },
                         enabled = isTv || entry.sizeBytes > 0L,
                         onClick = {
                             if (entry.sizeBytes <= 0L) {
-                                showMessage?.invoke("${entry.title}已清空")
+                                showMessage?.invoke(
+                                    context.localizedStringOrFallback(
+                                        R.string.ui_storage_already_empty,
+                                        "${entry.title} is already empty",
+                                        entry.title,
+                                    ),
+                                )
                             } else if (entry.requiresConfirm) {
                                 pendingConfirmEntry = entry
                             } else {
                                 scope.launch {
                                     entry.clearAction()
                                     recompute()
-                                    showMessage?.invoke("已清理${entry.title}")
+                                    showMessage?.invoke(
+                                        context.localizedStringOrFallback(
+                                            R.string.ui_storage_cleared_item,
+                                            "Cleared ${entry.title}",
+                                            entry.title,
+                                        ),
+                                    )
                                 }
                             }
                         },
@@ -283,7 +348,7 @@ fun StorageSectionSlot(
     }
 
     if (showClearAllConfirm) {
-        val joinedTitles = clearAllTitles.joinToString("、")
+        val joinedTitles = clearAllTitles.joinToString(stringResource(R.string.ui_list_separator))
         AlertDialog(
             onDismissRequest = {
                 showClearAllConfirm = false
@@ -294,9 +359,9 @@ fun StorageSectionSlot(
                     }
                 }
             },
-            title = { Text("一键清理") },
+            title = { Text(stringResource(R.string.ui_storage_clear_all)) },
             text = {
-                Text("将清理$joinedTitles，已导入字幕字体与继续观看缩略图将保留。")
+                Text(stringResource(R.string.ui_storage_clear_all_body, joinedTitles))
             },
             confirmButton = {
                 TextButton(
@@ -306,9 +371,13 @@ fun StorageSectionSlot(
                             entries.filter { it.includeInClearAll }.forEach { bucket ->
                                 runSuspendCatching { bucket.clearAction() }
                             }
-                            withContext(Dispatchers.IO) { clearLegacyOrphanFiles(context) }
                             recompute()
-                            showMessage?.invoke("已完成一键清理")
+                            showMessage?.invoke(
+                                context.localizedStringOrFallback(
+                                    R.string.ui_storage_clear_all_done,
+                                    "Quick clear completed",
+                                ),
+                            )
                             if (isTv && firstActionFocusRequester != null) {
                                 withFrameNanos { }
                                 runCatching { firstActionFocusRequester.requestFocus() }
@@ -316,7 +385,7 @@ fun StorageSectionSlot(
                         }
                     },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("清理") }
+                ) { Text(stringResource(R.string.ui_action_clear_cache)) }
             },
             dismissButton = {
                 TextButton(
@@ -330,7 +399,7 @@ fun StorageSectionSlot(
                         }
                     },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
             },
         )
     }
@@ -341,8 +410,17 @@ fun StorageSectionSlot(
                 pendingConfirmEntry = null
                 pendingRefocusBucketId = target.id
             },
-            title = { Text("清理${target.title}") },
-            text = { Text("确定要清理「${target.title}」（${FileFormatUtil.formatSize(target.sizeBytes)}）吗？${target.subtitle}。") },
+            title = { Text(stringResource(R.string.ui_storage_clear_item_title, target.title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.ui_storage_clear_item_body,
+                        target.title,
+                        FileFormatUtil.formatSize(target.sizeBytes),
+                        target.subtitle,
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -350,12 +428,18 @@ fun StorageSectionSlot(
                         scope.launch {
                             runSuspendCatching { target.clearAction() }
                             recompute()
-                            showMessage?.invoke("已清理${target.title}")
+                            showMessage?.invoke(
+                                context.localizedStringOrFallback(
+                                    R.string.ui_storage_cleared_item,
+                                    "Cleared ${target.title}",
+                                    target.title,
+                                ),
+                            )
                             pendingRefocusBucketId = target.id
                         }
                     },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("确认清理", color = MaterialTheme.colorScheme.error) }
+                ) { Text(stringResource(R.string.ui_storage_confirm_clear), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(
@@ -364,7 +448,7 @@ fun StorageSectionSlot(
                         pendingRefocusBucketId = target.id
                     },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
             },
         )
     }
@@ -385,28 +469,47 @@ fun DatabaseLocationPickerRow(
         dbLocation = withContext(Dispatchers.IO) { UvuDatabaseProvider.currentLocation(context) }
     }
 
-    val currentLabel = DB_LOCATION_OPTIONS.firstOrNull { it.value == dbLocation }?.label ?: "应用私有目录"
+    val dbOptions = DB_LOCATION_DESCRIPTORS.map {
+        UvUPickerOption(
+            value = it.value,
+            label = stringResource(it.labelRes),
+            subtitle = stringResource(it.subtitleRes),
+        )
+    }
+    val currentLabel = dbOptions.firstOrNull { it.value == dbLocation }?.label
+        ?: stringResource(R.string.ui_storage_db_internal_label)
     UvUPickerRow(
-        title = "历史记录存储位置",
-        subtitle = dbStatusMessage ?: "切换时自动迁移本地播放记录",
+        title = stringResource(R.string.ui_storage_db_title),
+        subtitle = dbStatusMessage ?: stringResource(R.string.ui_storage_db_subtitle),
         valueLabel = currentLabel,
         onClick = { showPicker = true },
     )
 
     if (showPicker) {
         UvUOptionPickerSheetOrDialog(
-            title = "历史记录存储位置",
-            options = DB_LOCATION_OPTIONS,
+            title = stringResource(R.string.ui_storage_db_title),
+            options = dbOptions,
             selectedValue = dbLocation,
             onSelect = { target ->
                 if (target != dbLocation) {
                     scope.launch {
                         val ok = UvuDatabaseProvider.switchLocation(context, target)
                         dbLocation = withContext(Dispatchers.IO) { UvuDatabaseProvider.currentLocation(context) }
+                        val resolvedTargetLabel = DB_LOCATION_DESCRIPTORS
+                            .firstOrNull { it.value == dbLocation }
+                            ?.let { context.localizedStringOrFallback(it.labelRes, dbLocation) }
+                            ?: target
                         dbStatusMessage = if (ok) {
-                            "已切换为${DB_LOCATION_OPTIONS.firstOrNull { it.value == dbLocation }?.label ?: target}"
+                            context.localizedStringOrFallback(
+                                R.string.ui_storage_db_switched,
+                                "Switched to $resolvedTargetLabel",
+                                resolvedTargetLabel,
+                            )
                         } else {
-                            "迁移失败，已保留原存储位置"
+                            context.localizedStringOrFallback(
+                                R.string.ui_storage_db_switch_failed,
+                                "Migration failed; kept previous storage location",
+                            )
                         }
                     }
                 }
@@ -436,17 +539,6 @@ private fun sizeOfTempFiles(context: Context): Long {
 private fun clearTempFiles(context: Context) {
     PlaybackTempFileSession.clearInactiveCache(context.cacheDir)
     File(context.cacheDir, "video-screenshots").takeIf { it.exists() }?.let {
-        runCatching { it.deleteRecursively() }
-    }
-    clearLegacyOrphanFiles(context)
-}
-
-/** 静默清理早期版本残留的死缓存文件/目录（不包含活跃的 fontconfig 索引）。 */
-private fun clearLegacyOrphanFiles(context: Context) {
-    File(context.cacheDir, "system-ca-bundle.pem").takeIf { it.exists() }?.let {
-        runCatching { it.delete() }
-    }
-    File(context.cacheDir, "mkv_fonts").takeIf { it.exists() }?.let {
         runCatching { it.deleteRecursively() }
     }
 }

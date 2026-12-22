@@ -8,9 +8,10 @@ import io.github.beingnoability.uvuplayer.bangumi.resolveBangumiEndpoints
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.security.SecretStorage
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuConfig
-import io.github.beingnoability.uvuplayer.danmaku.model.toSupportedDanmakuEngineType
+import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEngineType
 import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
 import io.github.beingnoability.uvuplayer.danmaku.source.parseDanmakuMatchOrder
+import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.PREFIX_HASH_MAX_BYTES
 import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import kotlinx.coroutines.CoroutineScope
@@ -102,7 +103,8 @@ data class BangumiPluginSourceSettings(
 }
 
 data class AnimePluginSettings(
-    val recognizeAnime: Boolean = true,
+    val danmakuFeatureEnabled: Boolean = true,
+    val bangumiCommentsFeatureEnabled: Boolean = true,
     val portraitCommentsDefaultExpanded: Boolean = true,
     val bangumiDataSource: BangumiPluginSourceSettings = BangumiPluginSourceSettings(),
     val dandanplayUseProxy: Boolean = true,
@@ -115,7 +117,6 @@ data class AnimePluginSettings(
     val tmdbIdMatchPattern: String = DEFAULT_TMDB_MATCH_PATTERN,
     val danmakuMatchPriority: List<String> = DEFAULT_DANMAKU_MATCH_PRIORITY,
     val danmakuEnabled: Boolean = true,
-    val danmakuEngine: String = "ATLAS",
     val danmakuShowMatchToast: Boolean = false,
     val danmakuAutoManualMatch: Boolean = true,
     val danmakuOpacity: Float = 1.0f,
@@ -133,6 +134,10 @@ data class AnimePluginSettings(
     val danmakuBold: Boolean? = null,
     val danmakuBlockedKeywords: List<String> = emptyList(),
 ) {
+    /** 任一子能力（弹幕或 Bangumi 评论）开启即为活跃状态。 */
+    val anyFeatureEnabled: Boolean
+        get() = danmakuFeatureEnabled || bangumiCommentsFeatureEnabled
+
     fun toDanmakuConfig(isTv: Boolean = false): DanmakuConfig = DanmakuConfig(
         enabled = danmakuEnabled,
         opacity = danmakuOpacity,
@@ -148,7 +153,7 @@ data class AnimePluginSettings(
         bold = danmakuBold ?: isTv,
         blockedKeywords = danmakuBlockedKeywords,
         timeOffsetSec = 0.0,
-        engineType = danmakuEngine.toSupportedDanmakuEngineType(),
+        engineType = DanmakuEngineType.ATLAS,
         maxOnScreen = danmakuMaxOnScreen,
     )
 
@@ -169,7 +174,6 @@ data class AnimePluginSettings(
             danmakuMergeDuplicates = config.mergeDuplicates,
             danmakuBold = nextBold,
             danmakuBlockedKeywords = normalizeDanmakuBlockedKeywords(config.blockedKeywords),
-            danmakuEngine = config.engineType.name,
             danmakuMaxOnScreen = config.maxOnScreen,
         )
     }
@@ -313,7 +317,10 @@ internal class AnimePluginSettingsStore(
         val dandanBaseUrl = parseHttpsBaseUrl(rawDandanBaseUrl).normalizedUrl
             ?: AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL
 
-        val recognizeAnime = snapshot?.getBoolean("recognizeAnime", true) ?: storage.getBoolean("recognizeAnime", true)
+        val danmakuFeatureEnabled = snapshot?.getBoolean("danmakuFeatureEnabled", true)
+            ?: storage.getBoolean("danmakuFeatureEnabled", true)
+        val bangumiCommentsFeatureEnabled = snapshot?.getBoolean("bangumiCommentsFeatureEnabled", true)
+            ?: storage.getBoolean("bangumiCommentsFeatureEnabled", true)
         val portraitCommentsDefaultExpanded = snapshot?.getBoolean("portraitCommentsDefaultExpanded", true)
             ?: storage.getBoolean("portraitCommentsDefaultExpanded", true)
         val storedPriority = if (snapshot != null) {
@@ -370,7 +377,8 @@ internal class AnimePluginSettingsStore(
             ?: ""
 
         return AnimePluginSettings(
-            recognizeAnime = recognizeAnime,
+            danmakuFeatureEnabled = danmakuFeatureEnabled,
+            bangumiCommentsFeatureEnabled = bangumiCommentsFeatureEnabled,
             portraitCommentsDefaultExpanded = portraitCommentsDefaultExpanded,
             bangumiDataSource = bangumi,
             dandanplayUseProxy = dandanUseProxy,
@@ -384,8 +392,6 @@ internal class AnimePluginSettingsStore(
                 ?: AnimePluginSettings.DEFAULT_TMDB_MATCH_PATTERN,
             danmakuMatchPriority = matchPriority,
             danmakuEnabled = snapshot?.getBoolean("danmakuEnabled", true) ?: storage.getBoolean("danmakuEnabled", true),
-            danmakuEngine = (readString("danmakuEngine") ?: storage.getString("danmakuEngine", "ATLAS"))
-                .toSupportedDanmakuEngineType().name,
             danmakuShowMatchToast = snapshot?.getBoolean("danmakuShowMatchToast", false)
                 ?: storage.getBoolean("danmakuShowMatchToast", false),
             danmakuAutoManualMatch = snapshot?.getBoolean("danmakuAutoManualMatch", true)
@@ -425,7 +431,8 @@ internal class AnimePluginSettingsStore(
             }
         }
         storage.edit {
-            putBoolean("recognizeAnime", s.recognizeAnime)
+            putBoolean("danmakuFeatureEnabled", s.danmakuFeatureEnabled)
+            putBoolean("bangumiCommentsFeatureEnabled", s.bangumiCommentsFeatureEnabled)
             putBoolean("portraitCommentsDefaultExpanded", s.portraitCommentsDefaultExpanded)
             putString("bangumiSourcePreset", s.bangumiDataSource.preset.name)
             putString("bangumiCustomSiteBaseUrl", s.bangumiDataSource.customSiteBaseUrl)
@@ -442,7 +449,6 @@ internal class AnimePluginSettingsStore(
             putBoolean("dandanplayAllowInsecureTls", s.dandanplayAllowInsecureTls)
             putString("networkProxyUrl", s.normalizedNetworkProxyUrl())
             putBoolean("danmakuEnabled", s.danmakuEnabled)
-            putString("danmakuEngine", s.danmakuEngine)
             putBoolean("danmakuShowMatchToast", s.danmakuShowMatchToast)
             putBoolean("danmakuAutoManualMatch", s.danmakuAutoManualMatch)
             putString("danmakuOpacity", s.danmakuOpacity.toString())
@@ -462,6 +468,121 @@ internal class AnimePluginSettingsStore(
                 putString("danmakuBold", s.danmakuBold.toString())
             }
             putString("danmakuBlockedKeywords", s.danmakuBlockedKeywords.joinToString("\n"))
+        }
+    }
+
+    suspend fun exportBackupData(
+        includeSecrets: Boolean,
+        opaquePayloadJson: String? = null,
+    ): ExtensionBackupData {
+        val s = ensureLoaded()
+        val settingsMap = linkedMapOf(
+            "danmakuFeatureEnabled" to s.danmakuFeatureEnabled.toString(),
+            "bangumiCommentsFeatureEnabled" to s.bangumiCommentsFeatureEnabled.toString(),
+            "portraitCommentsDefaultExpanded" to s.portraitCommentsDefaultExpanded.toString(),
+            "bangumiSourcePreset" to s.bangumiDataSource.preset.name,
+            "bangumiCustomSiteBaseUrl" to s.bangumiDataSource.customSiteBaseUrl,
+            "bangumiCustomApiBaseUrl" to s.bangumiDataSource.customApiBaseUrl,
+            "bangumiCustomNextApiBaseUrl" to s.bangumiDataSource.customNextApiBaseUrl,
+            "bangumiCustomImageBaseUrl" to s.bangumiDataSource.customImageBaseUrl,
+            "bangumiThirdPartyDisclaimerAcceptedFor" to s.bangumiDataSource.thirdPartyDisclaimerAcceptedFor,
+            "bangumiCustomAllowInsecureTls" to s.bangumiDataSource.allowInsecureTls.toString(),
+            "tmdbIdMatchPattern" to s.tmdbIdMatchPattern,
+            "danmakuMatchPriority" to s.danmakuMatchPriority.joinToString(","),
+            "dandanplayUseProxy" to s.dandanplayUseProxy.toString(),
+            "dandanplayAppId" to s.dandanplayAppId,
+            "dandanplayBaseUrl" to s.normalizedDandanplayBaseUrl(),
+            "dandanplayAllowInsecureTls" to s.dandanplayAllowInsecureTls.toString(),
+            "networkProxyUrl" to s.normalizedNetworkProxyUrl(),
+            "danmakuEnabled" to s.danmakuEnabled.toString(),
+            "danmakuShowMatchToast" to s.danmakuShowMatchToast.toString(),
+            "danmakuAutoManualMatch" to s.danmakuAutoManualMatch.toString(),
+            "danmakuOpacity" to s.danmakuOpacity.toString(),
+            "danmakuFontSize" to s.danmakuFontSize.toString(),
+            "danmakuDisplayArea" to s.danmakuDisplayArea.toString(),
+            "danmakuSpeedMultiplier" to s.danmakuSpeedMultiplier.toString(),
+            "danmakuMaxOnScreen" to s.danmakuMaxOnScreen.toString(),
+            "danmakuStrokeWidth" to s.danmakuStrokeWidth.toString(),
+            "danmakuHideScroll" to s.danmakuHideScroll.toString(),
+            "danmakuHideTop" to s.danmakuHideTop.toString(),
+            "danmakuHideBottom" to s.danmakuHideBottom.toString(),
+            "danmakuHideColored" to s.danmakuHideColored.toString(),
+            "danmakuMergeDuplicates" to s.danmakuMergeDuplicates.toString(),
+            "danmakuBlockedKeywords" to s.danmakuBlockedKeywords.joinToString("\n"),
+        )
+        s.danmakuBold?.let { settingsMap["danmakuBold"] = it.toString() }
+        val secretsMap = if (includeSecrets && s.dandanplayAppSecret.isNotEmpty()) {
+            mapOf(DANDANPLAY_SECRET_KEY to s.dandanplayAppSecret)
+        } else {
+            emptyMap()
+        }
+        return ExtensionBackupData(
+            settings = settingsMap,
+            secrets = secretsMap,
+            opaquePayloadJson = opaquePayloadJson,
+        )
+    }
+
+    suspend fun importBackupData(
+        data: ExtensionBackupData,
+        includeSecrets: Boolean,
+    ) {
+        val m = data.settings
+        if (m.isEmpty() && (!includeSecrets || data.secrets.isEmpty())) return
+        update { cur ->
+            val preset = m["bangumiSourcePreset"]?.let { raw ->
+                runCatching { BangumiSourcePreset.valueOf(raw) }.getOrNull()
+            } ?: cur.bangumiDataSource.preset
+            val restoredBangumi = cur.bangumiDataSource.copy(
+                preset = preset,
+                customSiteBaseUrl = m["bangumiCustomSiteBaseUrl"] ?: cur.bangumiDataSource.customSiteBaseUrl,
+                customApiBaseUrl = m["bangumiCustomApiBaseUrl"] ?: cur.bangumiDataSource.customApiBaseUrl,
+                customNextApiBaseUrl = m["bangumiCustomNextApiBaseUrl"] ?: cur.bangumiDataSource.customNextApiBaseUrl,
+                customImageBaseUrl = m["bangumiCustomImageBaseUrl"] ?: cur.bangumiDataSource.customImageBaseUrl,
+                thirdPartyDisclaimerAcceptedFor = m["bangumiThirdPartyDisclaimerAcceptedFor"]
+                    ?: cur.bangumiDataSource.thirdPartyDisclaimerAcceptedFor,
+                allowInsecureTls = m["bangumiCustomAllowInsecureTls"]?.toBooleanStrictOrNull()
+                    ?: cur.bangumiDataSource.allowInsecureTls,
+            )
+            cur.copy(
+                danmakuFeatureEnabled = m["danmakuFeatureEnabled"]?.toBooleanStrictOrNull() ?: cur.danmakuFeatureEnabled,
+                bangumiCommentsFeatureEnabled = m["bangumiCommentsFeatureEnabled"]?.toBooleanStrictOrNull()
+                    ?: cur.bangumiCommentsFeatureEnabled,
+                portraitCommentsDefaultExpanded = m["portraitCommentsDefaultExpanded"]?.toBooleanStrictOrNull()
+                    ?: cur.portraitCommentsDefaultExpanded,
+                bangumiDataSource = restoredBangumi,
+                dandanplayUseProxy = m["dandanplayUseProxy"]?.toBooleanStrictOrNull() ?: cur.dandanplayUseProxy,
+                dandanplayAppId = m["dandanplayAppId"] ?: cur.dandanplayAppId,
+                dandanplayAppSecret = if (includeSecrets && data.secrets.containsKey(DANDANPLAY_SECRET_KEY)) {
+                    data.secrets[DANDANPLAY_SECRET_KEY].orEmpty()
+                } else {
+                    cur.dandanplayAppSecret
+                },
+                dandanplayBaseUrl = m["dandanplayBaseUrl"] ?: cur.dandanplayBaseUrl,
+                dandanplayAllowInsecureTls = m["dandanplayAllowInsecureTls"]?.toBooleanStrictOrNull()
+                    ?: cur.dandanplayAllowInsecureTls,
+                networkProxyUrl = m["networkProxyUrl"] ?: cur.networkProxyUrl,
+                tmdbIdMatchPattern = m["tmdbIdMatchPattern"] ?: cur.tmdbIdMatchPattern,
+                danmakuMatchPriority = m["danmakuMatchPriority"]?.let(::parseStoredDanmakuMatchPriority)
+                    ?: cur.danmakuMatchPriority,
+                danmakuEnabled = m["danmakuEnabled"]?.toBooleanStrictOrNull() ?: cur.danmakuEnabled,
+                danmakuShowMatchToast = m["danmakuShowMatchToast"]?.toBooleanStrictOrNull() ?: cur.danmakuShowMatchToast,
+                danmakuAutoManualMatch = m["danmakuAutoManualMatch"]?.toBooleanStrictOrNull() ?: cur.danmakuAutoManualMatch,
+                danmakuOpacity = m["danmakuOpacity"]?.toFloatOrNull() ?: cur.danmakuOpacity,
+                danmakuFontSize = m["danmakuFontSize"]?.toFloatOrNull() ?: cur.danmakuFontSize,
+                danmakuDisplayArea = m["danmakuDisplayArea"]?.toFloatOrNull() ?: cur.danmakuDisplayArea,
+                danmakuSpeedMultiplier = m["danmakuSpeedMultiplier"]?.toFloatOrNull() ?: cur.danmakuSpeedMultiplier,
+                danmakuMaxOnScreen = m["danmakuMaxOnScreen"]?.toIntOrNull() ?: cur.danmakuMaxOnScreen,
+                danmakuStrokeWidth = m["danmakuStrokeWidth"]?.toFloatOrNull() ?: cur.danmakuStrokeWidth,
+                danmakuHideScroll = m["danmakuHideScroll"]?.toBooleanStrictOrNull() ?: cur.danmakuHideScroll,
+                danmakuHideTop = m["danmakuHideTop"]?.toBooleanStrictOrNull() ?: cur.danmakuHideTop,
+                danmakuHideBottom = m["danmakuHideBottom"]?.toBooleanStrictOrNull() ?: cur.danmakuHideBottom,
+                danmakuHideColored = m["danmakuHideColored"]?.toBooleanStrictOrNull() ?: cur.danmakuHideColored,
+                danmakuMergeDuplicates = m["danmakuMergeDuplicates"]?.toBooleanStrictOrNull() ?: cur.danmakuMergeDuplicates,
+                danmakuBold = if ("danmakuBold" in m) m["danmakuBold"]?.toBooleanStrictOrNull() else cur.danmakuBold,
+                danmakuBlockedKeywords = m["danmakuBlockedKeywords"]?.let(::parseDanmakuBlockedKeywords)
+                    ?: cur.danmakuBlockedKeywords,
+            )
         }
     }
 

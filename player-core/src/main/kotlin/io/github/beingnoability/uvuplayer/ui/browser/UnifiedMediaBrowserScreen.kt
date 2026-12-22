@@ -15,17 +15,22 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.platform.LocalContext
+import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -52,14 +57,17 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
@@ -77,6 +85,14 @@ import kotlinx.coroutines.withContext
 
 @Immutable
 data class BrowserCrumb(val path: String, val name: String)
+
+@Immutable
+data class PinFolderTarget(
+    val providerId: String,
+    val sourceId: String,
+    val folderPath: String,
+    val displayName: String,
+)
 
 internal val BrowserCrumbListSaver = listSaver<List<BrowserCrumb>, String>(
     save = { it.flatMap { c -> listOf(c.path, c.name) } },
@@ -127,10 +143,13 @@ interface MediaBrowserAdapter {
     val indexOrder: BrowserIndexOrder get() = BrowserIndexOrder.DIRS_FIRST_NAME_ASC
     val initialStack: List<BrowserCrumb>
     val credentialUnavailable: Boolean get() = false
-    val credentialUnavailableMessage: String get() = "凭据已失效，请重新配置连接"
-    val emptyTitle: String get() = "该目录没有视频或子目录"
-    val playErrorMessage: String get() = "媒体打开失败，请刷新后重试"
+    val credentialUnavailableMessage: String get() = ""
+    val emptyTitle: String get() = ""
+    val playErrorMessage: String get() = ""
     val searchOverlayActive: Boolean get() = false
+    val openedViaPinnedFolder: Boolean get() = false
+
+    fun pinTargetFor(stack: List<BrowserCrumb>): PinFolderTarget? = null
 
     fun mediaKeyFor(entry: MediaEntry): String
 
@@ -192,6 +211,10 @@ fun UnifiedMediaBrowserScreen(
     }
 
     val isTv = rememberIsTvDevice()
+    val uiContext = LocalContext.current
+    val appContext = uiContext.applicationContext
+    val pinRepo = remember(appContext) { PinnedFolderRepositoryImpl.get(appContext) }
+    val pinChangeVersion by pinRepo.changeVersion.collectAsStateWithLifecycle()
     val spacing = UvUDesignTokens.spacing
     if (adapter.credentialUnavailable) {
         val backBtnFocus = remember { FocusRequester() }
@@ -204,12 +227,16 @@ fun UnifiedMediaBrowserScreen(
         AppBackHandler(onBack = onExit)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(adapter.credentialUnavailableMessage)
+                Text(
+                    adapter.credentialUnavailableMessage.ifBlank {
+                        stringResource(R.string.ui_browser_credential_unavailable)
+                    },
+                )
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = onExit,
                     modifier = Modifier.focusRequester(backBtnFocus).tvFocusHighlight(),
-                ) { Text("返回") }
+                ) { Text(stringResource(R.string.ui_action_back)) }
             }
         }
         return
@@ -248,6 +275,18 @@ fun UnifiedMediaBrowserScreen(
     }
     val effectiveStack = pathStack.ifEmpty { adapter.initialStack }
     val currentCrumb = effectiveStack.last()
+    val currentPinTarget = remember(adapter, effectiveStack) { adapter.pinTargetFor(effectiveStack) }
+    var isCurrentFolderPinned by remember(currentPinTarget) { mutableStateOf(false) }
+    LaunchedEffect(pinRepo, currentPinTarget, pinChangeVersion) {
+        val target = currentPinTarget
+        isCurrentFolderPinned = if (target != null) {
+            runSuspendCatching {
+                pinRepo.isPinned(target.providerId, target.sourceId, target.folderPath)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
 
     var rawEntries by remember(adapter.saveKey) { mutableStateOf<List<MediaEntry>?>(null) }
     var entries by remember(adapter.saveKey) { mutableStateOf<List<MediaEntry>?>(null) }
@@ -475,16 +514,60 @@ fun UnifiedMediaBrowserScreen(
                         },
                         modifier = Modifier.focusRequester(backFocusRequester).tvFocusHighlight(),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.ui_action_back),
+                        )
                     }
                 },
                 actions = {
+                    if (!adapter.searchOverlayActive && currentPinTarget != null) {
+                        val target = currentPinTarget
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    runSuspendCatching {
+                                        if (isCurrentFolderPinned) {
+                                            pinRepo.unpin(target.providerId, target.sourceId, target.folderPath)
+                                        } else {
+                                            pinRepo.pin(
+                                                providerId = target.providerId,
+                                                sourceId = target.sourceId,
+                                                folderPath = target.folderPath,
+                                                displayName = target.displayName,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.tvFocusHighlight(),
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrentFolderPinned) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = stringResource(
+                                    if (isCurrentFolderPinned) {
+                                        R.string.ui_browser_unpin_folder_cd
+                                    } else {
+                                        R.string.ui_browser_pin_folder_cd
+                                    },
+                                ),
+                                tint = if (isCurrentFolderPinned) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
                     if (isTv && !adapter.searchOverlayActive && !loading && fastIndex.useAlphabeticIndex) {
                         IconButton(
                             onClick = { showTvJumpDialog = true },
                             modifier = Modifier.tvFocusHighlight(),
                         ) {
-                            Icon(Icons.Rounded.SortByAlpha, contentDescription = "快速索引跳转")
+                            Icon(
+                                Icons.Rounded.SortByAlpha,
+                                contentDescription = stringResource(R.string.ui_browser_quick_jump_cd),
+                            )
                         }
                     }
                     adapter.TopBarActions(currentCrumb.path)
@@ -519,28 +602,59 @@ fun UnifiedMediaBrowserScreen(
             } else {
                 when {
                     loading && (!pullRefreshRequested || entries == null) -> UvULoadingPlaceholder()
-                    error != null -> UvUErrorPlaceholder(
-                        message = error.orEmpty(),
-                        onRetry = { retryTrigger++ },
-                        retryButtonModifier = Modifier.focusRequester(retryFocusRequester),
-                    )
+                    error != null -> Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        UvUErrorPlaceholder(
+                            message = error.orEmpty(),
+                            onRetry = { retryTrigger++ },
+                            retryButtonModifier = Modifier.focusRequester(retryFocusRequester),
+                        )
+                        if (adapter.openedViaPinnedFolder && currentPinTarget != null && isCurrentFolderPinned) {
+                            val staleTarget = currentPinTarget
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        runSuspendCatching {
+                                            pinRepo.unpin(
+                                                staleTarget.providerId,
+                                                staleTarget.sourceId,
+                                                staleTarget.folderPath,
+                                            )
+                                        }
+                                        onExit()
+                                    }
+                                },
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
+                                Text(stringResource(R.string.ui_browser_remove_stale_pin))
+                            }
+                        }
+                    }
                     else -> Column(Modifier.fillMaxSize()) {
                         adapter.HeaderBanner(onRefresh = { retryTrigger++ })
                         val visibleEntries = entries.orEmpty()
                         if (visibleEntries.isEmpty()) {
                             UvUEmptyPlaceholder(
-                                title = adapter.emptyTitle,
+                                title = adapter.emptyTitle.ifBlank {
+                                    stringResource(R.string.ui_browser_empty_folder)
+                                },
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                             )
                         } else {
                             val folderCount = remember(visibleEntries) { visibleEntries.count { it.isDirectory } }
                             val videoCount = visibleEntries.size - folderCount
-                            val summaryText = remember(videoCount, folderCount) {
-                                formatBrowserDirectorySummary(videoCount = videoCount, folderCount = folderCount)
-                            }
+                            val summaryText = formatBrowserDirectorySummary(
+                                context = uiContext,
+                                videoCount = videoCount,
+                                folderCount = folderCount,
+                            )
                             if (summaryText.isNotEmpty()) {
                                 val displaySummary = if (isTv && fastIndex.useAlphabeticIndex) {
-                                    "$summaryText · 按右键快速跳转"
+                                    stringResource(R.string.ui_browser_tv_right_jump_hint, summaryText)
                                 } else {
                                     summaryText
                                 }
@@ -653,7 +767,14 @@ fun UnifiedMediaBrowserScreen(
                                                                     }
                                                                 }.fold(
                                                                     onSuccess = onPlay,
-                                                                    onFailure = { error = adapter.playErrorMessage },
+                                                                    onFailure = {
+                                                                        error = adapter.playErrorMessage.ifBlank {
+                                                                            uiContext.localizedStringOrFallback(
+                                                                                R.string.ui_browser_play_error,
+                                                                                "Failed to open media. Please refresh and retry",
+                                                                            )
+                                                                        }
+                                                                    },
                                                                 )
                                                             } finally {
                                                                 playing = false

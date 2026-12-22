@@ -1,7 +1,8 @@
 package io.github.beingnoability.uvuplayer.bangumi.comment
 
 import com.sun.net.httpserver.HttpServer
-import io.github.beingnoability.uvuplayer.core.network.createStrictHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -45,7 +46,7 @@ class SafeBangumiImageRepositoryTest {
         }
         try {
             val base = "http://127.0.0.1:${server.address.port}"
-            val strictClient = createStrictHttpClient()
+            val strictClient = HttpClient(OkHttp) { followRedirects = false }
             val avatarRepo = SafeBangumiImageRepository(BangumiImagePools.AVATAR_POLICY, clientSelector = { strictClient })
             val contentRepo = SafeBangumiImageRepository(BangumiImagePools.CONTENT_POLICY, clientSelector = { strictClient })
 
@@ -96,7 +97,7 @@ class SafeBangumiImageRepositoryTest {
         try {
             val url = "http://127.0.0.1:${server.address.port}/img.png"
             val observedTlsFlags = mutableListOf<Boolean>()
-            val strictClient = createStrictHttpClient()
+            val strictClient = HttpClient(OkHttp) { followRedirects = false }
             val repo = SafeBangumiImageRepository(
                 policy = BangumiImagePools.CONTENT_POLICY,
                 clientSelector = { allowCustomTls ->

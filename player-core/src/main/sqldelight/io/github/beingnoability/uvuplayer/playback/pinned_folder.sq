@@ -1,0 +1,46 @@
+-- 跨数据源通用收藏目录表（支持内置 WebDAV/SMB/Local 及任意第三方 MediaSourceProvider）
+CREATE TABLE PinnedFolderEntity (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    provider_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    folder_path TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(provider_id, source_id, folder_path)
+);
+
+CREATE INDEX idx_pinned_folder_created ON PinnedFolderEntity(created_at DESC);
+CREATE INDEX idx_pinned_folder_source ON PinnedFolderEntity(provider_id, source_id);
+
+listAll:
+SELECT * FROM PinnedFolderEntity ORDER BY created_at DESC, id DESC;
+
+findByKey:
+SELECT * FROM PinnedFolderEntity
+WHERE provider_id = :provider_id AND source_id = :source_id AND folder_path = :folder_path
+LIMIT 1;
+
+-- API 26 SQLite 3.18 不支持 ON CONFLICT DO UPDATE (3.24+)，采用两段式事务 upsert
+upsertUpdate:
+UPDATE PinnedFolderEntity
+SET display_name = :display_name,
+    created_at = :created_at
+WHERE provider_id = :provider_id AND source_id = :source_id AND folder_path = :folder_path;
+
+upsertInsertIfAbsent:
+INSERT OR IGNORE INTO PinnedFolderEntity(
+    provider_id, source_id, folder_path, display_name, created_at
+) VALUES (
+    :provider_id, :source_id, :folder_path, :display_name, :created_at
+);
+
+deleteByKey:
+DELETE FROM PinnedFolderEntity
+WHERE provider_id = :provider_id AND source_id = :source_id AND folder_path = :folder_path;
+
+deleteBySource:
+DELETE FROM PinnedFolderEntity
+WHERE provider_id = :provider_id AND source_id = :source_id;
+
+deleteAll:
+DELETE FROM PinnedFolderEntity;

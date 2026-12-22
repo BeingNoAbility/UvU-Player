@@ -1,9 +1,18 @@
 package io.github.beingnoability.uvuplayer.app
 
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.KeyEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
@@ -15,10 +24,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import io.github.beingnoability.uvuplayer.core.platform.wrapAppLocaleContext
+import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
+import io.github.beingnoability.uvuplayer.ui.player.clampPipAspectRatio
+import io.github.beingnoability.uvuplayer.ui.player.shouldAutoEnterPip
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistryStore
@@ -52,9 +67,23 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var sessionViewModel: PlayerSessionViewModel
     private val activeLaunchRequestState = mutableStateOf<PlayerLaunchRequest?>(null)
     private val activeLaunchForceReloadSeq = mutableIntStateOf(0)
+    private val isInPipModeState = mutableStateOf(false)
+    private var videoSourceRectHint: Rect? = null
+    private var pipActionReceiverRegistered = false
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_TOGGLE_PLAY_PAUSE) return
+            if (!::sessionViewModel.isInitialized) return
+            if (sessionViewModel.engineState.value.paused) {
+                sessionViewModel.requestPlay()
+            } else {
+                sessionViewModel.requestPause()
+            }
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(newBase.wrapTvNormalizedDensityContext())
+        super.attachBaseContext(newBase.wrapAppLocaleContext().wrapTvNormalizedDensityContext())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,6 +140,19 @@ class PlayerActivity : ComponentActivity() {
             val selectedItem = updatedQueue.items[index]
             setIntent(newIntent(this@PlayerActivity, selectedItem, queueTokenOverride = token))
         }
+        sessionViewModel.onRequestExitFromMediaStop = { finish() }
+
+        if (!isTv) {
+            pipActionReceiverRegistered = runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    pipActionReceiver,
+                    IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                true
+            }.getOrDefault(false)
+        }
 
         val originalWindowCallback = window.callback
         if (originalWindowCallback != null) {
@@ -132,9 +174,28 @@ class PlayerActivity : ComponentActivity() {
         setContent {
             val settings by settingsRepo.state.collectAsState()
             val settingsLoadState by settingsRepo.loadState.collectAsState()
+            val engineState by sessionViewModel.engineState.collectAsState()
+            val mediaInfo by sessionViewModel.mediaInfo.collectAsState()
+            val isInPipMode by isInPipModeState
             val scope = rememberCoroutineScope()
             val pendingRequest by activeLaunchRequestState
             val reloadSeq by activeLaunchForceReloadSeq
+
+            LaunchedEffect(
+                isTv,
+                engineState.paused,
+                engineState.status,
+                mediaInfo?.width,
+                mediaInfo?.height,
+            ) {
+                if (!isTv) {
+                    updatePipParams(
+                        isPlaying = isActivelyPlayingForPip(engineState.paused, engineState.status),
+                        videoWidth = mediaInfo?.width ?: 0,
+                        videoHeight = mediaInfo?.height ?: 0,
+                    )
+                }
+            }
 
             val sessionSettings = settings.toPlayerSessionSettings()
             LaunchedEffect(sessionSettings, settings.enableLogs) {
@@ -182,9 +243,23 @@ class PlayerActivity : ComponentActivity() {
                                 onPlaybackEndBehaviorChange = { behavior ->
                                     scope.launch { settingsRepo.update { it.copy(playbackEndBehavior = behavior) } }
                                 },
+                                autoLandscapeForWideVideo = settings.autoLandscapeForWideVideo,
                                 longPressSpeed = settings.longPressSpeed,
                                 speedPresets = settings.speedPresets,
                                 perfMonitorOverlay = settings.perfMonitorOverlay,
+                                isInPipMode = isInPipMode,
+                                onVideoBoundsChanged = { rect ->
+                                    videoSourceRectHint = rect
+                                    if (!isTv) {
+                                        val s = sessionViewModel.engineState.value
+                                        val info = sessionViewModel.mediaInfo.value
+                                        updatePipParams(
+                                            isPlaying = isActivelyPlayingForPip(s.paused, s.status),
+                                            videoWidth = info?.width ?: 0,
+                                            videoHeight = info?.height ?: 0,
+                                        )
+                                    }
+                                },
                                 onRegisterKeyEventHandler = { handler -> hardwareKeyHandler = handler },
                                 onBack = { finish() },
                             )
@@ -256,10 +331,108 @@ class PlayerActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            ::sessionViewModel.isInitialized &&
+            !isInPictureInPictureMode
+        ) {
+            val s = sessionViewModel.engineState.value
+            val isPlaying = isActivelyPlayingForPip(s.paused, s.status)
+            if (shouldAutoEnterPip(isTv = applicationContext.isTvDevice(), isFinishing = isFinishing, isPlaying = isPlaying)) {
+                val info = sessionViewModel.mediaInfo.value
+                runCatching {
+                    enterPictureInPictureMode(
+                        buildPipParams(
+                            isPlaying = isPlaying,
+                            videoWidth = info?.width ?: 0,
+                            videoHeight = info?.height ?: 0,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState.value = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            // 用户点击 PiP 窗口关闭 ×：系统先触发 ON_STOP 进入 CREATED 再回调本方法，立即 finish 防僵尸任务滞留
+            if (lifecycle.currentState == Lifecycle.State.CREATED) {
+                finish()
+            } else {
+                hideSystemBars()
+            }
+        }
+    }
+
+    private fun isActivelyPlayingForPip(paused: Boolean, status: PlaybackStatus): Boolean =
+        !paused && (status == PlaybackStatus.PLAYING || status == PlaybackStatus.READY || status == PlaybackStatus.LOADING)
+
+    private fun buildPipParams(
+        isPlaying: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+    ): PictureInPictureParams {
+        val (clampedW, clampedH) = clampPipAspectRatio(videoWidth, videoHeight)
+        val toggleIntent = Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            PIP_ACTION_REQUEST_CODE,
+            toggleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val iconRes = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val actionTitle = getString(if (isPlaying) R.string.pip_action_pause else R.string.pip_action_play)
+        val action = RemoteAction(
+            Icon.createWithResource(this, iconRes),
+            actionTitle,
+            actionTitle,
+            pendingIntent,
+        )
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(clampedW, clampedH))
+            .setActions(listOf(action))
+            .apply {
+                videoSourceRectHint?.takeIf { !it.isEmpty }?.let { setSourceRectHint(it) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setAutoEnterEnabled(
+                        shouldAutoEnterPip(
+                            isTv = applicationContext.isTvDevice(),
+                            isFinishing = isFinishing,
+                            isPlaying = isPlaying,
+                        ),
+                    )
+                    setSeamlessResizeEnabled(true)
+                }
+            }
+            .build()
+    }
+
+    private fun updatePipParams(
+        isPlaying: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+    ) {
+        if (isFinishing || isDestroyed) return
+        runCatching {
+            setPictureInPictureParams(buildPipParams(isPlaying, videoWidth, videoHeight))
+        }
+    }
+
     override fun onDestroy() {
         hardwareKeyHandler = null
+        if (pipActionReceiverRegistered) {
+            pipActionReceiverRegistered = false
+            runCatching { unregisterReceiver(pipActionReceiver) }
+        }
         if (::sessionViewModel.isInitialized) {
             sessionViewModel.onQueueSelectionCommitted = null
+            sessionViewModel.onRequestExitFromMediaStop = null
         }
         if (isFinishing && !isChangingConfigurations) {
             PlaybackQueueRegistry.remove(playbackQueueToken)
@@ -345,6 +518,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val ACTION_PIP_TOGGLE_PLAY_PAUSE =
+            "io.github.beingnoability.uvuplayer.action.PIP_TOGGLE_PLAY_PAUSE"
+        private const val PIP_ACTION_REQUEST_CODE = 0x5576
         private const val EXTRA_URL = "url"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CONTENT_URI = "content_uri"
@@ -353,8 +529,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_PROVIDER_ID = "provider_id"
         private const val EXTRA_FILE_SIZE_BYTES = "file_size_bytes"
         private const val EXTRA_PLAYBACK_QUEUE_TOKEN = "playback_queue_token"
-        private const val EXTRA_META_TMDB_ID = "meta_tmdb_id"
-        private const val EXTRA_META_BANGUMI_SUBJECT_ID = "meta_bangumi_subject_id"
+        private const val EXTRA_META_EXTERNAL_IDS = "meta_external_ids"
         private const val EXTRA_META_SERIES_TITLE = "meta_series_title"
         private const val EXTRA_META_EPISODE_NUMBER = "meta_episode_number"
         private const val EXTRA_META_EPISODE_OFFSET = "meta_episode_offset"
@@ -378,8 +553,15 @@ class PlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_PROVIDER_ID, media.providerId)
                 if (media.fileSizeBytes != null) putExtra(EXTRA_FILE_SIZE_BYTES, media.fileSizeBytes)
                 media.metadataBag?.let { bag ->
-                    bag.tmdbId?.takeIf { it > 0L }?.let { putExtra(EXTRA_META_TMDB_ID, it) }
-                    bag.bangumiSubjectId?.takeIf { it > 0L }?.let { putExtra(EXTRA_META_BANGUMI_SUBJECT_ID, it) }
+                    if (bag.externalIds.isNotEmpty()) {
+                        val encoded = ArrayList<String>(bag.externalIds.size)
+                        bag.externalIds.forEach { (k, v) ->
+                            if (k.isNotBlank() && v.isNotBlank()) encoded += "${k.trim()}=${v.trim()}"
+                        }
+                        if (encoded.isNotEmpty()) {
+                            putStringArrayListExtra(EXTRA_META_EXTERNAL_IDS, encoded)
+                        }
+                    }
                     bag.seriesTitle?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_META_SERIES_TITLE, it) }
                     bag.episodeNumber?.takeIf { it > 0 }?.let { putExtra(EXTRA_META_EPISODE_NUMBER, it) }
                     bag.episodeOffset?.let { putExtra(EXTRA_META_EPISODE_OFFSET, it) }
@@ -393,16 +575,24 @@ class PlayerActivity : ComponentActivity() {
             providerId: String,
         ): PlaybackMetadataBag? {
             if (intent == null) return null
-            val tmdbId = intent.getLongExtra(EXTRA_META_TMDB_ID, -1L).takeIf { it > 0L }
-            val bangumiSubjectId = intent.getLongExtra(EXTRA_META_BANGUMI_SUBJECT_ID, -1L).takeIf { it > 0L }
+            val externalIds = LinkedHashMap<String, String>()
+            intent.getStringArrayListExtra(EXTRA_META_EXTERNAL_IDS)?.forEach { entry ->
+                val sep = entry.indexOf('=')
+                if (sep > 0 && sep < entry.lastIndex) {
+                    val key = entry.substring(0, sep).trim()
+                    val value = entry.substring(sep + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) {
+                        externalIds[key] = value
+                    }
+                }
+            }
             val seriesTitle = intent.getStringExtra(EXTRA_META_SERIES_TITLE)?.takeIf { it.isNotBlank() }
             val episodeNumber = intent.getIntExtra(EXTRA_META_EPISODE_NUMBER, -1).takeIf { it > 0 }
             val episodeOffset = if (intent.hasExtra(EXTRA_META_EPISODE_OFFSET)) {
                 intent.getIntExtra(EXTRA_META_EPISODE_OFFSET, 0)
             } else null
             if (
-                tmdbId == null &&
-                bangumiSubjectId == null &&
+                externalIds.isEmpty() &&
                 seriesTitle == null &&
                 episodeNumber == null &&
                 episodeOffset == null
@@ -410,8 +600,7 @@ class PlayerActivity : ComponentActivity() {
                 return null
             }
             return PlaybackMetadataBag(
-                tmdbId = tmdbId,
-                bangumiSubjectId = bangumiSubjectId,
+                externalIds = externalIds,
                 seriesTitle = seriesTitle,
                 episodeNumber = episodeNumber,
                 episodeOffset = episodeOffset,
@@ -449,6 +638,8 @@ class PlayerActivity : ComponentActivity() {
 private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = PlayerSessionSettings(
     enginePreference = enginePreference,
     audioPassthroughMode = audioPassthroughMode,
+    audioVolumeBoostPercent = audioVolumeBoostPercent,
+    nightAudioDrc = nightAudioDrc,
     tvRefreshRateMode = tvRefreshRateMode,
     hwdec = hwdec,
     audioOutput = audioOutput,
@@ -463,8 +654,12 @@ private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = Pla
     subtitleBorderSize = subtitleBorderSize,
     subtitleBold = subtitleBold,
     subtitleStyleOverride = subtitleStyleOverride,
+    subtitlePosition = subtitlePosition,
+    subtitleBackgroundBox = subtitleBackgroundBox,
+    secondarySubtitlePosition = secondarySubtitlePosition,
+    secondarySubtitleScale = secondarySubtitleScale,
     hdrOverlayBrightness = hdrOverlayBrightness,
-    danmakuAboveSubtitles = danmakuAboveSubtitles,
+    extensionOverlayAboveSubtitles = extensionOverlayAboveSubtitles,
     defaultSubtitleTrackPattern = defaultSubtitleTrackPattern,
     defaultAudioTrackPattern = defaultAudioTrackPattern,
     autoLoadSiblingSubtitle = autoLoadSiblingSubtitle,

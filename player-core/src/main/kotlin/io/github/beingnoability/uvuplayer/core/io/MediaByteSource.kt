@@ -3,36 +3,23 @@ package io.github.beingnoability.uvuplayer.core.io
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
+import io.github.beingnoability.uvuplayer.core.network.HttpDigestSession
+import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
+import io.github.beingnoability.uvuplayer.webdav.webDavUrlsHaveSameOrigin
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
- * 统一随机访问字节流抽象（供 Media3 DataSource、并行 EBML/MP4 探测器、
- * MKV 字体提取器、流式 `.sup` PGS / VobSub 及按需 LoopbackRangeBridge 共用）。
- */
-interface MediaByteSource : AutoCloseable {
-    /** 字节总长度；未知时返回 -1L。 */
-    val length: Long
-
-    /**
-     * 从 [offset] 处最多读取 [count] 字节写入 [buffer] 的 [dstOffset] 起；
-     * 返回实际读取字节数（`> 0`），到达 EOF 返回 `-1`。
-     */
-    @Throws(IOException::class)
-    fun readAt(offset: Long, buffer: ByteArray, dstOffset: Int = 0, count: Int = buffer.size - dstOffset): Int
-
-    /** 无锁快速取消当前阻塞读（用于切集/退出）。 */
-    fun abort() {}
-}
-
-/**
- * 有界滑动预读窗口包装器（主要用于 SMB2/3 随机读加速）：
+ * 有界滑动预读窗口包装器（主要用于 SMB2/3 与自定义流式数据源随机读加速）：
  * - 受限设备（32 位 / <=3.2GB TV）建议窗口 512 KiB，64 位设备 1 MiB；
  * - Seek 命中 `[windowStart, windowEnd)` 时直接返回缓存，绝不误清（加速 EBML/Cues 往返探测）；
  * - 不应对已有 TCP 缓冲的 OkHttpDataSource 重复包裹。
@@ -182,6 +169,8 @@ class SafParcelFdByteSource(
 /**
  * 基于已配置安全策略的 OkHttpClient 的 HTTP Range 随机读源：
  * - 首读自动带回 64 KiB 头部窗口并解析 `Content-Range` 总长度，供容器探测与 SeekHead 零额外 RTT 复用；
+ * - 自动缓存 302 跳转后的跨源 CDN 直链减少对网盘 WebDAV 桥接的重复限流请求；
+ * - 遇到 CDN 签名过期返回 `401`/`403`/`410` 或瞬时连接中断时，清空直链缓存并回到规范原始 [url] 触发有界续链重试（带无锁 [abort] 秒级中断）；
  * - 供 WebDAV 的 MediaContainerProbe、并行 MKV 字体提取、流式 `.sup` 与 LoopbackRangeBridge 共用。
  */
 class HttpRangeByteSource(
@@ -189,12 +178,16 @@ class HttpRangeByteSource(
     private val url: String,
     private val headers: Map<String, String> = emptyMap(),
     knownLength: Long = -1L,
+    private val retryBackoffMs: LongArray = DEFAULT_RETRY_BACKOFF_MS,
 ) : MediaByteSource {
 
     @Volatile private var totalLength: Long = knownLength
+    @Volatile private var resolvedRedirectUrl: String? = null
     private val aborted = AtomicBoolean(false)
     private val activeCall = AtomicReference<Call?>(null)
     private val lock = Any()
+    private val waitLock = ReentrantLock()
+    private val waitCond = waitLock.newCondition()
     private var cacheStart: Long = -1L
     private var cacheData: ByteArray = ByteArray(0)
 
@@ -250,68 +243,143 @@ class HttpRangeByteSource(
             cacheData = ByteArray(0)
             return
         }
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Range", "bytes=$offset-$endInclusive")
-        for ((k, v) in headers) {
-            if (!k.equals("Range", ignoreCase = true)) {
-                reqBuilder.header(k, v)
-            }
-        }
-        val call = client.newCall(reqBuilder.build())
-        activeCall.set(call)
-        try {
-            call.execute().use { resp ->
-                if (resp.code == 416) {
-                    StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))?.let {
-                        totalLength = it
+
+        val maxAttempts = retryBackoffMs.size + 1
+        var lastError: IOException? = null
+        for (attempt in 0 until maxAttempts) {
+            if (aborted.get()) throw IOException("HttpRangeByteSource aborted")
+            val cachedRedirect = resolvedRedirectUrl
+            val targetUrl = cachedRedirect ?: url
+            val usingCachedRedirect = cachedRedirect != null
+            val request = buildRangeRequest(targetUrl, offset, endInclusive, stripSensitive = usingCachedRedirect)
+            val call = client.newCall(request)
+            activeCall.set(call)
+            try {
+                call.execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val redirectedOffOrigin = !webDavUrlsHaveSameOrigin(url, finalUrl)
+
+                    if (resp.code == 416) {
+                        StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))?.let {
+                            totalLength = it
+                        }
+                        cacheStart = offset
+                        cacheData = ByteArray(0)
+                        return
                     }
+                    if (resp.code !in 200..299) {
+                        val isSignedLinkExpired = resp.code in EXPIRED_REDIRECT_STATUS_CODES &&
+                            (usingCachedRedirect || redirectedOffOrigin)
+                        val isTransientStatus = resp.code == 429 || resp.code in 500..599
+                        if (usingCachedRedirect) {
+                            resolvedRedirectUrl = null
+                        }
+                        val err = IOException("HTTP Range failed: status=${resp.code}")
+                        if ((isSignedLinkExpired || isTransientStatus) && attempt < maxAttempts - 1 && !aborted.get()) {
+                            lastError = err
+                            // 缓存的 302 签名直链过期时立即回源获取新直链，无需长等待
+                            val delayMs = if (usingCachedRedirect && isSignedLinkExpired) 0L else retryBackoffMs[attempt]
+                            waitBackoffOrAbort(delayMs)
+                            return@use
+                        }
+                        throw err
+                    }
+
+                    if (redirectedOffOrigin) {
+                        resolvedRedirectUrl = finalUrl
+                    }
+                    val fromRange = StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))
+                    if (fromRange != null && fromRange > 0L) {
+                        totalLength = fromRange
+                    } else if (resp.code == 200 && offset == 0L) {
+                        resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }?.let {
+                            totalLength = it
+                        }
+                    }
+                    if (resp.code == 200 && offset > 0L) {
+                        // 服务器忽略 Range 返回全量 200 OK：严禁整文件读入内存引发 OOM，立刻取消连接并快速失败
+                        call.cancel()
+                        throw IOException("HTTP server ignored Range request (200 OK) at offset=$offset")
+                    }
+                    val maxRead = minOf(fetchLen, MAX_RANGE_FETCH_BYTES)
+                    val bodyLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it in 0L..maxRead.toLong() }?.toInt()
+                    val bufSize = bodyLen?.coerceAtLeast(0) ?: maxRead
+                    val buf = ByteArray(bufSize)
+                    var got = 0
+                    val stream = resp.body.byteStream()
+                    while (got < bufSize && !aborted.get()) {
+                        val n = stream.read(buf, got, bufSize - got)
+                        if (n <= 0) break
+                        got += n
+                    }
+                    if (resp.code == 200) {
+                        // 仅截取开头有界前缀后立刻 cancel，避免 close() 排空多 GB 响应体
+                        call.cancel()
+                    }
+                    if (aborted.get()) throw IOException("HttpRangeByteSource aborted")
                     cacheStart = offset
-                    cacheData = ByteArray(0)
+                    cacheData = if (got == buf.size) buf else buf.copyOf(got)
                     return
                 }
-                if (resp.code !in 200..299) {
-                    throw IOException("HTTP Range failed: status=${resp.code}")
+            } catch (io: IOException) {
+                if (usingCachedRedirect) {
+                    resolvedRedirectUrl = null
                 }
-                val fromRange = StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))
-                if (fromRange != null && fromRange > 0L) {
-                    totalLength = fromRange
-                } else if (resp.code == 200 && offset == 0L) {
-                    resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }?.let {
-                        totalLength = it
-                    }
+                if (aborted.get() || attempt >= maxAttempts - 1 || !isRetryableRangeIoError(io)) {
+                    throw io
                 }
-                if (resp.code == 200 && offset > 0L) {
-                    // 服务器忽略 Range 返回全量 200 OK：严禁整文件读入内存引发 OOM，立刻取消连接并快速失败
-                    call.cancel()
-                    throw IOException("HTTP server ignored Range request (200 OK) at offset=$offset")
-                }
-                val maxRead = minOf(fetchLen, MAX_RANGE_FETCH_BYTES)
-                val bodyLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it in 0L..maxRead.toLong() }?.toInt()
-                val bufSize = bodyLen?.coerceAtLeast(0) ?: maxRead
-                val buf = ByteArray(bufSize)
-                var got = 0
-                val stream = resp.body.byteStream()
-                while (got < bufSize && !aborted.get()) {
-                    val n = stream.read(buf, got, bufSize - got)
-                    if (n <= 0) break
-                    got += n
-                }
-                if (resp.code == 200) {
-                    // 仅截取开头有界前缀后立刻 cancel，避免 close() 排空多 GB 响应体
-                    call.cancel()
-                }
-                cacheStart = offset
-                cacheData = if (got == buf.size) buf else buf.copyOf(got)
+                lastError = io
+                waitBackoffOrAbort(retryBackoffMs[attempt])
+            } finally {
+                activeCall.compareAndSet(call, null)
             }
-        } finally {
-            activeCall.compareAndSet(call, null)
         }
+        throw lastError ?: IOException("HTTP Range failed after retries")
+    }
+
+    private fun buildRangeRequest(
+        targetUrl: String,
+        offset: Long,
+        endInclusive: Long,
+        stripSensitive: Boolean,
+    ): Request {
+        val reqBuilder = Request.Builder()
+            .url(targetUrl)
+            .header("Range", "bytes=$offset-$endInclusive")
+        var hasUa = false
+        for ((k, v) in headers) {
+            if (k.equals("Range", ignoreCase = true)) continue
+            if (stripSensitive && HttpDigestSession.isCrossOriginSensitiveHeader(k)) continue
+            if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+            reqBuilder.header(k, v)
+        }
+        if (!hasUa) {
+            reqBuilder.header("User-Agent", PlaybackOkHttpFactory.PLAYBACK_USER_AGENT)
+        }
+        return reqBuilder.build()
+    }
+
+    private fun waitBackoffOrAbort(delayMs: Long) {
+        if (delayMs <= 0L || aborted.get()) return
+        waitLock.withLock {
+            if (aborted.get()) return
+            runCatching { waitCond.await(delayMs, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun isRetryableRangeIoError(error: IOException): Boolean {
+        val msg = error.message.orEmpty()
+        if (msg.contains("ignored Range request", ignoreCase = true)) return false
+        if (msg.contains("HTTP Range failed: status=", ignoreCase = true)) return false
+        return true
     }
 
     override fun abort() {
         aborted.set(true)
         activeCall.getAndSet(null)?.cancel()
+        waitLock.withLock {
+            waitCond.signalAll()
+        }
     }
 
     override fun close() {
@@ -319,6 +387,7 @@ class HttpRangeByteSource(
         synchronized(lock) {
             cacheStart = -1L
             cacheData = ByteArray(0)
+            resolvedRedirectUrl = null
         }
     }
 
@@ -326,5 +395,7 @@ class HttpRangeByteSource(
         private const val INITIAL_PROBE_BYTES = 64 * 1024
         private const val MIN_RANGE_FETCH_BYTES = 128 * 1024
         private const val MAX_RANGE_FETCH_BYTES = 1024 * 1024
+        private val EXPIRED_REDIRECT_STATUS_CODES = setOf(401, 403, 410)
+        private val DEFAULT_RETRY_BACKOFF_MS = longArrayOf(200L, 600L)
     }
 }

@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uvu-player.local/spec/schemas/plugin-anime.schema.json",
+  "title": "UvU Anime Plugin Domain Contract",
+  "description": "Anime-domain models owned by :plugin-anime-core & :plugin-anime (danmaku matching, Bangumi attribution, danmaku render style).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "matchResult",
+    "attribution",
+    "renderStyle"
+  ],
+  "properties": {
+    "matchResult": {
+      "$ref": "#/$defs/DanmakuMatchResult"
+    },
+    "attribution": {
+      "$ref": "#/$defs/BangumiAttributionResult"
+    },
+    "renderStyle": {
+      "$ref": "#/$defs/DanmakuRenderStyle"
+    }
+  },
+  "$defs": {
+    "DanmakuMatchMethod": {
+      "type": "string",
+      "enum": [
+        "BANGUMI_DATABASE",
+        "DANDANPLAY_DATABASE",
+        "TMDB_DATABASE",
+        "TMDB_PATH",
+        "TMDB_QUICK",
+        "HASH",
+        "FILENAME_SEARCH",
+        "MANUAL",
+        "NONE",
+        "BILI_XML"
+      ]
+    },
+    "DanmakuTrackMode": {
+      "type": "string",
+      "enum": ["ANDROID_ATLAS"]
+    },
+    "DanmakuMatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["episodeId", "animeId", "animeTitle", "episodeTitle", "shift", "matchMethod"],
+      "properties": {
+        "episodeId": { "type": "integer", "minimum": 1 },
+        "animeId": { "type": "integer", "minimum": 1 },
+        "animeTitle": { "type": "string" },
+        "episodeTitle": { "type": "string" },
+        "shift": { "type": "integer" },
+        "matchMethod": { "$ref": "#/$defs/DanmakuMatchMethod" }
+      }
+    },
+    "BangumiAttributionSource": {
+      "type": "string",
+      "enum": [
+        "MANUAL_OVERRIDE",
+        "EXTERNAL_METADATA",
+        "LOCAL_CACHE",
+        "DANDAN_BRIDGE",
+        "BANGUMI_SEARCH",
+        "FILENAME_SEARCH",
+        "NONE"
+      ]
+    },
+    "BangumiAttributionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subjectId", "source", "candidates", "conflict"],
+      "properties": {
+        "subjectId": { "type": ["integer", "null"], "minimum": 1 },
+        "episodeId": { "type": ["integer", "null"], "minimum": 1 },
+        "episodeSort": { "type": ["number", "null"] },
+        "episodeTitle": { "type": ["string", "null"] },
+        "animeTitle": { "type": ["string", "null"] },
+        "source": { "$ref": "#/$defs/BangumiAttributionSource" },
+        "conflict": { "type": "boolean" },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["subjectId", "title"],
+            "properties": {
+              "subjectId": { "type": "integer", "minimum": 1 },
+              "title": { "type": "string" },
+              "originalTitle": { "type": ["string", "null"] },
+              "date": { "type": ["string", "null"] },
+              "type": { "type": ["integer", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "DanmakuCommentItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeSec", "mode", "colorRgb", "text"],
+      "properties": {
+        "cid": { "type": "integer" },
+        "timeSec": { "type": "number", "minimum": 0 },
+        "mode": { "type": "integer", "enum": [1, 4, 5], "description": "1=scroll, 4=bottom, 5=top" },
+        "colorRgb": { "type": "integer", "minimum": 0, "maximum": 16777215 },
+        "text": { "type": "string" }
+      }
+    },
+    "DanmakuRenderStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "opacity", "fontSize", "displayArea", "speedMultiplier", "maxOnScreen", "strokeWidth", "timeOffsetSec"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
+        "fontSize": { "type": "number", "minimum": 0.0, "description": "0=auto responsive sizing on Android Phone/TV", "default": 0.0 },
+        "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0, "default": 0.75 },
+        "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
+        "maxOnScreen": { "type": "integer", "minimum": 0, "description": "0=unlimited", "default": 0 },
+        "strokeWidth": { "type": "number", "minimum": 0.0, "maximum": 6.0, "default": 2.0 },
+        "timeOffsetSec": { "type": "number", "minimum": -60.0, "maximum": 60.0, "default": 0.0 }
+      }
+    }
+  }
+}

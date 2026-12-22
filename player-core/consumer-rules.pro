@@ -1,32 +1,7 @@
-# Keep PlayerExtension SPI interfaces and ServiceLoader implementations across R8 optimization
--keep interface io.github.beingnoability.uvuplayer.extension.PlayerExtension { *; }
--keep class * implements io.github.beingnoability.uvuplayer.extension.PlayerExtension {
-    public <init>();
-}
--keep interface io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession { *; }
--keep interface io.github.beingnoability.uvuplayer.extension.ExtensionSessionController { *; }
--keep interface io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider { *; }
--keep class io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost { *; }
--keep class io.github.beingnoability.uvuplayer.extension.ExtensionHostServices { *; }
--keep class io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext { *; }
--keep class io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag { *; }
--keep class io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot { *; }
--keep class io.github.beingnoability.uvuplayer.extension.ExtensionControlAction { *; }
--keep enum io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon { *; }
--keep enum io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind { *; }
-
-# Keep MediaSourceProvider SPI implementations across R8 optimization
--keep interface io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider { *; }
--keep class * implements io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider { *; }
+# SPI v1 (-keep for PlayerExtension & MediaSourceProvider & DTOs) is now owned by :player-core-spi/consumer-rules.pro.
+# Keep process-level MediaSourceRegistry implementation in :player-core across R8 optimization.
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistryStore { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.PlayableMedia { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.AddSourceChoice { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate { *; }
 
 # Keep zero-duplication C11 JNI bridges & Media3 FFmpeg audio renderer across R8 optimization
 -keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge { *; }

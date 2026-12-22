@@ -204,9 +204,9 @@ internal class AndroidAtlasDanmakuEngine(
     private val pendingTrimMemory = AtomicBoolean(false)
 
     init {
-        require(pageSize >= MIN_PAGE_SIZE) { "atlas page 太小: $pageSize" }
-        require(maxPages in 1..MAX_PAGE_COUNT) { "atlas page 数必须在 1..$MAX_PAGE_COUNT" }
-        require(cacheMax > 0) { "atlas cacheMax 必须大于 0" }
+        require(pageSize >= MIN_PAGE_SIZE) { "atlas page size too small: $pageSize" }
+        require(maxPages in 1..MAX_PAGE_COUNT) { "atlas maxPages must be in 1..$MAX_PAGE_COUNT" }
+        require(cacheMax > 0) { "atlas cacheMax must be > 0" }
         registerActiveEngine(this)
     }
 
@@ -702,7 +702,7 @@ internal class AndroidAtlasDanmakuEngine(
             sliceStartX: Int,
             leftOverlap: Int,
         ): AtlasRegion? {
-            check(!closed) { "atlas page 已关闭" }
+            check(!closed) { "atlas page is closed" }
             val packedWidth = metrics.width + ATLAS_GUTTER
             val packedHeight = metrics.height + ATLAS_GUTTER
             if (packedWidth + ATLAS_GUTTER > size || packedHeight + ATLAS_GUTTER > size) return null
@@ -725,7 +725,7 @@ internal class AndroidAtlasDanmakuEngine(
         }
 
         fun release(region: AtlasRegion) {
-            check(!closed) { "atlas page 已关闭" }
+            check(!closed) { "atlas page is closed" }
             canvas.drawRect(
                 region.left.toFloat(),
                 region.top.toFloat(),
@@ -944,7 +944,7 @@ internal class AndroidAtlasVertexBatch(
     val indexCount: Int get() = quadCount * INDICES_PER_QUAD
 
     init {
-        require(maxQuads in 1..MAX_INDEXED_QUADS) { "quad 上限必须在 1..$MAX_INDEXED_QUADS" }
+        require(maxQuads in 1..MAX_INDEXED_QUADS) { "maxQuads must be in 1..$MAX_INDEXED_QUADS" }
         ensureCapacity(initialCapacity.coerceIn(1, maxQuads))
     }
 

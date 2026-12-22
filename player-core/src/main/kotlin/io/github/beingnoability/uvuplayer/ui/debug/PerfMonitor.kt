@@ -30,10 +30,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.beingnoability.uvuplayer.core.R
 import java.util.ArrayDeque
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -126,10 +128,10 @@ fun PerfMonitorOverlay(modifier: Modifier = Modifier) {
             Label("FPS", Color.White.copy(alpha = 0.6f)); Spacer(Modifier.width(4.dp))
             Value("${frameMetrics.fpsNow.roundToInt()}", fpsColor)
             Spacer(Modifier.width(10.dp))
-            Label("1s均", Color.White.copy(alpha = 0.4f)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_avg_1s), Color.White.copy(alpha = 0.4f)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.fps1s.roundToInt()}", Color.White.copy(alpha = 0.5f))
             Spacer(Modifier.width(8.dp))
-            Label("5s均", Color.White.copy(alpha = 0.4f)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_avg_5s), Color.White.copy(alpha = 0.4f)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.fps5s.roundToInt()}", Color.White.copy(alpha = 0.5f))
             Spacer(Modifier.width(8.dp))
             Value("${refreshRateHz.roundToInt()}Hz", Color.White.copy(alpha = 0.5f))
@@ -137,16 +139,16 @@ fun PerfMonitorOverlay(modifier: Modifier = Modifier) {
 
         // Row 2: 帧间隔与按当前刷新周期归一化的分布
         Row {
-            Label("间隔", Color.White.copy(alpha = 0.55f)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_interval), Color.White.copy(alpha = 0.55f)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.frameIntervalMs.roundToInt()}ms", intervalColor)
             Spacer(Modifier.width(8.dp))
-            Label("正常", Color(0xFF4CAF50)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_ok), Color(0xFF4CAF50)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.onTimePercent}%", Color(0xFF4CAF50))
             Spacer(Modifier.width(8.dp))
-            Label("丢1帧", Color(0xFFFFC107)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_drop1), Color(0xFFFFC107)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.oneMissPercent}%", Color(0xFFFFC107))
             Spacer(Modifier.width(8.dp))
-            Label("丢2+", Color(0xFFF44336)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_drop2), Color(0xFFF44336)); Spacer(Modifier.width(2.dp))
             Value("${frameMetrics.multiMissPercent}%", Color(0xFFF44336))
             Spacer(Modifier.width(8.dp))
             Label("CPU", Color.White.copy(alpha = 0.55f)); Spacer(Modifier.width(2.dp))
@@ -186,7 +188,7 @@ fun PerfMonitorOverlay(modifier: Modifier = Modifier) {
 
         // Row 4: 内存
         Row {
-            Label("Java堆", Color.White.copy(alpha = 0.5f)); Spacer(Modifier.width(2.dp))
+            Label(stringResource(R.string.player_perf_java_heap), Color.White.copy(alpha = 0.5f)); Spacer(Modifier.width(2.dp))
             Value("${memoryMetrics.javaMb.roundToInt()}M", Color.White.copy(alpha = 0.55f))
             Spacer(Modifier.width(8.dp))
             Label("Native", Color.White.copy(alpha = 0.5f)); Spacer(Modifier.width(2.dp))

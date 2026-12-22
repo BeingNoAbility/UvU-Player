@@ -58,6 +58,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.delay
@@ -446,7 +448,7 @@ internal fun TvAlphabeticJumpDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "快速跳转",
+                    text = stringResource(R.string.ui_browser_quick_jump),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -510,7 +512,7 @@ internal fun TvAlphabeticJumpDialog(
                         onClick = onDismiss,
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Text("关闭")
+                        Text(stringResource(R.string.ui_action_close))
                     }
                 }
             }

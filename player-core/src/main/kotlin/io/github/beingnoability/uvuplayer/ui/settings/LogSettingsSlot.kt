@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,8 +16,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
@@ -31,21 +35,26 @@ import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentTreeHandler
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
 import kotlinx.coroutines.launch
 
-private val MPV_LOG_LEVEL_OPTIONS = listOf(
-    UvUPickerOption("error", "error", "仅错误"),
-    UvUPickerOption("warn", "warn", "警告及以上"),
-    UvUPickerOption("info", "info", "常规（推荐）"),
-    UvUPickerOption("v", "v", "详细"),
-    UvUPickerOption("debug", "debug", "调试"),
-    UvUPickerOption("trace", "trace", "最详细"),
+private data class LogLevelDescriptor(
+    val value: String,
+    @param:StringRes val subtitleRes: Int,
 )
 
-private val APP_LOG_LEVEL_OPTIONS = listOf(
-    UvUPickerOption("error", "error", "仅错误"),
-    UvUPickerOption("warn", "warn", "警告及以上"),
-    UvUPickerOption("info", "info", "常规（推荐）"),
-    UvUPickerOption("debug", "debug", "调试"),
-    UvUPickerOption("trace", "trace", "最详细"),
+private val MPV_LOG_LEVEL_DESCRIPTORS = listOf(
+    LogLevelDescriptor("error", R.string.ui_log_level_error),
+    LogLevelDescriptor("warn", R.string.ui_log_level_warn),
+    LogLevelDescriptor("info", R.string.ui_log_level_info),
+    LogLevelDescriptor("v", R.string.ui_log_level_verbose),
+    LogLevelDescriptor("debug", R.string.ui_log_level_debug),
+    LogLevelDescriptor("trace", R.string.ui_log_level_trace),
+)
+
+private val APP_LOG_LEVEL_DESCRIPTORS = listOf(
+    LogLevelDescriptor("error", R.string.ui_log_level_error),
+    LogLevelDescriptor("warn", R.string.ui_log_level_warn),
+    LogLevelDescriptor("info", R.string.ui_log_level_info),
+    LogLevelDescriptor("debug", R.string.ui_log_level_debug),
+    LogLevelDescriptor("trace", R.string.ui_log_level_trace),
 )
 
 @Composable
@@ -76,10 +85,13 @@ fun LogSettingsSlot(
                     repository.update { it.copy(logDirUri = uri.toString()) }
                 }
             } else {
-                dirErrorMessage = "目录授权失败，日志将无法写入该目录，请重新选择"
+                dirErrorMessage = context.localizedStringOrFallback(
+                    R.string.ui_log_dir_permission_failed,
+                    "Folder permission failed; logs cannot be written there. Please choose again",
+                )
                 AndroidAppLogger.get(context).appEvent(
                     "settings",
-                    "日志目录持久化权限授权失败: $uri",
+                    "Failed to persist log directory URI permission: $uri",
                     LogLevel.WARN,
                 )
             }
@@ -87,8 +99,8 @@ fun LogSettingsSlot(
     }
 
     UvUSwitchRow(
-        title = "启用诊断日志",
-        subtitle = "默认关闭；排查播放问题时可按需开启",
+        title = stringResource(R.string.ui_log_enable_title),
+        subtitle = stringResource(R.string.ui_log_enable_subtitle),
         checked = state.enableLogs,
         onCheckedChange = { v -> scope.launch { repository.update { it.copy(enableLogs = v) } } },
     )
@@ -96,13 +108,13 @@ fun LogSettingsSlot(
     if (state.enableLogs) {
         UvUSettingDivider()
         UvUPickerRow(
-            title = "内核日志级别 (mpv)",
+            title = stringResource(R.string.ui_log_mpv_level_title),
             valueLabel = state.logLevel,
             onClick = { showMpvLevelPicker = true },
         )
         UvUSettingDivider()
         UvUPickerRow(
-            title = "应用日志级别",
+            title = stringResource(R.string.ui_log_app_level_title),
             valueLabel = state.appLogLevel,
             onClick = { showAppLevelPicker = true },
         )
@@ -110,23 +122,26 @@ fun LogSettingsSlot(
         if (supportsSafTree) {
             val dirDisplay = state.logDirUri?.let {
                 runCatching { Uri.parse(it).lastPathSegment ?: it }.getOrDefault(it)
-            } ?: "未选择"
+            } ?: stringResource(R.string.ui_log_dir_unset)
             UvUActionRow(
-                title = "日志输出目录",
+                title = stringResource(R.string.ui_log_dir_title),
                 subtitle = dirDisplay,
-                trailingText = "选择",
+                trailingText = stringResource(R.string.ui_action_select),
                 onClick = {
                     safeLaunchDocumentTree(
                         launcher = pickDirLauncher,
                         onUnavailable = {
-                            dirErrorMessage = "当前设备无系统目录选择器，建议通过 adb logcat 查看诊断日志"
+                            dirErrorMessage = context.localizedStringOrFallback(
+                                R.string.ui_log_no_saf_picker_error,
+                                "No system folder picker on this device; use adb logcat to inspect diagnostic logs",
+                            )
                         },
                     )
                 },
             )
         } else {
             Text(
-                text = "当前设备无系统目录选择器，日志保存在应用内部缓存目录，也可通过 adb logcat 查看。",
+                text = stringResource(R.string.ui_log_no_saf_picker_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -144,8 +159,10 @@ fun LogSettingsSlot(
 
     if (showMpvLevelPicker) {
         UvUOptionPickerSheetOrDialog(
-            title = "内核日志级别 (mpv)",
-            options = MPV_LOG_LEVEL_OPTIONS,
+            title = stringResource(R.string.ui_log_mpv_level_title),
+            options = MPV_LOG_LEVEL_DESCRIPTORS.map {
+                UvUPickerOption(it.value, it.value, stringResource(it.subtitleRes))
+            },
             selectedValue = state.logLevel,
             onSelect = { level -> scope.launch { repository.update { it.copy(logLevel = level) } } },
             onDismiss = { showMpvLevelPicker = false },
@@ -155,8 +172,10 @@ fun LogSettingsSlot(
 
     if (showAppLevelPicker) {
         UvUOptionPickerSheetOrDialog(
-            title = "应用日志级别",
-            options = APP_LOG_LEVEL_OPTIONS,
+            title = stringResource(R.string.ui_log_app_level_title),
+            options = APP_LOG_LEVEL_DESCRIPTORS.map {
+                UvUPickerOption(it.value, it.value, stringResource(it.subtitleRes))
+            },
             selectedValue = state.appLogLevel,
             onSelect = { level -> scope.launch { repository.update { it.copy(appLogLevel = level) } } },
             onDismiss = { showAppLevelPicker = false },

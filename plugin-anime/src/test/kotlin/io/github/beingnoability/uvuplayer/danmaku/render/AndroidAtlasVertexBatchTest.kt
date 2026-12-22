@@ -65,13 +65,13 @@ class AndroidAtlasVertexBatchTest {
                 hookCalls++
             }
         }
-        engine.setFontScalePx(1f) // same as default 1f -> no-op
+        engine.setDisplayMetrics(1f, 1f) // same as default 1f -> no-op
         assertEquals(0, hookCalls)
-        engine.setFontScalePx(2f) // TV 320dpi density scale -> triggers atlas release hook
+        engine.setDisplayMetrics(1f, 2f) // TV 320dpi density scale -> triggers atlas release hook
         assertEquals(1, hookCalls)
-        engine.setFontScalePx(2f) // unchanged -> no-op
+        engine.setDisplayMetrics(1f, 2f) // unchanged -> no-op
         assertEquals(1, hookCalls)
-        engine.setFontScalePx(0f) // invalid -> no-op
+        engine.setDisplayMetrics(1f, 0f) // invalid -> no-op
         assertEquals(1, hookCalls)
         engine.dispose()
     }

@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.core.media
 
+import io.github.beingnoability.uvuplayer.extension.ExternalIdKeys
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,8 +20,10 @@ class PlaybackQueueSnapshotCodecTest {
         mediaKey = "webdav:conn1:/anime/show/S01E${"%03d".format(index + 1)}.mkv",
         fileSizeBytes = 1024L * 1024L * (index + 1),
         metadataBag = PlaybackMetadataBag(
-            tmdbId = 12345L,
-            bangumiSubjectId = 400602L,
+            externalIds = mapOf(
+                ExternalIdKeys.TMDB to "12345",
+                ExternalIdKeys.BANGUMI to "400602",
+            ),
             seriesTitle = "葬送的芙莉莲",
             episodeNumber = index + 1,
             episodeOffset = 0,
@@ -50,8 +53,8 @@ class PlaybackQueueSnapshotCodecTest {
         assertEquals(items[centerIndex].mediaKey, restoredCurrent.mediaKey)
         assertEquals(items[centerIndex].title, restoredCurrent.title)
         assertTrue(restoredCurrent.headers.isEmpty())
-        assertEquals(400602L, restoredCurrent.metadataBag?.bangumiSubjectId)
-        assertEquals(12345L, restoredCurrent.metadataBag?.tmdbId)
+        assertEquals(400602L, restoredCurrent.metadataBag?.externalLongId(ExternalIdKeys.BANGUMI))
+        assertEquals(12345L, restoredCurrent.metadataBag?.externalLongId(ExternalIdKeys.TMDB))
         assertEquals("葬送的芙莉莲", restoredCurrent.metadataBag?.seriesTitle)
         assertEquals(centerIndex + 1, restoredCurrent.metadataBag?.episodeNumber)
 

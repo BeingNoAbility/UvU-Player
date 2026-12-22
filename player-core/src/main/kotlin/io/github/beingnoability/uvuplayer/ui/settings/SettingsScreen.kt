@@ -1,6 +1,8 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
+import android.content.Context
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -26,7 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Storage
@@ -82,19 +84,24 @@ import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
+import androidx.compose.ui.res.stringResource
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
+import io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore
+import io.github.beingnoability.uvuplayer.core.platform.findActivity
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.PlaybackOptionDescriptors
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsState
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
-import io.github.beingnoability.uvuplayer.domain.formatBrowserSearchDepthLabel
 import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
+import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUActionRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUAdaptiveSliderRow
@@ -107,6 +114,7 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedOption
 import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingCard
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
+import io.github.beingnoability.uvuplayer.ui.components.UvUSettingGroupHeader
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUTextEditDialog
 import io.github.beingnoability.uvuplayer.ui.theme.UvUMotion
@@ -116,29 +124,52 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 internal enum class ApplianceSettingsCategory(
-    val title: String,
+    @param:StringRes val titleRes: Int,
     val icon: ImageVector,
 ) {
-    APPEARANCE_GENERAL("外观与通用", Icons.Rounded.Palette),
-    PLAYBACK_SUBTITLE("播放与字幕", Icons.Rounded.PlayCircle),
-    EXTENSIONS("弹幕与评论", Icons.Rounded.Subtitles),
-    BROWSE_NETWORK("文件浏览", Icons.Rounded.Language),
-    STORAGE_DIAGNOSTICS("存储与诊断", Icons.Rounded.Storage),
+    GENERAL_APPEARANCE(R.string.ui_settings_cat_appearance, Icons.Rounded.Palette),
+    PLAYBACK_AUDIO(R.string.ui_settings_cat_playback, Icons.Rounded.PlayCircle),
+    SUBTITLES(R.string.ui_settings_cat_subtitles, Icons.Rounded.Subtitles),
+    EXTENSIONS(R.string.ui_settings_cat_extensions, Icons.Rounded.Extension),
+    STORAGE_DIAGNOSTICS(R.string.ui_settings_cat_storage_tv, Icons.Rounded.Storage),
 }
+
+internal fun resolveTvExtensionCategoryLabel(
+    context: Context,
+    extensions: List<PlayerExtension>,
+): String = when (extensions.size) {
+    1 -> extensions.single().let { ext ->
+        ext.resolveShortDisplayName(context).ifBlank { ext.resolveDisplayName(context) }
+    }
+    else -> context.localizedStringOrFallback(R.string.ui_settings_cat_extensions, "Extensions")
+}
+
+internal fun resolveTvExtensionCategoryLabel(extensions: List<PlayerExtension>): String =
+    when (extensions.size) {
+        1 -> extensions.single().shortDisplayName.ifBlank { extensions.single().displayName }
+        else -> "Extensions"
+    }
 
 internal data class AudioTrackPreset(
     val id: String,
+    @param:StringRes val labelRes: Int,
     val label: String,
     val pattern: String,
 )
 
 internal val AUDIO_TRACK_PRESETS = listOf(
-    AudioTrackPreset("ja", "日语优先", DEFAULT_AUDIO_TRACK_PATTERN),
-    AudioTrackPreset("zh", "中文优先", "zh-Hans|zh-Hant|Chinese|中文|国语|普通话|粤语|\\bzh\\b|\\bchi\\b|\\bzho\\b"),
-    AudioTrackPreset("en", "英语优先", "English|英语|英文|\\ben\\b|\\beng\\b"),
-    AudioTrackPreset("default", "跟随文件默认", ""),
+    AudioTrackPreset("ja", R.string.ui_settings_audio_preset_ja, "日语优先", DEFAULT_AUDIO_TRACK_PATTERN),
+    AudioTrackPreset("zh", R.string.ui_settings_audio_preset_zh, "中文优先", "zh-Hans|zh-Hant|Chinese|中文|国语|普通话|粤语|\\bzh\\b|\\bchi\\b|\\bzho\\b"),
+    AudioTrackPreset("en", R.string.ui_settings_audio_preset_en, "英语优先", "English|英语|英文|\\ben\\b|\\beng\\b"),
+    AudioTrackPreset("default", R.string.ui_settings_audio_preset_default, "跟随文件默认", ""),
 )
 
+@StringRes
+internal fun resolveAudioTrackPresetLabelRes(pattern: String): Int =
+    AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == pattern }?.labelRes
+        ?: R.string.ui_settings_audio_preset_custom
+
+// Pure-JVM overload retained for existing unit tests; UI always resolves via resolveAudioTrackPresetLabelRes().
 internal fun resolveAudioTrackPresetLabel(pattern: String): String =
     AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == pattern }?.label ?: "自定义规则"
 
@@ -156,13 +187,15 @@ fun SettingsScreen(
     repository: SettingsRepository,
     appLogger: AppLogger? = null,
     isTv: Boolean = rememberIsTvDevice(),
+    buildInfo: AppBuildInfo = AppBuildInfo(),
     onOpenAbout: () -> Unit,
 ) {
+    val context = LocalContext.current
     val state by repository.state.collectAsStateWithLifecycle()
     val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
     val allSourceProviders by MediaSourceRegistry.providers.collectAsStateWithLifecycle()
-    val sourceProvidersWithSettings = remember(allSourceProviders) {
-        allSourceProviders.filter { !it.settingsCategoryTitle.isNullOrBlank() }
+    val sourceProvidersWithSettings = remember(allSourceProviders, context) {
+        allSourceProviders.filter { !it.resolveSettingsCategoryTitle(context).isNullOrBlank() }
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -177,6 +210,7 @@ fun SettingsScreen(
             extensions = extensions,
             sourceProvidersWithSettings = sourceProvidersWithSettings,
             appLogger = appLogger,
+            buildInfo = buildInfo,
             snackbarHostState = snackbarHostState,
             showMessage = showMessage,
             onOpenAbout = onOpenAbout,
@@ -188,6 +222,7 @@ fun SettingsScreen(
             extensions = extensions,
             sourceProvidersWithSettings = sourceProvidersWithSettings,
             appLogger = appLogger,
+            buildInfo = buildInfo,
             snackbarHostState = snackbarHostState,
             showMessage = showMessage,
             onOpenAbout = onOpenAbout,
@@ -203,129 +238,177 @@ private fun PhoneCollapsibleSettings(
     extensions: List<PlayerExtension>,
     sourceProvidersWithSettings: List<MediaSourceProvider>,
     appLogger: AppLogger?,
+    buildInfo: AppBuildInfo,
     snackbarHostState: SnackbarHostState,
     showMessage: (String) -> Unit,
     onOpenAbout: () -> Unit,
 ) {
-    var appearanceExpanded by rememberSaveable { mutableStateOf(false) }
+    var generalExpanded by rememberSaveable { mutableStateOf(false) }
     var playbackExpanded by rememberSaveable { mutableStateOf(false) }
-    var browseExpanded by rememberSaveable { mutableStateOf(false) }
+    var subtitlesExpanded by rememberSaveable { mutableStateOf(false) }
     var storageExpanded by rememberSaveable { mutableStateOf(false) }
     var storageTotalBytes by remember { mutableLongStateOf(-1L) }
 
-    val context = LocalContext.current.applicationContext
-    val browseSettingsStore = remember(context) { WebDavSettingsStoreProvider.get(context) }
-    val browseSettings by browseSettingsStore.state.collectAsStateWithLifecycle()
-    LaunchedEffect(browseSettingsStore) { browseSettingsStore.awaitLoaded() }
+    val themeLabel = stringResource(state.themeMode.labelRes)
+    val languageLabel = when (state.appLanguage) {
+        AppLanguage.SYSTEM -> {
+            val activeLang = AppLocaleStore.resolveEffectiveLocale(AppLanguage.SYSTEM).language
+            stringResource(if (activeLang.startsWith("zh", ignoreCase = true)) AppLanguage.ZH_CN.labelRes else AppLanguage.EN.labelRes)
+        }
+        else -> stringResource(state.appLanguage.labelRes)
+    }
+    val homeLabel = stringResource(state.startupHome.labelRes)
+    val generalSummary = stringResource(
+        R.string.ui_settings_summary_appearance,
+        themeLabel,
+        languageLabel,
+        homeLabel,
+    )
 
-    val appearanceSummary = remember(state.themeMode, state.startupHome, state.playbackEndBehavior) {
-        val homeLabel = if (state.startupHome == StartupHome.RECENT) "继续观看" else "媒体源"
-        "${state.themeMode.label} · 启动进$homeLabel · ${state.playbackEndBehavior.label}"
+    val engineLabel = stringResource(
+        when (state.enginePreference) {
+            EnginePreference.AUTO -> R.string.ui_settings_engine_auto_short
+            EnginePreference.MEDIA3 -> R.string.ui_settings_engine_media3_short
+            EnginePreference.MPV -> R.string.ui_settings_engine_mpv_short
+        },
+    )
+    val endBehaviorLabel = stringResource(state.playbackEndBehavior.labelRes)
+    val audioPresetLabel = stringResource(resolveAudioTrackPresetLabelRes(state.defaultAudioTrackPattern))
+    val playbackSummary = stringResource(
+        R.string.ui_settings_summary_playback,
+        engineLabel,
+        endBehaviorLabel,
+        audioPresetLabel,
+    )
+
+    val scalePct = "%.0f%%".format(state.subtitleScale * 100)
+    val fontLabel = state.subtitleFont.ifBlank {
+        stringResource(R.string.ui_settings_subtitle_font_system_default_long)
     }
-    val playbackSummary = remember(state.subtitleScale, state.subtitleFont, state.defaultAudioTrackPattern) {
-        val scalePct = "%.0f%%".format(state.subtitleScale * 100)
-        val font = state.subtitleFont.ifBlank { "系统默认字体" }
-        "字幕 $scalePct · $font · ${resolveAudioTrackPresetLabel(state.defaultAudioTrackPattern)}"
+    val subAutoLabel = if (!state.autoLoadSiblingSubtitle) {
+        stringResource(R.string.ui_settings_summary_sub_auto_off)
+    } else {
+        stringResource(
+            when (state.subtitleLanguagePreference) {
+                "tc" -> R.string.ui_settings_sub_lang_tc
+                "none" -> R.string.ui_settings_sub_lang_none
+                else -> R.string.ui_settings_sub_lang_sc
+            },
+        )
     }
-    val browseSummary = remember(browseSettings.webdavSearchDepthLimit, browseSettings.webdavAutoEnterSeasonFolder) {
-        val depthLabel = formatBrowserSearchDepthLabel(browseSettings.webdavSearchDepthLimit)
-        val seasonLabel = if (browseSettings.webdavAutoEnterSeasonFolder) "自动进季开" else "自动进季关"
-        "搜索深度 $depthLabel · $seasonLabel"
+    val subtitlesSummary = stringResource(
+        R.string.ui_settings_summary_subtitles,
+        scalePct,
+        fontLabel,
+        subAutoLabel,
+    )
+
+    val sizePart = if (storageTotalBytes >= 0L) {
+        stringResource(R.string.ui_settings_summary_cache_size, FileFormatUtil.formatSize(storageTotalBytes))
+    } else {
+        stringResource(R.string.ui_settings_summary_cache_cleanup)
     }
-    val storageSummary = remember(storageTotalBytes, state.enableLogs) {
-        val sizePart = if (storageTotalBytes >= 0L) "缓存 ${FileFormatUtil.formatSize(storageTotalBytes)}" else "缓存清理"
-        val logPart = if (state.enableLogs) "诊断日志已开启" else "诊断与关于"
-        "$sizePart · $logPart"
-    }
+    val logPart = stringResource(
+        if (state.enableLogs) R.string.ui_settings_summary_logs_on else R.string.ui_settings_summary_diag_about,
+    )
+    val storageSummary = "$sizePart · $logPart"
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
-                title = { Text("设置") },
+                title = { Text(stringResource(R.string.ui_tab_settings)) },
                 windowInsets = TopAppBarDefaults.windowInsets,
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            item(key = "cat_appearance") {
-                UvUCollapsibleCard(
-                    title = "外观与通用",
-                    summary = appearanceSummary,
-                    icon = Icons.Rounded.Palette,
-                    expanded = appearanceExpanded,
-                    onToggle = { appearanceExpanded = !appearanceExpanded },
-                ) {
-                    AppearanceGeneralContent(
-                        state = state,
-                        repository = repository,
-                        isTv = false,
-                    )
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "cat_general") {
+                    UvUCollapsibleCard(
+                        title = stringResource(R.string.ui_settings_cat_appearance),
+                        summary = generalSummary,
+                        icon = Icons.Rounded.Palette,
+                        expanded = generalExpanded,
+                        onToggle = { generalExpanded = !generalExpanded },
+                    ) {
+                        GeneralAppearanceContent(
+                            state = state,
+                            repository = repository,
+                            sourceProvidersWithSettings = sourceProvidersWithSettings,
+                            isTv = false,
+                            showMessage = showMessage,
+                        )
+                    }
                 }
-            }
 
-            item(key = "cat_playback") {
-                UvUCollapsibleCard(
-                    title = "播放与字幕",
-                    summary = playbackSummary,
-                    icon = Icons.Rounded.PlayCircle,
-                    expanded = playbackExpanded,
-                    onToggle = { playbackExpanded = !playbackExpanded },
-                ) {
-                    PlaybackSubtitleContent(
-                        state = state,
-                        repository = repository,
-                        isTv = false,
-                        hasExtensions = extensions.isNotEmpty(),
-                    )
+                item(key = "cat_playback") {
+                    UvUCollapsibleCard(
+                        title = stringResource(R.string.ui_settings_cat_playback),
+                        summary = playbackSummary,
+                        icon = Icons.Rounded.PlayCircle,
+                        expanded = playbackExpanded,
+                        onToggle = { playbackExpanded = !playbackExpanded },
+                    ) {
+                        PlaybackAudioContent(
+                            state = state,
+                            repository = repository,
+                            isTv = false,
+                        )
+                    }
                 }
-            }
 
-            // 扩展插件（如弹幕与评论）自行渲染整张折叠卡片，pureRelease 自动零痕迹隐藏
-            extensions.forEach { ext ->
-                item(key = "cat_ext_${ext.id}") {
-                    ext.SettingsSectionContent(isTv = false, showMessage = showMessage)
+                item(key = "cat_subtitles") {
+                    UvUCollapsibleCard(
+                        title = stringResource(R.string.ui_settings_cat_subtitles),
+                        summary = subtitlesSummary,
+                        icon = Icons.Rounded.Subtitles,
+                        expanded = subtitlesExpanded,
+                        onToggle = { subtitlesExpanded = !subtitlesExpanded },
+                    ) {
+                        SubtitlesContent(
+                            state = state,
+                            repository = repository,
+                            isTv = false,
+                            hasExtensions = extensions.isNotEmpty(),
+                        )
+                    }
                 }
-            }
 
-            item(key = "cat_browse") {
-                UvUCollapsibleCard(
-                    title = "文件浏览",
-                    summary = browseSummary,
-                    icon = Icons.Rounded.Language,
-                    expanded = browseExpanded,
-                    onToggle = { browseExpanded = !browseExpanded },
-                ) {
-                    BrowseNetworkContent(
-                        sourceProvidersWithSettings = sourceProvidersWithSettings,
-                        isTv = false,
-                        showMessage = showMessage,
-                    )
+                // 扩展插件（如弹幕与评论）自行渲染整张折叠卡片，pureRelease 自动零痕迹隐藏
+                extensions.forEach { ext ->
+                    item(key = "cat_ext_${ext.id}") {
+                        ext.SettingsSectionContent(isTv = false, showMessage = showMessage)
+                    }
                 }
-            }
 
-            item(key = "cat_storage") {
-                UvUCollapsibleCard(
-                    title = "存储、诊断与关于",
-                    summary = storageSummary,
-                    icon = Icons.Rounded.Storage,
-                    expanded = storageExpanded,
-                    onToggle = { storageExpanded = !storageExpanded },
-                ) {
-                    StorageDiagnosticsAboutContent(
-                        state = state,
-                        repository = repository,
-                        appLogger = appLogger,
-                        isTv = false,
-                        showMessage = showMessage,
-                        onTotalSizeChanged = { storageTotalBytes = it },
-                        onOpenAbout = onOpenAbout,
-                    )
+                item(key = "cat_storage") {
+                    UvUCollapsibleCard(
+                        title = stringResource(R.string.ui_settings_cat_storage_phone),
+                        summary = storageSummary,
+                        icon = Icons.Rounded.Storage,
+                        expanded = storageExpanded,
+                        onToggle = { storageExpanded = !storageExpanded },
+                    ) {
+                        StorageDiagnosticsAboutContent(
+                            state = state,
+                            repository = repository,
+                            appLogger = appLogger,
+                            buildInfo = buildInfo,
+                            isTv = false,
+                            showMessage = showMessage,
+                            onTotalSizeChanged = { storageTotalBytes = it },
+                            onOpenAbout = onOpenAbout,
+                        )
+                    }
                 }
             }
         }
@@ -339,20 +422,22 @@ private fun TvMasterDetailSettings(
     extensions: List<PlayerExtension>,
     sourceProvidersWithSettings: List<MediaSourceProvider>,
     appLogger: AppLogger?,
+    buildInfo: AppBuildInfo,
     snackbarHostState: SnackbarHostState,
     showMessage: (String) -> Unit,
     onOpenAbout: () -> Unit,
 ) {
+    val context = LocalContext.current
     val categories = remember(extensions.isNotEmpty()) {
         buildList {
-            add(ApplianceSettingsCategory.APPEARANCE_GENERAL)
-            add(ApplianceSettingsCategory.PLAYBACK_SUBTITLE)
+            add(ApplianceSettingsCategory.GENERAL_APPEARANCE)
+            add(ApplianceSettingsCategory.PLAYBACK_AUDIO)
+            add(ApplianceSettingsCategory.SUBTITLES)
             if (extensions.isNotEmpty()) add(ApplianceSettingsCategory.EXTENSIONS)
-            add(ApplianceSettingsCategory.BROWSE_NETWORK)
             add(ApplianceSettingsCategory.STORAGE_DIAGNOSTICS)
         }
     }
-    var selectedName by rememberSaveable { mutableStateOf(ApplianceSettingsCategory.APPEARANCE_GENERAL.name) }
+    var selectedName by rememberSaveable { mutableStateOf(ApplianceSettingsCategory.GENERAL_APPEARANCE.name) }
     val selectedCategory = categories.firstOrNull { it.name == selectedName } ?: categories.first()
 
     val categoryRequesters = remember(categories) { categories.associateWith { FocusRequester() } }
@@ -382,7 +467,7 @@ private fun TvMasterDetailSettings(
                 .padding(scaffoldPadding),
         ) {
             Text(
-                text = "设置",
+                text = stringResource(R.string.ui_tab_settings),
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.padding(bottom = 16.dp),
             )
@@ -400,10 +485,9 @@ private fun TvMasterDetailSettings(
                 ) {
                     categories.forEach { category ->
                         val isSelected = category == selectedCategory
-                        val label = if (category == ApplianceSettingsCategory.STORAGE_DIAGNOSTICS) {
-                            "存储与关于"
-                        } else {
-                            category.title
+                        val label = when (category) {
+                            ApplianceSettingsCategory.EXTENSIONS -> resolveTvExtensionCategoryLabel(context, extensions)
+                            else -> stringResource(category.titleRes)
                         }
                         Surface(
                             color = if (isSelected) {
@@ -484,9 +568,21 @@ private fun TvMasterDetailSettings(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 when (selectedCategory) {
-                                    ApplianceSettingsCategory.APPEARANCE_GENERAL -> item(key = "tv_app") {
+                                    ApplianceSettingsCategory.GENERAL_APPEARANCE -> item(key = "tv_general") {
                                         UvUSettingCard {
-                                            AppearanceGeneralContent(
+                                            GeneralAppearanceContent(
+                                                state = state,
+                                                repository = repository,
+                                                sourceProvidersWithSettings = sourceProvidersWithSettings,
+                                                isTv = true,
+                                                showMessage = showMessage,
+                                                firstFocusRequester = rightPaneFirstRequester,
+                                            )
+                                        }
+                                    }
+                                    ApplianceSettingsCategory.PLAYBACK_AUDIO -> item(key = "tv_playback") {
+                                        UvUSettingCard {
+                                            PlaybackAudioContent(
                                                 state = state,
                                                 repository = repository,
                                                 isTv = true,
@@ -494,9 +590,9 @@ private fun TvMasterDetailSettings(
                                             )
                                         }
                                     }
-                                    ApplianceSettingsCategory.PLAYBACK_SUBTITLE -> item(key = "tv_play") {
+                                    ApplianceSettingsCategory.SUBTITLES -> item(key = "tv_subtitles") {
                                         UvUSettingCard {
-                                            PlaybackSubtitleContent(
+                                            SubtitlesContent(
                                                 state = state,
                                                 repository = repository,
                                                 isTv = true,
@@ -512,21 +608,13 @@ private fun TvMasterDetailSettings(
                                             }
                                         }
                                     }
-                                    ApplianceSettingsCategory.BROWSE_NETWORK -> item(key = "tv_browse") {
-                                        UvUSettingCard {
-                                            BrowseNetworkContent(
-                                                sourceProvidersWithSettings = sourceProvidersWithSettings,
-                                                isTv = true,
-                                                showMessage = showMessage,
-                                            )
-                                        }
-                                    }
                                     ApplianceSettingsCategory.STORAGE_DIAGNOSTICS -> item(key = "tv_storage") {
                                         UvUSettingCard {
                                             StorageDiagnosticsAboutContent(
                                                 state = state,
                                                 repository = repository,
                                                 appLogger = appLogger,
+                                                buildInfo = buildInfo,
                                                 isTv = true,
                                                 showMessage = showMessage,
                                                 firstFocusRequester = rightPaneFirstRequester,
@@ -544,31 +632,27 @@ private fun TvMasterDetailSettings(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppearanceGeneralContent(
+private fun GeneralAppearanceContent(
     state: SettingsState,
     repository: SettingsRepository,
+    sourceProvidersWithSettings: List<MediaSourceProvider>,
     isTv: Boolean,
+    showMessage: (String) -> Unit,
     firstFocusRequester: FocusRequester? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val themeOptions = remember { ThemeMode.entries.map { UvUSegmentedOption(it, it.label) } }
-    val homeOptions = remember {
-        listOf(
-            UvUSegmentedOption(StartupHome.MEDIA_SOURCE, "媒体源"),
-            UvUSegmentedOption(StartupHome.RECENT, "继续观看"),
-        )
-    }
-    val endOptions = remember {
-        listOf(
-            UvUSegmentedOption(PlaybackEndBehavior.AUTO_NEXT, "自动下一集"),
-            UvUSegmentedOption(PlaybackEndBehavior.PAUSE, "播完暂停"),
-        )
-    }
+    val localContext = LocalContext.current
+    val themeOptions = ThemeMode.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
+    val languageOptions = AppLanguage.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
+    val homeOptions = StartupHome.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
 
+    UvUSettingGroupHeader(
+        title = stringResource(R.string.ui_settings_group_appearance_lang),
+        showTopDivider = false,
+    )
     UvUSegmentedRow(
-        title = "主题模式",
+        title = stringResource(R.string.ui_settings_theme_mode),
         options = themeOptions,
         selectedValue = state.themeMode,
         onSelect = { mode -> scope.launch { repository.update { it.copy(themeMode = mode) } } },
@@ -579,8 +663,8 @@ private fun AppearanceGeneralContent(
     if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         UvUSettingDivider()
         UvUSwitchRow(
-            title = "系统动态取色",
-            subtitle = "跟随系统壁纸主题色（Android 12+）",
+            title = stringResource(R.string.ui_settings_dynamic_color_title),
+            subtitle = stringResource(R.string.ui_settings_dynamic_color_subtitle),
             checked = state.dynamicColor,
             onCheckedChange = { v -> scope.launch { repository.update { it.copy(dynamicColor = v) } } },
         )
@@ -588,30 +672,95 @@ private fun AppearanceGeneralContent(
 
     UvUSettingDivider()
     UvUSegmentedRow(
-        title = "启动首页",
+        title = stringResource(R.string.ui_settings_language),
+        options = languageOptions,
+        selectedValue = state.appLanguage,
+        onSelect = { lang ->
+            if (lang != state.appLanguage) {
+                scope.launch {
+                    AppLocaleStore.set(localContext, lang)
+                    repository.update { it.copy(appLanguage = lang) }
+                    localContext.findActivity()?.recreate()
+                }
+            }
+        },
+        isTv = isTv,
+    )
+
+    UvUSettingGroupHeader(title = stringResource(R.string.ui_settings_group_startup_browse))
+    UvUSegmentedRow(
+        title = stringResource(R.string.ui_settings_startup_home),
         options = homeOptions,
         selectedValue = state.startupHome,
         onSelect = { home -> scope.launch { repository.update { it.copy(startupHome = home) } } },
         isTv = isTv,
     )
 
-    UvUSettingDivider()
+    if (sourceProvidersWithSettings.isNotEmpty()) {
+        UvUSettingDivider()
+        // ThemeMode 已持有 TV 右栏首焦点，此处清零 CompositionLocal 防止下方媒体源设置项抢占首焦
+        CompositionLocalProvider(LocalTvSettingsFirstFocusRequester provides null) {
+            BrowseNetworkContent(
+                sourceProvidersWithSettings = sourceProvidersWithSettings,
+                isTv = isTv,
+                showMessage = showMessage,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackAudioContent(
+    state: SettingsState,
+    repository: SettingsRepository,
+    isTv: Boolean,
+    firstFocusRequester: FocusRequester? = null,
+) {
+    val scope = rememberCoroutineScope()
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var showAudioPresetPicker by remember { mutableStateOf(false) }
+    var showHwdecPicker by remember { mutableStateOf(false) }
+    var showAudioOutPicker by remember { mutableStateOf(false) }
+    var showAudioRegexDialog by remember { mutableStateOf(false) }
+
+    val endOptions = PlaybackEndBehavior.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
+    val passthroughOptions = listOf(
+        UvUSegmentedOption(AudioPassthroughMode.AUTO, stringResource(R.string.ui_settings_passthrough_auto_short)),
+        UvUSegmentedOption(AudioPassthroughMode.FORCE, stringResource(R.string.ui_settings_passthrough_force_short)),
+        UvUSegmentedOption(AudioPassthroughMode.OFF, stringResource(R.string.ui_settings_passthrough_off_short)),
+    )
+
+    UvUSettingGroupHeader(
+        title = stringResource(
+            if (isTv) R.string.ui_settings_group_playback_behavior_tv else R.string.ui_settings_group_playback_behavior,
+        ),
+        showTopDivider = false,
+    )
     UvUSegmentedRow(
-        title = "播完行为",
+        title = stringResource(R.string.ui_settings_end_behavior),
         options = endOptions,
         selectedValue = state.playbackEndBehavior,
         onSelect = { behavior -> scope.launch { repository.update { it.copy(playbackEndBehavior = behavior) } } },
         isTv = isTv,
+        firstOptionFocusRequester = firstFocusRequester,
     )
 
     if (!isTv) {
+        UvUSettingDivider()
+        UvUSwitchRow(
+            title = stringResource(R.string.ui_settings_auto_landscape_title),
+            subtitle = stringResource(R.string.ui_settings_auto_landscape_subtitle),
+            checked = state.autoLandscapeForWideVideo,
+            onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLandscapeForWideVideo = v) } } },
+        )
         UvUSettingDivider()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            Text(text = "长按画面临时倍速", style = MaterialTheme.typography.bodyLarge)
+            Text(text = stringResource(R.string.ui_settings_long_press_speed), style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -628,218 +777,90 @@ private fun AppearanceGeneralContent(
             }
         }
     }
-}
 
-@Composable
-private fun PlaybackSubtitleContent(
-    state: SettingsState,
-    repository: SettingsRepository,
-    isTv: Boolean,
-    hasExtensions: Boolean = false,
-    firstFocusRequester: FocusRequester? = null,
-) {
-    val scope = rememberCoroutineScope()
-    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
-    var showAudioPresetPicker by remember { mutableStateOf(false) }
-    var showHwdecPicker by remember { mutableStateOf(false) }
-    var showAudioOutPicker by remember { mutableStateOf(false) }
-    var showSubRegexDialog by remember { mutableStateOf(false) }
-    var showAudioRegexDialog by remember { mutableStateOf(false) }
-
-    val passthroughOptions = remember {
-        listOf(
-            UvUSegmentedOption(AudioPassthroughMode.AUTO, "自动"),
-            UvUSegmentedOption(AudioPassthroughMode.FORCE, "强制"),
-            UvUSegmentedOption(AudioPassthroughMode.OFF, "关闭"),
-        )
-    }
-    val assStyleOptions = remember {
-        PlaybackOptionDescriptors.subtitleStyleOverrideOptions.map {
-            UvUSegmentedOption(it.value, it.label)
-        }
-    }
-
+    UvUSettingGroupHeader(title = stringResource(R.string.ui_settings_group_engine_audio))
     UvUSegmentedRow(
-        title = "播放引擎",
-        options = remember {
-            listOf(
-                UvUSegmentedOption(EnginePreference.AUTO, "自动推荐"),
-                UvUSegmentedOption(EnginePreference.MEDIA3, "Media3"),
-                UvUSegmentedOption(EnginePreference.MPV, "兼容内核"),
-            )
-        },
+        title = stringResource(R.string.ui_settings_engine),
+        options = listOf(
+            UvUSegmentedOption(EnginePreference.AUTO, stringResource(R.string.ui_settings_engine_auto_short)),
+            UvUSegmentedOption(EnginePreference.MEDIA3, stringResource(R.string.ui_settings_engine_media3_short)),
+            UvUSegmentedOption(EnginePreference.MPV, stringResource(R.string.ui_settings_engine_mpv_short)),
+        ),
         selectedValue = state.enginePreference,
         onSelect = { pref -> scope.launch { repository.update { it.copy(enginePreference = pref) } } },
         isTv = isTv,
-        firstOptionFocusRequester = firstFocusRequester,
     )
-    // TV 客厅高频直通留主区；手机端下沉至高级区瘦身主卡片
+    UvUSettingDivider()
+    UvUPickerRow(
+        title = stringResource(R.string.ui_settings_preferred_audio_lang),
+        valueLabel = stringResource(resolveAudioTrackPresetLabelRes(state.defaultAudioTrackPattern)),
+        onClick = { showAudioPresetPicker = true },
+    )
+    // TV 客厅高频直通与刷新率留主区；手机端 HDMI 直通下沉至高级区瘦身主卡片
     if (isTv) {
         UvUSettingDivider()
         UvUSegmentedRow(
-            title = "HDMI 音频直通",
+            title = stringResource(R.string.ui_settings_tv_refresh_rate),
+            options = listOf(
+                UvUSegmentedOption(TvRefreshRateMode.SEAMLESS_ONLY, stringResource(R.string.ui_settings_refresh_seamless_short)),
+                UvUSegmentedOption(TvRefreshRateMode.ALWAYS, stringResource(R.string.ui_settings_refresh_always_short)),
+                UvUSegmentedOption(TvRefreshRateMode.OFF, stringResource(R.string.ui_settings_refresh_off_short)),
+            ),
+            selectedValue = state.tvRefreshRateMode,
+            onSelect = { mode -> scope.launch { repository.update { it.copy(tvRefreshRateMode = mode) } } },
+            isTv = true,
+        )
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = stringResource(R.string.ui_settings_hdmi_passthrough),
             options = passthroughOptions,
             selectedValue = state.audioPassthroughMode,
             onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
             isTv = true,
         )
-        UvUSettingDivider()
-        UvUSegmentedRow(
-            title = "TV 刷新率匹配",
-            options = remember {
-                listOf(
-                    UvUSegmentedOption(TvRefreshRateMode.SEAMLESS_ONLY, "仅无黑屏"),
-                    UvUSegmentedOption(TvRefreshRateMode.ALWAYS, "强制匹配"),
-                    UvUSegmentedOption(TvRefreshRateMode.OFF, "关闭"),
-                )
-            },
-            selectedValue = state.tvRefreshRateMode,
-            onSelect = { mode -> scope.launch { repository.update { it.copy(tvRefreshRateMode = mode) } } },
-            isTv = true,
-        )
-    }
-    UvUSettingDivider()
-    UvUSwitchRow(
-        title = "自动加载同目录字幕",
-        subtitle = "播放时自动扫描并挂载同目录匹配字幕",
-        checked = state.autoLoadSiblingSubtitle,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLoadSiblingSubtitle = v) } } },
-    )
-
-    if (state.autoLoadSiblingSubtitle) {
-        UvUSettingDivider()
-        UvUSegmentedRow(
-            title = "外挂字幕语言偏好",
-            options = remember {
-                listOf(
-                    UvUSegmentedOption("sc", "简中优先"),
-                    UvUSegmentedOption("tc", "繁中优先"),
-                    UvUSegmentedOption("none", "严格同名"),
-                )
-            },
-            selectedValue = state.subtitleLanguagePreference,
-            onSelect = { pref -> scope.launch { repository.update { it.copy(subtitleLanguagePreference = pref) } } },
-            isTv = isTv,
-        )
     }
 
-    UvUSettingDivider()
-    SubtitlePreviewStrip(
-        scale = state.subtitleScale,
-        borderSize = state.subtitleBorderSize,
-        bold = state.subtitleBold,
-    )
-    UvUAdaptiveSliderRow(
-        title = "字幕字号",
-        valueLabel = "${"%.0f%%".format(state.subtitleScale * 100)}",
-        value = state.subtitleScale,
-        valueRange = 0.5f..2.5f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleScale = v.coerceIn(0.5f, 2.5f)) } } },
-        isTv = isTv,
-    )
-    UvUSettingDivider()
-    UvUAdaptiveSliderRow(
-        title = "字幕描边",
-        valueLabel = "${"%.1f".format(state.subtitleBorderSize)}",
-        value = state.subtitleBorderSize,
-        valueRange = 0f..5f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleBorderSize = v.coerceIn(0f, 5f)) } } },
-        isTv = isTv,
-    )
-    UvUSettingDivider()
-    UvUSwitchRow(
-        title = "粗体字幕",
-        checked = state.subtitleBold,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBold = v) } } },
-    )
-    if (isTv) {
-        UvUSettingDivider()
-        UvUSegmentedRow(
-            title = "ASS 特效样式策略",
-            options = assStyleOptions,
-            selectedValue = state.subtitleStyleOverride,
-            onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
-            isTv = true,
-        )
-    }
-    UvUSettingDivider()
-    UvUAdaptiveSliderRow(
-        title = if (hasExtensions) "HDR 字幕与弹幕亮度" else "HDR 字幕亮度",
-        valueLabel = "${"%.0f%%".format(state.hdrOverlayBrightness * 100)}",
-        value = state.hdrOverlayBrightness,
-        valueRange = 0.4f..1.0f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(hdrOverlayBrightness = v.coerceIn(0.4f, 1.0f)) } } },
-        isTv = isTv,
-    )
-    if (isTv && hasExtensions) {
-        UvUSettingDivider()
-        UvUSwitchRow(
-            title = "弹幕显示在字幕之上",
-            subtitle = "关闭则字幕优先显示在弹幕上方",
-            checked = state.danmakuAboveSubtitles,
-            onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
-        )
-    }
-    UvUSettingDivider()
-    SubtitleFontsSlot(repository = repository, isTv = isTv)
-
-    UvUSettingDivider()
-    UvUPickerRow(
-        title = "优先音轨语言",
-        valueLabel = resolveAudioTrackPresetLabel(state.defaultAudioTrackPattern),
-        onClick = { showAudioPresetPicker = true },
-    )
-
-    val hwdecLabel = PlaybackOptionDescriptors.hwdecOptions.firstOrNull { it.value == state.hwdec }?.label ?: state.hwdec
-    val audioOutLabel = PlaybackOptionDescriptors.audioOutputOptions.firstOrNull { it.value == state.audioOutput }?.label ?: state.audioOutput
+    val hwdecLabel = PlaybackOptionDescriptors.hwdecOptions
+        .firstOrNull { it.value == state.hwdec }
+        ?.let { stringResource(it.labelRes) }
+        ?: state.hwdec
+    val audioOutLabel = PlaybackOptionDescriptors.audioOutputOptions
+        .firstOrNull { it.value == state.audioOutput }
+        ?.let { stringResource(it.labelRes) }
+        ?: state.audioOutput
 
     UvUAdvancedFoldout(
-        title = "高级解码与选轨规则",
-        summary = if (isTv) "硬解 · 音频后端 · 预读缓冲 · 正则选轨" else "HDMI 直通 · ASS 样式 · 硬解 · 预读缓冲 · 正则选轨",
+        title = stringResource(R.string.ui_settings_advanced_decode_title),
+        summary = stringResource(
+            if (isTv) R.string.ui_settings_advanced_decode_summary_tv else R.string.ui_settings_advanced_decode_summary_phone,
+        ),
         expanded = advancedExpanded,
         onToggle = { advancedExpanded = !advancedExpanded },
     ) {
         if (!isTv) {
             UvUSegmentedRow(
-                title = "HDMI 音频直通",
+                title = stringResource(R.string.ui_settings_hdmi_passthrough),
                 options = passthroughOptions,
                 selectedValue = state.audioPassthroughMode,
                 onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
                 isTv = false,
             )
             UvUSettingDivider()
-            UvUSegmentedRow(
-                title = "ASS 特效样式策略",
-                options = assStyleOptions,
-                selectedValue = state.subtitleStyleOverride,
-                onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
-                isTv = false,
-            )
-            if (hasExtensions) {
-                UvUSettingDivider()
-                UvUSwitchRow(
-                    title = "弹幕显示在字幕之上",
-                    subtitle = "关闭则字幕优先显示在弹幕上方",
-                    checked = state.danmakuAboveSubtitles,
-                    onCheckedChange = { v -> scope.launch { repository.update { it.copy(danmakuAboveSubtitles = v) } } },
-                )
-            }
-            UvUSettingDivider()
         }
         UvUPickerRow(
-            title = "硬件解码",
+            title = stringResource(R.string.ui_settings_hwdec),
             valueLabel = hwdecLabel,
             onClick = { showHwdecPicker = true },
         )
         UvUSettingDivider()
         UvUPickerRow(
-            title = "音频输出",
+            title = stringResource(R.string.ui_settings_audio_output),
             valueLabel = audioOutLabel,
             onClick = { showAudioOutPicker = true },
         )
         UvUSettingDivider()
         UvUAdaptiveSliderRow(
-            title = "预读缓冲大小",
+            title = stringResource(R.string.ui_settings_cache_size),
             valueLabel = "${state.cacheSize} MiB",
             value = state.cacheSize.toFloat().coerceIn(16f, 256f),
             valueRange = 16f..256f,
@@ -849,16 +870,11 @@ private fun PlaybackSubtitleContent(
         )
         UvUSettingDivider()
         UvUActionRow(
-            title = "字幕轨自动选轨正则",
-            subtitle = state.defaultSubtitleTrackPattern.ifBlank { "未设置" },
-            trailingText = "编辑",
-            onClick = { showSubRegexDialog = true },
-        )
-        UvUSettingDivider()
-        UvUActionRow(
-            title = "音轨自动选轨正则",
-            subtitle = state.defaultAudioTrackPattern.ifBlank { "跟随文件默认" },
-            trailingText = "编辑",
+            title = stringResource(R.string.ui_settings_audio_regex_title),
+            subtitle = state.defaultAudioTrackPattern.ifBlank {
+                stringResource(R.string.ui_settings_audio_preset_default)
+            },
+            trailingText = stringResource(R.string.ui_action_edit),
             onClick = { showAudioRegexDialog = true },
         )
     }
@@ -866,8 +882,8 @@ private fun PlaybackSubtitleContent(
     if (showAudioPresetPicker) {
         val currentPresetId = AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == state.defaultAudioTrackPattern }?.id ?: ""
         UvUOptionPickerSheetOrDialog(
-            title = "优先音轨语言",
-            options = AUDIO_TRACK_PRESETS.map { UvUPickerOption(it.id, it.label) },
+            title = stringResource(R.string.ui_settings_preferred_audio_lang),
+            options = AUDIO_TRACK_PRESETS.map { UvUPickerOption(it.id, stringResource(it.labelRes)) },
             selectedValue = currentPresetId,
             onSelect = { id ->
                 AUDIO_TRACK_PRESETS.firstOrNull { it.id == id }?.let { preset ->
@@ -881,8 +897,10 @@ private fun PlaybackSubtitleContent(
 
     if (showHwdecPicker) {
         UvUOptionPickerSheetOrDialog(
-            title = "硬件解码",
-            options = PlaybackOptionDescriptors.hwdecOptions.map { UvUPickerOption(it.value, it.label) },
+            title = stringResource(R.string.ui_settings_hwdec),
+            options = PlaybackOptionDescriptors.hwdecOptions.map {
+                UvUPickerOption(it.value, stringResource(it.labelRes))
+            },
             selectedValue = state.hwdec,
             onSelect = { v -> scope.launch { repository.update { it.copy(hwdec = v) } } },
             onDismiss = { showHwdecPicker = false },
@@ -892,8 +910,10 @@ private fun PlaybackSubtitleContent(
 
     if (showAudioOutPicker) {
         UvUOptionPickerSheetOrDialog(
-            title = "音频输出",
-            options = PlaybackOptionDescriptors.audioOutputOptions.map { UvUPickerOption(it.value, it.label) },
+            title = stringResource(R.string.ui_settings_audio_output),
+            options = PlaybackOptionDescriptors.audioOutputOptions.map {
+                UvUPickerOption(it.value, stringResource(it.labelRes))
+            },
             selectedValue = state.audioOutput,
             onSelect = { v -> scope.launch { repository.update { it.copy(audioOutput = v) } } },
             onDismiss = { showAudioOutPicker = false },
@@ -901,25 +921,13 @@ private fun PlaybackSubtitleContent(
         )
     }
 
-    if (showSubRegexDialog) {
-        UvUTextEditDialog(
-            title = "字幕轨自动选轨正则",
-            initialValue = state.defaultSubtitleTrackPattern,
-            label = "正则表达式",
-            defaultValue = DEFAULT_SUBTITLE_TRACK_PATTERN,
-            helperText = "按字幕轨语言代码或标题匹配首选内封字幕。",
-            onSave = { v -> scope.launch { repository.update { it.copy(defaultSubtitleTrackPattern = v) } } },
-            onDismiss = { showSubRegexDialog = false },
-        )
-    }
-
     if (showAudioRegexDialog) {
         UvUTextEditDialog(
-            title = "音轨自动选轨正则",
+            title = stringResource(R.string.ui_settings_audio_regex_title),
             initialValue = state.defaultAudioTrackPattern,
-            label = "正则表达式",
+            label = stringResource(R.string.ui_settings_regex_label),
             defaultValue = DEFAULT_AUDIO_TRACK_PATTERN,
-            helperText = "留空则遵循视频文件默认音轨。",
+            helperText = stringResource(R.string.ui_settings_audio_regex_helper),
             onSave = { v -> scope.launch { repository.update { it.copy(defaultAudioTrackPattern = v) } } },
             onDismiss = { showAudioRegexDialog = false },
         )
@@ -927,11 +935,180 @@ private fun PlaybackSubtitleContent(
 }
 
 @Composable
+private fun SubtitlesContent(
+    state: SettingsState,
+    repository: SettingsRepository,
+    isTv: Boolean,
+    hasExtensions: Boolean = false,
+    firstFocusRequester: FocusRequester? = null,
+) {
+    val scope = rememberCoroutineScope()
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var showSubRegexDialog by remember { mutableStateOf(false) }
+
+    val assStyleOptions = PlaybackOptionDescriptors.subtitleStyleOverrideOptions.map {
+        UvUSegmentedOption(it.value, stringResource(it.labelRes))
+    }
+
+    UvUSettingGroupHeader(
+        title = stringResource(R.string.ui_settings_group_sub_loading),
+        showTopDivider = false,
+    )
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_auto_sibling_sub_title),
+        subtitle = stringResource(R.string.ui_settings_auto_sibling_sub_subtitle),
+        checked = state.autoLoadSiblingSubtitle,
+        onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLoadSiblingSubtitle = v) } } },
+        modifier = if (firstFocusRequester != null) Modifier.focusRequester(firstFocusRequester) else Modifier,
+    )
+
+    if (state.autoLoadSiblingSubtitle) {
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = stringResource(R.string.ui_settings_sub_lang_pref),
+            options = listOf(
+                UvUSegmentedOption("sc", stringResource(R.string.ui_settings_sub_lang_sc)),
+                UvUSegmentedOption("tc", stringResource(R.string.ui_settings_sub_lang_tc)),
+                UvUSegmentedOption("none", stringResource(R.string.ui_settings_sub_lang_none)),
+            ),
+            selectedValue = state.subtitleLanguagePreference,
+            onSelect = { pref -> scope.launch { repository.update { it.copy(subtitleLanguagePreference = pref) } } },
+            isTv = isTv,
+        )
+    }
+
+    UvUSettingGroupHeader(title = stringResource(R.string.ui_settings_group_sub_style))
+    SubtitlePreviewStrip(
+        scale = state.subtitleScale,
+        colorHex = state.subtitleColor,
+        borderSize = state.subtitleBorderSize,
+        bold = state.subtitleBold,
+        backgroundBox = state.subtitleBackgroundBox,
+    )
+    UvUAdaptiveSliderRow(
+        title = stringResource(R.string.ui_settings_subtitle_size),
+        valueLabel = "${"%.0f%%".format(state.subtitleScale * 100)}",
+        value = state.subtitleScale,
+        valueRange = 0.5f..2.5f,
+        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleScale = v.coerceIn(0.5f, 2.5f)) } } },
+        isTv = isTv,
+    )
+    UvUSettingDivider()
+    UvUAdaptiveSliderRow(
+        title = stringResource(R.string.ui_settings_subtitle_position),
+        valueLabel = when (state.subtitlePosition.coerceIn(0, 100)) {
+            100 -> stringResource(R.string.ui_settings_subtitle_pos_bottom)
+            0 -> stringResource(R.string.ui_settings_subtitle_pos_top)
+            else -> "${state.subtitlePosition.coerceIn(0, 100)}%"
+        },
+        value = state.subtitlePosition.coerceIn(0, 100).toFloat(),
+        valueRange = 0f..100f,
+        steps = 19,
+        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitlePosition = v.roundToInt().coerceIn(0, 100)) } } },
+        isTv = isTv,
+    )
+    UvUSettingDivider()
+    io.github.beingnoability.uvuplayer.ui.player.SubtitleColorSwatchRow(
+        selectedHex = state.subtitleColor,
+        onSelectHex = { hex -> scope.launch { repository.update { it.copy(subtitleColor = hex) } } },
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_subtitle_bg_title),
+        subtitle = stringResource(R.string.ui_settings_subtitle_bg_subtitle),
+        checked = state.subtitleBackgroundBox,
+        onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBackgroundBox = v) } } },
+    )
+    UvUSettingDivider()
+    UvUAdaptiveSliderRow(
+        title = stringResource(R.string.ui_settings_subtitle_border),
+        valueLabel = "${"%.1f".format(state.subtitleBorderSize)}",
+        value = state.subtitleBorderSize,
+        valueRange = 0f..5f,
+        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleBorderSize = v.coerceIn(0f, 5f)) } } },
+        isTv = isTv,
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_subtitle_bold),
+        checked = state.subtitleBold,
+        onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBold = v) } } },
+    )
+    UvUSettingDivider()
+    SubtitleFontsSlot(repository = repository, isTv = isTv)
+
+    UvUAdvancedFoldout(
+        title = stringResource(R.string.ui_settings_sub_advanced_title),
+        summary = stringResource(
+            if (hasExtensions) R.string.ui_settings_sub_advanced_summary_ext else R.string.ui_settings_sub_advanced_summary,
+        ),
+        expanded = advancedExpanded,
+        onToggle = { advancedExpanded = !advancedExpanded },
+    ) {
+        UvUSegmentedRow(
+            title = stringResource(R.string.ui_settings_ass_style_override),
+            options = assStyleOptions,
+            selectedValue = state.subtitleStyleOverride,
+            onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
+            isTv = isTv,
+        )
+        UvUSettingDivider()
+        UvUAdaptiveSliderRow(
+            title = stringResource(
+                if (hasExtensions) R.string.ui_settings_hdr_brightness_with_ext else R.string.ui_settings_hdr_brightness,
+            ),
+            valueLabel = "${"%.0f%%".format(state.hdrOverlayBrightness * 100)}",
+            value = state.hdrOverlayBrightness,
+            valueRange = 0.4f..1.0f,
+            onValueChange = { v -> scope.launch { repository.update { it.copy(hdrOverlayBrightness = v.coerceIn(0.4f, 1.0f)) } } },
+            isTv = isTv,
+        )
+        if (hasExtensions) {
+            UvUSettingDivider()
+            UvUSwitchRow(
+                title = stringResource(R.string.ui_settings_ext_above_sub_title),
+                subtitle = stringResource(R.string.ui_settings_ext_above_sub_subtitle),
+                checked = state.extensionOverlayAboveSubtitles,
+                onCheckedChange = { v -> scope.launch { repository.update { it.copy(extensionOverlayAboveSubtitles = v) } } },
+            )
+        }
+        UvUSettingDivider()
+        UvUActionRow(
+            title = stringResource(R.string.ui_settings_sub_regex_title),
+            subtitle = state.defaultSubtitleTrackPattern.ifBlank { stringResource(R.string.ui_settings_unset) },
+            trailingText = stringResource(R.string.ui_action_edit),
+            onClick = { showSubRegexDialog = true },
+        )
+    }
+
+    if (showSubRegexDialog) {
+        UvUTextEditDialog(
+            title = stringResource(R.string.ui_settings_sub_regex_title),
+            initialValue = state.defaultSubtitleTrackPattern,
+            label = stringResource(R.string.ui_settings_regex_label),
+            defaultValue = DEFAULT_SUBTITLE_TRACK_PATTERN,
+            helperText = stringResource(R.string.ui_settings_sub_regex_helper),
+            onSave = { v -> scope.launch { repository.update { it.copy(defaultSubtitleTrackPattern = v) } } },
+            onDismiss = { showSubRegexDialog = false },
+        )
+    }
+}
+
+@Composable
 private fun SubtitlePreviewStrip(
     scale: Float,
+    colorHex: String,
     borderSize: Float,
     bold: Boolean,
+    backgroundBox: Boolean,
 ) {
+    val textColor = remember(colorHex) {
+        io.github.beingnoability.uvuplayer.ui.player.SUBTITLE_COLOR_PRESETS
+            .firstOrNull { it.hex.equals(colorHex, ignoreCase = true) }
+            ?.previewColor
+            ?: Color.White
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -942,25 +1119,36 @@ private fun SubtitlePreviewStrip(
         contentAlignment = Alignment.Center,
     ) {
         val previewFontSp = (14f * scale.coerceIn(0.6f, 1.8f)).sp
-        Text(
-            text = "示例字幕 · UvU Player",
-            color = Color.White,
-            fontSize = previewFontSp,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                shadow = if (borderSize > 0.1f) {
-                    Shadow(
-                        color = Color.Black,
-                        offset = Offset(0f, 1f),
-                        blurRadius = (borderSize * 2.5f).coerceIn(1f, 12f),
-                    )
-                } else {
-                    null
-                },
-            ),
-        )
+        Box(
+            modifier = if (backgroundBox) {
+                Modifier
+                    .clip(UvUShapes.small)
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            } else {
+                Modifier
+            },
+        ) {
+            Text(
+                text = stringResource(R.string.ui_settings_subtitle_preview_sample),
+                color = textColor,
+                fontSize = previewFontSp,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = if (!backgroundBox && borderSize > 0.1f) {
+                        Shadow(
+                            color = Color.Black,
+                            offset = Offset(0f, 1f),
+                            blurRadius = (borderSize * 2.5f).coerceIn(1f, 12f),
+                        )
+                    } else {
+                        null
+                    },
+                ),
+            )
+        }
     }
 }
 
@@ -988,6 +1176,7 @@ private fun StorageDiagnosticsAboutContent(
     state: SettingsState,
     repository: SettingsRepository,
     appLogger: AppLogger?,
+    buildInfo: AppBuildInfo,
     isTv: Boolean,
     showMessage: (String) -> Unit,
     onTotalSizeChanged: ((Long) -> Unit)? = null,
@@ -1005,17 +1194,28 @@ private fun StorageDiagnosticsAboutContent(
         firstActionFocusRequester = firstFocusRequester,
     )
 
+    UvUSettingGroupHeader(
+        title = stringResource(
+            if (isTv) R.string.ui_settings_group_storage_backup_tv else R.string.ui_settings_group_storage_backup_phone,
+        ),
+    )
+    BackupAndDiagnosticsSlot(
+        isTv = isTv,
+        buildInfo = buildInfo,
+        showMessage = showMessage,
+    )
+
     UvUAdvancedFoldout(
-        title = "开发者与诊断",
-        summary = "历史存储位置 · 性能浮层 · 诊断日志",
+        title = stringResource(R.string.ui_settings_dev_diag_title),
+        summary = stringResource(R.string.ui_settings_dev_diag_summary),
         expanded = devExpanded,
         onToggle = { devExpanded = !devExpanded },
     ) {
         DatabaseLocationPickerRow(isTv = isTv)
         UvUSettingDivider()
         UvUSwitchRow(
-            title = "性能监测浮层",
-            subtitle = "播放时左上角显示实时 FPS、帧间隔与内存",
+            title = stringResource(R.string.ui_settings_perf_overlay_title),
+            subtitle = stringResource(R.string.ui_settings_perf_overlay_subtitle),
             checked = state.perfMonitorOverlay,
             onCheckedChange = { v -> scope.launch { repository.update { it.copy(perfMonitorOverlay = v) } } },
         )
@@ -1025,8 +1225,8 @@ private fun StorageDiagnosticsAboutContent(
 
     UvUSettingDivider()
     UvUActionRow(
-        title = "关于 UvU-Player 与开源致谢",
-        subtitle = "GPLv3 开源许可与第三方库声明",
+        title = stringResource(R.string.ui_settings_about_row_title),
+        subtitle = stringResource(R.string.ui_settings_about_row_subtitle),
         onClick = onOpenAbout,
     )
 }

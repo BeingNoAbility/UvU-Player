@@ -23,7 +23,7 @@ private fun parsePropfindDate(dateStr: String): Long {
             when (val parsed = strictIsoDateTimeFormatter.parseBest(text, OffsetDateTime::from, LocalDateTime::from)) {
                 is OffsetDateTime -> parsed.toInstant().toEpochMilli()
                 is LocalDateTime -> parsed.atOffset(ZoneOffset.UTC).toInstant().toEpochMilli()
-                else -> error("不支持的 ISO 日期类型")
+                else -> error("Unsupported ISO date type")
             }
         } else {
             ZonedDateTime.parse(text, strictRfc1123Formatter).toInstant().toEpochMilli()

@@ -38,7 +38,12 @@ class MediaSourceQuickConnectTest {
             onError: (String) -> Unit,
         ) = Unit
         @Composable
-        override fun BrowserContent(itemId: String, onPlay: (PlayableMedia) -> Unit, onExit: () -> Unit) = Unit
+        override fun BrowserContent(
+            itemId: String,
+            initialPath: String?,
+            onPlay: (PlayableMedia) -> Unit,
+            onExit: () -> Unit,
+        ) = Unit
     }
 
     @Test

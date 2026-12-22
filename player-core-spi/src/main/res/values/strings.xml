@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spi_language_system">Follow System</string>
+    <string name="spi_language_zh_cn" translatable="false">简体中文</string>
+    <string name="spi_language_en" translatable="false">English</string>
+    <string name="spi_conn_test_success">Connection successful</string>
+    <string name="spi_conn_test_tls_untrusted_webdav">Certificate not trusted: if this is a private NAS, enable "Allow self-signed HTTPS certificates" above and retry</string>
+    <string name="spi_conn_test_tls_untrusted">HTTPS certificate verification failed</string>
+    <string name="spi_conn_test_auth_failed">Authentication failed: check username, password, or share permissions</string>
+    <string name="spi_conn_test_unreachable_detail">Connection failed: %1$s</string>
+    <string name="spi_conn_test_unreachable">Connection failed: check network, host address, or port</string>
+    <string name="spi_error_invalid_playback_url">Invalid playback URL</string>
+</resources>

@@ -1,5 +1,7 @@
 package io.github.beingnoability.uvuplayer.bangumi.comment
 
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichText
+
 data class BangumiCommentAuthor(
     val id: Long,
     val username: String,
@@ -14,7 +16,7 @@ data class BangumiEpisodeCommentReply(
     val id: Long,
     val author: BangumiCommentAuthor,
     val createdAtSeconds: Long,
-    val content: BangumiRichText,
+    val content: CommentRichText,
     val relatedCommentId: Long = 0,
     val replyToAuthorName: String? = null,
 )
@@ -23,7 +25,7 @@ data class BangumiEpisodeCommentThread(
     val id: Long,
     val author: BangumiCommentAuthor,
     val createdAtSeconds: Long,
-    val content: BangumiRichText,
+    val content: CommentRichText,
     val replies: List<BangumiEpisodeCommentReply>,
     val reactionCount: Int,
 )

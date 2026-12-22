@@ -59,10 +59,7 @@ interface PlatformInfo {
      * 是否为内存/地址空间受限设备（覆盖 32 位进程、<=3.2GB RAM 电视及 Android Go 低内存设备），
      * 用于收紧 Media3/MPV 预读缓存与 libass 720p/24MB 上限。
      */
-    val isConstrainedMemoryDevice: Boolean get() = isLowRamDevice
-
-    /** 兼容旧属性名，语义与 [isConstrainedMemoryDevice] 对齐。 */
-    val isLowRamDevice: Boolean get() = false
+    val isConstrainedMemoryDevice: Boolean get() = false
 
     /** 精细显示 HDR 与硬件解码能力快照。 */
     val hdrCapabilities: DisplayHdrCapabilities
@@ -95,9 +92,6 @@ class AndroidPlatformInfo(private val context: Context) : PlatformInfo {
     }
 
     override val isConstrainedMemoryDevice: Boolean
-        get() = cachedConstrainedMemory
-
-    override val isLowRamDevice: Boolean
         get() = cachedConstrainedMemory
 
     override val hdrCapabilities: DisplayHdrCapabilities

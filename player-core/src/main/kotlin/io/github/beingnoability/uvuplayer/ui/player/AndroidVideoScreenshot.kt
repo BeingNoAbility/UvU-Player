@@ -7,6 +7,8 @@ import android.os.Looper
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.platform.publishAndroidImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -26,34 +28,70 @@ internal suspend fun captureAndroidVideoScreenshot(
 ): String =
     withContext(Dispatchers.IO) {
         val cacheDirectory = File(context.cacheDir, "video-screenshots").apply {
-            check(exists() || mkdirs()) { "无法创建截图缓存目录" }
+            check(exists() || mkdirs()) {
+                context.localizedStringOrFallback(
+                    R.string.player_err_screenshot_cache_dir,
+                    "Failed to create screenshot cache directory",
+                )
+            }
         }
         val displayName = screenshotDisplayName()
         val temporary = File(cacheDirectory, ".part_$displayName")
-        if (temporary.exists() && !temporary.delete()) error("无法清理旧截图缓存")
+        if (temporary.exists() && !temporary.delete()) {
+            error(
+                context.localizedStringOrFallback(
+                    R.string.player_err_screenshot_clear_cache,
+                    "Failed to clean up previous screenshot cache",
+                ),
+            )
+        }
 
         try {
-            val bitmap = copyVideoSurface(surfaceView, maxPixels = if (isConstrainedMemory) MAX_FALLBACK_PIXELS else 3840L * 2160L)
+            val bitmap = copyVideoSurface(
+                context = context,
+                surfaceView = surfaceView,
+                maxPixels = if (isConstrainedMemory) MAX_FALLBACK_PIXELS else 3840L * 2160L,
+            )
             try {
                 temporary.outputStream().buffered().use { output ->
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法编码视频截图" }
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        context.localizedStringOrFallback(
+                            R.string.player_err_screenshot_encode,
+                            "Failed to encode video screenshot",
+                        )
+                    }
                 }
             } finally {
                 bitmap.recycle()
             }
-            check(temporary.length() > 0L) { "视频截图内容为空" }
+            check(temporary.length() > 0L) {
+                context.localizedStringOrFallback(
+                    R.string.player_err_screenshot_empty,
+                    "Video screenshot is empty",
+                )
+            }
             publishAndroidImage(context, displayName, "image/png") { temporary.inputStream() }
         } finally {
             temporary.delete()
         }
     }
 
-private suspend fun copyVideoSurface(surfaceView: SurfaceView, maxPixels: Long): Bitmap {
+private suspend fun copyVideoSurface(context: Context, surfaceView: SurfaceView, maxPixels: Long): Bitmap {
     val dimensions = withContext(Dispatchers.Main.immediate) {
-        check(surfaceView.isAttachedToWindow && surfaceView.holder.surface.isValid) { "视频画面尚未连接" }
+        check(surfaceView.isAttachedToWindow && surfaceView.holder.surface.isValid) {
+            context.localizedStringOrFallback(
+                R.string.player_err_screenshot_surface_detached,
+                "Video surface is not attached",
+            )
+        }
         val width = surfaceView.width
         val height = surfaceView.height
-        check(width > 0 && height > 0) { "视频画面尺寸无效" }
+        check(width > 0 && height > 0) {
+            context.localizedStringOrFallback(
+                R.string.player_err_screenshot_invalid_size,
+                "Invalid video frame dimensions",
+            )
+        }
         val pixels = width.toLong() * height.toLong()
         if (pixels > maxPixels && maxPixels > 0L) {
             val scale = kotlin.math.sqrt(maxPixels.toDouble() / pixels.toDouble())
@@ -84,7 +122,7 @@ private suspend fun copyVideoSurface(surfaceView: SurfaceView, maxPixels: Long):
             if (lastResult != PixelCopy.ERROR_SOURCE_NO_DATA || attempt == 2) break
             delay(80)
         }
-        error(pixelCopyFailureMessage(lastResult))
+        error(pixelCopyFailureMessage(context, lastResult))
     } finally {
         if (!copied) bitmap.recycle()
     }
@@ -104,12 +142,28 @@ private suspend fun requestPixelCopyOnMain(surfaceView: SurfaceView, bitmap: Bit
         }
     }
 
-private fun pixelCopyFailureMessage(result: Int): String = when (result) {
-    PixelCopy.ERROR_SOURCE_NO_DATA -> "视频画面暂时没有可截取的帧"
-    PixelCopy.ERROR_SOURCE_INVALID -> "视频画面已失效"
-    PixelCopy.ERROR_DESTINATION_INVALID -> "截图缓冲区无效"
-    PixelCopy.ERROR_TIMEOUT -> "读取视频画面超时"
-    else -> "读取视频画面失败（错误码 $result）"
+private fun pixelCopyFailureMessage(context: Context, result: Int): String = when (result) {
+    PixelCopy.ERROR_SOURCE_NO_DATA -> context.localizedStringOrFallback(
+        R.string.player_err_pixelcopy_no_data,
+        "No video frame available to capture yet",
+    )
+    PixelCopy.ERROR_SOURCE_INVALID -> context.localizedStringOrFallback(
+        R.string.player_err_pixelcopy_invalid_source,
+        "Video surface is no longer valid",
+    )
+    PixelCopy.ERROR_DESTINATION_INVALID -> context.localizedStringOrFallback(
+        R.string.player_err_pixelcopy_invalid_dest,
+        "Invalid screenshot buffer",
+    )
+    PixelCopy.ERROR_TIMEOUT -> context.localizedStringOrFallback(
+        R.string.player_err_pixelcopy_timeout,
+        "Timed out capturing video frame",
+    )
+    else -> context.localizedStringOrFallback(
+        R.string.player_err_pixelcopy_failed,
+        "Failed to capture video frame (code $result)",
+        result,
+    )
 }
 
 private fun screenshotDisplayName(): String {

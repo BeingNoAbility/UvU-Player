@@ -44,13 +44,13 @@ class SmbConnectionRepository(
 
     suspend fun add(connection: SmbConnection): List<SmbConnection> = delegate.add(
         connection = connection,
-        unavailableMessage = "凭据失效的 SMB 连接不能直接保存",
+        unavailableMessage = "SMB connection with unavailable credentials cannot be saved directly",
         validate = SmbConnection::validated,
     )
 
     suspend fun update(connection: SmbConnection): List<SmbConnection> = delegate.update(
         connection = connection,
-        unavailableMessage = "凭据失效的 SMB 连接必须重新输入密码",
+        unavailableMessage = "SMB connection with unavailable credentials requires re-entering the password",
         validate = SmbConnection::validated,
     )
 
@@ -68,16 +68,15 @@ private fun SmbConnection.normalized(): SmbConnection = copy(
 
 private fun SmbConnection.validated(): SmbConnection {
     val normalized = normalized()
-    require(normalized.id.isNotBlank()) { "SMB 连接 ID 不能为空" }
-    require(normalized.name.isNotBlank()) { "SMB 连接名称不能为空" }
+    require(normalized.id.isNotBlank()) { "SMB connection ID cannot be blank" }
+    require(normalized.name.isNotBlank()) { "SMB connection name cannot be blank" }
     require(normalized.host.isNotBlank() && normalized.host.none { it.isWhitespace() || it in "/\\@" }) {
-        "SMB 主机地址无效"
+        "Invalid SMB host address"
     }
-    require(normalized.port in 1..65535) { "SMB 端口无效" }
+    require(normalized.port in 1..65535) { "Invalid SMB port" }
     require(normalized.share.isNotBlank() && normalized.share.none { it in "\\/:?*\"<>|" }) {
-        "SMB 共享名无效"
+        "Invalid SMB share name"
     }
-    require(normalized.username.isNotBlank()) { "SMB 用户名不能为空" }
     return normalized
 }
 

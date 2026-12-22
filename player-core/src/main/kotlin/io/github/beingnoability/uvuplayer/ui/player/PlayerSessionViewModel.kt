@@ -6,12 +6,14 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.AudioFocusController
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
@@ -20,12 +22,15 @@ import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
+import io.github.beingnoability.uvuplayer.core.player.PlayerMediaSessionController
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
+import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
@@ -139,6 +144,18 @@ class PlayerSessionViewModel(
         }
     }
 
+    @Volatile private var isAudioDucked: Boolean = false
+    @Volatile private var targetVolumePercent: Int = 100
+
+    private fun applyEffectiveEngineVolume() {
+        val effective = if (isAudioDucked) {
+            (targetVolumePercent * AudioFocusController.DUCK_VOLUME_FACTOR).roundToInt().coerceAtLeast(1)
+        } else {
+            targetVolumePercent
+        }
+        engine.setVolume(effective)
+    }
+
     internal val audioFocusController = AudioFocusController(
         context = appContext,
         logger = initialLogger,
@@ -151,8 +168,35 @@ class PlayerSessionViewModel(
         onRequestResume = {
             _playbackIntent.update { it.onAudioFocusGain() }
         },
+        onDuckChanged = { ducked ->
+            isAudioDucked = ducked
+            applyEffectiveEngineVolume()
+        },
+        onAudioBecomingNoisy = {
+            requestPause()
+        },
     )
 
+    private val mediaSessionController = PlayerMediaSessionController(
+        context = appContext,
+        onPlay = ::requestPlay,
+        onPause = ::requestPause,
+        onStop = {
+            prepareForExit()
+            onRequestExitFromMediaStop?.invoke()
+        },
+        onSkipToNext = ::selectNextEpisode,
+        onSkipToPrevious = ::selectPreviousEpisode,
+        onSeekTo = { pos -> performSeekTo(pos) },
+        onSeekByDelta = { delta ->
+            val dur = engine.state.value.durationMs
+            val raw = (engine.position.value + delta).coerceAtLeast(0L)
+            val target = if (dur > 0L) raw.coerceAtMost(dur) else raw
+            performSeekTo(target)
+        },
+    )
+
+    private val extensionMediaInfoFlow = MutableStateFlow<ExtensionMediaInfo?>(null)
     private val loadRequestSeq = AtomicLong(0L)
     @Volatile private var activeLoadRequestId: Long = 0L
     @Volatile private var eofHandledForLoadId: Long = -1L
@@ -164,6 +208,7 @@ class PlayerSessionViewModel(
     private var siblingQueueBuildJob: Job? = null
     private var episodeSwitchDebounceJob: Job? = null
     private var autoNextCountdownJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var manualSubJob: Job? = null
     private var extensionAttachJob: Job? = null
     private var toastClearJob: Job? = null
@@ -171,9 +216,56 @@ class PlayerSessionViewModel(
 
     var onQueueSelectionCommitted: ((index: Int, updatedQueue: PlaybackQueue) -> Unit)? = null
     var onRequestThumbnailCapture: ((recordKey: String, positionMs: Long, force: Boolean) -> Unit)? = null
+    var onRequestExitFromMediaStop: (() -> Unit)? = null
+
+    private fun syncMediaSessionState(force: Boolean = false) {
+        val ui = _uiState.value
+        val s = engine.state.value
+        val title = ui.prepared?.playTitle?.takeIf { it.isNotBlank() }
+            ?: ui.currentRequest?.title.orEmpty()
+        if (title.isNotBlank() || s.durationMs > 0L) {
+            mediaSessionController.updateMetadata(title, s.durationMs)
+        }
+        val queue = ui.queue
+        val hasPrev = queue != null && queue.currentIndex > 0
+        val hasNext = queue != null && queue.currentIndex < queue.items.lastIndex
+        mediaSessionController.updatePlaybackState(
+            state = s,
+            positionMs = engine.position.value,
+            hasPrevious = hasPrev,
+            hasNext = hasNext,
+            force = force,
+        )
+    }
 
     init {
-        viewModelScope.launch { engine.position.collect(progressCoordinator::onPositionUpdate) }
+        viewModelScope.launch {
+            engine.position.collect { pos ->
+                progressCoordinator.onPositionUpdate(pos)
+                syncMediaSessionState(force = false)
+            }
+        }
+        viewModelScope.launch {
+            _seekEvents.collect { syncMediaSessionState(force = true) }
+        }
+        viewModelScope.launch {
+            engine.mediaInfo.collect { info ->
+                extensionMediaInfoFlow.value = info?.let {
+                    ExtensionMediaInfo(
+                        title = it.title,
+                        containerFormat = it.containerFormat,
+                        videoCodec = it.videoCodec,
+                        audioCodec = it.audioCodec,
+                        width = it.width,
+                        height = it.height,
+                        fps = it.fps,
+                        durationMs = it.durationMs,
+                        isHdr = it.hdrInfo?.isHDR == true,
+                        isDolbyVision = it.hdrInfo?.isDolbyVision == true,
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             engine.surfaceAttached.collect { attached ->
                 _playbackIntent.update { it.onSurfaceAttachedChanged(attached) }
@@ -205,6 +297,7 @@ class PlayerSessionViewModel(
                 } else if (!audioFocusController.pausedByAudioFocusLoss) {
                     audioFocusController.abandonForPlayback()
                 }
+                syncMediaSessionState(force = true)
                 handleEofStateIfNeeded(state)
             }
         }
@@ -225,12 +318,20 @@ class PlayerSessionViewModel(
         appLogger = logger
         _uiState.update { it.syncFromSettings(previous, effective) }
         subtitleTrackCoordinator.applySubtitleStyleUpdates(previous, effective, engine)
+        if (previous.audioVolumeBoostPercent != effective.audioVolumeBoostPercent) {
+            targetVolumePercent = effective.audioVolumeBoostPercent.coerceIn(100, 200)
+            applyEffectiveEngineVolume()
+        }
+        if (previous.nightAudioDrc != effective.nightAudioDrc) {
+            engine.setNightAudioDrc(effective.nightAudioDrc)
+        }
         if (!engine.needsInit() &&
             (previous.enableLogs != effective.enableLogs ||
                 previous.logLevel != effective.logLevel ||
                 previous.cacheSize != effective.cacheSize ||
                 previous.cacheSecs != effective.cacheSecs ||
                 previous.audioOutput != effective.audioOutput ||
+                previous.audioPassthroughMode != effective.audioPassthroughMode ||
                 previous.hwdec != effective.hwdec)
         ) {
             engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(effective))
@@ -248,7 +349,7 @@ class PlayerSessionViewModel(
         engineOverride: SessionEngineOverride? = null,
         explicitResumeMs: Long? = null,
     ) {
-        require(request.initialPositionMs >= 0L) { "初始播放位置不能为负数" }
+        require(request.initialPositionMs >= 0L) { "Initial playback position cannot be negative" }
         if (settings !== latestSettings) mergeGlobalSettings(settings)
         if (!forceReload && _uiState.value.currentRequest == request) return
 
@@ -264,6 +365,11 @@ class PlayerSessionViewModel(
         val previousState = engine.state.value
         if (previousEpisode != null) {
             onRequestThumbnailCapture?.invoke(previousEpisode.recordKey, previousPos, true)
+            PlayerExtensionHost.notifySessionEnded(
+                mediaKey = previousEpisode.recordKey,
+                positionMs = previousPos.coerceAtLeast(0L),
+                durationMs = previousState.durationMs.coerceAtLeast(0L),
+            )
             progressCoordinator.enqueueEpisodeSwitch(
                 previousEpisode, previousPos, previousState.durationMs, previousState.eof, appLogger,
             )
@@ -277,7 +383,17 @@ class PlayerSessionViewModel(
             progressCoordinator.activateEpisode(null)
             val hadNonZeroZoom = zoomThrottle.currentZoom != 0f
             zoomThrottle.reset()
-            _uiState.update { PlayerSessionUiState.forNewEpisode(request, requestId, latestSettings, it.toastMessage) }
+            _uiState.update {
+                PlayerSessionUiState.forNewEpisode(
+                    request = request,
+                    requestId = requestId,
+                    settings = latestSettings,
+                    preservedToast = it.toastMessage,
+                    sleepTimerMode = it.sleepTimerMode,
+                    sleepTimerRemainingSec = it.sleepTimerRemainingSec,
+                )
+            }
+            syncMediaSessionState(force = true)
             // 每集独立创建兄弟文件名流，杜绝跨集复用导致旧集补建队列串入新集
             val episodeSiblingNamesFlow = MutableStateFlow(EpisodeLoader.extractExtensionSiblingNames(request.queue))
 
@@ -288,12 +404,19 @@ class PlayerSessionViewModel(
                 hadNonZeroZoom = hadNonZeroZoom,
                 siblingFileNamesFlow = episodeSiblingNamesFlow.asStateFlow(),
                 overlayBrightnessFlow = _overlayBrightness.asStateFlow(),
+                mediaInfoFlow = extensionMediaInfoFlow.asStateFlow(),
                 isRequestActive = { activeLoadRequestId == requestId },
                 playbackSnapshotFlow = playbackSnapshotFlow.asStateFlow(),
                 seekEvents = _seekEvents.asSharedFlow(),
                 isTvDevice = isTvDevice,
                 logger = appLogger,
-                onPrepared = { prep -> _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) } },
+                onPrepared = { prep ->
+                    _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) }
+                    targetVolumePercent = latestSettings.audioVolumeBoostPercent.coerceIn(100, 200)
+                    applyEffectiveEngineVolume()
+                    engine.setNightAudioDrc(latestSettings.nightAudioDrc)
+                    syncMediaSessionState(force = true)
+                },
                 onError = { msg -> _uiState.update { it.copy(isPreparing = false, credentialError = msg) } },
                 onAttachJobStarted = { extensionAttachJob = it },
                 onControllersAttached = { created ->
@@ -311,12 +434,43 @@ class PlayerSessionViewModel(
                         if (intent.loadId == requestId) intent.onResumeResolved(targetMs, applied = true) else intent
                     }
                     if (targetMs != null && targetMs >= 5_000L) {
-                        showToast("已从 ${formatTimeMs(targetMs)} 继续播放")
+                        val formatted = formatTimeMs(targetMs)
+                        showToast(
+                            appContext.localizedStringOrFallback(
+                                R.string.player_toast_resumed_from,
+                                "Resumed from $formatted",
+                                formatted,
+                            ),
+                        )
                     }
                 },
                 onSeekTo = ::performSeekTo,
                 onShowToast = ::showToast,
                 onPickLocalFile = { mimeTypes, cb -> _pickLocalFileRequests.tryEmit(PickLocalFileRequest(mimeTypes, cb)) },
+                onReadActiveOrSiblingTextSubtitle = { prep, maxBytes ->
+                    subtitleTrackCoordinator.readFirstSiblingTextSubtitle(
+                        prepared = prep,
+                        preference = latestSettings.subtitleLanguagePreference,
+                        maxBytes = maxBytes,
+                    )
+                },
+                onAttachGeneratedSubtitle = { displayName, format, content, asSecondary ->
+                    val subFile = subtitleTrackCoordinator.writeGeneratedTextSubtitle(displayName, format, content)
+                        ?: return@executeEpisodePipeline false
+                    if (activeLoadRequestId != requestId) return@executeEpisodePipeline false
+                    val extSource = ExternalSubtitleSource(
+                        displayName = displayName,
+                        localPath = subFile.absolutePath,
+                    )
+                    if (asSecondary) {
+                        engine.setSecondarySubtitle(extSource)
+                        _uiState.update { it.copy(secondarySubName = displayName) }
+                    } else {
+                        engine.addExternalSubtitle(extSource)
+                        _uiState.update { it.copy(userPickedSubtitle = true) }
+                    }
+                    true
+                },
                 engineOverride = engineOverride,
                 explicitResumeMs = explicitResumeMs,
             )
@@ -353,11 +507,21 @@ class PlayerSessionViewModel(
         val baseIndex = pendingDebouncedQueueIndex ?: currentQueue.currentIndex
         val targetIndex = baseIndex + delta
         if (targetIndex < 0) {
-            showToast("已是第一集")
+            showToast(
+                appContext.localizedStringOrFallback(
+                    R.string.player_toast_first_episode,
+                    "Already at the first episode",
+                ),
+            )
             return
         }
         if (targetIndex > currentQueue.items.lastIndex) {
-            showToast("已是最后一集")
+            showToast(
+                appContext.localizedStringOrFallback(
+                    R.string.player_toast_last_episode,
+                    "Already at the last episode",
+                ),
+            )
             return
         }
         pendingDebouncedQueueIndex = targetIndex
@@ -369,7 +533,14 @@ class PlayerSessionViewModel(
                 prepared = state.prepared?.copy(playTitle = targetItem.title),
             )
         }
-        showToast("切至 第 ${targetIndex + 1}/${optimisticQueue.items.size} 集")
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_switching_episode,
+                "Switching to episode ${targetIndex + 1}/${optimisticQueue.items.size}",
+                targetIndex + 1,
+                optimisticQueue.items.size,
+            ),
+        )
         episodeSwitchDebounceJob?.cancel()
         episodeSwitchDebounceJob = viewModelScope.launch {
             delay(EPISODE_SWITCH_DEBOUNCE_MS)
@@ -452,8 +623,18 @@ class PlayerSessionViewModel(
         } else {
             engine.position.value.coerceAtLeast(0L)
         }
-        val label = if (targetKind == PlaybackEngineKind.MPV) "兼容内核 (MPV)" else "Media3 内核"
-        showToast("正在本次切换至$label...")
+        val label = if (targetKind == PlaybackEngineKind.MPV) {
+            appContext.localizedStringOrFallback(R.string.player_engine_mpv_label, "Compatibility Engine (MPV)")
+        } else {
+            appContext.localizedStringOrFallback(R.string.player_engine_media3_label, "Media3 Engine")
+        }
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_switching_engine,
+                "Switching to $label for this session…",
+                label,
+            ),
+        )
         submitLaunchRequest(
             request = req,
             settings = latestSettings,
@@ -552,7 +733,14 @@ class PlayerSessionViewModel(
         zoomThrottle.reset()
         _uiState.update { it.copy(videoAspectMode = mode, activeVideoZoom = 1f) }
         engine.setVideoAspectMode(mode)
-        showToast("画面比例：${mode.label}")
+        val modeLabel = appContext.localizedStringOrFallback(mode.labelRes, mode.fallbackLabel())
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_aspect_mode,
+                "Aspect ratio: $modeLabel",
+                modeLabel,
+            ),
+        )
     }
 
     fun adjustSubDelay(deltaSec: Double) {
@@ -577,9 +765,46 @@ class PlayerSessionViewModel(
         engine.setAudioDelayMs(0L)
     }
 
+    fun updateAudioVolumeBoostPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        targetVolumePercent = clamped
+        applyRuntimeSetting(
+            { it.copy(audioVolumeBoostPercent = clamped) },
+            { it.copy(audioVolumeBoostPercent = clamped) },
+        ) {
+            applyEffectiveEngineVolume()
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(audioVolumeBoostPercent = clamped) }
+                }
+            }
+        }
+    }
+
+    fun updateNightAudioDrc(enabled: Boolean) =
+        applyRuntimeSetting(
+            { it.copy(nightAudioDrc = enabled) },
+            { it.copy(nightAudioDrc = enabled) },
+        ) {
+            engine.setNightAudioDrc(enabled)
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(nightAudioDrc = enabled) }
+                }
+            }
+        }
+
     fun seekToChapter(chapter: ChapterInfo) {
         performSeekTo(chapter.timeMs)
-        showToast("跳转章节：${chapter.title}")
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_chapter_seek,
+                "Chapter: ${chapter.title}",
+                chapter.title,
+            ),
+        )
     }
 
     fun selectSubtitleTrack(id: Int) {
@@ -618,7 +843,12 @@ class PlayerSessionViewModel(
         val rawReq = _uiState.value.currentRequest ?: return
         val req = rawReq.copy(queue = _uiState.value.queue ?: rawReq.queue)
         val resumePos = engine.position.value.coerceAtLeast(0L)
-        showToast("已自动切换兼容内核播放")
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_auto_fallback_mpv,
+                "Switched automatically to Compatibility Engine",
+            ),
+        )
         submitLaunchRequest(
             request = req,
             settings = latestSettings,
@@ -638,9 +868,19 @@ class PlayerSessionViewModel(
             }
             if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
                 engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(latestSettings))
-                showToast("已应用解码模式（部分切换下次加载生效）")
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_hwdec_applied,
+                        "Decoding mode applied (some changes take effect on next load)",
+                    ),
+                )
             } else {
-                showToast("已保存兼容内核解码模式")
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_hwdec_saved,
+                        "Compatibility engine decoding mode saved",
+                    ),
+                )
             }
         }
 
@@ -654,9 +894,19 @@ class PlayerSessionViewModel(
             }
             if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
                 engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(latestSettings))
-                showToast("已应用音频输出后端（下次加载完全生效）")
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_ao_applied,
+                        "Audio output backend applied (fully takes effect on next load)",
+                    ),
+                )
             } else {
-                showToast("已保存兼容内核音频输出设置")
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_ao_saved,
+                        "Compatibility engine audio output saved",
+                    ),
+                )
             }
         }
 
@@ -708,6 +958,84 @@ class PlayerSessionViewModel(
             }
         }
 
+    fun updateSubColor(hexColor: String) =
+        applyRuntimeSetting({ it.copy(subtitleColor = hexColor) }, { it.copy(subColor = hexColor) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleColor = hexColor) }
+                }
+            }
+        }
+
+    fun updateSubPosition(position: Int) {
+        val clamped = position.coerceIn(0, 100)
+        applyRuntimeSetting({ it.copy(subtitlePosition = clamped) }, { it.copy(subPosition = clamped) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitlePosition = clamped) }
+                }
+            }
+        }
+    }
+
+    fun updateSubBackgroundBox(enabled: Boolean) =
+        applyRuntimeSetting({ it.copy(subtitleBackgroundBox = enabled) }, { it.copy(subBackgroundBox = enabled) }) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitleBackgroundBox = enabled) }
+                }
+            }
+        }
+
+    fun updateSecondarySubPosition(position: Int) {
+        val clamped = position.coerceIn(0, 100)
+        applyRuntimeSetting(
+            { it.copy(secondarySubtitlePosition = clamped) },
+            { it.copy(secondarySubPosition = clamped) },
+        ) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(secondarySubtitlePosition = clamped) }
+                }
+            }
+        }
+    }
+
+    fun updateSecondarySubScale(scale: Float) {
+        val clamped = scale.coerceIn(0.5f, 1.5f)
+        applyRuntimeSetting(
+            { it.copy(secondarySubtitleScale = clamped) },
+            { it.copy(secondarySubScale = clamped) },
+        ) {
+            engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
+            viewModelScope.launch {
+                runCatching {
+                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(secondarySubtitleScale = clamped) }
+                }
+            }
+        }
+    }
+
+    fun clearSecondarySubtitle() {
+        engine.setSecondarySubtitle(null)
+        _uiState.update { it.copy(secondarySubName = null) }
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_toast_sec_sub_cleared,
+                "Secondary subtitle off",
+            ),
+        )
+    }
+
     fun updateHdrOverlayBrightness(value: Float) {
         val clamped = value.coerceIn(0.4f, 1.0f)
         applyRuntimeSetting({ it.copy(hdrOverlayBrightness = clamped) }, { it.copy(hdrOverlayBrightness = clamped) }) {
@@ -716,6 +1044,61 @@ class PlayerSessionViewModel(
                 runCatching {
                     io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
                         .update { it.copy(hdrOverlayBrightness = clamped) }
+                }
+            }
+        }
+    }
+
+    fun setSleepTimer(mode: SleepTimerMode) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        when (mode) {
+            SleepTimerMode.OFF -> {
+                _uiState.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = null) }
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_sleep_cancelled,
+                        "Sleep timer cancelled",
+                    ),
+                )
+            }
+            SleepTimerMode.END_OF_EPISODE -> {
+                _uiState.update { it.copy(sleepTimerMode = SleepTimerMode.END_OF_EPISODE, sleepTimerRemainingSec = null) }
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_sleep_end_of_ep,
+                        "Playback will pause after this episode",
+                    ),
+                )
+            }
+            SleepTimerMode.MINUTES_15,
+            SleepTimerMode.MINUTES_30,
+            SleepTimerMode.MINUTES_60,
+            -> {
+                val minutes = mode.durationMinutes ?: return
+                val totalSec = minutes * 60
+                _uiState.update { it.copy(sleepTimerMode = mode, sleepTimerRemainingSec = totalSec) }
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_sleep_scheduled,
+                        "Sleep timer: pausing in $minutes min",
+                        minutes,
+                    ),
+                )
+                sleepTimerJob = viewModelScope.launch {
+                    for (rem in totalSec downTo 1) {
+                        _uiState.update { it.copy(sleepTimerRemainingSec = rem) }
+                        delay(1_000L)
+                    }
+                    sleepTimerJob = null
+                    _uiState.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = null) }
+                    requestPause()
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_sleep_triggered,
+                            "Sleep timer reached; playback paused",
+                        ),
+                    )
                 }
             }
         }
@@ -762,6 +1145,17 @@ class PlayerSessionViewModel(
         }
     }
 
+    internal fun showSeekToast(targetMs: Long) {
+        val formatted = formatTimeMs(targetMs)
+        showToast(
+            appContext.localizedStringOrFallback(
+                R.string.player_seek_to_label,
+                "Seek to $formatted",
+                formatted,
+            ),
+        )
+    }
+
     fun showToast(message: String) {
         _uiState.update { it.copy(toastMessage = message) }
         toastClearJob?.cancel()
@@ -786,7 +1180,19 @@ class PlayerSessionViewModel(
                     )
                     _uiState.update { it.copy(userPickedSubtitle = true) }
                 },
-                onFailure = { error -> showToast("字幕加载失败：${error.message ?: "无法读取"}") },
+                onFailure = { error ->
+                    val detail = error.message ?: appContext.localizedStringOrFallback(
+                        R.string.player_err_unable_to_read,
+                        "Unable to read",
+                    )
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_sub_load_failed,
+                            "Failed to load subtitle: $detail",
+                            detail,
+                        ),
+                    )
+                },
             )
         }
     }
@@ -795,7 +1201,19 @@ class PlayerSessionViewModel(
         viewModelScope.launch {
             subtitleTrackCoordinator.importExtensionExternalFile(uri).fold(
                 onSuccess = { onUriSelected(it.absolutePath) },
-                onFailure = { error -> showToast("文件读取失败：${error.message ?: "未知错误"}") },
+                onFailure = { error ->
+                    val detail = error.message ?: appContext.localizedStringOrFallback(
+                        R.string.player_err_unknown,
+                        "Unknown error",
+                    )
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_file_read_failed,
+                            "Failed to read file: $detail",
+                            detail,
+                        ),
+                    )
+                },
             )
         }
     }
@@ -804,26 +1222,122 @@ class PlayerSessionViewModel(
         val prepared = _uiState.value.prepared ?: return
         viewModelScope.launch {
             val subs = subtitleTrackCoordinator.listAllSiblingSubtitles(prepared)
-            if (subs.isEmpty()) showToast("未找到同目录字幕文件")
-            else {
-                _uiState.update { it.copy(siblingSubs = subs, showSiblingSubDialog = true) }
+            if (subs.isEmpty()) {
+                showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_no_sibling_subs,
+                        "No subtitle files found in this folder",
+                    ),
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        siblingSubs = subs,
+                        showSiblingSubDialog = true,
+                        siblingSubDialogForSecondary = false,
+                    )
+                }
+                onOpened()
+            }
+        }
+    }
+
+    fun openSecondarySiblingSubtitlePicker(
+        onOpened: () -> Unit = {},
+        onFallbackLocalPicker: (() -> Unit)? = null,
+    ) {
+        val prepared = _uiState.value.prepared
+        if (prepared == null) {
+            onFallbackLocalPicker?.invoke()
+            return
+        }
+        viewModelScope.launch {
+            val subs = subtitleTrackCoordinator.listAllSiblingSubtitles(prepared).filter { candidate ->
+                candidate.displayName.substringAfterLast('.', "").lowercase() in SECONDARY_TEXT_SUBTITLE_EXTENSIONS
+            }
+            if (subs.isEmpty()) {
+                if (onFallbackLocalPicker != null) {
+                    onOpened()
+                    onFallbackLocalPicker()
+                } else {
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_no_sibling_sec_subs,
+                            "No text subtitle files (.srt/.vtt/.ass/.ssa) found in this folder",
+                        ),
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        siblingSubs = subs,
+                        showSiblingSubDialog = true,
+                        siblingSubDialogForSecondary = true,
+                    )
+                }
                 onOpened()
             }
         }
     }
 
     fun selectSiblingSubtitle(picked: SiblingSubtitleLoader.Candidate) {
-        _uiState.update { it.copy(showSiblingSubDialog = false) }
+        val isSecondary = _uiState.value.siblingSubDialogForSecondary
+        _uiState.update { it.copy(showSiblingSubDialog = false, siblingSubDialogForSecondary = false) }
         val requestId = activeLoadRequestId
         manualSubJob?.cancel()
         manualSubJob = viewModelScope.launch {
             val source = subtitleTrackCoordinator.buildExternalSubtitleSource(picked) ?: run {
-                if (activeLoadRequestId == requestId) showToast("字幕加载失败：${picked.displayName}")
+                if (activeLoadRequestId == requestId) {
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_sub_load_failed,
+                            "Failed to load subtitle: ${picked.displayName}",
+                            picked.displayName,
+                        ),
+                    )
+                }
                 return@launch
             }
             if (activeLoadRequestId != requestId) return@launch
-            engine.addExternalSubtitle(source)
-            _uiState.update { it.copy(userPickedSubtitle = true) }
+            if (isSecondary) {
+                engine.setSecondarySubtitle(source)
+                _uiState.update { it.copy(secondarySubName = picked.displayName) }
+            } else {
+                engine.addExternalSubtitle(source)
+                _uiState.update { it.copy(userPickedSubtitle = true) }
+            }
+        }
+    }
+
+    fun importSecondaryExternalSubtitle(uri: Uri) {
+        val requestId = activeLoadRequestId
+        manualSubJob?.cancel()
+        manualSubJob = viewModelScope.launch {
+            subtitleTrackCoordinator.importSecondarySubtitle(uri).fold(
+                onSuccess = { (subFile, displayName) ->
+                    if (activeLoadRequestId != requestId) return@fold
+                    engine.setSecondarySubtitle(
+                        ExternalSubtitleSource(
+                            displayName = displayName,
+                            localPath = subFile.absolutePath,
+                        ),
+                    )
+                    _uiState.update { it.copy(secondarySubName = displayName) }
+                },
+                onFailure = { error ->
+                    val detail = error.message ?: appContext.localizedStringOrFallback(
+                        R.string.player_err_unable_to_read,
+                        "Unable to read",
+                    )
+                    showToast(
+                        appContext.localizedStringOrFallback(
+                            R.string.player_toast_sec_sub_load_failed,
+                            "Failed to load secondary subtitle: $detail",
+                            detail,
+                        ),
+                    )
+                },
+            )
         }
     }
 
@@ -837,8 +1351,26 @@ class PlayerSessionViewModel(
         )
         eofHandledForLoadId = decision.nextEofHandledForLoadId
         if (!decision.shouldTriggerEof) return
+        progressCoordinator.activeEpisode?.let { ep ->
+            PlayerExtensionHost.notifyPlaybackCompleted(
+                mediaKey = ep.recordKey,
+                durationMs = state.durationMs.coerceAtLeast(0L),
+            )
+        }
         _playbackIntent.update { it.onUserPause() }
         engine.pause()
+        if (_uiState.value.sleepTimerMode == SleepTimerMode.END_OF_EPISODE) {
+            sleepTimerJob?.cancel()
+            sleepTimerJob = null
+            _uiState.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = null) }
+            showToast(
+                appContext.localizedStringOrFallback(
+                    R.string.player_toast_sleep_ep_done,
+                    "Episode finished; sleep timer paused playback",
+                ),
+            )
+            return
+        }
         val queue = _uiState.value.queue
         val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
         if (latestSettings.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
@@ -943,6 +1475,7 @@ class PlayerSessionViewModel(
                             currentRequest = state.currentRequest?.copy(queue = rebuilt),
                         )
                     }
+                    syncMediaSessionState(force = true)
                     episodeSiblingNamesFlow.value = EpisodeLoader.extractExtensionSiblingNames(rebuilt)
                     onQueueSelectionCommitted?.invoke(rebuilt.currentIndex, rebuilt)
                 }
@@ -979,19 +1512,31 @@ class PlayerSessionViewModel(
     override fun onCleared() {
         onQueueSelectionCommitted = null
         onRequestThumbnailCapture = null
+        onRequestExitFromMediaStop = null
         _playbackIntent.update { it.onForegroundChanged(false) }
         cancelActiveEpisodeJobs()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         toastClearJob?.cancel()
         releaseActiveControllers(preservePortraitCollapse = false)
         preservedPortraitCollapsedByExtId.clear()
         audioFocusController.abandonForPlayback()
+        mediaSessionController.release()
 
         val loggerSnapshot = appLogger
         val finalState = engine.state.value
+        val finalPos = engine.position.value
+        progressCoordinator.activeEpisode?.let { ep ->
+            PlayerExtensionHost.notifySessionEnded(
+                mediaKey = ep.recordKey,
+                positionMs = finalPos.coerceAtLeast(0L),
+                durationMs = finalState.durationMs.coerceAtLeast(0L),
+            )
+        }
 
         engine.releaseAsync()
         progressCoordinator.submitFinalOnCleared(
-            progressCoordinator.activeEpisode, engine.position.value, finalState.durationMs, finalState.eof, loggerSnapshot,
+            progressCoordinator.activeEpisode, finalPos, finalState.durationMs, finalState.eof, loggerSnapshot,
         )
         subtitleTrackCoordinator.closeTempFileSession()
     }

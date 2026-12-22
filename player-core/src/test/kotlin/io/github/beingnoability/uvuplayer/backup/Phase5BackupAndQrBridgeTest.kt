@@ -1,0 +1,499 @@
+package io.github.beingnoability.uvuplayer.backup
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import io.github.beingnoability.uvuplayer.bridge.LanInterfaceCandidate
+import io.github.beingnoability.uvuplayer.bridge.PureKotlinQrGenerator
+import io.github.beingnoability.uvuplayer.bridge.TvBridgeCallbacks
+import io.github.beingnoability.uvuplayer.bridge.TvBridgeStatus
+import io.github.beingnoability.uvuplayer.bridge.TvLanQrBridgeServer
+import io.github.beingnoability.uvuplayer.bridge.interfacePriority
+import io.github.beingnoability.uvuplayer.bridge.isExcludedInterfaceName
+import io.github.beingnoability.uvuplayer.bridge.isRfc1918Ipv4
+import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
+import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
+import io.github.beingnoability.uvuplayer.core.platform.Storage
+import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
+import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
+import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
+import io.github.beingnoability.uvuplayer.core.security.PROTECTED_CREDENTIAL_PREFIX
+import io.github.beingnoability.uvuplayer.core.security.redactForPublicDiagnostics
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryImpl
+import io.github.beingnoability.uvuplayer.domain.SmbConnection
+import io.github.beingnoability.uvuplayer.domain.ThemeMode
+import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
+import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
+import io.github.beingnoability.uvuplayer.playback.DatabaseAccessor
+import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
+import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
+import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
+import io.github.beingnoability.uvuplayer.playback.UvuPureDatabase
+import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepository
+import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepository
+import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class Phase5BackupAndQrBridgeTest {
+
+    private class InMemoryStorage : Storage {
+        private val map = LinkedHashMap<String, Any>()
+        override suspend fun getString(key: String, default: String?): String? = map[key] as? String ?: default
+        override suspend fun putString(key: String, value: String) { map[key] = value }
+        override suspend fun getInt(key: String, default: Int): Int = map[key] as? Int ?: default
+        override suspend fun putInt(key: String, value: Int) { map[key] = value }
+        override suspend fun getBoolean(key: String, default: Boolean): Boolean = map[key] as? Boolean ?: default
+        override suspend fun putBoolean(key: String, value: Boolean) { map[key] = value }
+        override suspend fun remove(key: String) { map.remove(key) }
+        override suspend fun readSnapshot(): StorageSnapshot = StorageSnapshot(map)
+    }
+
+    private class PassthroughCipher : CredentialCipher {
+        override fun protect(purpose: String, plaintext: String): String =
+            PROTECTED_CREDENTIAL_PREFIX + Base64.getEncoder().encodeToString("$purpose|$plaintext".toByteArray())
+        override fun unprotect(purpose: String, protectedValue: String): String {
+            val raw = String(Base64.getDecoder().decode(protectedValue.removePrefix(PROTECTED_CREDENTIAL_PREFIX)))
+            require(raw.startsWith("$purpose|"))
+            return raw.removePrefix("$purpose|")
+        }
+    }
+
+    private fun openInMemoryDb(): UvuPureDatabase {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UvuPureDatabase.Schema.create(driver)
+        return UvuPureDatabase(driver)
+    }
+
+    @Test
+    fun `UvuBackupCodec encrypts and decrypts with PBKDF2+AES-GCM and rejects wrong passphrase or tampering`() {
+        val payload = UvuBackupPayloadV1(
+            includeSecrets = true,
+            settings = BackupSettingsV1(
+                appLanguage = AppLanguage.EN.tag,
+                subtitlePosition = 85,
+                subtitleBackgroundBox = true,
+                audioVolumeBoostPercent = 150,
+            ),
+            webDavConnections = listOf(
+                BackupWebDavConnectionV1(
+                    id = "dav-1",
+                    name = "NAS",
+                    baseUrl = "https://nas.example.test/dav",
+                    username = "alice",
+                    password = "secret-password",
+                    customHeaders = mapOf("User-Agent" to "CustomUA/1.0"),
+                ),
+            ),
+        )
+        // Passphrase minimum: 10 chars when includeSecrets=true, 8 chars when includeSecrets=false
+        assertFailsWith<IllegalArgumentException> {
+            UvuBackupCodec.encrypt(payload, "123456789".toCharArray(), iterations = 10_000)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            UvuBackupCodec.encrypt(payload.copy(includeSecrets = false), "1234567".toCharArray(), iterations = 10_000)
+        }
+        val struct8 = UvuBackupCodec.encrypt(payload.copy(includeSecrets = false), "12345678".toCharArray(), iterations = 10_000)
+        assertFalse(UvuBackupCodec.decrypt(struct8, "12345678".toCharArray()).includeSecrets)
+
+        val encrypted = UvuBackupCodec.encrypt(payload, "correct-horse".toCharArray(), iterations = 10_000)
+        val text = String(encrypted, Charsets.UTF_8)
+        assertFalse(text.contains("secret-password"), "Plaintext password must NEVER appear in encrypted archive")
+        assertFalse(text.contains("nas.example.test"), "Payload must be encrypted in archive")
+
+        val decrypted = UvuBackupCodec.decrypt(encrypted, "correct-horse".toCharArray())
+        assertEquals(payload.settings, decrypted.settings)
+        assertEquals("secret-password", decrypted.webDavConnections.single().password)
+        assertEquals("CustomUA/1.0", decrypted.webDavConnections.single().customHeaders["User-Agent"])
+
+        assertFailsWith<InvalidBackupPassphraseException> {
+            UvuBackupCodec.decrypt(encrypted, "wrong-passphrase".toCharArray())
+        }
+
+        // Flip a character in ciphertextBase64 to test GCM tamper rejection
+        val tampered = text.replace("\"iterations\":10000", "\"iterations\":10001").toByteArray(Charsets.UTF_8)
+        assertFailsWith<InvalidBackupPassphraseException> {
+            UvuBackupCodec.decrypt(tampered, "correct-horse".toCharArray())
+        }
+
+        assertFailsWith<CorruptedBackupArchiveException> {
+            UvuBackupCodec.decrypt("not-json".toByteArray(), "correct-horse".toCharArray())
+        }
+    }
+
+    @Test
+    fun `UvuBackupManager round-trips full state and respects includeSecrets=false without wiping local passwords`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cipher = PassthroughCipher()
+            val db1 = openInMemoryDb()
+            val storage1 = InMemoryStorage()
+            val settingsRepo1 = SettingsRepositoryImpl(storage1, scope)
+            val webDavSettings1 = WebDavSettingsStore(storage1, scope)
+            val webDavRepo1 = WebDavConnectionRepository(db1, cipher)
+            val smbRepo1 = SmbConnectionRepository(db1, cipher)
+            val pinRepo1 = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db1))
+            val recRepo1 = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db1))
+
+            settingsRepo1.awaitLoaded()
+            webDavSettings1.awaitLoaded()
+            settingsRepo1.update {
+                it.copy(
+                    appLanguage = AppLanguage.EN,
+                    themeMode = ThemeMode.DARK,
+                    audioVolumeBoostPercent = 160,
+                    subtitleBackgroundBox = true,
+                    secondarySubtitlePosition = 12,
+                )
+            }
+            webDavSettings1.update { it.copy(webdavSortPreset = WebDavSortPreset.MODIFIED_DESC, webdavSearchDepthLimit = 5) }
+            webDavRepo1.add(
+                WebDavConnection(
+                    id = "w1",
+                    name = "Cloud",
+                    baseUrl = "https://cloud.example.test/dav",
+                    username = "u1",
+                    password = "pw1",
+                    customHeaders = mapOf("X-Custom" to "tok-1"),
+                ),
+            )
+            smbRepo1.add(
+                SmbConnection(
+                    id = "s1",
+                    name = "LAN NAS",
+                    host = "192.168.10.20",
+                    share = "Videos",
+                    username = "smbuser",
+                    password = "smbpw",
+                ),
+            )
+            pinRepo1.pin("SMB", "s1", "/Anime/2026", "2026 Anime")
+            recRepo1.upsert(
+                PlaybackRecord(
+                    id = 0L,
+                    media_key = "smb:s1:/Anime/ep01.mkv",
+                    source_kind = "SMB",
+                    url = "smb://192.168.10.20/Videos/Anime/ep01.mkv",
+                    content_uri = null,
+                    title = "ep01.mkv",
+                    position_ms = 120_000L,
+                    duration_ms = 1_440_000L,
+                    watch_progress = 0.08,
+                    is_completed = 0L,
+                    last_played_at = 5_000L,
+                ),
+            )
+
+            val extExported = ExtensionBackupData(
+                schemaVersion = 1,
+                settings = mapOf("danmakuEnabled" to "true"),
+                secrets = mapOf("apiKey" to "ext-secret-123"),
+                opaquePayloadJson = """{"manualMatches":1}""",
+            )
+            val manager1 = UvuBackupManager(
+                settingsRepository = settingsRepo1,
+                webDavSettingsStore = webDavSettings1,
+                webDavRepository = webDavRepo1,
+                smbRepository = smbRepo1,
+                pinnedFolderRepository = pinRepo1,
+                playbackRecordRepository = recRepo1,
+                exportExtensions = { includeSecrets ->
+                    mapOf("anime" to if (includeSecrets) extExported else extExported.copy(secrets = emptyMap()))
+                },
+            )
+
+            // 1. Export WITH secrets and import into fresh DB2
+            val fullArchive = manager1.exportArchive("pass123456", includeSecrets = true)
+
+            val db2 = openInMemoryDb()
+            val storage2 = InMemoryStorage()
+            val settingsRepo2 = SettingsRepositoryImpl(storage2, scope)
+            val webDavSettings2 = WebDavSettingsStore(storage2, scope)
+            val webDavRepo2 = WebDavConnectionRepository(db2, cipher)
+            val smbRepo2 = SmbConnectionRepository(db2, cipher)
+            val pinRepo2 = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db2))
+            val recRepo2 = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db2))
+            // Seed a NEWER playback record in DB2 to verify merge preserves newer timestamp
+            recRepo2.upsert(
+                PlaybackRecord(
+                    id = 0L,
+                    media_key = "smb:s1:/Anime/ep01.mkv",
+                    source_kind = "SMB",
+                    url = "smb://192.168.10.20/Videos/Anime/ep01.mkv",
+                    content_uri = null,
+                    title = "ep01.mkv",
+                    position_ms = 600_000L,
+                    duration_ms = 1_440_000L,
+                    watch_progress = 0.42,
+                    is_completed = 0L,
+                    last_played_at = 9_000L,
+                ),
+            )
+            var importedExtSecrets: Map<String, String> = emptyMap()
+            var appliedLang: AppLanguage? = null
+            val manager2 = UvuBackupManager(
+                settingsRepository = settingsRepo2,
+                webDavSettingsStore = webDavSettings2,
+                webDavRepository = webDavRepo2,
+                smbRepository = smbRepo2,
+                pinnedFolderRepository = pinRepo2,
+                playbackRecordRepository = recRepo2,
+                importExtensions = { map, _ -> importedExtSecrets = map["anime"]?.secrets.orEmpty() },
+                onLanguageApplied = { appliedLang = it },
+            )
+            val summary = manager2.importArchive(fullArchive, "pass123456", restoreSecrets = true)
+            assertTrue(summary.settingsRestored)
+            assertTrue(summary.languageChanged)
+            assertEquals(AppLanguage.EN, appliedLang)
+            assertEquals(1, summary.webDavCount)
+            assertEquals(1, summary.smbCount)
+            assertEquals(1, summary.pinnedFolderCount)
+            assertEquals(1, summary.extensionCount)
+            assertEquals(0, summary.missingCredentialsCount)
+            assertEquals(160, settingsRepo2.state.value.audioVolumeBoostPercent)
+            assertEquals(WebDavSortPreset.MODIFIED_DESC, webDavSettings2.state.value.webdavSortPreset)
+            assertEquals("pw1", webDavRepo2.loadAll().single().password)
+            assertEquals("smbpw", smbRepo2.loadAll().single().password)
+            assertEquals("ext-secret-123", importedExtSecrets["apiKey"])
+            assertEquals(600_000L, recRepo2.getByMediaKey("smb:s1:/Anime/ep01.mkv")?.position_ms, "Newer local history must be kept")
+
+            // 2. Export WITHOUT secrets -> re-importing into DB2 must NOT wipe existing local password!
+            val structOnlyArchive = manager1.exportArchive("pass1234", includeSecrets = false)
+            val decodedStruct = UvuBackupCodec.decrypt(structOnlyArchive, "pass1234".toCharArray())
+            assertEquals("", decodedStruct.webDavConnections.single().password)
+            assertTrue(decodedStruct.webDavConnections.single().customHeaders.isEmpty())
+            assertEquals("", decodedStruct.smbConnections.single().password)
+            assertTrue(decodedStruct.extensions["anime"]!!.secrets.isEmpty())
+
+            val mergeSummary = manager2.importArchive(structOnlyArchive, "pass1234", restoreSecrets = true)
+            assertEquals(0, mergeSummary.missingCredentialsCount, "Existing local servers retain passwords")
+            assertEquals("pw1", webDavRepo2.loadAll().single().password, "Structure-only import must preserve existing local password")
+            assertEquals("smbpw", smbRepo2.loadAll().single().password)
+
+            // 3. Importing structure-only backup into a brand-new DB reports missingCredentialsCount for auth servers
+            val db3 = openInMemoryDb()
+            val storage3 = InMemoryStorage()
+            val manager3 = UvuBackupManager(
+                settingsRepository = SettingsRepositoryImpl(storage3, scope),
+                webDavSettingsStore = WebDavSettingsStore(storage3, scope),
+                webDavRepository = WebDavConnectionRepository(db3, cipher),
+                smbRepository = SmbConnectionRepository(db3, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db3)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db3)),
+            )
+            val freshSummary = manager3.importArchive(structOnlyArchive, "pass1234", restoreSecrets = true)
+            assertEquals(2, freshSummary.missingCredentialsCount)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `PureKotlinQrGenerator encodes TV bridge LAN URL with valid finder patterns`() {
+        val url = "http://192.168.10.20:48321/?t=0123456789abcdef0123456789abcdef"
+        val matrix = PureKotlinQrGenerator.encode(url)
+        assertTrue(matrix.size in 21..57 && (matrix.size - 17) % 4 == 0, "Unexpected QR size: ${matrix.size}")
+        // Verify top-left 7x7 finder pattern outer black border & center 3x3 black square
+        for (i in 0..6) {
+            assertTrue(matrix[i, 0])
+            assertTrue(matrix[i, 6])
+            assertTrue(matrix[0, i])
+            assertTrue(matrix[6, i])
+        }
+        assertTrue(matrix[3, 3])
+        assertFalse(matrix[1, 1])
+        // Determinism check
+        assertEquals(matrix, PureKotlinQrGenerator.encode(url))
+        assertNotEquals(matrix, PureKotlinQrGenerator.encode("$url-diff"))
+    }
+
+    @Test
+    fun `LAN NIC filtering accepts RFC1918 and excludes VPN or public addresses`() {
+        assertTrue(isRfc1918Ipv4(InetAddress.getByName("10.0.0.5")))
+        assertTrue(isRfc1918Ipv4(InetAddress.getByName("172.16.0.1")))
+        assertTrue(isRfc1918Ipv4(InetAddress.getByName("172.31.255.254")))
+        assertTrue(isRfc1918Ipv4(InetAddress.getByName("192.168.10.20")))
+        assertFalse(isRfc1918Ipv4(InetAddress.getByName("127.0.0.1")))
+        assertFalse(isRfc1918Ipv4(InetAddress.getByName("169.254.1.1")))
+        assertFalse(isRfc1918Ipv4(InetAddress.getByName("172.32.0.1")))
+        assertFalse(isRfc1918Ipv4(InetAddress.getByName("8.8.8.8")))
+
+        assertTrue(isExcludedInterfaceName("tun0"))
+        assertTrue(isExcludedInterfaceName("wg0"))
+        assertTrue(isExcludedInterfaceName("ppp0"))
+        assertTrue(isExcludedInterfaceName("lo"))
+        assertFalse(isExcludedInterfaceName("eth0"))
+        assertFalse(isExcludedInterfaceName("wlan0"))
+        assertTrue(interfacePriority("eth0") < interfacePriority("wlan0"))
+    }
+
+    @Test
+    fun `TvLanQrBridgeServer enforces token, Cache-Control no-store, 5-strike PIN lockout, and 3-in-1 flows`() {
+        val savedWebDavs = CopyOnWriteArrayList<WebDavConnection>()
+        val importedPayloads = CopyOnWriteArrayList<ByteArray>()
+        val dummyCallbacks = object : TvBridgeCallbacks {
+            override suspend fun testWebDav(connection: WebDavConnection) = ConnectionTestResult.Success
+            override suspend fun saveWebDav(connection: WebDavConnection) { savedWebDavs += connection }
+            override suspend fun testSmb(connection: SmbConnection) = ConnectionTestResult.Success
+            override suspend fun saveSmb(connection: SmbConnection) = Unit
+            override suspend fun exportBackup(passphrase: String, includeSecrets: Boolean): ByteArray =
+                UvuBackupCodec.encrypt(UvuBackupPayloadV1(includeSecrets = includeSecrets), passphrase.toCharArray(), iterations = 10_000)
+            override suspend fun importBackup(archiveBytes: ByteArray, passphrase: String, restoreSecrets: Boolean): String {
+                UvuBackupCodec.decrypt(archiveBytes, passphrase.toCharArray())
+                importedPayloads += archiveBytes
+                return "ok"
+            }
+            override suspend fun exportDiagnosticsZip(): ByteArray = "PK\u0003\u0004diag".toByteArray()
+        }
+
+        // Part 1: 5 wrong PIN attempts immediately lock and terminate the bridge
+        TvLanQrBridgeServer(
+            callbacks = dummyCallbacks,
+            defaultLang = "en",
+            allowLoopbackForTest = true,
+            interfacesOverride = listOf(LanInterfaceCandidate("eth0", "192.168.10.20")),
+        ).use { bridge ->
+            // Missing token rejected
+            val noTok = httpRequest("http://127.0.0.1:${bridge.port}/", "GET")
+            assertEquals(403, noTok.first)
+
+            // Valid token GET returns bilingual HTML with no-store, CSP nonce, X-Frame-Options, Referrer-Policy
+            val page = httpRequest("http://127.0.0.1:${bridge.port}/?t=${bridge.token}", "GET")
+            assertEquals(200, page.first)
+            assertTrue(page.second.contains("中 / EN"))
+            assertTrue(page.third["Cache-Control"].orEmpty().contains("no-store"))
+            assertEquals("DENY", page.third["X-Frame-Options"])
+            assertEquals("no-referrer", page.third["Referrer-Policy"])
+            val csp = page.third["Content-Security-Policy"].orEmpty()
+            assertTrue(csp.contains("script-src 'nonce-"))
+            val nonce = csp.substringAfter("script-src 'nonce-").substringBefore("'")
+            assertTrue(nonce.length == 32 && page.second.contains("<script nonce=\"$nonce\">"))
+
+            val badPin = if (bridge.pin == "000000") "999999" else "000000"
+            repeat(4) {
+                val r = httpRequest(
+                    "http://127.0.0.1:${bridge.port}/api/diagnostics/download",
+                    "POST",
+                    headers = mapOf("X-UvU-Token" to bridge.token, "X-UvU-Pin" to badPin),
+                    body = "{}",
+                )
+                assertEquals(403, r.first)
+            }
+            val fifth = httpRequest(
+                "http://127.0.0.1:${bridge.port}/api/diagnostics/download",
+                "POST",
+                headers = mapOf("X-UvU-Token" to bridge.token, "X-UvU-Pin" to badPin),
+                body = "{}",
+            )
+            assertEquals(423, fifth.first)
+            assertEquals(TvBridgeStatus.LOCKED, bridge.state.value.status)
+        }
+
+        // Part 2: Valid token + PIN executes export backup, download diagnostics, and push WebDAV (auto-closing bridge)
+        TvLanQrBridgeServer(
+            callbacks = dummyCallbacks,
+            defaultLang = "zh",
+            allowLoopbackForTest = true,
+            interfacesOverride = listOf(LanInterfaceCandidate("wlan0", "192.168.10.20")),
+        ).use { bridge ->
+            val authHeaders = mapOf(
+                "Content-Type" to "application/json",
+                "X-UvU-Token" to bridge.token,
+                "X-UvU-Pin" to bridge.pin,
+            )
+            val diagRes = httpRequest("http://127.0.0.1:${bridge.port}/api/diagnostics/download", "POST", authHeaders, "{}")
+            assertEquals(200, diagRes.first)
+            assertTrue(diagRes.second.startsWith("PK"))
+            assertTrue(diagRes.third["Cache-Control"].orEmpty().contains("no-store"))
+
+            val expRes = httpRequest(
+                "http://127.0.0.1:${bridge.port}/api/backup/export",
+                "POST",
+                authHeaders,
+                """{"passphrase":"my-secret-pass","includeSecrets":true}""",
+            )
+            assertEquals(200, expRes.first)
+            assertTrue(expRes.second.contains("UVUBAK1"))
+
+            val pushRes = httpRequest(
+                "http://127.0.0.1:${bridge.port}/api/push-source",
+                "POST",
+                authHeaders,
+                """{"kind":"webdav","name":"MyNAS","baseUrl":"https://nas.local/dav","username":"u","password":"p","allowInsecureTls":true}""",
+            )
+            assertEquals(200, pushRes.first)
+            assertEquals(1, savedWebDavs.size)
+            assertEquals("MyNAS", savedWebDavs.single().name)
+            assertTrue(savedWebDavs.single().allowInsecureTls)
+            assertEquals(TvBridgeStatus.COMPLETED, bridge.state.value.status)
+        }
+    }
+
+    @Test
+    fun `redactForPublicDiagnostics strips hosts, LAN IPs, media filenames, storage and content paths`() {
+        val raw = listOf(
+            "WebDAV fail https://alice:secret@nas.example.test:5006/openlist/SecretAnime_01.mkv?sig=abc123",
+            "SMB fail smb://bob:pw@192.168.10.20/Videos/PrivateShow/Ep02.mp4",
+            "Local /storage/emulated/0/Movies/PersonalClip.mkv",
+            "SAF content://com.android.externalstorage.documents/tree/primary%3AMovies",
+            "Peer 10.0.0.42 connected via 172.16.8.9",
+        ).joinToString("\n")
+        val cleaned = redactForPublicDiagnostics(raw)
+        assertFalse(cleaned.contains("alice"))
+        assertFalse(cleaned.contains("secret"))
+        assertFalse(cleaned.contains("nas.example.test"))
+        assertFalse(cleaned.contains("SecretAnime_01"))
+        assertFalse(cleaned.contains("192.168.10.20"))
+        assertFalse(cleaned.contains("PrivateShow"))
+        assertFalse(cleaned.contains("PersonalClip"))
+        assertFalse(cleaned.contains("externalstorage"))
+        assertFalse(cleaned.contains("10.0.0.42"))
+        assertFalse(cleaned.contains("172.16.8.9"))
+        assertTrue(cleaned.contains("https://<host>/<path>.mkv"))
+        assertTrue(cleaned.contains("smb://<host>/<path>.mp4"))
+        assertTrue(cleaned.contains("<storage>/<path>.mkv"))
+        assertTrue(cleaned.contains("content://<redacted>"))
+        assertTrue(cleaned.contains("<lan-ip>"))
+    }
+
+    private fun httpRequest(
+        url: String,
+        method: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
+    ): Triple<Int, String, Map<String, String>> {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 3_000
+            readTimeout = 3_000
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (body != null) {
+                doOutput = true
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+            val respHeaders = LinkedHashMap<String, String>()
+            conn.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) respHeaders[k] = v.first() }
+            Triple(code, text, respHeaders)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

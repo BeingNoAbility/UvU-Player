@@ -16,8 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
 /** 跨模块统一全屏/区域加载占位。 */
@@ -39,7 +41,7 @@ fun UvUErrorPlaceholder(
     message: String,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    retryLabel: String = "重试",
+    retryLabel: String = stringResource(R.string.ui_action_retry),
     retryButtonModifier: Modifier = Modifier,
 ) {
     Column(

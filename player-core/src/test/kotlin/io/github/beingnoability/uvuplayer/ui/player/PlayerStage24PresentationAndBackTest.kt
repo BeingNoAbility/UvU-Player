@@ -71,12 +71,165 @@ class PlayerStage24PresentationAndBackTest {
     }
 
     @Test
-    fun `shouldEnablePlayerPredictiveBack disables predictive back when modal open, locked, or on TV`() {
+    fun `shouldEnablePlayerPredictiveBack disables predictive back when modal open, locked, returning to portrait, or on TV`() {
         assertTrue(shouldEnablePlayerPredictiveBack(isTv = false, hasAnyModal = false, isScreenLocked = false))
         assertFalse(shouldEnablePlayerPredictiveBack(isTv = false, hasAnyModal = false, isScreenLocked = true))
+        assertFalse(shouldEnablePlayerPredictiveBack(isTv = false, hasAnyModal = false, isScreenLocked = false, willReturnToPortrait = true))
         assertFalse(shouldEnablePlayerPredictiveBack(isTv = false, hasAnyModal = true))
         assertFalse(shouldEnablePlayerPredictiveBack(isTv = true, hasAnyModal = false))
         assertFalse(shouldEnablePlayerPredictiveBack(isTv = true, hasAnyModal = true))
+    }
+
+    @Test
+    fun `shouldAutoEnterLandscapeForWideVideo never triggers when portrait companion exists and triggers once otherwise`() {
+        // Pure edition / comments disabled + wide video in portrait -> auto landscape
+        assertTrue(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = false,
+                userManuallyToggledOrientation = false,
+                isPortraitOrientation = true,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                alreadyAppliedForEpisode = false,
+            ),
+        )
+        // Comments enabled (regardless of collapsed/expanded state) -> stays in portrait
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = true,
+                userManuallyToggledOrientation = false,
+                isPortraitOrientation = true,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                alreadyAppliedForEpisode = false,
+            ),
+        )
+        // Vertical video or already applied or manually toggled -> stays in portrait
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = false,
+                userManuallyToggledOrientation = false,
+                isPortraitOrientation = true,
+                videoWidth = 1080,
+                videoHeight = 1920,
+                alreadyAppliedForEpisode = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = false,
+                userManuallyToggledOrientation = false,
+                isPortraitOrientation = true,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                alreadyAppliedForEpisode = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = false,
+                userManuallyToggledOrientation = true,
+                isPortraitOrientation = true,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                alreadyAppliedForEpisode = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldBackReturnToPortrait returns to portrait in landscape with companion or manual fullscreen and exits directly otherwise`() {
+        // Landscape with portrait companion (expanded or collapsed) -> returns to portrait
+        assertTrue(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = false,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = true,
+                portraitFullscreenRequested = true,
+                landscapeEntrySource = LandscapeEntrySource.USER_FULLSCREEN,
+            ),
+        )
+        // Landscape with portrait companion via sensor rotation -> returns to portrait
+        assertTrue(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = false,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = true,
+                portraitFullscreenRequested = false,
+                landscapeEntrySource = LandscapeEntrySource.NONE,
+            ),
+        )
+        // Already in portrait -> exits video directly
+        assertFalse(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = false,
+                isPortraitOrientation = true,
+                anyPortraitCompanion = true,
+                portraitFullscreenRequested = false,
+                landscapeEntrySource = LandscapeEntrySource.NONE,
+            ),
+        )
+        // Pure edition / comments disabled + auto-entered landscape -> single Back exits directly
+        assertFalse(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = false,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = false,
+                portraitFullscreenRequested = true,
+                landscapeEntrySource = LandscapeEntrySource.AUTO_WIDE,
+            ),
+        )
+        // Pure edition / comments disabled + user tapped fullscreen from portrait -> Back returns to portrait
+        assertTrue(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = false,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = false,
+                portraitFullscreenRequested = true,
+                landscapeEntrySource = LandscapeEntrySource.USER_FULLSCREEN,
+            ),
+        )
+        // TV & PiP -> always exit directly
+        assertFalse(
+            shouldBackReturnToPortrait(
+                isTv = true,
+                isInPipMode = false,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = true,
+                portraitFullscreenRequested = true,
+                landscapeEntrySource = LandscapeEntrySource.USER_FULLSCREEN,
+            ),
+        )
+        assertFalse(
+            shouldBackReturnToPortrait(
+                isTv = false,
+                isInPipMode = true,
+                isPortraitOrientation = false,
+                anyPortraitCompanion = true,
+                portraitFullscreenRequested = true,
+                landscapeEntrySource = LandscapeEntrySource.USER_FULLSCREEN,
+            ),
+        )
     }
 
     @Test
@@ -94,9 +247,9 @@ class PlayerStage24PresentationAndBackTest {
     @Test
     fun `friendlyError surfaces missing file message before generic loading failed`() {
         val (title1, _) = friendlyError("loading failed: No such file or directory")
-        assertEquals("找不到媒体文件，可能已被移动或删除", title1)
+        assertEquals("Media file not found; it may have been moved or deleted", title1)
         val (title2, _) = friendlyError("failed to open: ENOENT")
-        assertEquals("找不到媒体文件，可能已被移动或删除", title2)
+        assertEquals("Media file not found; it may have been moved or deleted", title2)
     }
 
     @Test
@@ -131,13 +284,20 @@ class PlayerStage24PresentationAndBackTest {
 
     @Test
     fun `partitionControlBarActions overflows cleanly into 更多 menu when exceeding maxSlots`() {
+        val standardIcons = listOf(
+            ExtensionActionIcon.Subtitles,
+            ExtensionActionIcon.Danmaku,
+            ExtensionActionIcon.Tune,
+            ExtensionActionIcon.Comment,
+            ExtensionActionIcon.Extension,
+        )
         val actions = (1..4).map { idx ->
             ControlBarActionSlotItem(
                 extensionId = "ext-$idx",
                 action = ExtensionControlAction(
                     actionId = "act-$idx",
                     label = "动作$idx",
-                    icon = ExtensionActionIcon.entries[(idx - 1) % ExtensionActionIcon.entries.size],
+                    icon = standardIcons[(idx - 1) % standardIcons.size],
                     onClick = {},
                 ),
             )

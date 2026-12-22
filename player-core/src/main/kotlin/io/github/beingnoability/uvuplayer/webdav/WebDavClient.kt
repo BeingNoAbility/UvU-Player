@@ -16,9 +16,12 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
+import io.github.beingnoability.uvuplayer.core.network.HttpDigestCredentials
+import io.github.beingnoability.uvuplayer.core.network.HttpDigestSession
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+import io.github.beingnoability.uvuplayer.domain.WebDavCustomHeaders
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,8 +55,12 @@ class WebDavClient(
     private val password: String,
     private val fallbackRequestIntervalMs: Long = DEFAULT_FALLBACK_REQUEST_INTERVAL_MS,
     private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    customHeaders: Map<String, String> = emptyMap(),
 ) {
 
+    private val sanitizedCustomHeaders: Map<String, String> = WebDavCustomHeaders.sanitize(customHeaders)
+    private val digestSession: HttpDigestSession? =
+        if (username.isNotEmpty()) HttpDigestSession(HttpDigestCredentials(username, password)) else null
     private val propfindStateMutex = Mutex()
     private var preferredPropfindCandidate: PropfindRequestCandidate? = null
 
@@ -88,7 +95,7 @@ class WebDavClient(
         val orderedCandidates = preferred?.let { preferredCandidate ->
             listOf(preferredCandidate) + candidates.filterNot { it == preferredCandidate }
         } ?: candidates
-        var lastFailure = "没有可用候选"
+        var lastFailure = "no available candidates"
         // 候选链耗尽时随最终异常带出最后响应码(T2-m1): 供上层结构化判定(如 404/405/409 目录不存在)。
         var lastStatusCode: Int? = null
 
@@ -99,13 +106,15 @@ class WebDavClient(
 
             val url = buildWebDavRequestUrl(candidate.baseUrl, path)
             val response = try {
-                httpClient.prepareRequest(url) {
-                    method = HttpMethod("PROPFIND")
-                    header("Depth", candidate.depth)
-                    header("Content-Type", candidate.contentType)
-                    authHeader().takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
-                    if (candidate.includeBody) setBody(propfindBody)
-                }.execute { httpResponse ->
+                executeWithDigestRetry(
+                    url = url,
+                    httpMethod = HttpMethod("PROPFIND"),
+                    configure = {
+                        header("Depth", candidate.depth)
+                        header("Content-Type", candidate.contentType)
+                        if (candidate.includeBody) setBody(propfindBody)
+                    },
+                ) { httpResponse ->
                     val channel = httpResponse.bodyAsChannel()
                     try {
                         httpResponse.status to if (httpResponse.status.isSuccess()) {
@@ -122,19 +131,19 @@ class WebDavClient(
             } catch (error: WebDavException) {
                 throw error
             } catch (error: Throwable) {
-                throw WebDavException("PROPFIND 连接失败: $url (${error.message ?: error::class.simpleName})", error)
+                throw WebDavException("PROPFIND connection failed: $url (${error.message ?: error::class.simpleName})", error)
             }
 
             val responseStatus = response.first
             val statusCode = responseStatus.value
             if (statusCode == 401 || statusCode == 403) {
-                throw WebDavException("PROPFIND 认证失败: $responseStatus; 已终止兼容回退", statusCode = statusCode)
+                throw WebDavException("PROPFIND authentication failed: $responseStatus; fallback aborted", statusCode = statusCode)
             }
             if (!responseStatus.isSuccess()) {
-                lastFailure = "${candidate.description} 返回 $responseStatus"
+                lastFailure = "${candidate.description} returned $responseStatus"
                 lastStatusCode = statusCode
                 if (statusCode !in RETRYABLE_PROPFIND_STATUS_CODES) {
-                    throw WebDavException("PROPFIND 失败: $lastFailure", statusCode = statusCode)
+                    throw WebDavException("PROPFIND failed: $lastFailure", statusCode = statusCode)
                 }
                 continue
             }
@@ -145,7 +154,7 @@ class WebDavClient(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                lastFailure = "${candidate.description} 响应解析失败: ${error.message ?: error::class.simpleName}"
+                lastFailure = "${candidate.description} response parse failed: ${error.message ?: error::class.simpleName}"
                 continue
             }
             propfindStateMutex.withLock {
@@ -167,7 +176,7 @@ class WebDavClient(
         }
 
         throw WebDavException(
-            "PROPFIND 兼容回退失败: 已尝试 ${orderedCandidates.size} 个同源候选; 最后错误: $lastFailure",
+            "PROPFIND compatibility fallback failed: tried ${orderedCandidates.size} same-origin candidates; last error: $lastFailure",
             statusCode = lastStatusCode,
         )
     }
@@ -321,7 +330,7 @@ class WebDavClient(
                 return ConnectionTestResult.TlsUntrusted(cur.message)
             }
             if (cur is WebDavException && (cur.statusCode == 401 || cur.statusCode == 403)) {
-                return ConnectionTestResult.AuthFailed("认证失败（HTTP ${cur.statusCode}）：请检查用户名与密码")
+                return ConnectionTestResult.AuthFailed()
             }
             cur = cur.cause
             depth++
@@ -332,7 +341,7 @@ class WebDavClient(
             "handshake" in lower || "certificate" in lower || "certpath" in lower || "ssl" in lower ->
                 ConnectionTestResult.TlsUntrusted(msg)
             "401" in lower || "403" in lower || "unauthorized" in lower ->
-                ConnectionTestResult.AuthFailed("认证失败：请检查用户名与密码")
+                ConnectionTestResult.AuthFailed()
             else -> ConnectionTestResult.Unreachable(msg.take(120))
         }
     }
@@ -360,12 +369,17 @@ class WebDavClient(
     }
 
     /**
-     * 播放用的 HTTP 头(含 Authorization)。空凭据返回空 map(匿名)。
-     * 传给 engine, 在 init 前通过 setOptionString("http-header-fields", ...) 设给 mpv。
+     * 播放用的 HTTP 头（含认证与每连接自定义头）。匿名且无自定义头时返回空 map。
      */
     fun playHeaders(): Map<String, String> {
         val auth = authHeader()
-        return if (auth.isEmpty()) emptyMap() else mapOf("Authorization" to auth)
+        if (auth.isEmpty() && sanitizedCustomHeaders.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>(sanitizedCustomHeaders.size + 1)
+        out.putAll(sanitizedCustomHeaders)
+        if (auth.isNotEmpty()) {
+            out["Authorization"] = auth
+        }
+        return out
     }
 
     /**
@@ -386,22 +400,18 @@ class WebDavClient(
                 return false
             }
             val url = resolvePlayUrl(path)
-            return httpClient.prepareRequest(url) {
-                method = HttpMethod.Get
-                // 匿名(空凭据)时不发空 Authorization 头, 个别服务器/代理会拒绝空头。
-                authHeader().takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
-            }.execute { resp ->
+            return executeWithDigestRetry(url = url, httpMethod = HttpMethod.Get) { resp ->
                 val responseChannel = resp.bodyAsChannel()
                 channel = responseChannel
                 try {
                     if (!resp.status.isSuccess()) {
                         runCatching { dest.delete() }
-                        return@execute false
+                        return@executeWithDigestRetry false
                     }
                     val contentLength = resp.headers["Content-Length"]?.toLongOrNull()
                     if (contentLength != null && contentLength > maxBytes) {
                         runCatching { dest.delete() }
-                        return@execute false
+                        return@executeWithDigestRetry false
                     }
 
                     val exceeded = withContext(Dispatchers.IO) {
@@ -449,11 +459,7 @@ class WebDavClient(
      */
     suspend fun delete(path: String): Boolean = try {
         val url = resolvePlayUrl(path)
-        httpClient.prepareRequest(url) {
-            method = HttpMethod("DELETE")
-            // 匿名(空凭据)时不发空 Authorization 头, 个别服务器/代理会拒绝空头。
-            authHeader().takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
-        }.execute { resp ->
+        executeWithDigestRetry(url = url, httpMethod = HttpMethod("DELETE")) { resp ->
             val channel = resp.bodyAsChannel()
             try {
                 resp.status.isSuccess()
@@ -469,16 +475,12 @@ class WebDavClient(
 
     /**
      * 拉远程小文件文本(nfo/ini 解析用, 全量 GET)。
-     * 带基本认证, 8MiB 限量(复用 readLimitedText 防 OOM)。失败/不存在返回 null。
+     * 带基本认证或 Digest 认证, 8MiB 限量(复用 readLimitedText 防 OOM)。失败/不存在返回 null。
      * @param path 文件路径(同 resolvePlayUrl 的 path, PROPFIND href)
      */
     suspend fun fetchText(path: String): String? = try {
         val url = resolvePlayUrl(path)
-        httpClient.prepareRequest(url) {
-            method = HttpMethod.Get
-            // 匿名(空凭据)时不发空 Authorization 头, 个别服务器/代理会拒绝空头。
-            authHeader().takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
-        }.execute { resp ->
+        executeWithDigestRetry(url = url, httpMethod = HttpMethod.Get) { resp ->
             val channel = resp.bodyAsChannel()
             try {
                 if (!resp.status.isSuccess()) null else readLimitedText(channel)
@@ -493,6 +495,64 @@ class WebDavClient(
     }
 
     // === 内部 ===
+
+    /**
+     * 统一执行带自定义头与 RFC 7616 Digest 401 协商重试的请求：
+     * - 已有缓存 Digest nonce 时直接复用（单调递增 nc，省去额外 401 往返）；
+     * - 首次遇 401 + `WWW-Authenticate: Digest ...` 或 `stale=true` 时立刻按挑战计算摘要并单次重试。
+     */
+    private suspend fun <T> executeWithDigestRetry(
+        url: String,
+        httpMethod: HttpMethod,
+        configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
+        block: suspend (io.ktor.client.statement.HttpResponse) -> T,
+    ): T {
+        val requestTarget = HttpDigestSession.extractRequestTargetFromUrl(url)
+        val initialAuth = digestSession?.takeIf { it.hasChallenge() }
+            ?.buildAuthorizationHeader(httpMethod.value, requestTarget)
+            ?: authHeader()
+
+        var retryDigestHeader: String? = null
+        val firstResult = httpClient.prepareRequest(url) {
+            method = httpMethod
+            for ((k, v) in sanitizedCustomHeaders) {
+                header(k, v)
+            }
+            initialAuth.takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
+            configure()
+        }.execute { resp ->
+            if (resp.status.value == 401 && digestSession != null) {
+                val wwwAuthHeaders = resp.headers.getAll(HttpHeaders.WWWAuthenticate).orEmpty()
+                val challenge = digestSession.updateChallenge(wwwAuthHeaders)
+                if (challenge != null) {
+                    val computed = digestSession.buildAuthorizationHeader(httpMethod.value, requestTarget, challenge)
+                    if (computed != null) {
+                        retryDigestHeader = computed
+                        runCatching { resp.bodyAsChannel().cancel(null) }
+                        return@execute null
+                    }
+                }
+            }
+            BoxedResult(block(resp))
+        }
+
+        val retryHeader = retryDigestHeader
+        if (firstResult == null && retryHeader != null) {
+            return httpClient.prepareRequest(url) {
+                method = httpMethod
+                for ((k, v) in sanitizedCustomHeaders) {
+                    header(k, v)
+                }
+                header("Authorization", retryHeader)
+                configure()
+            }.execute { retryResp ->
+                block(retryResp)
+            }
+        }
+        return firstResult!!.value
+    }
+
+    private class BoxedResult<T>(val value: T)
 
     /**
      * HTTP Basic Auth 头: "Basic base64(user:pass)"。
@@ -526,7 +586,7 @@ class WebDavClient(
                 totalRead += n
             }
             if (totalRead > limit) {
-                throw WebDavException("PROPFIND 响应超过 ${limit / 1024 / 1024}MiB 上限")
+                throw WebDavException("PROPFIND response exceeded ${limit / 1024 / 1024}MiB limit")
             }
             buffer.decodeToString(0, totalRead)
         }
@@ -634,7 +694,7 @@ internal fun buildWebDavRequestUrl(baseUrl: String, path: String): String {
     // 其它绝对 URI 前缀(如 ftp://、file://)不可能是服务器路径: 拒绝而非拼接,
     // 既避免双层路径 404, 也防止凭据发往未知 scheme。
     if (ABSOLUTE_URI_SCHEME.containsMatchIn(safePath)) {
-        throw WebDavException("WebDAV 服务器返回了不受支持的绝对 URL，已拒绝以保护 Basic 凭据")
+        throw WebDavException("WebDAV server returned an unsupported absolute URL, rejected to protect Basic credentials")
     }
     // path 来源两种: 浏览用 name 拼的 mount-relative(如 /anime/); 搜索递归/跳转用
     // PROPFIND href(服务器绝对路径, 含 mount, 如 /webdav/anime/Season 1/)。后者若直接
@@ -831,10 +891,10 @@ private fun normalizeRedirectPath(pathAndSuffix: String): String {
 private fun requireSafeAbsoluteHref(path: String, baseUrl: String): String {
     val parsed = runCatching { Url(path) }.getOrNull()
     if (parsed?.user != null || parsed?.password != null) {
-        throw WebDavException("WebDAV 服务器返回了含凭据的 URL，已拒绝")
+        throw WebDavException("WebDAV server returned a URL containing credentials, rejected")
     }
     if (!webDavUrlsHaveSameOrigin(path, baseUrl)) {
-        throw WebDavException("WebDAV 服务器返回了跨源 URL，已拒绝以保护 Basic 凭据")
+        throw WebDavException("WebDAV server returned a cross-origin URL, rejected to protect Basic credentials")
     }
     return path.substringBefore('#').substringBefore('?')
 }
@@ -849,11 +909,11 @@ internal fun sanitizeWebDavHref(baseUrl: String, href: String): String {
         trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) ->
             requireSafeAbsoluteHref(trimmed, baseUrl)
         ABSOLUTE_URI_SCHEME.containsMatchIn(trimmed) ->
-            throw WebDavException("WebDAV 服务器返回了不受支持的绝对 URL，已拒绝以保护 Basic 凭据")
+            throw WebDavException("WebDAV server returned an unsupported absolute URL, rejected to protect Basic credentials")
         else -> trimmed.substringBefore('#').substringBefore('?')
     }
     if (sanitized.isEmpty()) {
-        throw WebDavException("WebDAV 服务器返回了无效的资源路径")
+        throw WebDavException("WebDAV server returned an invalid resource path")
     }
     return sanitized
 }
@@ -959,4 +1019,4 @@ class WebDavException(
 
 /** 从 WebDavConnection 构造客户端的便捷工厂。 */
 fun WebDavConnection.toClient(httpClient: HttpClient): WebDavClient =
-    WebDavClient(httpClient, baseUrl, username, password)
+    WebDavClient(httpClient, baseUrl, username, password, customHeaders = customHeaders)

@@ -201,6 +201,7 @@ class Phase5MatchingAndGatewayTest {
             subjectId = 265L,
             animeTitle = "新世纪福音战士",
             mediaForm = io.github.beingnoability.uvuplayer.domain.MediaFormHint.TV,
+            subjectType = 2,
         )
 
         var searchCount = 0
@@ -213,7 +214,7 @@ class Phase5MatchingAndGatewayTest {
             }
             override suspend fun getSubject(subjectId: Long): BangumiCandidate? = null
         }
-        val resolver = StandaloneBangumiAttributionResolver(catalog, null, null, repo)
+        val resolver = StandaloneBangumiAttributionResolver(catalog, null, repo)
 
         // Playing movie inside TV-cached folder MUST bypass TV folder cache!
         val movieSignals = MediaIdentityParser.parse(
@@ -311,7 +312,7 @@ class Phase5MatchingAndGatewayTest {
             override suspend fun getEpisodeComments(episodeId: Long, refresh: Boolean) = emptyList<io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeCommentThread>()
             override suspend fun clear() {}
         }
-        val resolver = StandaloneBangumiAttributionResolver(catalog, provider, null, repo)
+        val resolver = StandaloneBangumiAttributionResolver(catalog, provider, repo)
 
         val ep34Signals = MediaIdentityParser.parse(
             fileName = siblings[0],
@@ -418,7 +419,7 @@ class Phase5MatchingAndGatewayTest {
                     BangumiCandidate(subjectId = 309311L, title = "三体", type = 2, platform = "WEB", sources = setOf(BangumiCandidateSource.ID_LOOKUP))
                 } else null
         }
-        val officialResolver = StandaloneBangumiAttributionResolver(officialCatalog, null, null, BangumiAttributionCacheRepository())
+        val officialResolver = StandaloneBangumiAttributionResolver(officialCatalog, null, BangumiAttributionCacheRepository())
         val officialRes = officialResolver.resolve(
             StandaloneAttributionRequest(
                 cacheKey = "three-body-official",
@@ -442,7 +443,7 @@ class Phase5MatchingAndGatewayTest {
                     BangumiCandidate(subjectId = 309311L, title = "三体", type = 2, platform = "WEB", sources = setOf(BangumiCandidateSource.ID_LOOKUP))
                 } else null
         }
-        val gatewayResolver = StandaloneBangumiAttributionResolver(gatewayCatalog, null, null, BangumiAttributionCacheRepository())
+        val gatewayResolver = StandaloneBangumiAttributionResolver(gatewayCatalog, null, BangumiAttributionCacheRepository())
         val gatewayRes = gatewayResolver.resolve(
             StandaloneAttributionRequest(
                 cacheKey = "three-body-gw",
@@ -461,7 +462,7 @@ class Phase5MatchingAndGatewayTest {
             override suspend fun search(keyword: String, limit: Int, types: List<Int>): List<BangumiCandidate> = emptyList()
             override suspend fun getSubject(subjectId: Long): BangumiCandidate? = null
         }
-        val nullSubjectRes = StandaloneBangumiAttributionResolver(nullSubjectCatalog, null, null, BangumiAttributionCacheRepository()).resolve(
+        val nullSubjectRes = StandaloneBangumiAttributionResolver(nullSubjectCatalog, null, BangumiAttributionCacheRepository()).resolve(
             StandaloneAttributionRequest(
                 cacheKey = "three-body-null-subj",
                 fileName = signals.fileName,
@@ -474,7 +475,7 @@ class Phase5MatchingAndGatewayTest {
     }
 
     @Test
-    fun `legacy untyped type=2 auto-cache self-heals for REAL drama while preserving manual overrides and backfilling valid type=6`() = runBlocking {
+    fun `untyped or mismatched auto-cache is evicted for REAL drama while typed type=6 hits with 0 HTTP and manual override is preserved`() = runBlocking {
         val signals = MediaIdentityParser.parse(
             fileName = "[三体].Three.Body.2023.S01E01.2160p.WEB-DL.HEVC.mp4",
             logicalPath = "openlist/dav/电视剧/三体/[三体].Three.Body.2023.S01E01.2160p.WEB-DL.HEVC.mp4",
@@ -499,11 +500,11 @@ class Phase5MatchingAndGatewayTest {
             }
         }
 
-        // 1) Poisoned legacy untyped auto-cache (both episode & folder pointing to type=2 animation 309311) must self-heal & evict
+        // 1) Untyped or mismatched type=2 auto-cache is directly evicted in REAL directory without extra legacy backfill HTTP
         val cache = BangumiAttributionCacheRepository()
-        cache.save("three-body-s01e01", 309311L, "三体", manual = false) // legacy: subjectType = null
-        cache.saveFolder(folderKey, 309311L, "三体", MediaFormHint.TV, sampleFileTitle = "三体", manual = false)
-        val resolver = StandaloneBangumiAttributionResolver(catalog, null, null, cache)
+        cache.save("three-body-s01e01", 309311L, "三体", manual = false, subjectType = 2)
+        cache.saveFolder(folderKey, 309311L, "三体", MediaFormHint.TV, sampleFileTitle = "三体", manual = false, subjectType = null)
+        val resolver = StandaloneBangumiAttributionResolver(catalog, null, cache)
         val res = resolver.resolve(
             StandaloneAttributionRequest(
                 cacheKey = "three-body-s01e01",
@@ -512,26 +513,19 @@ class Phase5MatchingAndGatewayTest {
                 folderCacheKey = folderKey,
             ),
         )
-        assertEquals(null, res.subjectId, "Poisoned legacy type=2 auto-cache must be evicted in REAL directory")
+        assertEquals(null, res.subjectId, "Mismatched/untyped auto-cache must be evicted in REAL directory")
+        assertEquals(0, getSubjectCalls, "Zero legacy backfill HTTP calls")
         assertEquals(null, cache.load("three-body-s01e01"), "Episode auto-cache row must be cleared on mismatch")
         assertEquals(null, cache.loadFolder(folderKey), "Folder auto-cache row must be cleared on mismatch")
 
-        // 2) Valid legacy untyped type=6 auto-cache backfills subjectType=6 once, then serves 0-HTTP on subsequent loads
+        // 2) Properly typed subjectType=6 auto-cache serves 0-HTTP hits immediately
         getSubjectCalls = 0
-        cache.save("three-body-valid", 388982L, "三体", manual = false)
-        val firstValid = resolver.resolve(
+        cache.save("three-body-valid", 388982L, "三体", manual = false, subjectType = 6)
+        val validRes = resolver.resolve(
             StandaloneAttributionRequest(cacheKey = "three-body-valid", fileName = signals.fileName, signals = signals),
         )
-        assertEquals(388982L, firstValid.subjectId)
-        assertEquals(1, getSubjectCalls)
-        assertEquals(6, cache.load("three-body-valid")?.subjectType, "Verified type=6 must be backfilled")
-
-        getSubjectCalls = 0
-        val secondValid = resolver.resolve(
-            StandaloneAttributionRequest(cacheKey = "three-body-valid", fileName = signals.fileName, signals = signals),
-        )
-        assertEquals(388982L, secondValid.subjectId)
-        assertEquals(0, getSubjectCalls, "Backfilled type=6 cache must hit with 0 HTTP calls")
+        assertEquals(388982L, validRes.subjectId)
+        assertEquals(0, getSubjectCalls, "Typed type=6 cache must hit with 0 HTTP calls")
 
         // 3) Explicit manual override (even if type=2) must ALWAYS be honored
         getSubjectCalls = 0

@@ -54,10 +54,21 @@ import io.github.beingnoability.uvuplayer.ui.theme.UvUMotion
 import io.github.beingnoability.uvuplayer.ui.theme.UvUTheme
 import kotlinx.coroutines.launch
 
+import android.os.Build
+
+data class AppBuildInfo(
+    val versionName: String = "",
+    val versionCode: Int = 0,
+    val flavor: String = "full",
+    val primaryAbi: String = Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+    val androidVersion: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+)
+
 class AppDependencies(
     val settingsRepository: SettingsRepository,
     val playbackRepository: PlaybackRecordRepository,
     val appLogger: AppLogger? = null,
+    val buildInfo: AppBuildInfo = AppBuildInfo(),
 )
 
 @Composable
@@ -190,10 +201,13 @@ fun App(
                                     holder.SaveableStateProvider(selectedTab.name) {
                                         when (selectedTab) {
                                             HomeTab.MEDIA_SOURCE -> MediaSourceScreen(
-                                                onOpenBrowser = { providerId, itemId ->
-                                                    navigateFromHome(MediaBrowserRoute.create(providerId, itemId))
+                                                onOpenBrowser = { providerId, itemId, initialPath ->
+                                                    navigateFromHome(
+                                                        MediaBrowserRoute.create(providerId, itemId, initialPath),
+                                                    )
                                                 },
                                                 mediaSourceViewModel = mediaSourceViewModel,
+                                                buildInfo = dependencies.buildInfo,
                                             )
                                             HomeTab.RECENT -> RecentPlayScreen(
                                                 onPlay = onPlay,
@@ -205,6 +219,7 @@ fun App(
                                                 repository = dependencies.settingsRepository,
                                                 appLogger = dependencies.appLogger,
                                                 isTv = isTv,
+                                                buildInfo = dependencies.buildInfo,
                                                 onOpenAbout = {
                                                     navigateFromHome(AboutRoute)
                                                 },
@@ -219,12 +234,14 @@ fun App(
                             val route = entry.toRoute<MediaBrowserRoute>()
                             val providerId = remember(route) { route.decodeProviderId() }
                             val rawItemId = remember(route) { route.decodeItemId() }
+                            val initialPath = remember(route) { route.decodeInitialPath() }
                             val provider = MediaSourceRegistry.find(providerId)
                             if (provider == null) {
                                 LaunchedEffect(route) { popBackToHome() }
                             } else {
                                 provider.BrowserContent(
                                     itemId = rawItemId,
+                                    initialPath = initialPath,
                                     onPlay = onPlay,
                                     onExit = popBackToHome,
                                 )
@@ -233,6 +250,7 @@ fun App(
 
                         composable<AboutRoute> {
                             AboutScreen(
+                                buildInfo = dependencies.buildInfo,
                                 isTv = isTv,
                                 onBack = popBackToHome,
                             )

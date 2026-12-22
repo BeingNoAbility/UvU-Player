@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,18 +43,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import io.github.beingnoability.uvuplayer.bangumi.BangumiCandidate
-import io.github.beingnoability.uvuplayer.bangumi.BangumiCatalog
+import io.github.beingnoability.uvuplayer.comment.contract.CommentSourceBackend
+import io.github.beingnoability.uvuplayer.comment.contract.CommentSubjectCandidate
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
-import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayAnimeSummary
-import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayApi
-import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayEpisode
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.danmaku.contract.DanmakuEpisodeCandidate
+import io.github.beingnoability.uvuplayer.danmaku.contract.DanmakuManualSelection
+import io.github.beingnoability.uvuplayer.danmaku.contract.DanmakuSeriesCandidate
+import io.github.beingnoability.uvuplayer.danmaku.contract.DanmakuSourceBackend
+import io.github.beingnoability.uvuplayer.plugin.anime.R
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
@@ -63,24 +67,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class ManualMatchSelection(
-    val episodeId: Long,
-    val animeId: Long,
-    val animeTitle: String,
-    val episodeTitle: String,
-    val episodeNumber: String? = null,
-)
-
+/**
+ * 平台无关弹幕手动匹配弹窗：
+ * 仅依赖 [DanmakuSourceBackend]，支持检索作品 → 选定分集，或一键设为「无弹幕（置空）」/「恢复自动匹配」。
+ */
 @Composable
-fun ManualMatchDialog(
-    api: DandanplayApi,
+fun DanmakuManualMatchDialog(
+    backend: DanmakuSourceBackend,
     initialKeyword: String,
-    onConfirm: (ManualMatchSelection) -> Unit,
+    isManuallyCleared: Boolean,
+    onConfirm: (DanmakuManualSelection) -> Unit,
+    onClearMatch: () -> Unit,
+    onResetAutoMatch: () -> Unit,
     onDismiss: () -> Unit,
     queryCandidates: List<String> = emptyList(),
     episodeHint: Int? = null,
     isTv: Boolean = false,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chips = remember(queryCandidates, initialKeyword) {
         buildList {
@@ -93,10 +97,10 @@ fun ManualMatchDialog(
     }
     var step by remember { mutableIntStateOf(1) }
     var keyword by remember { mutableStateOf(initialKeyword) }
-    var searchResults by remember { mutableStateOf<List<DandanplayAnimeSummary>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<DanmakuSeriesCandidate>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    var selectedAnime by remember { mutableStateOf<DandanplayAnimeSummary?>(null) }
-    var episodes by remember { mutableStateOf<List<DandanplayEpisode>>(emptyList()) }
+    var selectedSeries by remember { mutableStateOf<DanmakuSeriesCandidate?>(null) }
+    var episodes by remember { mutableStateOf<List<DanmakuEpisodeCandidate>>(emptyList()) }
     var loadingEps by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -126,45 +130,68 @@ fun ManualMatchDialog(
             searching = true
             error = null
             val result = withContext(Dispatchers.IO) {
-                runSuspendCatching { api.searchAnime(kw).animes }
+                backend.searchSeries(kw)
             }
             result.onSuccess {
                 searchResults = it
-                if (it.isEmpty()) error = "未找到匹配的番剧"
+                if (it.isEmpty()) {
+                    error = context.localizedStringOrFallback(
+                        R.string.anime_manual_match_no_results,
+                        "No matching anime found",
+                    )
+                }
             }.onFailure {
-                error = "搜索失败: ${it.message ?: "未知错误"}"
+                val unknown = context.localizedStringOrFallback(R.string.anime_error_unknown, "Unknown error")
+                val reason = it.message ?: unknown
+                error = context.localizedStringOrFallback(
+                    R.string.anime_manual_match_search_failed,
+                    "Search failed: $reason",
+                    reason,
+                )
             }
             searching = false
         }
     }
 
-    fun selectAnime(anime: DandanplayAnimeSummary) {
+    fun selectSeries(series: DanmakuSeriesCandidate) {
         scope.launch {
             loadingEps = true
             error = null
             val result = withContext(Dispatchers.IO) {
-                runSuspendCatching { api.bangumi(anime.animeId).bangumi?.episodes.orEmpty() }
+                backend.listEpisodes(series.seriesId)
             }
             result.onSuccess { eps ->
                 episodes = eps
-                selectedAnime = anime
+                selectedSeries = series
                 step = 2
-                if (eps.isEmpty()) error = "该剧集列表为空"
+                if (eps.isEmpty()) {
+                    error = context.localizedStringOrFallback(
+                        R.string.anime_manual_match_empty_episodes,
+                        "No episodes found for this anime",
+                    )
+                }
             }.onFailure {
-                error = "获取剧集失败: ${it.message ?: "未知错误"}"
+                val unknown = context.localizedStringOrFallback(R.string.anime_error_unknown, "Unknown error")
+                val reason = it.message ?: unknown
+                error = context.localizedStringOrFallback(
+                    R.string.anime_manual_match_episodes_failed,
+                    "Failed to load episodes: $reason",
+                    reason,
+                )
             }
             loadingEps = false
         }
     }
 
-    fun confirmEpisode(ep: DandanplayEpisode) {
-        val anime = selectedAnime ?: return
+    fun confirmEpisode(ep: DanmakuEpisodeCandidate) {
+        val series = selectedSeries ?: return
         onConfirm(
-            ManualMatchSelection(
+            DanmakuManualSelection(
+                providerId = backend.providerId,
                 episodeId = ep.episodeId,
-                animeId = anime.animeId,
-                animeTitle = anime.animeTitle,
-                episodeTitle = ep.episodeTitle,
+                seriesId = series.seriesId,
+                seriesTitle = series.title,
+                episodeTitle = ep.title,
                 episodeNumber = ep.episodeNumber,
             ),
         )
@@ -172,7 +199,7 @@ fun ManualMatchDialog(
 
     fun backToSearch() {
         step = 1
-        selectedAnime = null
+        selectedSeries = null
         episodes = emptyList()
         error = null
     }
@@ -224,7 +251,11 @@ fun ManualMatchDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp).focusGroup()) {
                 Text(
-                    if (step == 1) "手动匹配弹幕" else "点按剧集直接匹配",
+                    if (step == 1) {
+                        stringResource(R.string.anime_manual_match_title_step1)
+                    } else {
+                        stringResource(R.string.anime_manual_match_title_step2)
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -240,7 +271,7 @@ fun ManualMatchDialog(
                         TvFriendlyOutlinedTextField(
                             value = keyword,
                             onValueChange = { keyword = it },
-                            label = { Text("番剧名称") },
+                            label = { Text(stringResource(R.string.anime_manual_match_keyword_label)) },
                             singleLine = true,
                             downFocusRequester = downTarget,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -255,7 +286,7 @@ fun ManualMatchDialog(
                             enabled = isTv || !searching,
                             modifier = Modifier.tvFocusHighlight(),
                         ) {
-                            Text("搜索")
+                            Text(stringResource(R.string.anime_search))
                         }
                     }
                     if (chips.isNotEmpty()) {
@@ -299,24 +330,24 @@ fun ManualMatchDialog(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            itemsIndexed(searchResults, key = { _, a -> a.animeId }) { idx, anime ->
+                            itemsIndexed(searchResults, key = { _, a -> a.seriesId }) { idx, series ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .then(if (idx == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
                                         .tvFocusHighlight()
-                                        .clickable { selectAnime(anime) }
+                                        .clickable { selectSeries(series) }
                                         .padding(horizontal = 8.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            anime.animeTitle,
+                                            series.title,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             fontWeight = FontWeight.Medium,
                                         )
-                                        anime.typeDescription?.takeIf { it.isNotBlank() }?.let {
+                                        series.typeLabel?.takeIf { it.isNotBlank() }?.let {
                                             Text(
                                                 it,
                                                 style = MaterialTheme.typography.bodySmall,
@@ -333,15 +364,31 @@ fun ManualMatchDialog(
                             }
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isManuallyCleared) {
+                            TextButton(onClick = onResetAutoMatch, modifier = Modifier.tvFocusHighlight()) {
+                                Text(stringResource(R.string.anime_manual_match_reset_action))
+                            }
+                        } else {
+                            TextButton(onClick = onClearMatch, modifier = Modifier.tvFocusHighlight()) {
+                                Text(
+                                    stringResource(R.string.anime_manual_match_clear_action),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                         TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
-                            Text("关闭")
+                            Text(stringResource(R.string.anime_close))
                         }
                     }
                 } else {
-                    selectedAnime?.let {
+                    selectedSeries?.let {
                         Text(
-                            "已选: ${it.animeTitle}",
+                            stringResource(R.string.anime_manual_match_selected, it.title),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -391,7 +438,7 @@ fun ManualMatchDialog(
                                     )
                                     if (isSuggested) {
                                         Text(
-                                            text = "当前匹配",
+                                            text = stringResource(R.string.anime_manual_match_current),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold,
@@ -414,10 +461,10 @@ fun ManualMatchDialog(
                                 onClick = { backToSearch() },
                                 modifier = Modifier.focusRequester(step2BackRequester).tvFocusHighlight(),
                             ) {
-                                Text("返回搜索")
+                                Text(stringResource(R.string.anime_manual_match_back_to_search))
                             }
                             TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
-                                Text("取消")
+                                Text(stringResource(R.string.anime_cancel))
                             }
                         }
                     }
@@ -427,17 +474,26 @@ fun ManualMatchDialog(
     }
 }
 
+/**
+ * 平台无关评论条目选择弹窗：
+ * 仅依赖 [CommentSourceBackend]，支持按标题或 ID 检索绑定，或一键设为「无评论（置空）」/「恢复自动匹配」。
+ */
 @Composable
-fun ManualBangumiSubjectDialog(
-    catalog: BangumiCatalog,
+fun CommentSubjectPickerDialog(
+    backend: CommentSourceBackend,
     initialKeyword: String,
-    initialCandidates: List<BangumiCandidate> = emptyList(),
-    onConfirm: (BangumiCandidate) -> Unit,
+    isManuallyCleared: Boolean,
+    initialCandidates: List<CommentSubjectCandidate> = emptyList(),
+    onConfirm: (CommentSubjectCandidate) -> Unit,
+    onClearMatch: () -> Unit,
+    onResetAutoMatch: () -> Unit,
     onDismiss: () -> Unit,
     queryCandidates: List<String> = emptyList(),
     isTv: Boolean = false,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val providerName = backend.displayName
     val chips = remember(queryCandidates, initialKeyword) {
         buildList {
             if (initialKeyword.isNotBlank()) add(initialKeyword.trim())
@@ -464,20 +520,25 @@ fun ManualBangumiSubjectDialog(
             loading = true
             error = null
             val res = withContext(Dispatchers.IO) {
-                runSuspendCatching {
-                    val subjectId = trimmed.toLongOrNull()
-                    if (subjectId != null && subjectId > 0L) {
-                        listOfNotNull(catalog.getSubject(subjectId))
-                    } else {
-                        catalog.search(trimmed, limit = 20, types = listOf(2, 6))
-                    }
-                }
+                runSuspendCatching { backend.searchSubjects(trimmed, limit = 20) }
             }
             res.onSuccess {
                 results = it
-                if (it.isEmpty()) error = "未找到匹配的 Bangumi 动画条目"
+                if (it.isEmpty()) {
+                    error = context.localizedStringOrFallback(
+                        R.string.anime_comment_search_no_results,
+                        "No matching $providerName subjects found",
+                        providerName,
+                    )
+                }
             }.onFailure {
-                error = "查询失败: ${it.message ?: "未知错误"}"
+                val unknown = context.localizedStringOrFallback(R.string.anime_error_unknown, "Unknown error")
+                val reason = it.message ?: unknown
+                error = context.localizedStringOrFallback(
+                    R.string.anime_bangumi_search_failed,
+                    "Query failed: $reason",
+                    reason,
+                )
             }
             loading = false
         }
@@ -518,7 +579,15 @@ fun ManualBangumiSubjectDialog(
             tonalElevation = 6.dp,
         ) {
             Column(modifier = Modifier.padding(16.dp).focusGroup()) {
-                Text("更换 Bangumi 条目（支持名称或数字 ID）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (backend.supportsDirectSubjectIdSearch) {
+                        stringResource(R.string.anime_comment_picker_title_with_id, providerName)
+                    } else {
+                        stringResource(R.string.anime_comment_picker_title, providerName)
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
                 Spacer(Modifier.size(10.dp))
                 val downTarget = when {
                     chips.isNotEmpty() -> firstChipRequester
@@ -529,7 +598,15 @@ fun ManualBangumiSubjectDialog(
                     TvFriendlyOutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("动画名或 Subject ID") },
+                        label = {
+                            Text(
+                                if (backend.supportsDirectSubjectIdSearch) {
+                                    stringResource(R.string.anime_comment_picker_label_with_id)
+                                } else {
+                                    stringResource(R.string.anime_comment_picker_label)
+                                },
+                            )
+                        },
                         singleLine = true,
                         downFocusRequester = downTarget,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -540,7 +617,7 @@ fun ManualBangumiSubjectDialog(
                     )
                     Spacer(Modifier.size(8.dp))
                     Button(onClick = { doSearch() }, enabled = isTv || !loading, modifier = Modifier.tvFocusHighlight()) {
-                        Text("搜索")
+                        Text(stringResource(R.string.anime_search))
                     }
                 }
                 if (chips.isNotEmpty()) {
@@ -591,10 +668,13 @@ fun ManualBangumiSubjectDialog(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(candidate.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val epCountLabel = candidate.episodeCount?.takeIf { it > 0 }?.let {
+                                        stringResource(R.string.anime_bangumi_episode_count, it)
+                                    }
                                     val meta = buildList {
                                         add("ID:${candidate.subjectId}")
                                         candidate.date?.takeIf { it.isNotBlank() }?.let(::add)
-                                        candidate.episodeCount?.takeIf { it > 0 }?.let { add("${it}集") }
+                                        epCountLabel?.let(::add)
                                     }.joinToString(" · ")
                                     Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -603,20 +683,39 @@ fun ManualBangumiSubjectDialog(
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) { Text("取消") }
+                Row(
+                    modifier = Modifier.fillMaxWidth().focusGroup(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isManuallyCleared) {
+                        TextButton(onClick = onResetAutoMatch, modifier = Modifier.tvFocusHighlight()) {
+                            Text(stringResource(R.string.anime_comment_reset_auto_action))
+                        }
+                    } else {
+                        TextButton(onClick = onClearMatch, modifier = Modifier.tvFocusHighlight()) {
+                            Text(
+                                stringResource(R.string.anime_comment_clear_action),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                        Text(stringResource(R.string.anime_cancel))
+                    }
                 }
             }
         }
     }
 }
 
-private fun episodeLabel(ep: DandanplayEpisode): String {
+@Composable
+private fun episodeLabel(ep: DanmakuEpisodeCandidate): String {
     val num = ep.episodeNumber?.takeIf { it.isNotBlank() }
-    val title = ep.episodeTitle
+    val title = ep.title
     return when {
-        num != null && title.isNotBlank() -> "第${num}话  $title"
-        num != null -> "第${num}话"
+        num != null && title.isNotBlank() -> stringResource(R.string.anime_episode_number_with_title, num, title)
+        num != null -> stringResource(R.string.anime_episode_number_short, num)
         title.isNotBlank() -> title
         else -> "episodeId=${ep.episodeId}"
     }

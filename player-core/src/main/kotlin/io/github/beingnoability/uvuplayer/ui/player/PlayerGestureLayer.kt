@@ -130,7 +130,9 @@ internal fun PlayerGestureContainer(
     presentation: PlayerPresentation,
     longPressSpeed: Float,
     playbackState: PlayerState,
+    chapters: List<io.github.beingnoability.uvuplayer.core.player.ChapterInfo> = emptyList(),
     isScreenLocked: Boolean = false,
+    isInPipMode: Boolean = false,
     onLockedTap: () -> Unit = {},
     onToggleControls: (Boolean) -> Unit,
     onDismissInfoPanel: () -> Unit,
@@ -138,7 +140,7 @@ internal fun PlayerGestureContainer(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    if (isTv) {
+    if (isTv || isInPipMode) {
         Box(modifier = modifier, content = content)
         return
     }
@@ -151,6 +153,7 @@ internal fun PlayerGestureContainer(
 
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapZone by remember { mutableStateOf<DoubleTapZone?>(null) }
+    var doubleTapSeekState by remember { mutableStateOf(DoubleTapSeekState()) }
     var pendingSingleTap by remember { mutableStateOf<Job?>(null) }
     var doubleTapHintJob by remember { mutableStateOf<Job?>(null) }
 
@@ -170,6 +173,7 @@ internal fun PlayerGestureContainer(
     val latestPresentation by rememberUpdatedState(presentation)
     val latestLongPressSpeed by rememberUpdatedState(longPressSpeed)
     val latestState by rememberUpdatedState(playbackState)
+    val latestChapters by rememberUpdatedState(chapters)
     val latestIsScreenLocked by rememberUpdatedState(isScreenLocked)
     val latestOnLockedTap by rememberUpdatedState(onLockedTap)
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
@@ -337,40 +341,49 @@ internal fun PlayerGestureContainer(
                             } else {
                                 val now = System.currentTimeMillis()
                                 val zone = resolveDoubleTapZone(startX, size.width.toFloat())
-                                if (now - lastTapTimeMs < doubleTapTimeout && lastTapZone == zone) {
+                                val inContinuation = (zone == DoubleTapZone.LEFT_REWIND || zone == DoubleTapZone.RIGHT_FORWARD) &&
+                                    doubleTapSeekState.activeZone == zone &&
+                                    now <= doubleTapSeekState.windowExpiresAtMs
+                                val isDoubleTap = now - lastTapTimeMs < doubleTapTimeout && lastTapZone == zone
+                                if (inContinuation || isDoubleTap) {
                                     pendingSingleTap?.cancel()
                                     pendingSingleTap = null
                                     when (zone) {
-                                        DoubleTapZone.LEFT_REWIND -> {
-                                            val target = (viewModel.engine.position.value - DOUBLE_TAP_SEEK_DELTA_MS)
-                                                .coerceAtLeast(0L)
-                                            viewModel.performSeekTo(target)
-                                            gestureState.doubleTapHint = "-10s"
+                                        DoubleTapZone.LEFT_REWIND,
+                                        DoubleTapZone.RIGHT_FORWARD,
+                                        -> {
+                                            val nextSeek = advanceDoubleTapSeek(
+                                                current = doubleTapSeekState,
+                                                zone = zone,
+                                                nowMs = now,
+                                                currentPositionMs = viewModel.engine.position.value,
+                                                durationMs = latestState.durationMs,
+                                                stepDeltaMs = DOUBLE_TAP_SEEK_DELTA_MS,
+                                            )
+                                            doubleTapSeekState = nextSeek
+                                            viewModel.performSeekTo(nextSeek.targetMs)
+                                            gestureState.doubleTapHint = formatSeekPreviewLabel(
+                                                targetMs = nextSeek.targetMs,
+                                                deltaMs = nextSeek.accumulatedDeltaMs,
+                                                chapters = latestChapters,
+                                            )
                                             doubleTapHintJob?.cancel()
                                             doubleTapHintJob = scope.launch {
-                                                delay(700L)
+                                                delay(750L)
                                                 gestureState.doubleTapHint = null
                                             }
+                                            lastTapTimeMs = now
+                                            lastTapZone = zone
                                         }
                                         DoubleTapZone.CENTER_PLAY_PAUSE -> {
+                                            doubleTapSeekState = DoubleTapSeekState()
                                             if (latestState.paused) viewModel.requestPlay() else viewModel.requestPause()
-                                        }
-                                        DoubleTapZone.RIGHT_FORWARD -> {
-                                            val maxDur = latestState.durationMs.coerceAtLeast(0L)
-                                            val rawTarget = viewModel.engine.position.value + DOUBLE_TAP_SEEK_DELTA_MS
-                                            val target = if (maxDur > 0L) rawTarget.coerceAtMost(maxDur) else rawTarget
-                                            viewModel.performSeekTo(target)
-                                            gestureState.doubleTapHint = "+10s"
-                                            doubleTapHintJob?.cancel()
-                                            doubleTapHintJob = scope.launch {
-                                                delay(700L)
-                                                gestureState.doubleTapHint = null
-                                            }
+                                            lastTapTimeMs = 0L
+                                            lastTapZone = null
                                         }
                                     }
-                                    lastTapTimeMs = 0L
-                                    lastTapZone = null
                                 } else {
+                                    doubleTapSeekState = DoubleTapSeekState()
                                     lastTapTimeMs = now
                                     lastTapZone = zone
                                     pendingSingleTap?.cancel()
@@ -463,6 +476,7 @@ internal fun BoxScope.PlayerGestureHints(
     gestureState: PlayerGestureState,
     longPressSpeed: Float,
     isPortraitCompanion: Boolean,
+    chapters: List<io.github.beingnoability.uvuplayer.core.player.ChapterInfo> = emptyList(),
 ) {
     val dragHintOffsetY = if (isPortraitCompanion) 0.dp else (-80).dp
     if (gestureState.longPressActive) {
@@ -472,10 +486,13 @@ internal fun BoxScope.PlayerGestureHints(
         )
     }
     if (gestureState.seeking) {
-        val deltaSec = (gestureState.seekTargetMs - gestureState.seekBaseMs) / 1000
-        val sign = if (deltaSec >= 0) "+" else "-"
+        val deltaMs = gestureState.seekTargetMs - gestureState.seekBaseMs
         GestureHint(
-            text = "$sign${abs(deltaSec)}s  →  ${formatTimeMs(gestureState.seekTargetMs)}",
+            text = formatSeekPreviewLabel(
+                targetMs = gestureState.seekTargetMs,
+                deltaMs = deltaMs,
+                chapters = chapters,
+            ),
             modifier = Modifier.align(Alignment.Center).offset(y = dragHintOffsetY),
         )
     }

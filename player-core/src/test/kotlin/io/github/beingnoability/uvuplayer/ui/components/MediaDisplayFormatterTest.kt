@@ -24,11 +24,11 @@ class MediaDisplayFormatterTest {
     @Test
     fun `formatCleanSourceSubtitle cleans local paths SAF tree URIs WebDAV and SMB`() {
         assertEquals(
-            "内部存储/Movies/Anime",
+            "Internal storage/Movies/Anime",
             formatCleanSourceSubtitle("LOCAL", "file:///storage/emulated/0/Movies/Anime"),
         )
         assertEquals(
-            "内部存储/Movies/Anime",
+            "Internal storage/Movies/Anime",
             formatCleanSourceSubtitle("LOCAL", "File:///storage/emulated/0/Movies/Anime"),
         )
         assertEquals(
@@ -36,18 +36,18 @@ class MediaDisplayFormatterTest {
             formatCleanSourceSubtitle("LOCAL", "/storage/emulated/01/Videos"),
         )
         assertEquals(
-            "内部存储",
+            "Internal storage",
             formatCleanSourceSubtitle("LOCAL", "/storage/emulated/0"),
         )
         assertEquals(
-            "内部存储/Movies/番剧",
+            "Internal storage/Movies/番剧",
             formatCleanSourceSubtitle(
                 "LOCAL",
                 "content://com.android.externalstorage.documents/tree/primary%3AMovies%2F%E7%95%AA%E5%89%A7",
             ),
         )
         assertEquals(
-            "存储 (SD01)/Videos",
+            "Storage (SD01)/Videos",
             formatCleanSourceSubtitle(
                 "LOCAL",
                 "content://com.android.externalstorage.documents/tree/SD01%3AVideos",
@@ -66,18 +66,19 @@ class MediaDisplayFormatterTest {
     @Test
     fun `formatRemainingTime and formatBrowserDirectorySummary handle boundaries`() {
         assertEquals("", formatRemainingTime(10_000L, 0L))
-        assertEquals("已看完", formatRemainingTime(96_000L, 100_000L))
-        assertEquals("已看完", formatRemainingTime(1_420_000L, 1_440_000L))
-        assertEquals("剩余不足 1 分钟", formatRemainingTime(14_000L, 30_000L))
-        assertEquals("剩余不足 1 分钟", formatRemainingTime(21_000L, 45_000L))
-        assertEquals("剩余不足 1 分钟", formatRemainingTime(250_000L, 300_000L))
-        assertEquals("剩余 12 分钟", formatRemainingTime(720_000L, 1_440_000L))
-        assertEquals("剩余 1 小时 30 分钟", formatRemainingTime(0L, 5_400_000L))
-        assertEquals("剩余 2 小时", formatRemainingTime(0L, 7_200_000L))
+        assertEquals("Watched", formatRemainingTime(96_000L, 100_000L))
+        assertEquals("Watched", formatRemainingTime(1_420_000L, 1_440_000L))
+        assertEquals("< 1 min left", formatRemainingTime(14_000L, 30_000L))
+        assertEquals("< 1 min left", formatRemainingTime(21_000L, 45_000L))
+        assertEquals("< 1 min left", formatRemainingTime(250_000L, 300_000L))
+        assertEquals("12 min left", formatRemainingTime(720_000L, 1_440_000L))
+        assertEquals("1h 30m left", formatRemainingTime(0L, 5_400_000L))
+        assertEquals("2h left", formatRemainingTime(0L, 7_200_000L))
 
-        assertEquals("12 个视频 · 2 个子目录", formatBrowserDirectorySummary(12, 2))
-        assertEquals("5 个视频", formatBrowserDirectorySummary(5, 0))
-        assertEquals("3 个子目录", formatBrowserDirectorySummary(0, 3))
+        assertEquals("12 videos · 2 folders", formatBrowserDirectorySummary(12, 2))
+        assertEquals("5 videos", formatBrowserDirectorySummary(5, 0))
+        assertEquals("3 folders", formatBrowserDirectorySummary(0, 3))
+        assertEquals("1 video · 1 folder", formatBrowserDirectorySummary(1, 1))
         assertEquals("", formatBrowserDirectorySummary(0, 0))
     }
 

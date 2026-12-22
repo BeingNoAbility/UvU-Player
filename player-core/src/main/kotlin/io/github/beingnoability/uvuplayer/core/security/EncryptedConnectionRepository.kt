@@ -27,6 +27,9 @@ internal class EncryptedConnectionRepository<T>(
     private val isCredentialUnavailable: (T) -> Boolean,
     private val normalize: (T) -> T,
     private val withCredentialState: (item: T, password: String, credentialUnavailable: Boolean) -> T,
+    private val extraSecretPurposeSuffix: String? = null,
+    private val extraSecretOf: ((T) -> String)? = null,
+    private val withExtraSecret: ((item: T, extraSecret: String) -> T)? = null,
 ) {
     private val mutationMutex = Mutex()
 
@@ -100,29 +103,73 @@ internal class EncryptedConnectionRepository<T>(
         val raw = store.loadAll()
         val exposed = ArrayList<T>(raw.size)
         val stored = ArrayList<T>(raw.size)
+        val extraGetter = extraSecretOf
+        val extraSetter = withExtraSecret
+        val extraSuffix = extraSecretPurposeSuffix
+        val hasExtraSecret = extraGetter != null && extraSetter != null && !extraSuffix.isNullOrBlank()
         raw.forEach { rawConnection ->
             val normalized = normalize(rawConnection)
             val id = idOf(normalized)
             val rawPassword = passwordOf(normalized)
+            var unavailable = false
+            val exposedPassword: String
+            val storedPassword: String
             if (rawPassword.isEmpty()) {
-                exposed += withCredentialState(normalized, "", false)
-                stored += withCredentialState(normalized, "", false)
+                exposedPassword = ""
+                storedPassword = ""
             } else if (credentialCipher.isProtected(rawPassword)) {
-                try {
-                    val decrypted = credentialCipher.unprotect(passwordPurpose(id), rawPassword)
-                    exposed += withCredentialState(normalized, decrypted, false)
-                    stored += withCredentialState(normalized, rawPassword, false)
+                val decrypted = try {
+                    credentialCipher.unprotect(passwordPurpose(id), rawPassword)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
-                    exposed += withCredentialState(normalized, "", true)
-                    stored += withCredentialState(normalized, rawPassword, false)
+                    unavailable = true
+                    ""
                 }
+                exposedPassword = decrypted
+                storedPassword = rawPassword
             } else {
                 // 非空但未携带密文前缀的异常记录按凭据不可用处理，绝不将未受保护载荷当作有效密码暴露
-                exposed += withCredentialState(normalized, "", true)
-                stored += withCredentialState(normalized, rawPassword, false)
+                unavailable = true
+                exposedPassword = ""
+                storedPassword = rawPassword
             }
+
+            var exposedItem = withCredentialState(normalized, exposedPassword, unavailable)
+            var storedItem = withCredentialState(normalized, storedPassword, false)
+
+            if (hasExtraSecret) {
+                val rawExtra = extraGetter(normalized)
+                val exposedExtra: String
+                val storedExtra: String
+                if (rawExtra.isEmpty()) {
+                    exposedExtra = ""
+                    storedExtra = ""
+                } else if (credentialCipher.isProtected(rawExtra)) {
+                    val decryptedExtra = try {
+                        credentialCipher.unprotect(extraPurpose(id, extraSuffix), rawExtra)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        unavailable = true
+                        ""
+                    }
+                    exposedExtra = decryptedExtra
+                    storedExtra = rawExtra
+                } else {
+                    unavailable = true
+                    exposedExtra = ""
+                    storedExtra = rawExtra
+                }
+                exposedItem = extraSetter(
+                    withCredentialState(exposedItem, if (unavailable) "" else exposedPassword, unavailable),
+                    if (unavailable) "" else exposedExtra,
+                )
+                storedItem = extraSetter(storedItem, storedExtra)
+            }
+
+            exposed += exposedItem
+            stored += storedItem
         }
         return DecodedConnections(exposed = exposed, stored = stored, idOf = idOf)
     }
@@ -131,7 +178,7 @@ internal class EncryptedConnectionRepository<T>(
         val normalized = normalize(item)
         val id = idOf(normalized)
         if (isCredentialUnavailable(normalized)) {
-            return requireNotNull(current.storedById[id]) { "找不到需保留的失效凭据" }
+            return requireNotNull(current.storedById[id]) { "Unable to find unavailable credentials to preserve" }
         }
         val existing = current.exposedById[id]
         val existingStored = current.storedById[id]
@@ -145,10 +192,29 @@ internal class EncryptedConnectionRepository<T>(
                 credentialCipher.protect(passwordPurpose(id), it)
             }.orEmpty()
         }
-        return withCredentialState(normalized, protectedPassword, false)
+        var encoded = withCredentialState(normalized, protectedPassword, false)
+        val extraGetter = extraSecretOf
+        val extraSetter = withExtraSecret
+        val extraSuffix = extraSecretPurposeSuffix
+        if (extraGetter != null && extraSetter != null && !extraSuffix.isNullOrBlank()) {
+            val rawExtra = extraGetter(normalized)
+            val protectedExtra = if (
+                existing != null && !isCredentialUnavailable(existing) && extraGetter(existing) == rawExtra
+            ) {
+                existingStored?.let(extraGetter).orEmpty()
+            } else {
+                rawExtra.takeIf { it.isNotEmpty() }?.let {
+                    credentialCipher.protect(extraPurpose(id, extraSuffix), it)
+                }.orEmpty()
+            }
+            encoded = extraSetter(encoded, protectedExtra)
+        }
+        return encoded
     }
 
     private fun passwordPurpose(id: String): String = "$purposePrefix:$id:password"
+
+    private fun extraPurpose(id: String, suffix: String): String = "$purposePrefix:$id:$suffix"
 
     private class DecodedConnections<T>(
         val exposed: List<T>,

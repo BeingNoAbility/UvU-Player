@@ -21,7 +21,7 @@ class WebDavSource(
 ) : MediaSource {
 
     init {
-        require(!conn.credentialUnavailable) { "WebDAV 凭据不可用，请重新添加连接" }
+        require(!conn.credentialUnavailable) { "WebDAV credentials unavailable; please re-add the connection" }
     }
 
     override val kind: MediaSourceKind = MediaSourceKind.WEBDAV
@@ -33,6 +33,7 @@ class WebDavSource(
         username = conn.username,
         password = conn.password,
         cpuDispatcher = cpuDispatcher,
+        customHeaders = conn.customHeaders,
     )
 
     override suspend fun listFolder(path: String): List<MediaEntry> =

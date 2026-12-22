@@ -396,7 +396,7 @@ class MpvEngineActorConcurrencyContractTest {
             waitUntil { mpv.commands.count { it.firstOrNull() == "loadfile" } == i + 1 }
             val expectedMsg = "HTTP 403 Forbidden #$i"
             mpv.emitErrorLog("ffmpeg", expectedMsg)
-            mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+            mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR, MPVLib.MpvError.MPV_ERROR_LOADING_FAILED)
 
             val terminal = withTimeout(3_000L) { engine.awaitCurrentLoadTerminal() }
             assertEquals(PlaybackStatus.ERROR, terminal)
@@ -409,7 +409,7 @@ class MpvEngineActorConcurrencyContractTest {
         waitUntil { mpv.commands.lastOrNull() == listOf("loadfile", "https://example.test/good.mkv", "replace") }
         mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
         assertEquals(PlaybackStatus.READY, withTimeout(3_000L) { engine.awaitCurrentLoadTerminal() })
-        mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF, 0)
         engine.state.first { it.status == PlaybackStatus.ENDED && it.eof }
         assertNull(engine.state.value.error)
 
@@ -421,11 +421,11 @@ class MpvEngineActorConcurrencyContractTest {
 
         engine.beginSourceSwitch()
         mpv.emitErrorLog("ffmpeg", "Connection reset by abort")
-        mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_STOP, 0)
         engine.load("https://example.test/next_fail.mkv")
         waitUntil { mpv.commands.lastOrNull() == listOf("loadfile", "https://example.test/next_fail.mkv", "replace") }
         mpv.emitErrorLog("ffmpeg", "HTTP 404 Not Found")
-        mpv.emitEvent(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        mpv.emitEndFile(MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR, MPVLib.MpvError.MPV_ERROR_LOADING_FAILED)
         assertEquals(PlaybackStatus.ERROR, withTimeout(3_000L) { engine.awaitCurrentLoadTerminal() })
         assertEquals("ffmpeg: HTTP 404 Not Found", engine.state.value.error)
 
@@ -651,7 +651,7 @@ class MpvEngineActorConcurrencyContractTest {
             MPVLib.MpvError.MPV_ERROR_UNSUPPORTED,
         )
         assertEquals(PlaybackStatus.ERROR, engine.awaitCurrentLoadTerminal())
-        assertEquals("当前媒体格式不受支持", engine.state.value.error)
+        assertEquals("Current media format is not supported", engine.state.value.error)
 
         // (e) Unexpected STOP while awaitingFileLoad unblocks startPlaybackAt() cleanly instead of hanging
         engine.load("http://127.0.0.1/tok/aborted.mkv")

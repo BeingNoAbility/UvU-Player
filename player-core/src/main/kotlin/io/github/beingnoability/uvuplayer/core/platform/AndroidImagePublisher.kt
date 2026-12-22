@@ -6,6 +6,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import io.github.beingnoability.uvuplayer.core.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -18,7 +19,9 @@ suspend fun publishAndroidImage(
     mimeType: String,
     inputProvider: () -> InputStream,
 ): String = withContext(Dispatchers.IO) {
-    require(displayName.isNotBlank() && '/' !in displayName && '\\' !in displayName) { "图片文件名无效" }
+    require(displayName.isNotBlank() && '/' !in displayName && '\\' !in displayName) {
+        context.localizedStringOrFallback(R.string.player_err_image_invalid_name, "Invalid image file name")
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         publishToMediaStore(context, displayName, mimeType, inputProvider)
     } else {
@@ -41,17 +44,25 @@ private fun publishToMediaStore(
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        ?: error("无法在系统相册中创建图片")
+        ?: error(context.localizedStringOrFallback(R.string.player_err_image_create_gallery, "Failed to create image in system gallery"))
     try {
         resolver.openOutputStream(uri, "w")?.use { output ->
             inputProvider().use { input ->
-                check(input.copyTo(output) > 0L) { "图片内容为空" }
+                check(input.copyTo(output) > 0L) {
+                    context.localizedStringOrFallback(R.string.player_err_image_empty, "Image content is empty")
+                }
             }
-        } ?: error("无法写入系统相册")
+        } ?: error(context.localizedStringOrFallback(R.string.player_err_image_write_gallery, "Failed to write to system gallery"))
         check(resolver.update(uri, ContentValues().apply {
             put(MediaStore.Images.Media.IS_PENDING, 0)
-        }, null, null) > 0) { "无法发布系统相册图片" }
-        return "图片/UvU-Player/$displayName"
+        }, null, null) > 0) {
+            context.localizedStringOrFallback(R.string.player_err_image_publish_gallery, "Failed to publish image to system gallery")
+        }
+        return context.localizedStringOrFallback(
+            R.string.player_screenshot_gallery_path,
+            "Pictures/UvU-Player/$displayName",
+            displayName,
+        )
     } catch (error: Throwable) {
         resolver.delete(uri, null, null)
         throw error
@@ -67,18 +78,32 @@ private fun publishToLegacyPictures(
     val directory = File(
         context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir,
         "UvU-Player",
-    ).apply { check(exists() || mkdirs()) { "无法创建图片目录" } }
+    ).apply {
+        check(exists() || mkdirs()) {
+            context.localizedStringOrFallback(R.string.player_err_image_create_dir, "Failed to create image directory")
+        }
+    }
     val destination = File(directory, displayName)
     val part = File(directory, ".$displayName.part")
     try {
         inputProvider().use { input ->
-            part.outputStream().use { output -> check(input.copyTo(output) > 0L) { "图片内容为空" } }
+            part.outputStream().use { output ->
+                check(input.copyTo(output) > 0L) {
+                    context.localizedStringOrFallback(R.string.player_err_image_empty, "Image content is empty")
+                }
+            }
         }
-        check(part.length() > 0L) { "图片内容为空" }
-        if (destination.exists() && !destination.delete()) error("无法替换同名图片")
+        check(part.length() > 0L) {
+            context.localizedStringOrFallback(R.string.player_err_image_empty, "Image content is empty")
+        }
+        if (destination.exists() && !destination.delete()) {
+            error(context.localizedStringOrFallback(R.string.player_err_image_replace_existing, "Failed to replace existing image"))
+        }
         if (!part.renameTo(destination)) {
             part.copyTo(destination, overwrite = true)
-            check(part.delete()) { "无法清理图片临时文件" }
+            check(part.delete()) {
+                context.localizedStringOrFallback(R.string.player_err_image_cleanup_temp, "Failed to clean up temporary image file")
+            }
         }
         MediaScannerConnection.scanFile(
             context,

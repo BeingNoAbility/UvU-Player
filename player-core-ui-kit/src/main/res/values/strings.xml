@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uikit_theme_system">System</string>
+    <string name="uikit_theme_light">Light</string>
+    <string name="uikit_theme_dark">Dark</string>
+    <string name="uikit_collapse">Collapse</string>
+    <string name="uikit_expand">Expand</string>
+    <string name="uikit_advanced_options">Advanced options</string>
+    <string name="uikit_collapse_advanced">Collapse advanced options</string>
+    <string name="uikit_expand_advanced">Expand advanced options</string>
+    <string name="uikit_cancel">Cancel</string>
+    <string name="uikit_selected">Selected</string>
+    <string name="uikit_decrease">Decrease</string>
+    <string name="uikit_increase">Increase</string>
+    <string name="uikit_reset_default">Reset default</string>
+    <string name="uikit_save">Save</string>
+</resources>

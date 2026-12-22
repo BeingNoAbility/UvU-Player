@@ -1,6 +1,9 @@
 package io.github.beingnoability.uvuplayer.core.player
 
+import android.content.Context
 import dev.jdtech.mpv.MPVLib
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import kotlinx.coroutines.CancellationException
@@ -27,6 +30,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ln
+import kotlin.math.roundToInt
 
 /** 可测原生 mpv 句柄抽象（生产实现包装 libmpv-android [MPVLib]，JVM 契约测试可注入模拟实现）。 */
 internal interface NativeMpv {
@@ -141,6 +145,8 @@ internal object MpvConfigSpec {
         add("deband" to "no")
         add("audio-channels" to "7.1,5.1,stereo")
         add("audio-pitch-correction" to "yes")
+        add("volume-max" to "200")
+        add("audio-spdif" to resolveAudioSpdifOption(config.audioPassthroughMode))
         add("cache" to "yes")
         add("demuxer-seekable-cache" to "yes")
         add("cache-on-disk" to "no")
@@ -173,6 +179,13 @@ internal object MpvConfigSpec {
         appendSubtitleStyleStringProperties(this, config, previousConfig = null)
     }
 
+    internal fun resolveAudioSpdifOption(mode: AudioPassthroughMode): String = when (mode) {
+        AudioPassthroughMode.OFF -> ""
+        AudioPassthroughMode.AUTO,
+        AudioPassthroughMode.FORCE,
+        -> "ac3,eac3,dts,dts-hd,truehd"
+    }
+
     internal fun resolveEffectiveHwdec(requestedHwdec: String, profile: MpvLaunchProfile): String = when {
         // 实机实证：Android MediaCodec (`mediacodec-copy`) 剥离 DV Profile 5 NAL 62 RPU 侧数据，
         // 导致 libplacebo 无法重塑 IPTPQc2 而偏绿/紫；DV5_TONEMAP 固定走 FFmpeg 软解保留完整 RPU 交给 gpu-next MMR 重塑。
@@ -194,6 +207,9 @@ internal object MpvConfigSpec {
         }
         if (previousConfig == null || previousConfig.audioOutput != config.audioOutput) {
             add("ao" to config.audioOutput)
+        }
+        if (previousConfig == null || previousConfig.audioPassthroughMode != config.audioPassthroughMode) {
+            add("audio-spdif" to resolveAudioSpdifOption(config.audioPassthroughMode))
         }
         if (previousConfig == null || previousConfig.cacheSize != config.cacheSize) {
             val effectiveCacheMb = if (isConstrainedMemory) config.cacheSize.coerceAtMost(24) else config.cacheSize
@@ -232,6 +248,16 @@ internal object MpvConfigSpec {
         }
         if (previousConfig == null || previousConfig.subtitleBorderSize != config.subtitleBorderSize) {
             target += "sub-border-size" to config.subtitleBorderSize.toString()
+        }
+        if (previousConfig == null || previousConfig.subtitlePosition != config.subtitlePosition) {
+            target += "sub-pos" to config.subtitlePosition.coerceIn(0, 100).toString()
+        }
+        if (previousConfig == null || previousConfig.subtitleBackgroundBox != config.subtitleBackgroundBox) {
+            target += "sub-border-style" to if (config.subtitleBackgroundBox) "opaque-box" else "outline-and-shadow"
+            target += "sub-back-color" to if (config.subtitleBackgroundBox) "#99000000" else "#00000000"
+        }
+        if (previousConfig == null || previousConfig.secondarySubtitlePosition != config.secondarySubtitlePosition) {
+            target += "secondary-sub-pos" to config.secondarySubtitlePosition.coerceIn(0, 100).toString()
         }
     }
 }
@@ -272,6 +298,7 @@ internal class MpvEngineActor(
     private val isConstrainedMemory: () -> Boolean,
     private val logger: AppLogger?,
     @Suppress("UNUSED_PARAMETER") ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val androidContext: Context? = null,
 ) : NativeMpvEventSink {
 
     private val actorId = nextActorId.incrementAndGet()
@@ -304,6 +331,11 @@ internal class MpvEngineActor(
     private var phase: EnginePhase = EnginePhase.Idle
     private var launchProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW
     private var scaletempoActive: Boolean = false
+    private var nightDrcActive: Boolean = false
+    private var desiredVolume: Int? = null
+    private var desiredMuted: Boolean? = null
+    private var activeSecondarySubId: Int? = null
+    private var lastSubtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig()
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -543,11 +575,23 @@ internal class MpvEngineActor(
         }
 
         val mpv = runCatching { nativeFactory.create() }.getOrElse { err ->
-            failInit("无法创建兼容内核: ${err.message}")
+            val msg = err.message.orEmpty()
+            failInit(
+                androidContext?.localizedStringOrFallback(
+                    R.string.player_err_mpv_create_failed,
+                    "Failed to create compatibility engine: $msg",
+                    msg,
+                ) ?: "Failed to create compatibility engine: $msg",
+            )
             return
         }
         if (mpv == null) {
-            failInit("无法创建兼容内核 (MPVLib.create 返回 null)")
+            failInit(
+                androidContext?.localizedStringOrFallback(
+                    R.string.player_err_mpv_create_null,
+                    "Failed to create compatibility engine (MPVLib.create returned null)",
+                ) ?: "Failed to create compatibility engine (MPVLib.create returned null)",
+            )
             return
         }
 
@@ -577,6 +621,15 @@ internal class MpvEngineActor(
             phase = EnginePhase.Ready(mpv = mpv, profile = profile, config = config)
             launchProfile = profile
             scaletempoActive = false
+            if (nightDrcActive) {
+                rebuildAudioFiltersOnActor(mpv, config)
+            }
+            desiredVolume?.let { vol ->
+                runCatching { mpv.setPropertyDouble("volume", vol.toDouble()) }
+            }
+            desiredMuted?.let { muted ->
+                runCatching { mpv.setPropertyBoolean("mute", muted) }
+            }
             phaseSnapshot = EnginePhaseSnapshot.READY
 
             // Re-attach existing SurfaceSlot if SurfaceView arrived before init
@@ -587,7 +640,14 @@ internal class MpvEngineActor(
             runCatching { mpv.deactivateBridges() }
             runCatching { mpv.destroy() }
             activeNativeOwner = null
-            failInit("兼容内核初始化失败: ${err.message}")
+            val msg = err.message.orEmpty()
+            failInit(
+                androidContext?.localizedStringOrFallback(
+                    R.string.player_err_mpv_init_failed,
+                    "Compatibility engine initialization failed: $msg",
+                    msg,
+                ) ?: "Compatibility engine initialization failed: $msg",
+            )
         }
     }
 
@@ -669,7 +729,11 @@ internal class MpvEngineActor(
         if (ready == null) {
             preservedPendingStarts.forEach { it.completion.complete(false) }
             loadReadyGate.publishError {
-                _state.update { it.copy(status = PlaybackStatus.ERROR, error = "兼容内核尚未初始化", buffering = false) }
+                val errMsg = androidContext?.localizedStringOrFallback(
+                    R.string.player_err_mpv_not_initialized,
+                    "Compatibility engine is not initialized",
+                ) ?: "Compatibility engine is not initialized"
+                _state.update { it.copy(status = PlaybackStatus.ERROR, error = errMsg, buffering = false) }
             }
             return
         }
@@ -697,7 +761,9 @@ internal class MpvEngineActor(
         }
 
         runCatching {
-            // 切集清零原生字幕/音频延迟，防止上一集偏移静默串台到新剧集
+            // 切集清零原生字幕/音频延迟与副字幕状态，防止上一集偏移或内封第 2 轨串台到新剧集
+            activeSecondarySubId = null
+            ready.mpv.setPropertyString("secondary-sid", "no")
             ready.mpv.setPropertyDouble("sub-delay", 0.0)
             ready.mpv.setPropertyDouble("audio-delay", 0.0)
             if (!orderedChaptersPlaylistPath.isNullOrBlank()) {
@@ -707,13 +773,28 @@ internal class MpvEngineActor(
             } else {
                 ready.mpv.setPropertyString("ordered-chapters-files", "")
             }
+            val isHttpStream = url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)
+            // HTTP/回环桥流开启 FFmpeg 短时断网自动重连续播，避免 Wi-Fi 漫游或 SMB/WebDAV 瞬断直接报错退出
+            runCatching {
+                ready.mpv.setPropertyString(
+                    "stream-lavf-o",
+                    if (isHttpStream) "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4" else "",
+                )
+            }
             ready.mpv.setPropertyBoolean("pause", true)
             ready.nativeFileSlots.onNativeLoadDispatched()
             ready.mpv.command(arrayOf("loadfile", url, "replace"))
         }.onFailure { err ->
             loadReadyGate.publishError {
+                val msg = err.message.orEmpty()
+                val errMsg = androidContext?.localizedStringOrFallback(
+                    R.string.player_err_mpv_load_failed,
+                    "Load failed: $msg",
+                    msg,
+                ) ?: "Load failed: $msg"
                 _state.update {
-                    it.copy(status = PlaybackStatus.ERROR, error = "加载失败: ${err.message}", buffering = false)
+                    it.copy(status = PlaybackStatus.ERROR, error = errMsg, buffering = false)
                 }
             }
         }
@@ -850,30 +931,46 @@ internal class MpvEngineActor(
     }
 
     fun setVolumeOnActor(volume: Int) {
+        val clamped = volume.coerceIn(0, 200)
+        desiredVolume = clamped
         val ready = phase as? EnginePhase.Ready ?: return
-        runCatching { ready.mpv.setPropertyDouble("volume", volume.coerceIn(0, 100).toDouble()) }
+        runCatching { ready.mpv.setPropertyDouble("volume", clamped.toDouble()) }
     }
 
     fun setMutedOnActor(muted: Boolean) {
+        desiredMuted = muted
         val ready = phase as? EnginePhase.Ready ?: return
         runCatching { ready.mpv.setPropertyBoolean("mute", muted) }
     }
 
-    /** 倍速 `!= 1.0x` 才动态挂载 `scaletempo2`，默认 `1.0x` 卸下滤镜节省 32 位电视 CPU。 */
+    fun setNightAudioDrcOnActor(enabled: Boolean) {
+        nightDrcActive = enabled
+        val ready = phase as? EnginePhase.Ready ?: return
+        rebuildAudioFiltersOnActor(ready.mpv, ready.config)
+    }
+
+    /** 倍速 `!= 1.0x` 才动态挂载 `scaletempo2`，默认 `1.0x` 卸下滤镜节省 32 位电视 CPU；与夜间 DRC 统一编排。 */
     fun setRateOnActor(rate: Float) {
         val ready = phase as? EnginePhase.Ready ?: return
         val clamped = rate.coerceIn(0.25f, 8.0f)
         val needFilter = kotlin.math.abs(clamped - 1.0f) > 0.01f
         if (needFilter != scaletempoActive) {
-            val afVal = if (needFilter) {
-                "scaletempo2=min-speed=${ready.config.minSpeed}:max-speed=${ready.config.maxSpeed}"
-            } else {
-                ""
-            }
-            runCatching { ready.mpv.setPropertyString("af", afVal) }
             scaletempoActive = needFilter
+            rebuildAudioFiltersOnActor(ready.mpv, ready.config)
         }
         runCatching { ready.mpv.setPropertyDouble("speed", clamped.toDouble()) }
+    }
+
+    private fun rebuildAudioFiltersOnActor(mpv: NativeMpv, config: PlayerConfig) {
+        val filters = buildList {
+            if (scaletempoActive) {
+                add("scaletempo2=min-speed=${config.minSpeed}:max-speed=${config.maxSpeed}")
+            }
+            if (nightDrcActive) {
+                add("lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5.0]")
+            }
+        }.joinToString(",")
+        runCatching { mpv.setPropertyString("af", filters) }
     }
 
     fun setAudioTrackOnActor(id: Int) {
@@ -904,7 +1001,57 @@ internal class MpvEngineActor(
         runCatching { ready.mpv.command(args) }
     }
 
+    /**
+     * 原生设置或清除副字幕（`sub-add <path> auto` + `secondary-sid` + `secondary-sub-pos`）：
+     * 替换时先 `sub-remove` 旧外挂副字幕轨，避免 track-list 无限膨胀；
+     * `secondary-sub-ass-override` 按能力 `runCatching` 防旧版 libmpv 报错。
+     */
+    fun setSecondarySubtitleOnActor(pathOrUrl: String?, title: String?) {
+        val ready = phase as? EnginePhase.Ready ?: return
+        val mpv = ready.mpv
+        activeSecondarySubId?.let { prevId ->
+            runCatching { mpv.setPropertyString("secondary-sid", "no") }
+            runCatching { mpv.command(arrayOf("sub-remove", prevId.toString())) }
+            activeSecondarySubId = null
+        }
+        if (pathOrUrl.isNullOrBlank()) {
+            runCatching { mpv.setPropertyString("secondary-sid", "no") }
+            refreshTracksOnActor(mpv)
+            return
+        }
+        val existingSubIds = collectSubTrackIdsOnActor(mpv)
+        val args = if (!title.isNullOrBlank()) {
+            arrayOf("sub-add", pathOrUrl, "auto", title)
+        } else {
+            arrayOf("sub-add", pathOrUrl, "auto")
+        }
+        runCatching { mpv.command(args) }
+        val updatedSubIds = collectSubTrackIdsOnActor(mpv)
+        val newSubId = updatedSubIds.lastOrNull { it !in existingSubIds } ?: updatedSubIds.lastOrNull()
+        if (newSubId != null) {
+            activeSecondarySubId = newSubId
+            runCatching { mpv.setPropertyString("secondary-sid", newSubId.toString()) }
+            runCatching {
+                mpv.setPropertyString("secondary-sub-pos", lastSubtitleStyle.secondaryPosition.coerceIn(0, 100).toString())
+            }
+            runCatching { mpv.setPropertyString("secondary-sub-ass-override", "force") }
+        }
+        refreshTracksOnActor(mpv)
+    }
+
+    private fun collectSubTrackIdsOnActor(mpv: NativeMpv): List<Int> {
+        val count = runCatching { mpv.getPropertyInt("track-list/count") }.getOrNull() ?: return emptyList()
+        val ids = ArrayList<Int>()
+        for (i in 0 until count.coerceAtMost(128)) {
+            if (runCatching { mpv.getPropertyString("track-list/$i/type") }.getOrNull() == "sub") {
+                runCatching { mpv.getPropertyInt("track-list/$i/id") }.getOrNull()?.let { ids += it }
+            }
+        }
+        return ids
+    }
+
     fun applySubtitleStyleOnActor(style: SubtitleStyleConfig) {
+        lastSubtitleStyle = style
         val ready = phase as? EnginePhase.Ready ?: return
         runCatching {
             if (style.font.isNotBlank()) ready.mpv.setPropertyString("sub-font", style.font)
@@ -914,6 +1061,40 @@ internal class MpvEngineActor(
             ready.mpv.setPropertyString("sub-border-size", style.borderSize.toString())
             ready.mpv.setPropertyBoolean("sub-bold", style.bold)
             ready.mpv.setPropertyString("sub-ass-override", style.styleOverride)
+            ready.mpv.setPropertyString("sub-pos", style.position.coerceIn(0, 100).toString())
+            ready.mpv.setPropertyString("secondary-sub-pos", style.secondaryPosition.coerceIn(0, 100).toString())
+        }
+        runCatching {
+            ready.mpv.setPropertyString("sub-border-style", if (style.backgroundBox) "opaque-box" else "outline-and-shadow")
+        }
+        runCatching {
+            ready.mpv.setPropertyString("sub-back-color", if (style.backgroundBox) "#99000000" else "#00000000")
+        }
+        applyHdrSubtitleDimmingOnActor(ready.mpv, _mediaInfo.value?.hdrInfo?.isHDR == true, style)
+    }
+
+    /**
+     * HDR 字幕亮度压暗（兼容 ASS / PGS / SRT）：
+     * 优先使用 mpv 现代 `sub-hdr-peak`（以 ITU-R BT.2408 203 nits 漫反射白为 100% 基准缩放），
+     * 若当前构建不支持 `sub-hdr-peak` 则回退缩放 `sub-color`。
+     */
+    private fun applyHdrSubtitleDimmingOnActor(
+        mpv: NativeMpv,
+        isHdr: Boolean,
+        style: SubtitleStyleConfig,
+    ) {
+        val brightness = style.hdrBrightness.coerceIn(0.4f, 1.0f)
+        if (!isHdr) {
+            runCatching { mpv.setPropertyString("sub-hdr-peak", "auto") }
+            runCatching { mpv.setPropertyString("sub-color", style.color) }
+            runCatching { mpv.setPropertyString("sub-border-color", "#FF000000") }
+            return
+        }
+        val peakNits = (brightness * 203.0).roundToInt().coerceIn(80, 203)
+        runCatching { mpv.setPropertyString("sub-hdr-peak", peakNits.toString()) }
+        val supported = runCatching { mpv.getPropertyString("sub-hdr-peak") }.getOrNull() != null
+        if (!supported) {
+            runCatching { mpv.setPropertyString("sub-color", scaleHexColorLuminance(style.color, brightness)) }
         }
     }
 
@@ -1050,14 +1231,6 @@ internal class MpvEngineActor(
                     }
                 }
             }
-            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> {
-                // 兼容旧单测或旧版事件路径；libmpv 1.1.0 实际独占走 eventEndFile(reason, error)
-                handleMpvEndFile(
-                    ready = ready,
-                    reason = MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF,
-                    error = 0,
-                )
-            }
             MPVLib.MpvEvent.MPV_EVENT_SEEK -> {
                 hasUnconfirmedSeek = true
             }
@@ -1097,13 +1270,14 @@ internal class MpvEngineActor(
         val isStructuredError = reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR || error < 0
         val err = if (isStructuredError) {
             active?.recentMpvLoadError?.trim()?.takeIf { it.isNotEmpty() }
-                ?: describeMpvErrorCode(error)
+                ?: describeMpvErrorCode(error, androidContext)
         } else {
             resolveMpvEndFileError(
                 recentLoadError = active?.recentMpvLoadError,
                 awaitingFileLoad = active?.awaitingFileLoad == true,
                 replacingFile = false,
                 released = released,
+                context = androidContext,
             )
         }
 
@@ -1211,6 +1385,9 @@ internal class MpvEngineActor(
         val voName = if (ready.profile == MpvLaunchProfile.DV5_TONEMAP) "gpu-next" else "gpu"
         val isHw = !hwdec.isNullOrBlank() && hwdec != "no"
 
+        val audioFmt = runCatching { mpv.getPropertyString("audio-params/format") }.getOrNull().orEmpty()
+        val isSpdif = audioFmt.startsWith("spdif", ignoreCase = true)
+
         _mediaInfo.value = MediaInfo(
             title = runCatching { mpv.getPropertyString("media-title") }.getOrNull(),
             filePath = ready.activeLoad?.url,
@@ -1235,8 +1412,9 @@ internal class MpvEngineActor(
             engineKind = PlaybackEngineKind.MPV,
             decoderName = if (isHw) "mpv-$hwdec" else "mpv-sw ($vCodec)",
             isHardwareDecoded = isHw,
-            audioPassthroughActive = false,
+            audioPassthroughActive = isSpdif,
         )
+        applyHdrSubtitleDimmingOnActor(mpv, hdr?.isHDR == true, lastSubtitleStyle)
         if (PlaybackDiagLog.isEnabled() && w > 0 && h > 0) {
             val hdrLabel = when {
                 hdr?.colormatrix.equals("dolbyvision", ignoreCase = true) -> "dv5"
@@ -1265,17 +1443,21 @@ internal class MpvEngineActor(
 
     private fun refreshTracksOnActor(mpv: NativeMpv) {
         val count = runCatching { mpv.getPropertyInt("track-list/count") }.getOrNull() ?: return
+        val primarySid = runCatching { mpv.getPropertyInt("sid") }.getOrNull()
+        val secondaryId = activeSecondarySubId
         val videos = mutableListOf<TrackInfo>()
         val audios = mutableListOf<TrackInfo>()
         val subs = mutableListOf<TrackInfo>()
         for (i in 0 until count.coerceAtMost(128)) {
             val typeStr = runCatching { mpv.getPropertyString("track-list/$i/type") }.getOrNull() ?: continue
             val id = runCatching { mpv.getPropertyInt("track-list/$i/id") }.getOrNull() ?: continue
+            if (typeStr == "sub" && secondaryId != null && id == secondaryId) continue
             val title = runCatching { mpv.getPropertyString("track-list/$i/title") }.getOrNull()
             val lang = runCatching { mpv.getPropertyString("track-list/$i/lang") }.getOrNull()
             val codec = runCatching { mpv.getPropertyString("track-list/$i/codec") }.getOrNull()
             val external = runCatching { mpv.getPropertyBoolean("track-list/$i/external") }.getOrNull() == true
-            val selected = runCatching { mpv.getPropertyBoolean("track-list/$i/selected") }.getOrNull() == true
+            val rawSelected = runCatching { mpv.getPropertyBoolean("track-list/$i/selected") }.getOrNull() == true
+            val selected = if (typeStr == "sub" && primarySid != null) (id == primarySid) else rawSelected
             when (typeStr) {
                 "video" -> videos += TrackInfo(id, TrackType.VIDEO, title, lang, codec, external, selected)
                 "audio" -> audios += TrackInfo(id, TrackType.AUDIO, title, lang, codec, external, selected)
@@ -1289,8 +1471,15 @@ internal class MpvEngineActor(
         val count = runCatching { mpv.getPropertyInt("chapter-list/count") }.getOrNull() ?: return
         val list = ArrayList<ChapterInfo>(count.coerceAtMost(256))
         for (i in 0 until count.coerceAtMost(256)) {
+            val chapterNumber = i + 1
             val title = runCatching { mpv.getPropertyString("chapter-list/$i/title") }.getOrNull()
-                ?.takeIf { it.isNotBlank() } ?: "章节 ${i + 1}"
+                ?.takeIf { it.isNotBlank() }
+                ?: androidContext?.localizedStringOrFallback(
+                    R.string.player_chapter_default,
+                    "Chapter $chapterNumber",
+                    chapterNumber,
+                )
+                ?: "Chapter $chapterNumber"
             val timeSec = runCatching { mpv.getPropertyDouble("chapter-list/$i/time") }.getOrNull() ?: 0.0
             list += ChapterInfo(index = i, title = title, timeMs = (timeSec * 1000.0).toLong().coerceAtLeast(0L))
         }
@@ -1303,18 +1492,77 @@ internal class MpvEngineActor(
 
     companion object {
         private val nextActorId = AtomicLong(0L)
+
+        internal fun scaleHexColorLuminance(hex: String, factor: Float): String {
+            val clean = hex.trim().removePrefix("#")
+            val (a, r, g, b) = when (clean.length) {
+                8 -> listOf(
+                    clean.substring(0, 2).toIntOrNull(16) ?: 255,
+                    clean.substring(2, 4).toIntOrNull(16) ?: 255,
+                    clean.substring(4, 6).toIntOrNull(16) ?: 255,
+                    clean.substring(6, 8).toIntOrNull(16) ?: 255,
+                )
+                6 -> listOf(
+                    255,
+                    clean.substring(0, 2).toIntOrNull(16) ?: 255,
+                    clean.substring(2, 4).toIntOrNull(16) ?: 255,
+                    clean.substring(4, 6).toIntOrNull(16) ?: 255,
+                )
+                else -> listOf(255, 255, 255, 255)
+            }
+            val f = factor.coerceIn(0.4f, 1.0f)
+            val sr = (r * f).roundToInt().coerceIn(0, 255)
+            val sg = (g * f).roundToInt().coerceIn(0, 255)
+            val sb = (b * f).roundToInt().coerceIn(0, 255)
+            return "#%02X%02X%02X%02X".format(a, sr, sg, sb)
+        }
     }
 }
 
-/** 将 libmpv 1.1.0 `eventEndFile` 负错误码映射为清晰可读的中文用户提示（严禁硬编码魔数）。 */
-internal fun describeMpvErrorCode(error: Int): String = when (error) {
-    MPVLib.MpvError.MPV_ERROR_LOADING_FAILED -> "媒体打开或解封装失败"
-    MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED -> "音频输出初始化失败"
-    MPVLib.MpvError.MPV_ERROR_VO_INIT_FAILED -> "视频渲染初始化失败"
-    MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> "未找到可播放的音视频流"
-    MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT -> "无法识别的媒体格式"
-    MPVLib.MpvError.MPV_ERROR_UNSUPPORTED -> "当前媒体格式不受支持"
-    MPVLib.MpvError.MPV_ERROR_NOMEM -> "内存不足，无法继续播放"
-    MPVLib.MpvError.MPV_ERROR_GENERIC -> "兼容内核播放失败"
-    else -> if (error < 0) "兼容内核播放失败 (code=$error)" else "媒体打开失败"
+/** Maps libmpv 1.1.0 `eventEndFile` negative error codes to localized user-facing messages. */
+internal fun describeMpvErrorCode(error: Int, context: Context? = null): String = when (error) {
+    MPVLib.MpvError.MPV_ERROR_LOADING_FAILED -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_loading_failed,
+        "Failed to open or demux media",
+    ) ?: "Failed to open or demux media"
+    MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_ao_init,
+        "Audio output initialization failed",
+    ) ?: "Audio output initialization failed"
+    MPVLib.MpvError.MPV_ERROR_VO_INIT_FAILED -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_vo_init,
+        "Video renderer initialization failed",
+    ) ?: "Video renderer initialization failed"
+    MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_nothing,
+        "No playable audio or video streams found",
+    ) ?: "No playable audio or video streams found"
+    MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_unknown_format,
+        "Unrecognized media format",
+    ) ?: "Unrecognized media format"
+    MPVLib.MpvError.MPV_ERROR_UNSUPPORTED -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_unsupported,
+        "Current media format is not supported",
+    ) ?: "Current media format is not supported"
+    MPVLib.MpvError.MPV_ERROR_NOMEM -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_nomem,
+        "Out of memory; unable to continue playback",
+    ) ?: "Out of memory; unable to continue playback"
+    MPVLib.MpvError.MPV_ERROR_GENERIC -> context?.localizedStringOrFallback(
+        R.string.player_err_mpv_code_generic,
+        "Compatibility engine playback failed",
+    ) ?: "Compatibility engine playback failed"
+    else -> if (error < 0) {
+        context?.localizedStringOrFallback(
+            R.string.player_err_mpv_code_generic_with_code,
+            "Compatibility engine playback failed (code=$error)",
+            error,
+        ) ?: "Compatibility engine playback failed (code=$error)"
+    } else {
+        context?.localizedStringOrFallback(
+            R.string.player_err_mpv_code_open_failed,
+            "Failed to open media",
+        ) ?: "Failed to open media"
+    }
 }

@@ -3,7 +3,9 @@ package io.github.beingnoability.uvuplayer.bangumi.comment
 import io.github.beingnoability.uvuplayer.bangumi.BangumiImageUrlPolicy
 import io.github.beingnoability.uvuplayer.bangumi.bangumiContentImageUrlPolicy
 import io.github.beingnoability.uvuplayer.bangumi.bangumiImageRequestHeaders
-import io.github.beingnoability.uvuplayer.core.network.createStrictHttpClient
+import io.github.beingnoability.uvuplayer.comment.contract.CommentImageLoader
+import io.github.beingnoability.uvuplayer.comment.contract.CommentImageUrlDecision
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
@@ -125,7 +127,7 @@ internal class SafeBangumiImageRepository(
         val requireTrustedRedirects = if (policy.validateUrlPolicy) {
             val initialPolicy = bangumiContentImageUrlPolicy(currentUrl, allowedHosts)
             if (initialPolicy == BangumiImageUrlPolicy.REJECT) {
-                throw SafeBangumiImageException("${policy.label}地址不允许加载")
+                throw SafeBangumiImageException("${policy.label} URL is not allowed")
             }
             initialPolicy == BangumiImageUrlPolicy.AUTO_LOAD
         } else {
@@ -135,7 +137,7 @@ internal class SafeBangumiImageRepository(
 
         repeat(policy.maxRedirects + 1) { hop ->
             if (!visited.add(currentUrl)) {
-                throw SafeBangumiImageException("${policy.label}重定向形成循环")
+                throw SafeBangumiImageException("${policy.label} redirect loop detected")
             }
             var loadedBytes: ByteArray? = null
             client.prepareGet(currentUrl) {
@@ -146,54 +148,54 @@ internal class SafeBangumiImageRepository(
                     val location = response.headers[HttpHeaders.Location]
                     response.bodyAsChannel().cancel(null)
                     if (policy.maxRedirects == 0) {
-                        throw SafeBangumiImageException("${policy.label}请求失败：HTTP ${response.status.value}")
+                        throw SafeBangumiImageException("${policy.label} request failed: HTTP ${response.status.value}")
                     }
                     val target = resolveBangumiRedirect(currentUrl, location)
-                        ?: throw SafeBangumiImageException("${policy.label}重定向地址无效")
+                        ?: throw SafeBangumiImageException("${policy.label} redirect URL is invalid")
                     if (policy.validateUrlPolicy) {
                         val targetPolicy = bangumiContentImageUrlPolicy(target, allowedHosts)
                         if (
                             targetPolicy == BangumiImageUrlPolicy.REJECT ||
                             (requireTrustedRedirects && targetPolicy != BangumiImageUrlPolicy.AUTO_LOAD)
                         ) {
-                            throw SafeBangumiImageException("${policy.label}重定向目标不允许加载")
+                            throw SafeBangumiImageException("${policy.label} redirect target is not allowed")
                         }
                     }
                     if (hop == policy.maxRedirects) {
-                        throw SafeBangumiImageException("${policy.label}重定向次数超过上限")
+                        throw SafeBangumiImageException("${policy.label} exceeded maximum redirects")
                     }
                     currentUrl = target
                     return@execute
                 }
                 if (!response.status.isSuccess()) {
                     response.bodyAsChannel().cancel(null)
-                    throw SafeBangumiImageException("${policy.label}请求失败：HTTP ${response.status.value}")
+                    throw SafeBangumiImageException("${policy.label} request failed: HTTP ${response.status.value}")
                 }
                 val contentType = response.headers[HttpHeaders.ContentType].orEmpty().substringBefore(';').lowercase()
                 if (!contentType.startsWith("image/")) {
                     response.bodyAsChannel().cancel(null)
-                    throw SafeBangumiImageException("${policy.label}响应不是图片")
+                    throw SafeBangumiImageException("${policy.label} response is not an image")
                 }
                 val declaredLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                 if (declaredLength != null && declaredLength > policy.maxBytes) {
                     response.bodyAsChannel().cancel(null)
-                    throw SafeBangumiImageException("${policy.label}响应超过大小上限")
+                    throw SafeBangumiImageException("${policy.label} response exceeds size limit")
                 }
                 try {
                     loadedBytes = readLimitedImageBytes(response.bodyAsChannel(), policy.maxBytes)
                 } catch (_: ImageBytesLimitExceededException) {
-                    throw SafeBangumiImageException("${policy.label}响应超过大小上限")
+                    throw SafeBangumiImageException("${policy.label} response exceeds size limit")
                 }
             }
             loadedBytes?.let { return it }
         }
-        throw SafeBangumiImageException("${policy.label}重定向次数超过上限")
+        throw SafeBangumiImageException("${policy.label} exceeded maximum redirects")
     }
 }
 
 internal object BangumiImagePools {
     val AVATAR_POLICY = ImageFetchPolicy(
-        label = "头像",
+        label = "Avatar",
         maxBytes = 256 * 1024,
         maxEntries = 64,
         maxCacheWeightBytes = Long.MAX_VALUE,
@@ -204,7 +206,7 @@ internal object BangumiImagePools {
     )
 
     val CONTENT_POLICY = ImageFetchPolicy(
-        label = "内容图片",
+        label = "Content image",
         maxBytes = 2 * 1024 * 1024,
         maxEntries = 32,
         maxCacheWeightBytes = 16L * 1024L * 1024L,
@@ -224,14 +226,15 @@ internal object BangumiImagePools {
     private var customTlsOriginUrls: Set<String> = emptySet()
 
     private fun selectClient(allowCustomTls: Boolean): HttpClient {
-        val provider = hostClientProvider
+        val provider = requireNotNull(hostClientProvider) {
+            "BangumiImagePools HttpClientProvider has not been initialized via ExtensionHostServices"
+        }
         val proxy = activeProxyUrl?.takeIf { it.isNotBlank() }
         val origins = if (allowCustomTls) customTlsOriginUrls else emptySet()
-        return when {
-            provider != null && origins.isNotEmpty() ->
-                provider.createOriginScopedTlsClient(origins, followRedirects = false, proxyUrl = proxy)
-            provider != null -> provider.createStrictClient(followRedirects = false, proxyUrl = proxy)
-            else -> createStrictHttpClient()
+        return if (origins.isNotEmpty()) {
+            provider.createOriginScopedTlsClient(origins, followRedirects = false, proxyUrl = proxy)
+        } else {
+            provider.createStrictClient(followRedirects = false, proxyUrl = proxy)
         }
     }
 
@@ -253,6 +256,41 @@ internal object BangumiImagePools {
     suspend fun clearAllMemoryCaches() {
         avatar.clearMemoryCache()
         content.clearMemoryCache()
+    }
+}
+
+/** Bangumi 评论图片加载器适配器：向平台无关的评论 UI 提供头像/内容图缓存与 URL 策略判定。 */
+internal class BangumiCommentImageLoader : CommentImageLoader {
+    override suspend fun loadAvatar(url: String, allowCustomTls: Boolean): ByteArray? =
+        runSuspendCatching { BangumiImagePools.avatar.load(url, allowCustomTls = allowCustomTls) }.getOrNull()
+
+    override suspend fun loadContentImage(
+        url: String,
+        allowedHosts: Set<String>,
+        allowCustomTls: Boolean,
+    ): ByteArray = BangumiImagePools.content.load(url, allowedHosts, allowCustomTls = allowCustomTls)
+
+    override suspend fun shouldRestoreContentImage(
+        url: String,
+        allowedHosts: Set<String>,
+        allowCustomTls: Boolean,
+    ): Boolean = BangumiImagePools.content.shouldRestore(url, allowedHosts, allowCustomTls = allowCustomTls)
+
+    override suspend fun invalidateContentImage(
+        url: String,
+        allowedHosts: Set<String>,
+        allowCustomTls: Boolean,
+    ) {
+        BangumiImagePools.content.invalidate(url, allowedHosts, allowCustomTls = allowCustomTls)
+    }
+
+    override fun evaluateContentImagePolicy(
+        url: String,
+        allowedHosts: Set<String>,
+    ): CommentImageUrlDecision = when (bangumiContentImageUrlPolicy(url, allowedHosts)) {
+        BangumiImageUrlPolicy.AUTO_LOAD -> CommentImageUrlDecision.AUTO_LOAD
+        BangumiImageUrlPolicy.CLICK_TO_LOAD -> CommentImageUrlDecision.CLICK_TO_LOAD
+        BangumiImageUrlPolicy.REJECT -> CommentImageUrlDecision.REJECT
     }
 }
 

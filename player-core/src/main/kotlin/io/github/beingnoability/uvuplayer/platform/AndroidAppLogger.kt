@@ -258,7 +258,7 @@ class AndroidAppLogger private constructor(
                 source = Source.APP,
                 level = "warn",
                 tagField = "[logger]",
-                text = "日志队列已满，丢弃 app=$app mpv=$mpv 条（保留旧项、丢弃新项）",
+                text = "Log queue full; dropped app=$app mpv=$mpv entries (kept older entries, dropped newer ones)",
             ),
         )
     }
@@ -361,7 +361,7 @@ class AndroidAppLogger private constructor(
         val cutoff = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault())
             .toLocalDate().minusDays(AppLogger.LOG_RETENTION_DAYS.toLong())
         val files = runCatching { dir.listFiles() }.getOrElse { error ->
-            appEvent("logger", "保留期清理枚举日志目录失败: ${error.message}", LogLevel.WARN)
+            appEvent("logger", "Failed to list log directory during retention cleanup: ${error.message}", LogLevel.WARN)
             return
         }
         files.forEach { file ->
@@ -370,7 +370,7 @@ class AndroidAppLogger private constructor(
             if (!fileDate.isBefore(cutoff)) return@forEach
             val deleted = runCatching { file.delete() }.getOrDefault(false)
             if (!deleted) {
-                appEvent("logger", "删除过期日志失败: $name", LogLevel.WARN)
+                appEvent("logger", "Failed to delete expired log file: $name", LogLevel.WARN)
             }
         }
     }

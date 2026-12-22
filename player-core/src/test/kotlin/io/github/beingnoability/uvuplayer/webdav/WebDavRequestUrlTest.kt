@@ -37,7 +37,7 @@ class WebDavRequestUrlTest {
         val error = assertFailsWith<WebDavException> {
             buildWebDavRequestUrl(baseUrl = "https://host/dav", path = "https://evil/dav/x")
         }
-        assertTrue(error.message.orEmpty().contains("跨源"), "错误文案应说明跨源拒绝: $error")
+        assertTrue(error.message.orEmpty().contains("cross-origin"), "Error message should explain cross-origin rejection: $error")
     }
 
     @Test
@@ -61,7 +61,7 @@ class WebDavRequestUrlTest {
         val error = assertFailsWith<WebDavException> {
             buildWebDavRequestUrl(baseUrl = "https://host/dav", path = "https://injected:token@host/dav/x")
         }
-        assertTrue(error.message.orEmpty().contains("凭据"), "错误文案应说明凭据拒绝: $error")
+        assertTrue(error.message.orEmpty().contains("credentials"), "Error message should explain credentials rejection: $error")
     }
 
     // 以下为既有行为的回归锚(修复不得改变)

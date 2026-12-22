@@ -47,13 +47,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.platform.AndroidImportedFont
 import io.github.beingnoability.uvuplayer.platform.SystemFonts
@@ -144,18 +147,32 @@ fun SubtitleFontsSlot(
                     runSuspendCatching {
                         repository.update { it.copy(subtitleFont = name, subtitleFontDir = dir) }
                     }.onSuccess { refreshToken++ }
-                        .onFailure { err -> errorMessage = "保存字体设置失败：${err.message ?: err.javaClass.simpleName}" }
+                        .onFailure { err ->
+                            val detail = err.message ?: err.javaClass.simpleName
+                            errorMessage = context.localizedStringOrFallback(
+                                R.string.ui_fonts_save_failed,
+                                "Failed to save font setting: $detail",
+                                detail,
+                            )
+                        }
                 }.onFailure { err ->
-                    errorMessage = "导入字体失败：${err.message ?: err.javaClass.simpleName}"
+                    val detail = err.message ?: err.javaClass.simpleName
+                    errorMessage = context.localizedStringOrFallback(
+                        R.string.ui_fonts_import_failed,
+                        "Failed to import font: $detail",
+                        detail,
+                    )
                 }
             }
         }
     }
 
-    val currentLabel = state.subtitleFont.ifBlank { "系统默认" }
+    val currentLabel = state.subtitleFont.ifBlank { stringResource(R.string.ui_fonts_system_default) }
     UvUPickerRow(
-        title = "字幕字体",
-        subtitle = if (state.subtitleFontDir != null) "已使用导入字体" else "跟随播放器默认或系统字体",
+        title = stringResource(R.string.ui_fonts_title),
+        subtitle = stringResource(
+            if (state.subtitleFontDir != null) R.string.ui_fonts_using_imported else R.string.ui_fonts_using_system,
+        ),
         valueLabel = currentLabel,
         onClick = { showPicker = true },
     )
@@ -164,39 +181,40 @@ fun SubtitleFontsSlot(
         val filteredSystem = remember(systemFonts, state.subtitleFont) {
             filterUsableSubtitleFonts(systemFonts, state.subtitleFont)
         }
-        val choices = remember(importedFonts, filteredSystem, fontDirPath) {
-            buildList {
+        val defaultOptionLabel = stringResource(R.string.ui_fonts_default_option_label)
+        val defaultOptionSubtitle = stringResource(R.string.ui_fonts_default_option_subtitle)
+        val systemFontSubtitle = stringResource(R.string.ui_fonts_system_subtitle)
+        val choices = buildList {
+            add(
+                FontChoiceItem(
+                    key = "default",
+                    label = defaultOptionLabel,
+                    subtitle = defaultOptionSubtitle,
+                    fontFamily = "",
+                    fontDir = null,
+                ),
+            )
+            importedFonts.forEach { font ->
                 add(
                     FontChoiceItem(
-                        key = "default",
-                        label = "系统默认（自动回落）",
-                        subtitle = "留空由播放内核自动回落",
-                        fontFamily = "",
+                        key = "imp:${font.fileName}:${font.family}",
+                        label = font.family,
+                        subtitle = stringResource(R.string.ui_fonts_imported_subtitle, font.fileName),
+                        fontFamily = font.family,
+                        fontDir = fontDirPath,
+                    ),
+                )
+            }
+            filteredSystem.forEach { name ->
+                add(
+                    FontChoiceItem(
+                        key = "sys:$name",
+                        label = name,
+                        subtitle = systemFontSubtitle,
+                        fontFamily = name,
                         fontDir = null,
                     ),
                 )
-                importedFonts.forEach { font ->
-                    add(
-                        FontChoiceItem(
-                            key = "imp:${font.fileName}:${font.family}",
-                            label = font.family,
-                            subtitle = "已导入 · ${font.fileName}",
-                            fontFamily = font.family,
-                            fontDir = fontDirPath,
-                        ),
-                    )
-                }
-                filteredSystem.forEach { name ->
-                    add(
-                        FontChoiceItem(
-                            key = "sys:$name",
-                            label = name,
-                            subtitle = "系统字体",
-                            fontFamily = name,
-                            fontDir = null,
-                        ),
-                    )
-                }
             }
         }
 
@@ -212,8 +230,10 @@ fun SubtitleFontsSlot(
                 launcher = pickFontLauncher,
                 mimeTypes = arrayOf("font/ttf", "font/otf", "font/collection", "application/octet-stream"),
                 onUnavailable = {
-                    errorMessage =
-                        "当前设备缺少系统文件选择器，可直接选用列表中的系统字体。"
+                    errorMessage = context.localizedStringOrFallback(
+                        R.string.ui_fonts_no_file_picker,
+                        "No system file picker on this device; choose a system font from the list instead.",
+                    )
                 },
             )
         }
@@ -225,7 +245,14 @@ fun SubtitleFontsSlot(
                     repository.update { it.copy(subtitleFont = "", subtitleFontDir = null) }
                 }
                 result.onSuccess { refreshToken++ }
-                    .onFailure { err -> errorMessage = "清除字体失败：${err.message ?: err.javaClass.simpleName}" }
+                    .onFailure { err ->
+                        val detail = err.message ?: err.javaClass.simpleName
+                        errorMessage = context.localizedStringOrFallback(
+                            R.string.ui_fonts_clear_failed,
+                            "Failed to clear fonts: $detail",
+                            detail,
+                        )
+                    }
             }
         }
 
@@ -286,7 +313,7 @@ fun SubtitleFontsSlot(
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已选中",
+                                    contentDescription = stringResource(R.string.ui_selected_cd),
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -306,7 +333,7 @@ fun SubtitleFontsSlot(
                                 onClick = onImportClick,
                                 modifier = Modifier.tvFocusHighlight(),
                             ) {
-                                Text("导入 .ttf/.otf 字体")
+                                Text(stringResource(R.string.ui_fonts_import_button))
                             }
                         }
                         if (importedFonts.isNotEmpty()) {
@@ -314,7 +341,7 @@ fun SubtitleFontsSlot(
                                 onClick = onClearImportedClick,
                                 modifier = Modifier.tvFocusHighlight(),
                             ) {
-                                Text("清除导入")
+                                Text(stringResource(R.string.ui_fonts_clear_imported))
                             }
                         }
                     }
@@ -337,7 +364,7 @@ fun SubtitleFontsSlot(
                 ) {
                     Column(modifier = Modifier.padding(vertical = 20.dp)) {
                         Text(
-                            text = "选择字幕字体",
+                            text = stringResource(R.string.ui_fonts_picker_title),
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 24.dp),
                         )
@@ -348,7 +375,7 @@ fun SubtitleFontsSlot(
                             horizontalArrangement = Arrangement.End,
                         ) {
                             TextButton(onClick = { showPicker = false }, modifier = Modifier.tvFocusHighlight()) {
-                                Text("关闭")
+                                Text(stringResource(R.string.ui_action_close))
                             }
                         }
                     }
@@ -367,7 +394,7 @@ fun SubtitleFontsSlot(
                         .padding(bottom = 12.dp),
                 ) {
                     Text(
-                        text = "选择字幕字体",
+                        text = stringResource(R.string.ui_fonts_picker_title),
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
@@ -381,11 +408,11 @@ fun SubtitleFontsSlot(
     errorMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { errorMessage = null },
-            title = { Text("字幕字体提示") },
+            title = { Text(stringResource(R.string.ui_fonts_alert_title)) },
             text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = { errorMessage = null }, modifier = Modifier.tvFocusHighlight()) {
-                    Text("确定")
+                    Text(stringResource(R.string.ui_action_ok))
                 }
             },
         )

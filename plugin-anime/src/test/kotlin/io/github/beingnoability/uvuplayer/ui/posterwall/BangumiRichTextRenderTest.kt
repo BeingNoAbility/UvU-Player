@@ -3,8 +3,13 @@ package io.github.beingnoability.uvuplayer.ui.posterwall
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiRichTextNode
-import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiTextStyle
+import io.github.beingnoability.uvuplayer.bangumi.BangumiImageUrlPolicy
+import io.github.beingnoability.uvuplayer.bangumi.OFFICIAL_BANGUMI_ENDPOINTS
+import io.github.beingnoability.uvuplayer.bangumi.bangumiContentImageUrlPolicy
+import io.github.beingnoability.uvuplayer.bangumi.comment.bangumiEmojiImagePath
+import io.github.beingnoability.uvuplayer.comment.contract.CommentImageUrlDecision
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichTextNode
+import io.github.beingnoability.uvuplayer.comment.contract.CommentTextStyle
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,17 +20,24 @@ private const val INLINE_CONTENT_TAG = "androidx.compose.foundation.text.inlineC
 
 class BangumiRichTextRenderTest {
 
-    private fun text(value: String) = BangumiRichTextNode.Text(value)
-    private fun emoji(code: String) = BangumiRichTextNode.Emoji(code)
-    private fun img(url: String?) = BangumiRichTextNode.ImagePlaceholder(url)
-    private fun spoiler(vararg children: BangumiRichTextNode) =
-        BangumiRichTextNode.Styled(BangumiTextStyle.SPOILER, children.toList())
+    private fun text(value: String) = CommentRichTextNode.Text(value)
+    private fun emoji(code: String) = CommentRichTextNode.Emoji(code)
+    private fun img(url: String?) = CommentRichTextNode.ImagePlaceholder(url)
+    private fun spoiler(vararg children: CommentRichTextNode) =
+        CommentRichTextNode.Styled(CommentTextStyle.SPOILER, children.toList())
 
-    private fun quote(vararg children: BangumiRichTextNode) =
-        BangumiRichTextNode.Styled(BangumiTextStyle.QUOTE, children.toList())
+    private fun quote(vararg children: CommentRichTextNode) =
+        CommentRichTextNode.Styled(CommentTextStyle.QUOTE, children.toList())
 
     private fun inlineIds(annotated: AnnotatedString): List<String> =
         annotated.getStringAnnotations(INLINE_CONTENT_TAG, 0, annotated.length).map { it.item }
+
+    private fun bangumiImagePolicy(url: String): CommentImageUrlDecision =
+        when (bangumiContentImageUrlPolicy(url, OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts)) {
+            BangumiImageUrlPolicy.AUTO_LOAD -> CommentImageUrlDecision.AUTO_LOAD
+            BangumiImageUrlPolicy.CLICK_TO_LOAD -> CommentImageUrlDecision.CLICK_TO_LOAD
+            BangumiImageUrlPolicy.REJECT -> CommentImageUrlDecision.REJECT
+        }
 
     @Test
     fun `顶层图片在文本间切分为三段`() {
@@ -72,8 +84,8 @@ class BangumiRichTextRenderTest {
         val nested = img("https://lain.bgm.tv/pic/n.png")
         val segments = splitRichTextSegments(listOf(quote(nested)))
         val part = assertIs<RichTextSegment.TextPart>(segments.single())
-        val styled = assertIs<BangumiRichTextNode.Styled>(part.nodes.single())
-        assertEquals(BangumiTextStyle.QUOTE, styled.style)
+        val styled = assertIs<CommentRichTextNode.Styled>(part.nodes.single())
+        assertEquals(CommentTextStyle.QUOTE, styled.style)
         assertEquals(nested, styled.children.single())
     }
 
@@ -82,8 +94,8 @@ class BangumiRichTextRenderTest {
         val nested = img("https://lain.bgm.tv/pic/n.png")
         val segments = splitRichTextSegments(listOf(spoiler(nested)))
         val part = assertIs<RichTextSegment.TextPart>(segments.single())
-        val styled = assertIs<BangumiRichTextNode.Styled>(part.nodes.single())
-        assertEquals(BangumiTextStyle.SPOILER, styled.style)
+        val styled = assertIs<CommentRichTextNode.Styled>(part.nodes.single())
+        assertEquals(CommentTextStyle.SPOILER, styled.style)
         assertEquals(nested, styled.children.single())
     }
 
@@ -103,7 +115,7 @@ class BangumiRichTextRenderTest {
 
     @Test
     fun `bgm24 入槽且拼接站内路径`() {
-        val slots = collectEmojiSlots(listOf(emoji("bgm24")), "https://lain.bgm.tv")
+        val slots = collectEmojiSlots(listOf(emoji("bgm24")), "https://lain.bgm.tv", ::bangumiEmojiImagePath)
         assertEquals(1, slots.size)
         assertEquals("emoji-0", slots.single().contentId)
         assertEquals("bgm24", slots.single().code)
@@ -112,13 +124,17 @@ class BangumiRichTextRenderTest {
 
     @Test
     fun `无效区间与畸形表情码不入槽`() {
-        val slots = collectEmojiSlots(listOf(emoji("bgm150"), emoji("musume_119"), emoji("bgm24a")), "https://lain.bgm.tv")
+        val slots = collectEmojiSlots(
+            listOf(emoji("bgm150"), emoji("musume_119"), emoji("bgm24a")),
+            "https://lain.bgm.tv",
+            ::bangumiEmojiImagePath,
+        )
         assertTrue(slots.isEmpty())
     }
 
     @Test
     fun `同 code 重复出现各自独立槽`() {
-        val slots = collectEmojiSlots(listOf(emoji("bgm24"), emoji("bgm24")), "https://lain.bgm.tv")
+        val slots = collectEmojiSlots(listOf(emoji("bgm24"), emoji("bgm24")), "https://lain.bgm.tv", ::bangumiEmojiImagePath)
         assertEquals(2, slots.size)
         assertEquals(listOf("emoji-0", "emoji-1"), slots.map { it.contentId })
         assertEquals(slots[0].url, slots[1].url)
@@ -126,39 +142,41 @@ class BangumiRichTextRenderTest {
 
     @Test
     fun `base 带尾斜杠不产生双斜杠`() {
-        val slots = collectEmojiSlots(listOf(emoji("bgm24")), "https://lain.bgm.tv/")
+        val slots = collectEmojiSlots(listOf(emoji("bgm24")), "https://lain.bgm.tv/", ::bangumiEmojiImagePath)
         assertEquals("https://lain.bgm.tv/img/smiles/tv/01.gif", slots.single().url)
     }
 
     @Test
     fun `槽位按全树先序产出且无效表情不占槽`() {
         val nodes = listOf(spoiler(emoji("bgm150"), emoji("bgm24")), emoji("bgm25"))
-        val slots = collectEmojiSlots(nodes, "https://lain.bgm.tv")
+        val slots = collectEmojiSlots(nodes, "https://lain.bgm.tv", ::bangumiEmojiImagePath)
         assertEquals(listOf("bgm24", "bgm25"), slots.map { it.code })
         assertEquals(listOf("emoji-0", "emoji-1"), slots.map { it.contentId })
     }
 
-    private fun build(nodes: List<BangumiRichTextNode>, revealSpoiler: Boolean): AnnotatedString =
+    private fun build(nodes: List<CommentRichTextNode>, revealSpoiler: Boolean): AnnotatedString =
         buildRichTextAnnotatedString(
             nodes = nodes,
             revealSpoiler = revealSpoiler,
-            emojiSlots = collectEmojiSlots(nodes, "https://lain.bgm.tv"),
+            emojiSlots = collectEmojiSlots(nodes, "https://lain.bgm.tv", ::bangumiEmojiImagePath),
             onSurfaceVariant = Color(0xFF444444),
             surfaceVariant = Color(0xFF222222),
+            evaluateImagePolicy = ::bangumiImagePolicy,
+            resolveEmojiPath = ::bangumiEmojiImagePath,
         )
 
     @Test
     fun `spoiler 隐藏时其后可见表情 id 不错位`() {
         val nodes = listOf(spoiler(emoji("bgm24")), emoji("bgm25"), emoji("bgm26"))
         val hidden = build(nodes, revealSpoiler = false)
-        assertTrue(hidden.text.contains("[点击显示剧透]"))
+        assertTrue(hidden.text.contains("[Tap to reveal spoiler]"))
         assertFalse(hidden.text.contains("(bgm24)"))
         assertTrue(hidden.text.contains("(bgm25)"))
         assertTrue(hidden.text.contains("(bgm26)"))
         assertEquals(listOf("emoji-1", "emoji-2"), inlineIds(hidden))
 
         val revealed = build(nodes, revealSpoiler = true)
-        assertFalse(revealed.text.contains("[点击显示剧透]"))
+        assertFalse(revealed.text.contains("[Tap to reveal spoiler]"))
         assertEquals(listOf("emoji-0", "emoji-1", "emoji-2"), inlineIds(revealed))
     }
 
@@ -166,7 +184,7 @@ class BangumiRichTextRenderTest {
     fun `spoiler 隐藏时不含子树文本内容`() {
         val nodes = listOf(spoiler(text("秘密内容"), emoji("bgm24")), text("可见"))
         val hidden = build(nodes, revealSpoiler = false)
-        assertTrue(hidden.text.contains("[点击显示剧透]"))
+        assertTrue(hidden.text.contains("[Tap to reveal spoiler]"))
         assertFalse(hidden.text.contains("秘密内容"))
         assertTrue(hidden.text.contains("可见"))
         assertTrue(inlineIds(hidden).isEmpty())
@@ -196,8 +214,8 @@ class BangumiRichTextRenderTest {
     fun `嵌套图片占位渲染为图片文本`() {
         val nodes = listOf(quote(img("https://lain.bgm.tv/pic/n.png")), img(null))
         val annotated = build(nodes, revealSpoiler = false)
-        assertTrue(annotated.text.contains("[图片]"))
-        assertTrue(annotated.text.contains("[无效图片]"))
+        assertTrue(annotated.text.contains("[Image]"))
+        assertTrue(annotated.text.contains("[Invalid image]"))
         assertTrue(inlineIds(annotated).isEmpty())
     }
 
@@ -221,14 +239,14 @@ class BangumiRichTextRenderTest {
     fun `长文本跨多节点截断且截断点补省略号`() {
         val result = truncatedRichTextNodes(listOf(text("aaaa"), text("bbbb")), maxChars = 3)
         assertEquals(1, result.size)
-        assertEquals("aaa…", assertIs<BangumiRichTextNode.Text>(result.single()).value)
+        assertEquals("aaa…", assertIs<CommentRichTextNode.Text>(result.single()).value)
     }
 
     @Test
     fun `截断点恰在节点边界时最后一个Text补省略号`() {
         val result = truncatedRichTextNodes(listOf(text("ab"), text("cde")), maxChars = 2)
         assertEquals(1, result.size)
-        assertEquals("ab…", assertIs<BangumiRichTextNode.Text>(result.single()).value)
+        assertEquals("ab…", assertIs<CommentRichTextNode.Text>(result.single()).value)
     }
 
     @Test
@@ -241,9 +259,9 @@ class BangumiRichTextRenderTest {
     @Test
     fun `完全超预算的Styled节点被丢弃`() {
         val result = truncatedRichTextNodes(listOf(text("aa"), quote(text("bb")), text("c")), maxChars = 2)
-        assertTrue(result.none { it is BangumiRichTextNode.Styled })
+        assertTrue(result.none { it is CommentRichTextNode.Styled })
         assertEquals(1, result.size)
-        assertEquals("aa…", assertIs<BangumiRichTextNode.Text>(result.single()).value)
+        assertEquals("aa…", assertIs<CommentRichTextNode.Text>(result.single()).value)
     }
 
     @Test
@@ -251,6 +269,7 @@ class BangumiRichTextRenderTest {
         val segmented = splitRichTextSegmentsWithSlots(
             listOf(text("哈哈"), emoji("bgm38"), img("https://lain.bgm.tv/pic/a.png"), text("草"), emoji("bgm24")),
             emojiBaseUrl = "https://lain.bgm.tv",
+            resolveEmojiPath = ::bangumiEmojiImagePath,
         )
         assertEquals(3, segmented.size)
         val slots = segmented.flatMap { it.emojiSlots }
@@ -294,7 +313,7 @@ class BangumiRichTextRenderTest {
         assertEquals(null, parseSafeExternalHttpUrl(""))
 
         val nodes = listOf(
-            BangumiRichTextNode.Link("https://bgm.tv/subject/1", listOf(text("条目"))),
+            CommentRichTextNode.Link("https://bgm.tv/subject/1", listOf(text("条目"))),
             text(" "),
             spoiler(text("剧透内容")),
         )
@@ -329,11 +348,10 @@ class BangumiRichTextRenderTest {
         assertEquals(null, parseSafeExternalHttpUrl("https://user:pass@bgm.tv/subject/1"))
         assertEquals(null, parseSafeExternalHttpUrl("https://bgm.tv/" + "a".repeat(2050)))
 
-        // 1) [mask] 内嵌 [url] 展开态：外链与 [收起剧透] 区间完全互不重叠
         val spoilerWithLink = listOf(
             spoiler(
                 text("剧透前置 "),
-                BangumiRichTextNode.Link("https://bgm.tv/subject/400602", listOf(text("参考条目"))),
+                CommentRichTextNode.Link("https://bgm.tv/subject/400602", listOf(text("参考条目"))),
             ),
         )
         val revealed = buildRichTextAnnotatedString(
@@ -352,11 +370,10 @@ class BangumiRichTextRenderTest {
             revealedLinks[0].end <= revealedLinks[1].start || revealedLinks[1].end <= revealedLinks[0].start,
             "LinkAnnotations inside revealed spoiler must not overlap: $revealedLinks",
         )
-        assertTrue(revealed.text.contains("[收起剧透]"))
+        assertTrue(revealed.text.contains("[Hide spoiler]"))
 
-        // 2) [url] 包裹未展开 [mask]：外层跳过 url LinkAnnotation，防止与 [点击显示剧透] 重叠
         val linkWrappingHiddenSpoiler = listOf(
-            BangumiRichTextNode.Link("https://bgm.tv/subject/1", listOf(spoiler(text("隐藏秘密")))),
+            CommentRichTextNode.Link("https://bgm.tv/subject/1", listOf(spoiler(text("隐藏秘密")))),
         )
         val hiddenWrapped = buildRichTextAnnotatedString(
             nodes = linkWrappingHiddenSpoiler,

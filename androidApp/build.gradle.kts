@@ -38,8 +38,18 @@ android {
         applicationId = "io.github.beingnoability.uvuplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.3.0-rc.1"
+        versionCode = 16
+        versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    androidResources {
+        localeFilters += listOf("en", "zh")
+    }
+
+    lint {
+        error += listOf("MissingTranslation", "StringFormatInvalid")
+        abortOnError = true
     }
 
     splits {
@@ -124,7 +134,7 @@ androidComponents {
                 .find { it.filterType == FilterConfiguration.FilterType.ABI }
                 ?.identifier
             val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
-            val base = output.versionCode.orNull ?: 15
+            val base = output.versionCode.orNull ?: 16
             output.versionCode.set(base * 10 + offset)
         }
     }
@@ -169,4 +179,9 @@ dependencies {
     implementation(libs.coroutines.android)
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
+
+    androidTestImplementation(kotlin("test"))
+    androidTestImplementation(libs.androidx.test.core.ktx)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 }

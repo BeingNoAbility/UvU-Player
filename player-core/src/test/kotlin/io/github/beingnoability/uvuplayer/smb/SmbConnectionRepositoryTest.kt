@@ -101,21 +101,20 @@ class SmbConnectionRepositoryTest {
     }
 
     @Test
-    fun `PreparedPlaybackTarget 携带预解析 SmbConnection 且 toString 严格脱敏`() {
-        val preResolved = sample("c1", "secret-pass")
+    fun `PreparedPlaybackTarget 零 SMB 字段泄漏且 toString 严格脱敏`() {
         val target = PreparedPlaybackTarget(
             url = SmbPlaybackLocator("c1", "Anime/Ep01.mkv").toUrl(),
             providerId = "SMB",
             sourceKind = MediaSourceKind.SMB,
-            smbConnection = preResolved,
+            logicalPath = "media/Anime/Ep01.mkv",
         )
 
-        // toString 严格脱敏，绝不打印预解析句柄中的凭据或主机信息
+        // toString 严格脱敏，绝不打印凭据或主机信息
         val rendered = target.toString()
         assertFalse(rendered.contains("secret-pass"))
         assertFalse(rendered.contains("viewer"))
         assertFalse(rendered.contains("192.0.2.1"))
-        assertEquals(preResolved, target.smbConnection)
+        assertEquals("media/Anime/Ep01.mkv", target.logicalPath)
     }
 
     private fun sample(id: String, password: String) = SmbConnection(

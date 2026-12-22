@@ -42,7 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,10 +53,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.media.toDisplayMessage
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.ui.components.UvUAdvancedFoldout
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
@@ -74,6 +79,7 @@ internal fun AddWebDavConnectionDialog(
     busy: Boolean = false,
     operationError: String? = null,
 ) {
+    val context = LocalContext.current
     val isTv = rememberIsTvDevice()
     val scope = rememberCoroutineScope()
     val form = remember(initialConnection) { AddWebDavConnectionState(initialConnection) }
@@ -111,7 +117,11 @@ internal fun AddWebDavConnectionDialog(
         if (draft == null) {
             urlTouched = true
             testResult = null
-            testHint = urlValidation.errorMessage ?: "请先填写合法的服务器地址"
+            testHint = form.customHeadersError ?: urlValidation.errorMessage
+                ?: context.localizedStringOrFallback(
+                    R.string.ui_webdav_invalid_url_hint,
+                    "Please enter a valid server URL first",
+                )
             return
         }
         testResult = null
@@ -144,13 +154,10 @@ internal fun AddWebDavConnectionDialog(
     form.pendingCleartextConnection?.let {
         AlertDialog(
             onDismissRequest = form::returnToForm,
-            title = { Text("确认使用明文 HTTP") },
+            title = { Text(stringResource(R.string.ui_webdav_cleartext_title)) },
             text = {
                 Column {
-                    Text(
-                        "HTTP 不会加密传输。用户名、密码、浏览目录和视频流可能被同一网络中的设备观察或篡改。" +
-                            "仅建议在可信局域网或 VPN 内使用。",
-                    )
+                    Text(stringResource(R.string.ui_webdav_cleartext_body))
                     if (operationError != null) {
                         Text(
                             operationError,
@@ -170,18 +177,20 @@ internal fun AddWebDavConnectionDialog(
                     },
                     enabled = !busy,
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("仍然添加") }
+                ) { Text(stringResource(R.string.ui_webdav_cleartext_confirm)) }
             },
             dismissButton = {
                 TextButton(onClick = form::returnToForm, enabled = !busy, modifier = Modifier.tvFocusHighlight()) {
-                    Text("返回")
+                    Text(stringResource(R.string.ui_action_back))
                 }
             },
         )
         return
     }
 
-    val titleText = if (initialConnection == null) "添加 WebDAV 连接" else "编辑 WebDAV 连接"
+    val titleText = stringResource(
+        if (initialConnection == null) R.string.ui_webdav_add_title else R.string.ui_webdav_edit_title,
+    )
     val submitAction = {
         cancelTest()
         form.requestSubmit()?.let { submission ->
@@ -190,8 +199,8 @@ internal fun AddWebDavConnectionDialog(
     }
 
     val testFeedbackText: String? = when {
-        isTesting -> "正在测试连接..."
-        testResult != null -> testResult!!.toDisplayMessage(isWebDavHttps = form.isHttpsScheme)
+        isTesting -> stringResource(R.string.ui_conn_testing_status)
+        testResult != null -> testResult!!.toDisplayMessage(context, isWebDavHttps = form.isHttpsScheme)
         else -> testHint
     }
     val testFeedbackColor = when (testResult) {
@@ -208,7 +217,9 @@ internal fun AddWebDavConnectionDialog(
         ) {
             Icon(
                 imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                contentDescription = stringResource(
+                    if (passwordVisible) R.string.ui_conn_hide_password else R.string.ui_conn_show_password,
+                ),
             )
         }
     }
@@ -249,7 +260,7 @@ internal fun AddWebDavConnectionDialog(
                             TvFriendlyOutlinedTextField(
                                 value = form.name,
                                 onValueChange = { form.name = it },
-                                label = { Text("名称(别名)") },
+                                label = { Text(stringResource(R.string.ui_webdav_field_name)) },
                                 singleLine = true,
                                 enabled = !busy,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -264,14 +275,14 @@ internal fun AddWebDavConnectionDialog(
                                     testHint = null
                                     form.baseUrl = it
                                 },
-                                label = { Text("服务器地址") },
+                                label = { Text(stringResource(R.string.ui_webdav_field_url)) },
                                 singleLine = true,
                                 enabled = !busy,
                                 isError = showUrlError,
                                 supportingText = when {
                                     showUrlError -> ({ Text(urlValidation.errorMessage.orEmpty()) })
                                     urlValidation.requiresCleartextConfirmation -> ({
-                                        Text("HTTP 为明文连接，保存前需确认")
+                                        Text(stringResource(R.string.ui_webdav_http_warning_short))
                                     })
                                     else -> null
                                 },
@@ -290,7 +301,7 @@ internal fun AddWebDavConnectionDialog(
                                     testResult = null
                                     form.username = it
                                 },
-                                label = { Text("用户名") },
+                                label = { Text(stringResource(R.string.ui_conn_field_username)) },
                                 singleLine = true,
                                 enabled = !busy,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
@@ -304,7 +315,17 @@ internal fun AddWebDavConnectionDialog(
                                     form.password = it
                                     if (it.isNotEmpty()) form.useEmptyPassword = false
                                 },
-                                label = { Text(if (form.isEditing) "密码（留空不变）" else "密码") },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (form.isEditing) {
+                                                R.string.ui_conn_field_password_keep_short
+                                            } else {
+                                                R.string.ui_conn_field_password
+                                            },
+                                        ),
+                                    )
+                                },
                                 singleLine = true,
                                 enabled = !busy && !form.useEmptyPassword,
                                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -337,7 +358,10 @@ internal fun AddWebDavConnectionDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(checked = form.useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                                Text("使用空密码（切换为匿名访问）", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    stringResource(R.string.ui_webdav_use_empty_password_anonymous),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
                             }
                         }
                         if (form.isHttpsScheme) {
@@ -359,21 +383,30 @@ internal fun AddWebDavConnectionDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "允许自签 HTTPS 证书",
+                                    stringResource(R.string.ui_webdav_allow_self_signed),
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Switch(checked = form.allowInsecureTls, onCheckedChange = null, enabled = !busy)
                             }
                             Text(
-                                "仅对该 WebDAV 连接生效，不影响其他网站或官方接口，建议仅用于可信局域网或自建 NAS。",
+                                stringResource(R.string.ui_webdav_self_signed_hint_tv),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        WebDavAdvancedHeadersFoldout(
+                            form = form,
+                            busy = busy,
+                            isTv = true,
+                            onResetTest = {
+                                testResult = null
+                                testHint = null
+                            },
+                        )
                         if (initialConnection?.credentialUnavailable == true) {
                             Text(
-                                "凭据已失效，请重新输入密码后保存",
+                                stringResource(R.string.ui_conn_credential_reenter_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -404,16 +437,28 @@ internal fun AddWebDavConnectionDialog(
                             onClick = ::runConnectionTest,
                             enabled = !busy,
                             modifier = Modifier.tvFocusHighlight(),
-                        ) { Text(if (isTesting) "测试中..." else "测试连接") }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
+                                ),
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = safeDismiss, enabled = !busy, modifier = Modifier.tvFocusHighlight()) {
-                                Text("取消")
+                                Text(stringResource(R.string.ui_action_cancel))
                             }
                             TextButton(
                                 onClick = { submitAction() },
                                 enabled = form.canSubmit && !busy,
                                 modifier = Modifier.tvFocusHighlight(),
-                            ) { Text(if (busy) "保存中..." else "确定") }
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -438,7 +483,7 @@ internal fun AddWebDavConnectionDialog(
                 TvFriendlyOutlinedTextField(
                     value = form.name,
                     onValueChange = { form.name = it },
-                    label = { Text("名称(别名)") },
+                    label = { Text(stringResource(R.string.ui_webdav_field_name)) },
                     singleLine = true,
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -453,14 +498,14 @@ internal fun AddWebDavConnectionDialog(
                         testHint = null
                         form.baseUrl = it
                     },
-                    label = { Text("服务器地址") },
+                    label = { Text(stringResource(R.string.ui_webdav_field_url)) },
                     singleLine = true,
                     enabled = !busy,
                     isError = showUrlError,
                     supportingText = when {
                         showUrlError -> ({ Text(urlValidation.errorMessage.orEmpty()) })
                         urlValidation.requiresCleartextConfirmation -> ({
-                            Text("HTTP 为明文连接，保存前需要单独确认风险")
+                            Text(stringResource(R.string.ui_webdav_http_warning))
                         })
                         else -> null
                     },
@@ -474,7 +519,7 @@ internal fun AddWebDavConnectionDialog(
                         testResult = null
                         form.username = it
                     },
-                    label = { Text("用户名") },
+                    label = { Text(stringResource(R.string.ui_conn_field_username)) },
                     singleLine = true,
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
@@ -488,7 +533,17 @@ internal fun AddWebDavConnectionDialog(
                         form.password = it
                         if (it.isNotEmpty()) form.useEmptyPassword = false
                     },
-                    label = { Text(if (form.isEditing) "密码（留空保持不变）" else "密码") },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (form.isEditing) {
+                                    R.string.ui_conn_field_password_keep
+                                } else {
+                                    R.string.ui_conn_field_password
+                                },
+                            ),
+                        )
+                    },
                     singleLine = true,
                     enabled = !busy && !form.useEmptyPassword,
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -522,7 +577,7 @@ internal fun AddWebDavConnectionDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked = form.useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                        Text("使用空密码")
+                        Text(stringResource(R.string.ui_conn_use_empty_password))
                     }
                 }
                 if (form.isHttpsScheme) {
@@ -542,21 +597,30 @@ internal fun AddWebDavConnectionDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "允许自签 HTTPS 证书",
+                            stringResource(R.string.ui_webdav_allow_self_signed),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
                         Switch(checked = form.allowInsecureTls, onCheckedChange = null, enabled = !busy)
                     }
                     Text(
-                        "仅对该 WebDAV 连接生效，不会影响其他网站或官方接口，建议仅用于自建私有 NAS。",
+                        stringResource(R.string.ui_webdav_self_signed_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                WebDavAdvancedHeadersFoldout(
+                    form = form,
+                    busy = busy,
+                    isTv = false,
+                    onResetTest = {
+                        testResult = null
+                        testHint = null
+                    },
+                )
                 if (initialConnection?.credentialUnavailable == true) {
                     Text(
-                        "凭据已失效，请重新输入密码后保存",
+                        stringResource(R.string.ui_conn_credential_reenter_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -588,16 +652,95 @@ internal fun AddWebDavConnectionDialog(
                 TextButton(
                     onClick = ::runConnectionTest,
                     enabled = form.canTest && !busy && !isTesting,
-                ) { Text(if (isTesting) "测试中..." else "测试连接", maxLines = 1, softWrap = false) }
+                ) {
+                    Text(
+                        stringResource(
+                            if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = safeDismiss, enabled = !busy) { Text("取消", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = safeDismiss, enabled = !busy) {
+                        Text(stringResource(R.string.ui_action_cancel), maxLines = 1, softWrap = false)
+                    }
                     TextButton(
                         onClick = { submitAction() },
                         enabled = form.canSubmit && !busy,
-                    ) { Text(if (busy) "保存中..." else "确定", maxLines = 1, softWrap = false) }
+                    ) {
+                        Text(
+                            stringResource(
+                                if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         },
         dismissButton = null,
     )
+}
+
+@Composable
+private fun WebDavAdvancedHeadersFoldout(
+    form: AddWebDavConnectionState,
+    busy: Boolean,
+    isTv: Boolean,
+    onResetTest: () -> Unit,
+) {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedIsTv = isTv
+    var expanded by remember(form) { mutableStateOf(form.hasCustomHeadersConfigured) }
+    val summary = if (form.hasCustomHeadersConfigured) {
+        stringResource(R.string.ui_webdav_headers_configured_summary, form.customHeadersParse.headers.size)
+    } else {
+        stringResource(R.string.ui_webdav_headers_default_summary)
+    }
+    UvUAdvancedFoldout(
+        title = stringResource(R.string.ui_webdav_headers_title),
+        summary = summary,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TvFriendlyOutlinedTextField(
+                value = form.customUserAgent,
+                onValueChange = {
+                    form.customUserAgent = it
+                    onResetTest()
+                },
+                label = { Text(stringResource(R.string.ui_webdav_custom_ua_label)) },
+                singleLine = true,
+                enabled = !busy,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TvFriendlyOutlinedTextField(
+                value = form.extraHeadersText,
+                onValueChange = {
+                    form.extraHeadersText = it
+                    onResetTest()
+                },
+                label = { Text(stringResource(R.string.ui_webdav_extra_headers_label)) },
+                singleLine = false,
+                enabled = !busy,
+                isError = form.customHeadersError != null,
+                supportingText = {
+                    Text(
+                        form.customHeadersError
+                            ?: stringResource(R.string.ui_webdav_extra_headers_hint),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 140.dp),
+            )
+        }
+    }
 }

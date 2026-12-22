@@ -2,6 +2,7 @@ package io.github.beingnoability.uvuplayer.ui.player
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -38,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -46,13 +49,18 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import kotlin.math.roundToInt
@@ -62,7 +70,9 @@ import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchOpenDocument
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -78,9 +88,12 @@ fun PlayerScreen(
     viewModel: PlayerSessionViewModel,
     playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
     onPlaybackEndBehaviorChange: (PlaybackEndBehavior) -> Unit = {},
+    autoLandscapeForWideVideo: Boolean = true,
     longPressSpeed: Float = 2f,
     speedPresets: List<Float> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f),
     perfMonitorOverlay: Boolean = false,
+    isInPipMode: Boolean = false,
+    onVideoBoundsChanged: ((Rect) -> Unit)? = null,
     onRegisterKeyEventHandler: (((KeyEvent) -> Boolean) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
@@ -136,11 +149,19 @@ fun PlayerScreen(
         mediaInfo = mediaInfo,
         isTv = isTv,
         tvRefreshRateMode = sessionState.tvRefreshRateMode,
+        activeEngineKind = activeEngineKind,
+        videoSurfaceView = videoSurfaceView,
     )
 
     // 外部字幕与插件文件选择桥接
+    val canPickLocalFile = remember(context) {
+        io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler(context)
+    }
     val pickSubLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) viewModel.importExternalSubtitle(uri)
+    }
+    val pickSecondarySubLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) viewModel.importSecondaryExternalSubtitle(uri)
     }
     var pendingExtensionFileCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     val pickExtensionFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -155,13 +176,22 @@ fun PlayerScreen(
             pendingExtensionFileCallback = request.onUriSelected
             safeLaunchOpenDocument(pickExtensionFileLauncher, request.mimeTypes) {
                 pendingExtensionFileCallback = null
-                viewModel.showToast("当前设备无系统文件选择器，无法导入外部文件")
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_no_file_picker_import,
+                        "No system file picker available to import external files",
+                    ),
+                )
             }
         }
     }
 
-    // 竖屏全屏切换与自动释放方向锁
-    val orientationController = rememberPortraitOrientationController(activity, configuration.orientation)
+    // 竖屏全屏切换与自动释放方向锁（PiP 态严格禁止修改 requestedOrientation 防窗口震荡）
+    val orientationController = rememberPortraitOrientationController(
+        activity = activity,
+        orientation = configuration.orientation,
+        isInPipMode = isInPipMode,
+    )
     val portraitFullscreenRequested = orientationController.fullscreenRequested
 
     // 扩展状态与布局表现模式
@@ -176,8 +206,48 @@ fun PlayerScreen(
         fullscreenRequested = portraitFullscreenRequested,
         isPortraitOrientation = isPortraitOrientation,
         isTv = isTv,
+        isInPipMode = isInPipMode,
     )
     val isPortraitCompanion = presentation == PlayerPresentation.PORTRAIT_COMPANION
+    val activeCompanionCollapsed = isPortraitCompanion && extUi.activePortraitCompanionCollapsed
+
+    // 横屏视频自动横屏：仅对 width > height 且无竖屏伴随区（纯净版或评论功能关闭）生效；竖屏收起评论绝不强切横屏
+    var autoLandscapeAppliedGen by remember { mutableLongStateOf(-1L) }
+    var userManuallyToggledOrientation by remember(sessionState.episodeGeneration) { mutableStateOf(false) }
+    var landscapeEntrySource by remember { mutableStateOf(LandscapeEntrySource.NONE) }
+    LaunchedEffect(isPortraitOrientation, portraitFullscreenRequested) {
+        if (isPortraitOrientation && !portraitFullscreenRequested) {
+            landscapeEntrySource = LandscapeEntrySource.NONE
+        }
+    }
+    LaunchedEffect(
+        isTv,
+        isInPipMode,
+        autoLandscapeForWideVideo,
+        sessionState.episodeGeneration,
+        mediaInfo?.width,
+        mediaInfo?.height,
+        extUi.anyPortraitCompanion,
+        isPortraitOrientation,
+        userManuallyToggledOrientation,
+    ) {
+        if (shouldAutoEnterLandscapeForWideVideo(
+                isTv = isTv,
+                isInPipMode = isInPipMode,
+                autoLandscapeForWideVideo = autoLandscapeForWideVideo,
+                anyPortraitCompanion = extUi.anyPortraitCompanion,
+                userManuallyToggledOrientation = userManuallyToggledOrientation,
+                isPortraitOrientation = isPortraitOrientation,
+                videoWidth = mediaInfo?.width ?: 0,
+                videoHeight = mediaInfo?.height ?: 0,
+                alreadyAppliedForEpisode = autoLandscapeAppliedGen == sessionState.episodeGeneration,
+            )
+        ) {
+            autoLandscapeAppliedGen = sessionState.episodeGeneration
+            landscapeEntrySource = LandscapeEntrySource.AUTO_WIDE
+            orientationController.enterFullscreen()
+        }
+    }
     val visibleDeclarativeExtensionActions = remember(
         extUi.declarativeExtensionActions,
         presentation,
@@ -273,7 +343,7 @@ fun PlayerScreen(
         viewModel.setShowEpisodeSheet(false)
         viewModel.setShowSiblingSubDialog(false)
         viewModel.setActiveSideDrawerExtId(null)
-        controllers.values.forEach { it.requestCloseModal() }
+        controllers.values.forEach { runCatching { it.requestCloseModal() } }
     }
 
     fun closeTopOverlay(): Boolean = executeTopOverlayClose(
@@ -289,22 +359,45 @@ fun PlayerScreen(
         onClosePlaybackError = onBack,
     )
 
+    val willReturnToPortraitOnBack = shouldBackReturnToPortrait(
+        isTv = isTv,
+        isInPipMode = isInPipMode,
+        isPortraitOrientation = isPortraitOrientation,
+        anyPortraitCompanion = extUi.anyPortraitCompanion,
+        portraitFullscreenRequested = portraitFullscreenRequested,
+        landscapeEntrySource = landscapeEntrySource,
+    )
+
     val handleBack: () -> Unit = {
         when {
             isScreenLocked -> {
                 showUnlockPill = true
                 unlockPillGeneration++
-                viewModel.showToast("屏幕已锁定，请点击左侧解锁按钮")
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_screen_locked_hint,
+                        "Screen is locked. Tap the unlock button on the left.",
+                    ),
+                )
             }
             closeTopOverlay() -> Unit
-            !isTv && extUi.anyPortraitCompanion && portraitFullscreenRequested -> orientationController.exitFullscreen()
+            willReturnToPortraitOnBack -> {
+                userManuallyToggledOrientation = true
+                landscapeEntrySource = LandscapeEntrySource.NONE
+                orientationController.exitFullscreen()
+            }
             else -> onBack()
         }
     }
 
-    // 无条件同时组合预测返回与常规返回，互斥 enabled 防回调栈乱序；锁屏态关闭预测返回并由 AppBackHandler 拦截仅唤出解锁胶囊
+    // 无条件同时组合预测返回与常规返回，互斥 enabled 防回调栈乱序；锁屏态与横屏回竖屏态关闭预测返回避免误播退出缩放动画
     var backProgress by remember { mutableFloatStateOf(0f) }
-    val predictiveBackEnabled = shouldEnablePlayerPredictiveBack(isTv, overlayState.hasAnyModal, isScreenLocked)
+    val predictiveBackEnabled = shouldEnablePlayerPredictiveBack(
+        isTv = isTv,
+        hasAnyModal = overlayState.hasAnyModal,
+        isScreenLocked = isScreenLocked,
+        willReturnToPortrait = willReturnToPortraitOnBack,
+    )
     LaunchedEffect(predictiveBackEnabled) {
         if (!predictiveBackEnabled) backProgress = 0f
     }
@@ -321,12 +414,48 @@ fun PlayerScreen(
         }
     }
     AppBackHandler(
-        enabled = !predictiveBackEnabled && (isScreenLocked || overlayState.hasAnyModal || portraitFullscreenRequested),
+        enabled = !predictiveBackEnabled && (isScreenLocked || overlayState.hasAnyModal || willReturnToPortraitOnBack),
         onBack = handleBack,
     )
 
     val rootFocusRequester = remember { FocusRequester() }
     val activeTvScrubCanceler = remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var blindSeekPreview by remember { mutableStateOf<BlindSeekPreviewState?>(null) }
+    var blindSeekCommitJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            blindSeekCommitJob?.cancel()
+            blindSeekCommitJob = null
+        }
+    }
+    val cancelBlindSeek: () -> Boolean = {
+        if (blindSeekPreview != null || blindSeekCommitJob != null) {
+            blindSeekCommitJob?.cancel()
+            blindSeekCommitJob = null
+            blindSeekPreview = null
+            true
+        } else {
+            false
+        }
+    }
+    val stepBlindSeek: (Long) -> Unit = { deltaMs ->
+        val next = stepBlindSeekPreview(
+            current = blindSeekPreview,
+            currentPositionMs = engine.position.value,
+            durationMs = state.durationMs,
+            deltaMs = deltaMs,
+        )
+        blindSeekPreview = next
+        blindSeekCommitJob?.cancel()
+        blindSeekCommitJob = scope.launch {
+            delay(300L)
+            val committed = blindSeekPreview ?: return@launch
+            blindSeekPreview = null
+            blindSeekCommitJob = null
+            viewModel.performSeekTo(committed.targetPositionMs)
+        }
+    }
+
     val handleHardwareKeyDown: (KeyEvent) -> Boolean = { keyEvent ->
         dispatchPlayerHardwareKeyDown(
             keyEvent = keyEvent,
@@ -335,11 +464,20 @@ fun PlayerScreen(
             state = state,
             showControls = showControls,
             overlayState = overlayState,
+            hasPendingBlindSeek = blindSeekPreview != null,
+            onStepBlindSeek = stepBlindSeek,
+            onCancelBlindSeek = cancelBlindSeek,
+            onStopAndExit = onBack,
             onSetShowControls = { showControls = it },
             onSetShowInfoPanel = { open ->
                 if (open) {
                     if (mediaInfo == null) {
-                        viewModel.showToast("媒体信息加载中...")
+                        viewModel.showToast(
+                            context.localizedStringOrFallback(
+                                R.string.player_toast_media_info_loading,
+                                "Loading media info…",
+                            ),
+                        )
                     } else {
                         closeAllOtherDrawers(keepInfoPanel = true)
                         showInfoPanel = true
@@ -447,14 +585,35 @@ fun PlayerScreen(
                 val result = runSuspendCatching {
                     captureAndroidVideoScreenshot(
                         context = context,
-                        surfaceView = videoSurfaceView ?: error("视频画面尚未创建"),
+                        surfaceView = videoSurfaceView ?: error(
+                            context.localizedStringOrFallback(
+                                R.string.player_err_surface_not_created,
+                                "Video surface not ready",
+                            ),
+                        ),
                         isConstrainedMemory = viewModel.platformInfo.isConstrainedMemoryDevice,
                     )
                 }
                 viewModel.showToast(
                     result.fold(
-                        onSuccess = { "截图已保存：$it" },
-                        onFailure = { "截图失败：${it.message ?: "未知错误"}" },
+                        onSuccess = { path ->
+                            context.localizedStringOrFallback(
+                                R.string.player_toast_screenshot_saved,
+                                "Screenshot saved: $path",
+                                path,
+                            )
+                        },
+                        onFailure = { err ->
+                            val detail = err.message ?: context.localizedStringOrFallback(
+                                R.string.player_err_unknown,
+                                "Unknown error",
+                            )
+                            context.localizedStringOrFallback(
+                                R.string.player_toast_screenshot_failed,
+                                "Screenshot failed: $detail",
+                                detail,
+                            )
+                        },
                     ),
                 )
                 screenshotInProgress = false
@@ -490,6 +649,8 @@ fun PlayerScreen(
         videoAspectMode = sessionState.videoAspectMode,
         activeVideoZoom = sessionState.activeVideoZoom,
         isScreenLocked = isScreenLocked,
+        sleepTimerMode = sessionState.sleepTimerMode,
+        sleepTimerRemainingSec = sessionState.sleepTimerRemainingSec,
     )
     val openSettingsAt: (PlayerSettingsPane) -> Unit = { pane ->
         closeAllOtherDrawers()
@@ -516,7 +677,12 @@ fun PlayerScreen(
             if (effectiveShowInfoPanel) {
                 showInfoPanel = false
             } else if (mediaInfo == null) {
-                viewModel.showToast("媒体信息加载中...")
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_media_info_loading,
+                        "Loading media info…",
+                    ),
+                )
             } else {
                 closeAllOtherDrawers()
                 showInfoPanel = true
@@ -530,9 +696,20 @@ fun PlayerScreen(
         },
         onPreviousEpisode = if (hasEpisodeQueue) viewModel::selectPreviousEpisode else null,
         onNextEpisode = if (hasEpisodeQueue) viewModel::selectNextEpisode else null,
-        onToggleFullscreen = if (extUi.anyPortraitCompanion && (isPortraitOrientation || portraitFullscreenRequested)) {
-            { if (portraitFullscreenRequested) orientationController.exitFullscreen() else orientationController.enterFullscreen() }
-        } else null,
+        onToggleFullscreen = if (!isTv && !isInPipMode) {
+            {
+                userManuallyToggledOrientation = true
+                if (!isPortraitOrientation) {
+                    landscapeEntrySource = LandscapeEntrySource.NONE
+                    orientationController.exitFullscreen()
+                } else {
+                    landscapeEntrySource = LandscapeEntrySource.USER_FULLSCREEN
+                    orientationController.enterFullscreen()
+                }
+            }
+        } else {
+            null
+        },
         onToggleScreenLock = {
             isScreenLocked = !isScreenLocked
             if (isScreenLocked) {
@@ -540,35 +717,45 @@ fun PlayerScreen(
                 showControls = false
                 showUnlockPill = true
                 unlockPillGeneration++
-                viewModel.showToast("屏幕已锁定")
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_screen_locked,
+                        "Screen locked",
+                    ),
+                )
             } else {
                 showUnlockPill = false
                 renewControlsDeadline(true)
-                viewModel.showToast("屏幕已解锁")
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_screen_unlocked,
+                        "Screen unlocked",
+                    ),
+                )
             }
         },
         onResetPinchZoom = viewModel::resetPinchZoom,
         onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
+        onSelectSleepTimer = viewModel::setSleepTimer,
         onSeekToChapter = viewModel::seekToChapter,
         onTriggerExtensionAction = { slot ->
             if (slot.action.opensSideDrawer) {
                 closeAllOtherDrawers()
                 viewModel.setActiveSideDrawerExtId(slot.extensionId)
             }
-            slot.action.onClick()
+            runCatching { slot.action.onClick() }
             renewControlsDeadline(false)
         },
         onRenewControlsDeadline = ::renewControlsDeadline,
         onExtensionMenuExpandedChange = { extensionOverflowMenuOpen = it },
     )
 
-    val scaleTransform = if (backProgress > 0f) {
+    val scaleTransform = if (backProgress > 0f && !isInPipMode) {
         val factor = 1f - backProgress * 0.1f
         Modifier.graphicsLayer { scaleX = factor; scaleY = factor }
     } else {
         Modifier
     }
-    val activeCompanionCollapsed = isPortraitCompanion && extUi.activePortraitCompanionCollapsed
     val fallbackPreviewKeyModifier = if (onRegisterKeyEventHandler == null) {
         Modifier.onPreviewKeyEvent { composeKeyEvent -> handleHardwareKeyDown(composeKeyEvent.nativeKeyEvent) }
     } else {
@@ -588,6 +775,7 @@ fun PlayerScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // Option 7A 离散一步切换（无高度动画，规避 SurfaceView 打洞撕裂与 libass 重绘抖动）
             val videoContainerModifier = when {
+                isInPipMode -> Modifier.fillMaxSize()
                 activeCompanionCollapsed -> Modifier
                     .fillMaxWidth()
                     .windowInsetsPadding(
@@ -605,7 +793,20 @@ fun PlayerScreen(
                     )
                     .aspectRatio(16f / 9f)
                 else -> Modifier.fillMaxSize()
-            }
+            }.then(
+                if (onVideoBoundsChanged != null && !isTv) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val b = coords.boundsInWindow()
+                        if (b.width > 0f && b.height > 0f) {
+                            onVideoBoundsChanged(
+                                Rect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt()),
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             PlayerGestureContainer(
                 isTv = isTv,
                 gestureState = gestureState,
@@ -618,7 +819,9 @@ fun PlayerScreen(
                 presentation = presentation,
                 longPressSpeed = longPressSpeed,
                 playbackState = state,
+                chapters = chapters,
                 isScreenLocked = isScreenLocked,
+                isInPipMode = isInPipMode,
                 onLockedTap = {
                     showUnlockPill = !showUnlockPill
                     if (showUnlockPill) unlockPillGeneration++
@@ -687,7 +890,7 @@ fun PlayerScreen(
                     }
                 }
                 val renderExtensionOverlayLayer: @Composable () -> Unit = {
-                    if (controllers.isNotEmpty()) {
+                    if (!isInPipMode && controllers.isNotEmpty()) {
                         Box(modifier = extensionOverlayModifier) {
                             controllers.values.forEach { ctrl ->
                                 ctrl.VideoOverlayContent(Modifier.fillMaxSize())
@@ -695,35 +898,59 @@ fun PlayerScreen(
                         }
                     }
                 }
-                if (sessionState.danmakuAboveSubtitles) {
+                if (sessionState.extensionOverlayAboveSubtitles) {
                     renderSubtitleLayer()
                     renderExtensionOverlayLayer()
                 } else {
                     renderExtensionOverlayLayer()
                     renderSubtitleLayer()
                 }
-                PlayerControlsLayer(
-                    uiModel = controlsUiModel,
-                    callbacks = controlCallbacks,
-                    positionFlow = engine.position,
-                    gestureState = gestureState,
-                    rootFocusRequester = rootFocusRequester,
-                    onRegisterTvScrubCanceler = { activeTvScrubCanceler.value = it },
-                )
-                if (isScreenLocked) {
-                    ScreenLockOverlay(
-                        showUnlockPill = showUnlockPill,
-                        onUnlock = {
-                            isScreenLocked = false
-                            showUnlockPill = false
-                            renewControlsDeadline(true)
-                            viewModel.showToast("屏幕已解锁")
-                        },
+                if (!isInPipMode) {
+                    PlayerControlsLayer(
+                        uiModel = controlsUiModel,
+                        callbacks = controlCallbacks,
+                        positionFlow = engine.position,
+                        gestureState = gestureState,
+                        rootFocusRequester = rootFocusRequester,
+                        onRegisterTvScrubCanceler = { activeTvScrubCanceler.value = it },
                     )
+                    blindSeekPreview?.let { preview ->
+                        val spacing = UvUDesignTokens.spacing
+                        GestureHint(
+                            text = formatSeekPreviewLabel(
+                                targetMs = preview.targetPositionMs,
+                                deltaMs = preview.accumulatedDeltaMs,
+                                chapters = chapters,
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(
+                                    top = if (isTv) spacing.tvOverscanVertical else 16.dp,
+                                    start = if (isTv) spacing.tvOverscanHorizontal else 16.dp,
+                                    end = if (isTv) spacing.tvOverscanHorizontal else 16.dp,
+                                ),
+                        )
+                    }
+                    if (isScreenLocked) {
+                        ScreenLockOverlay(
+                            showUnlockPill = showUnlockPill,
+                            onUnlock = {
+                                isScreenLocked = false
+                                showUnlockPill = false
+                                renewControlsDeadline(true)
+                                viewModel.showToast(
+                                    context.localizedStringOrFallback(
+                                        R.string.player_toast_screen_unlocked,
+                                        "Screen unlocked",
+                                    ),
+                                )
+                            },
+                        )
+                    }
                 }
             }
 
-            if (isPortraitCompanion) {
+            if (isPortraitCompanion && !isInPipMode) {
                 PlayerPortraitCompanionPane(
                     extensions = extensions,
                     controllers = controllers,
@@ -735,67 +962,95 @@ fun PlayerScreen(
             }
         }
 
-        val canSwitchEngineFromError = sessionState.credentialError == null &&
-            isSwitchEngineEligibleError(effectiveError)
-        PlayerGlobalOverlays(
-            sessionState = sessionState,
-            state = state,
-            mediaInfo = mediaInfo,
-            engine = engine,
-            controllers = controllers,
-            effectiveError = effectiveError,
-            showInfoPanel = effectiveShowInfoPanel,
-            hasBlockingModalForAutoNext = overlayState.hostModal != HostPlayerModalKind.NONE ||
-                overlayState.hasExtensionModal,
-            portraitCompanionCollapsed = isPortraitCompanion && activeCompanionCollapsed,
-            systemVolumePct = gestureState.systemVolumePct,
-            perfMonitorOverlay = perfMonitorOverlay,
-            activeEngineKind = activeEngineKind,
-            isTv = isTv,
-            onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
-            onCloseInfoPanel = { showInfoPanel = false },
-            onRetry = { viewModel.retryCurrentPlayback() },
-            onSwitchEngineFromError = if (canSwitchEngineFromError) {
-                { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = true) }
-            } else {
-                null
-            },
-            onTriggerAutoNextNow = viewModel::triggerAutoNextNow,
-            onCancelAutoNext = { viewModel.cancelAutoNextCountdown() },
-            onBack = onBack,
-        )
+        if (!isInPipMode) {
+            val canSwitchEngineFromError = sessionState.credentialError == null &&
+                isSwitchEngineEligibleError(effectiveError)
+            PlayerGlobalOverlays(
+                sessionState = sessionState,
+                state = state,
+                mediaInfo = mediaInfo,
+                engine = engine,
+                controllers = controllers,
+                effectiveError = effectiveError,
+                showInfoPanel = effectiveShowInfoPanel,
+                hasBlockingModalForAutoNext = overlayState.hostModal != HostPlayerModalKind.NONE ||
+                    overlayState.hasExtensionModal,
+                portraitCompanionCollapsed = isPortraitCompanion && activeCompanionCollapsed,
+                systemVolumePct = gestureState.systemVolumePct,
+                perfMonitorOverlay = perfMonitorOverlay,
+                activeEngineKind = activeEngineKind,
+                isTv = isTv,
+                onCloseSideDrawer = { viewModel.setActiveSideDrawerExtId(null) },
+                onCloseInfoPanel = { showInfoPanel = false },
+                onRetry = { viewModel.retryCurrentPlayback() },
+                onSwitchEngineFromError = if (canSwitchEngineFromError) {
+                    { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = true) }
+                } else {
+                    null
+                },
+                onTriggerAutoNextNow = viewModel::triggerAutoNextNow,
+                onCancelAutoNext = { viewModel.cancelAutoNextCountdown() },
+                onBack = onBack,
+            )
 
-        // 全部横屏/TV 右侧抽屉与模态层统一挂载于根 Box 内，共享坐标系与 UvUPlayerOverlayTheme 暗色保护
-        PlayerModalHost(
-            viewModel = viewModel,
-            sessionState = sessionState,
-            state = state,
-            tracks = tracks,
-            playTitle = playTitle,
-            speedPresets = speedPresets,
-            playbackEndBehavior = playbackEndBehavior,
-            onPlaybackEndBehaviorChange = onPlaybackEndBehaviorChange,
-            showSettingsSheet = showSettingsSheet,
-            settingsInitialPane = settingsInitialPane,
-            onDismissSettingsSheet = { showSettingsSheet = false },
-            showMoreActionsDrawer = showMoreActionsDrawer,
-            onDismissMoreActionsDrawer = { showMoreActionsDrawer = false },
-            controlsUiModel = controlsUiModel,
-            controlCallbacks = controlCallbacks,
-            onPickExternalSubtitle = {
-                safeLaunchOpenDocument(
-                    pickSubLauncher,
-                    arrayOf("*/*"),
-                ) {
-                    viewModel.showToast("当前设备无系统文件选择器，无法浏览字幕文件")
-                }
-            },
-            mediaInfo = mediaInfo,
-            hasExtensions = extensions.isNotEmpty(),
-            onSwitchSessionEngine = { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = false) },
-            activeEngineKind = activeEngineKind,
-            isTv = isTv,
-        )
+            // 全部横屏/TV 右侧抽屉与模态层统一挂载于根 Box 内，共享坐标系与 UvUPlayerOverlayTheme 暗色保护
+            PlayerModalHost(
+                viewModel = viewModel,
+                sessionState = sessionState,
+                state = state,
+                tracks = tracks,
+                playTitle = playTitle,
+                speedPresets = speedPresets,
+                playbackEndBehavior = playbackEndBehavior,
+                onPlaybackEndBehaviorChange = onPlaybackEndBehaviorChange,
+                showSettingsSheet = showSettingsSheet,
+                settingsInitialPane = settingsInitialPane,
+                onDismissSettingsSheet = { showSettingsSheet = false },
+                showMoreActionsDrawer = showMoreActionsDrawer,
+                onDismissMoreActionsDrawer = { showMoreActionsDrawer = false },
+                controlsUiModel = controlsUiModel,
+                controlCallbacks = controlCallbacks,
+                onPickExternalSubtitle = if (canPickLocalFile) {
+                    {
+                        safeLaunchOpenDocument(
+                            pickSubLauncher,
+                            arrayOf("*/*"),
+                        ) {
+                            viewModel.showToast(
+                                context.localizedStringOrFallback(
+                                    R.string.player_toast_no_file_picker_sub,
+                                    "No system file picker available to browse subtitle files",
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                onPickSecondaryLocalSubtitle = if (canPickLocalFile) {
+                    {
+                        safeLaunchOpenDocument(
+                            pickSecondarySubLauncher,
+                            arrayOf("*/*"),
+                        ) {
+                            viewModel.showToast(
+                                context.localizedStringOrFallback(
+                                    R.string.player_toast_no_file_picker_sub,
+                                    "No system file picker available to browse subtitle files",
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                mediaInfo = mediaInfo,
+                hasExtensions = extensions.isNotEmpty(),
+                onSwitchSessionEngine = { target -> viewModel.switchSessionEngine(target, fromErrorOverlay = false) },
+                activeEngineKind = activeEngineKind,
+                isTv = isTv,
+            )
+        }
     }
 }
 

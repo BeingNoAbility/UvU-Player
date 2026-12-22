@@ -14,7 +14,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.documentfile.provider.DocumentFile
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.io.LocalFileByteSource
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
@@ -37,6 +39,7 @@ import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
@@ -246,7 +249,10 @@ internal object LocalMediaSourceSupport {
         val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
         fun safSource(uriStr: String, size: Long): () -> MediaByteSource = {
             val pfd = checkNotNull(context.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")) {
-                "无法打开 SAF 字幕文件"
+                context.localizedStringOrFallback(
+                    R.string.player_err_saf_open_subtitle,
+                    "Unable to open SAF subtitle file",
+                )
             }
             SafParcelFdByteSource(pfd, if (size > 0L) size else pfd.statSize)
         }
@@ -270,12 +276,32 @@ class LocalMediaSourceProvider(
 ) : MediaSourceProvider {
 
     override val providerId: String = "LOCAL"
-    override val displayName: String = "本地"
+    override val displayName: String = "Local"
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.LOCAL
     override val supportedProviderIds: Set<String> = setOf("LOCAL", "CONTENT_URI")
     override val addChoices: List<AddSourceChoice> = listOf(
-        AddSourceChoice(CHOICE_ADD_SAF, "本地目录 (系统文件选择器)"),
-        AddSourceChoice(CHOICE_ADD_DIRECT, "本地/USB 目录路径 (无系统文件管理器适用)"),
+        AddSourceChoice(CHOICE_ADD_SAF, "Local Folder (System File Picker)"),
+        AddSourceChoice(CHOICE_ADD_DIRECT, "Local / USB Folder Path (No System File Picker)"),
+    )
+
+    override fun resolveDisplayName(context: Context): String =
+        context.localizedStringOrFallback(R.string.player_source_local, displayName)
+
+    override fun resolveAddChoices(context: Context): List<AddSourceChoice> = listOf(
+        AddSourceChoice(
+            CHOICE_ADD_SAF,
+            context.localizedStringOrFallback(
+                R.string.player_source_local_choice_saf,
+                "Local Folder (System File Picker)",
+            ),
+        ),
+        AddSourceChoice(
+            CHOICE_ADD_DIRECT,
+            context.localizedStringOrFallback(
+                R.string.player_source_local_choice_direct,
+                "Local / USB Folder Path (No System File Picker)",
+            ),
+        ),
     )
 
     override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
@@ -324,7 +350,12 @@ class LocalMediaSourceProvider(
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val canonicalUrl = request.url.ifBlank { request.contentUri.orEmpty() }
-        check(canonicalUrl.isNotBlank()) { "本地播放地址无效" }
+        check(canonicalUrl.isNotBlank()) {
+            context.localizedStringOrFallback(
+                R.string.player_err_local_invalid_url,
+                "Invalid local playback URL",
+            )
+        }
         val resolvedProviderId = if (request.providerId == "CONTENT_URI") "CONTENT_URI" else providerId
         return PreparedPlaybackTarget(
             url = request.contentUri ?: canonicalUrl,
@@ -536,13 +567,16 @@ class LocalMediaSourceProvider(
         onDismiss: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        val context = LocalContext.current.applicationContext
+        val uiContext = LocalContext.current
+        val context = uiContext.applicationContext
         val repo = remember(context) { repositoryProvider(context) }
         val scope = rememberCoroutineScope()
+        val directReasonText = stringResource(R.string.player_source_local_direct_reason)
+        val noDocumentsUiText = stringResource(R.string.player_source_local_no_documents_ui)
         var directPathReason by remember(choiceId) {
             mutableStateOf(
                 if (choiceId == CHOICE_ADD_DIRECT) {
-                    "请授予存储读取权限，并从挂载存储中选取或直接输入目录路径。"
+                    directReasonText
                 } else {
                     null
                 },
@@ -558,7 +592,12 @@ class LocalMediaSourceProvider(
                         onDismiss()
                     },
                     onFailure = {
-                        onError("本地目录添加失败")
+                        onError(
+                            uiContext.localizedStringOrFallback(
+                                R.string.player_err_local_add_failed,
+                                "Failed to add local folder",
+                            ),
+                        )
                         onDismiss()
                     },
                 )
@@ -581,8 +620,7 @@ class LocalMediaSourceProvider(
                 safeLaunchDocumentTree(
                     launcher = pickLocalTreeLauncher,
                     onUnavailable = {
-                        directPathReason =
-                            "当前系统未安装系统文件选择器（DocumentsUI），请授权后直接选取或输入本地/USB 目录路径。"
+                        directPathReason = noDocumentsUiText
                     },
                 )
             }
@@ -599,6 +637,15 @@ class LocalMediaSourceProvider(
                     directPathReason = null
                     onDismiss()
                 },
+                onSwitchToSaf = {
+                    directPathReason = null
+                    safeLaunchDocumentTree(
+                        launcher = pickLocalTreeLauncher,
+                        onUnavailable = {
+                            directPathReason = noDocumentsUiText
+                        },
+                    )
+                },
             )
         }
     }
@@ -606,6 +653,7 @@ class LocalMediaSourceProvider(
     @Composable
     override fun BrowserContent(
         itemId: String,
+        initialPath: String?,
         onPlay: (PlayableMedia) -> Unit,
         onExit: () -> Unit,
     ) {
@@ -617,6 +665,7 @@ class LocalMediaSourceProvider(
             repository = repo,
             playbackRepository = playbackRepo,
             initialUri = itemId,
+            initialPath = initialPath,
             onExit = onExit,
         )
     }

@@ -1,9 +1,14 @@
 package io.github.beingnoability.uvuplayer.app
 
 import android.app.Application
+import android.content.Context
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
+import io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore
+import io.github.beingnoability.uvuplayer.core.platform.wrapAppLocaleContext
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
+import io.github.beingnoability.uvuplayer.platform.CrashRingBuffer
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
@@ -16,12 +21,26 @@ import kotlinx.coroutines.launch
 class UvUApplication : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base.wrapAppLocaleContext())
+    }
+
     override fun onCreate() {
         super.onCreate()
         val appContext = applicationContext
+        CrashRingBuffer.install(appContext)
+        val systemSyncedLang = AppLocaleStore.syncFromSystemIfPresent(appContext)
         val settingsRepo = SettingsRepositoryProvider.get(appContext)
         val appLogger = AndroidAppLogger.get(appContext)
 
+        appScope.launch {
+            settingsRepo.awaitLoaded()
+            if (settingsRepo.state.value.appLanguage != systemSyncedLang) {
+                settingsRepo.update { it.copy(appLanguage = systemSyncedLang) }
+            }
+        }
+
+        MediaSourceRegistry.discoverAndRegister(classLoader)
         PlayerExtensionHost.discoverAndRegister(classLoader)
 
         appScope.launch {

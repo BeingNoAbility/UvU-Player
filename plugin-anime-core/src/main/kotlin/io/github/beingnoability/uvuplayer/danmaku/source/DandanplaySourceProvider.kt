@@ -53,11 +53,13 @@ class DandanplaySourceProvider(
             )
         }.getOrNull()
 
+    suspend fun fetchOrThrow(episodeId: Long): List<DanmakuEntry> {
+        val resp = api.comment(episodeId, withRelated = true)
+        return resp.comments.mapNotNull { parseComment(it) }.sortedBy { it.timeSec }
+    }
+
     override suspend fun fetch(episodeId: Long): List<DanmakuEntry> =
-        runPluginCatching {
-            val resp = api.comment(episodeId, withRelated = true)
-            resp.comments.mapNotNull { parseComment(it) }.sortedBy { it.timeSec }
-        }.getOrDefault(emptyList())
+        runPluginCatching { fetchOrThrow(episodeId) }.getOrDefault(emptyList())
 
     private fun parseComment(c: DandanplayComment): DanmakuEntry? {
         val p = c.p.split(",")

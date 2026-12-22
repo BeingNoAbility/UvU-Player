@@ -23,8 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
@@ -33,6 +35,7 @@ import io.github.beingnoability.uvuplayer.core.media.NaturalMediaNameComparator
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
@@ -42,6 +45,7 @@ import io.github.beingnoability.uvuplayer.ui.browser.BrowserIndexOrder
 import io.github.beingnoability.uvuplayer.ui.browser.BrowserNavigator
 import io.github.beingnoability.uvuplayer.ui.browser.BrowserSortPresetPicker
 import io.github.beingnoability.uvuplayer.ui.browser.MediaBrowserAdapter
+import io.github.beingnoability.uvuplayer.ui.browser.PinFolderTarget
 import io.github.beingnoability.uvuplayer.ui.browser.RemoteSearchPanel
 import io.github.beingnoability.uvuplayer.ui.browser.UnifiedMediaBrowserScreen
 import io.github.beingnoability.uvuplayer.ui.browser.browserIndexOrderFor
@@ -93,8 +97,10 @@ fun SmbBrowserScreen(
     connection: SmbConnection,
     playbackRepository: PlaybackRecordRepository? = null,
     settingsStore: WebDavSettingsStore = WebDavSettingsStoreProvider.get(LocalContext.current.applicationContext),
+    initialPath: String? = null,
     onExit: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
     val settings by settingsStore.state.collectAsStateWithLifecycle()
@@ -165,25 +171,55 @@ fun SmbBrowserScreen(
                         },
                         onStopRequested = { stopSearch || maxReachedFlag.get() },
                     )
-                }.onFailure { searchError = "SMB 搜索失败，请检查网络或共享权限后重试" }
+                }.onFailure {
+                    searchError = context.localizedStringOrFallback(
+                        R.string.ui_smb_search_failed,
+                        "SMB search failed. Check network or share permissions and retry",
+                    )
+                }
             } finally {
                 isSearching = false
             }
         }
     }
 
-    val adapter = remember(connection, settings) {
+    val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
+    val adapter = remember(connection, settings, normalizedInitialPath, context) {
         object : MediaBrowserAdapter {
-            override val saveKey: String = "smb:${connection.id}"
+            override val saveKey: String = "smb:${connection.id}:${normalizedInitialPath.orEmpty()}"
             override val loadKey: Any = Unit
             override val sortKey: Any = settings.webdavSortPreset
             override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
-            override val initialStack: List<BrowserCrumb> = listOf(BrowserCrumb("/", connection.name))
+            override val initialStack: List<BrowserCrumb> =
+                smbPathToCrumbs(connection.name, normalizedInitialPath ?: "/")
             override val credentialUnavailable: Boolean get() = connection.credentialUnavailable
-            override val credentialUnavailableMessage: String = "SMB 凭据不可用，请重新输入密码"
-            override val emptyTitle: String = "该目录没有视频或子目录"
-            override val playErrorMessage: String = "SMB 媒体打开失败"
+            override val credentialUnavailableMessage: String
+                get() = context.localizedStringOrFallback(
+                    R.string.ui_smb_credential_unavailable,
+                    "SMB credentials unavailable. Please re-enter password",
+                )
+            override val emptyTitle: String
+                get() = context.localizedStringOrFallback(
+                    R.string.ui_browser_empty_folder,
+                    "No videos or subfolders in this folder",
+                )
+            override val playErrorMessage: String
+                get() = context.localizedStringOrFallback(
+                    R.string.ui_smb_play_error,
+                    "Failed to open SMB media",
+                )
             override val searchOverlayActive: Boolean get() = isSearchMode
+            override val openedViaPinnedFolder: Boolean get() = normalizedInitialPath != null
+
+            override fun pinTargetFor(stack: List<BrowserCrumb>): PinFolderTarget? {
+                val leaf = stack.lastOrNull() ?: return null
+                return PinFolderTarget(
+                    providerId = "SMB",
+                    sourceId = connection.id,
+                    folderPath = leaf.path,
+                    displayName = leaf.name,
+                )
+            }
 
             override fun mediaKeyFor(entry: MediaEntry): String = MediaKeys.smb(connection.id, entry.path)
 
@@ -198,7 +234,10 @@ fun SmbBrowserScreen(
                 WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
 
             override fun formatLoadError(error: Throwable): String =
-                "SMB 目录读取失败，请检查网络连接或共享配置"
+                context.localizedStringOrFallback(
+                    R.string.ui_smb_load_dir_failed,
+                    "Failed to read SMB folder. Check network connection or share settings",
+                )
 
             override fun onEntriesLoaded(
                 stack: List<BrowserCrumb>,
@@ -228,7 +267,7 @@ fun SmbBrowserScreen(
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth().focusRequester(inputFocusRequester),
                     singleLine = true,
-                    placeholder = { Text("搜索文件名") },
+                    placeholder = { Text(stringResource(R.string.ui_browser_search_placeholder)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { startSearch(currentPath) }),
                     downFocusRequester = downFocusRequester,
@@ -239,14 +278,17 @@ fun SmbBrowserScreen(
             override fun TopBarActions(currentPath: String) {
                 if (isSearchMode) {
                     IconButton(onClick = { startSearch(currentPath) }, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
+                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.ui_action_search))
                     }
                 } else {
                     IconButton(
                         onClick = { showSortPicker = true },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "排序")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = stringResource(R.string.ui_action_sort),
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -255,7 +297,7 @@ fun SmbBrowserScreen(
                         },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
+                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.ui_action_search))
                     }
                 }
             }
@@ -303,7 +345,12 @@ fun SmbBrowserScreen(
                                     }
                                 }.fold(
                                     onSuccess = onPlay,
-                                    onFailure = { searchError = "SMB 媒体打开失败，请刷新后重试" },
+                                    onFailure = {
+                                        searchError = context.localizedStringOrFallback(
+                                            R.string.ui_smb_play_error_retry,
+                                            "Failed to open SMB media. Please refresh and retry",
+                                        )
+                                    },
                                 )
                             }
                         }

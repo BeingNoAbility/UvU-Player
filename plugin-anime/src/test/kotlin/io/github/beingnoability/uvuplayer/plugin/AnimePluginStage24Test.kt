@@ -2,9 +2,9 @@ package io.github.beingnoability.uvuplayer.plugin
 
 import android.content.ComponentCallbacks2
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import io.github.beingnoability.uvuplayer.bangumi.BangumiAttributionSource
-import io.github.beingnoability.uvuplayer.bangumi.StandaloneAttributionResult
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools
+import io.github.beingnoability.uvuplayer.comment.contract.CommentAttributionResult
+import io.github.beingnoability.uvuplayer.comment.contract.CommentAttributionSource
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuConfig
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
@@ -14,6 +14,7 @@ import io.github.beingnoability.uvuplayer.danmaku.render.AndroidAtlasDanmakuEngi
 import io.github.beingnoability.uvuplayer.danmaku.render.BaseDanmakuEngine
 import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
 import io.github.beingnoability.uvuplayer.danmaku.source.ManualMatchCacheEntry
+import io.github.beingnoability.uvuplayer.extension.ExternalIdKeys
 import io.github.beingnoability.uvuplayer.extension.MediaMetadataPriorityTier
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import kotlinx.coroutines.runBlocking
@@ -54,7 +55,7 @@ class AnimePluginStage24Test {
             MediaMetadataPriorityTier.USER_MANUAL_BINDING,
             resolveMetadataMatchTier(
                 hasManualBinding = true,
-                metadataBag = PlaybackMetadataBag(tmdbId = 10L),
+                metadataBag = PlaybackMetadataBag(externalIds = mapOf(ExternalIdKeys.TMDB to "10")),
                 hasFilePrefixHash = true,
             ),
         )
@@ -62,7 +63,7 @@ class AnimePluginStage24Test {
             MediaMetadataPriorityTier.EXTERNAL_PLUGIN_METADATA,
             resolveMetadataMatchTier(
                 hasManualBinding = false,
-                metadataBag = PlaybackMetadataBag(tmdbId = 10L, seriesTitle = "Test"),
+                metadataBag = PlaybackMetadataBag(externalIds = mapOf(ExternalIdKeys.TMDB to "10"), seriesTitle = "Test"),
                 hasFilePrefixHash = true,
             ),
         )
@@ -70,11 +71,11 @@ class AnimePluginStage24Test {
             MediaMetadataPriorityTier.EXTERNAL_PLUGIN_METADATA,
             resolveMetadataMatchTier(
                 hasManualBinding = false,
-                metadataBag = PlaybackMetadataBag(bangumiSubjectId = 20L),
+                metadataBag = PlaybackMetadataBag(externalIds = mapOf(ExternalIdKeys.BANGUMI to "20")),
                 hasFilePrefixHash = true,
             ),
         )
-        // Title-only bag without structured tmdbId/bangumiSubjectId should NOT override exact file hash
+        // Title-only bag without structured externalIds should NOT override exact file hash
         assertEquals(
             MediaMetadataPriorityTier.FILE_PREFIX_HASH,
             resolveMetadataMatchTier(
@@ -102,28 +103,38 @@ class AnimePluginStage24Test {
     }
 
     @Test
-    fun `manual match cache preference lets explicit manual win while preventing stale hash cache from overriding external metadata`() {
+    fun `manual match cache preference lets explicit manual and explicit empty win while preventing stale hash cache from overriding external metadata`() {
         val explicitManual = ManualMatchCacheEntry(
-            episodeId = 100L,
-            animeId = 10L,
-            animeTitle = "Manual Show",
+            episodeId = "100",
+            seriesId = "10",
+            seriesTitle = "Manual Show",
             episodeTitle = "EP 1",
             updatedAt = 1L,
             matchMethod = DanmakuMatchMethod.MANUAL.name,
         )
+        val explicitEmpty = ManualMatchCacheEntry(
+            episodeId = "",
+            seriesId = "",
+            seriesTitle = "",
+            episodeTitle = "",
+            updatedAt = 1L,
+            matchMethod = DanmakuMatchMethod.MANUAL.name,
+            explicitlyEmpty = true,
+        )
         val autoHash = ManualMatchCacheEntry(
-            episodeId = 200L,
-            animeId = 20L,
-            animeTitle = "Hash Show",
+            episodeId = "200",
+            seriesId = "20",
+            seriesTitle = "Hash Show",
             episodeTitle = "EP 2",
             updatedAt = 1L,
             matchMethod = DanmakuMatchMethod.HASH.name,
         )
-        val externalBag = PlaybackMetadataBag(tmdbId = 555L, seriesTitle = "External Show")
+        val externalBag = PlaybackMetadataBag(externalIds = mapOf(ExternalIdKeys.TMDB to "555"), seriesTitle = "External Show")
         val emptyBag = PlaybackMetadataBag()
 
-        // Explicit manual binding beats external metadata
+        // Explicit manual binding and explicit empty both beat external metadata
         assertTrue(shouldPreferManualMatchCacheEntry(explicitManual, externalBag))
+        assertTrue(shouldPreferManualMatchCacheEntry(explicitEmpty, externalBag))
         // Auto cache yields to external structured metadata
         assertFalse(shouldPreferManualMatchCacheEntry(autoHash, externalBag))
         // Auto cache still applies when there is no external structured metadata
@@ -138,13 +149,14 @@ class AnimePluginStage24Test {
         assertTrue(
             shouldSuppressAutoManualMatch(
                 metadataBag = emptyBag,
-                attribution = StandaloneAttributionResult(
-                    subjectId = 999L,
+                attribution = CommentAttributionResult(
+                    providerId = "bangumi",
+                    subjectId = "999",
                     episodeId = null,
                     episodeSort = null,
                     episodeTitle = null,
-                    animeTitle = "Ext",
-                    source = BangumiAttributionSource.EXTERNAL_METADATA,
+                    subjectTitle = "Ext",
+                    source = CommentAttributionSource.EXTERNAL_METADATA,
                     conflict = false,
                     candidates = emptyList(),
                 ),
@@ -189,7 +201,7 @@ class AnimePluginStage24Test {
             fun snapshotCursor(): Int = cursor
         }
         try {
-            engine.setFontScalePx(2f)
+            engine.setDisplayMetrics(1f, 2f)
             engine.load(
                 listOf(
                     DanmakuEntry(timeSec = 5.0, mode = DanmakuMode.SCROLL, color = 0xFFFFFF, text = "d1", source = DanmakuSource.DANDANPLAY),
@@ -220,7 +232,7 @@ class AnimePluginStage24Test {
     fun `AndroidAtlasDanmakuEngine handles background onTrimMemory reset before frame activation`() {
         val atlas = AndroidAtlasDanmakuEngine(pageSize = 64, maxPages = 1, cacheMax = 16)
         try {
-            atlas.setFontScalePx(2f)
+            atlas.setDisplayMetrics(1f, 2f)
             atlas.setConfig(DanmakuConfig(fontSize = 20f, strokeWidth = 64f))
             atlas.load(
                 listOf(

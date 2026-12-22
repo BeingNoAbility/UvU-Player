@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,33 +18,35 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.plugin.anime.R
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
 private data class DanmakuMatchMethodUi(
     val method: DanmakuMatchMethod,
-    val title: String,
-    val description: String,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val descriptionRes: Int,
 )
 
 private val danmakuMatchMethodUis = listOf(
     DanmakuMatchMethodUi(
         DanmakuMatchMethod.TMDB_DATABASE,
-        "TMDB 身份",
-        "外部上下文传入的 TMDB ID",
+        R.string.anime_match_order_tmdb_db_title,
+        R.string.anime_match_order_tmdb_db_desc,
     ),
     DanmakuMatchMethodUi(
         DanmakuMatchMethod.TMDB_PATH,
-        "TMDB 路径标记",
-        "从文件路径或链接正则提取 TMDB ID",
+        R.string.anime_match_order_tmdb_path_title,
+        R.string.anime_match_order_tmdb_path_desc,
     ),
     DanmakuMatchMethodUi(
         DanmakuMatchMethod.HASH,
-        "文件哈希",
-        "前 16MB MD5 + 文件大小",
+        R.string.anime_match_order_hash_title,
+        R.string.anime_match_order_hash_desc,
     ),
 )
 
@@ -67,9 +70,9 @@ fun DanmakuMatchOrderList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(ui.title, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(ui.titleRes), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        ui.description,
+                        stringResource(ui.descriptionRes),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -88,7 +91,7 @@ fun DanmakuMatchOrderList(
                 ) {
                     Icon(
                         Icons.Filled.KeyboardArrowUp,
-                        contentDescription = "上移",
+                        contentDescription = stringResource(R.string.anime_move_up),
                         tint = if (canMoveUp) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
@@ -109,7 +112,7 @@ fun DanmakuMatchOrderList(
                 ) {
                     Icon(
                         Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "下移",
+                        contentDescription = stringResource(R.string.anime_move_down),
                         tint = if (canMoveDown) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
@@ -126,7 +129,7 @@ fun DanmakuMatchOrderList(
         }
         if (disabled.isNotEmpty()) {
             Text(
-                "已禁用",
+                stringResource(R.string.anime_disabled),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
@@ -146,9 +149,9 @@ fun DanmakuMatchOrderList(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(ui.title, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(ui.titleRes), style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            ui.description,
+                            stringResource(ui.descriptionRes),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

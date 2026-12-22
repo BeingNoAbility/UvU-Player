@@ -88,7 +88,7 @@ class UiUxPolishContractTest {
         assertEquals("DVB", formatTrackCodecBadge("dvb_subtitle"))
 
         val extTrack = TrackInfo(id = 3, type = TrackType.SUBTITLE, title = "ep01.srt", codec = "srt", external = true)
-        assertEquals("ep01.srt · 外挂", trackLabel(extTrack))
+        assertEquals("ep01.srt · External", trackLabel(extTrack))
     }
 
     @Test
@@ -106,7 +106,7 @@ class UiUxPolishContractTest {
         listOf("movie.idx", "movie.sub", "MOVIE.SUB").forEach { vobsub ->
             val res = validateExternalSubtitleFileName(vobsub)
             assertTrue(res.isFailure, "must reject $vobsub")
-            assertTrue(res.exceptionOrNull()?.message.orEmpty().contains("从同目录选择字幕"))
+            assertTrue(res.exceptionOrNull()?.message.orEmpty().contains("Pick from Folder"))
         }
     }
 
@@ -329,6 +329,11 @@ class UiUxPolishContractTest {
             "SSLHandshakeException",
             "文件不存在 (ENOENT)",
             "网络连接失败: UnknownHostException",
+            "Network connection timed out or interrupted",
+            "Media server denied access or file not found",
+            "WebDAV credentials expired; please re-enter your password",
+            "SMB connection does not exist",
+            "Source plugin not installed (EMBY)",
         ).forEach { err ->
             assertFalse(isSwitchEngineEligibleError(err), "must NOT offer engine switch for: $err")
         }
@@ -338,6 +343,8 @@ class UiUxPolishContractTest {
             "MediaCodecVideoRenderer error: Unsupported format",
             "UnrecognizedInputFormatException",
             "音频轨解码失败",
+            "Hardware decoder initialization failed",
+            "Current media format is not supported",
         ).forEach { err ->
             assertTrue(isSwitchEngineEligibleError(err), "should offer engine switch for: $err")
         }
@@ -345,16 +352,16 @@ class UiUxPolishContractTest {
 
     @Test
     fun `ConnectionTestResult toDisplayMessage formats diagnostic states cleanly`() {
-        assertEquals("连接成功", ConnectionTestResult.Success.toDisplayMessage(true))
+        assertEquals("Connection successful", ConnectionTestResult.Success.toDisplayMessage(true))
         assertTrue(
             ConnectionTestResult.TlsUntrusted()
                 .toDisplayMessage(isWebDavHttps = true)
-                .contains("允许自签 HTTPS 证书"),
+                .contains("self-signed HTTPS"),
         )
         assertTrue(
             ConnectionTestResult.AuthFailed()
                 .toDisplayMessage(isWebDavHttps = false)
-                .contains("认证失败"),
+                .contains("Authentication failed"),
         )
         assertTrue(
             ConnectionTestResult.Unreachable("Connection refused")

@@ -827,4 +827,96 @@ object MediaIdentityParser {
             episodeDecimalHint = episodeDecimalHint,
         )
     }
+
+    /** 从作品标题提取显式季数（含中/英/日季标、Unicode 与严格大写 ASCII 罗马数字 II/III/IV）。 */
+    fun extractExplicitSeason(title: String): Int? {
+        val patterns = listOf(
+            Regex("(?i)\\bseason\\s*[-_. ]*(\\d{1,2})\\b"),
+            Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b"),
+            Regex("(?i)(?:^|[\\s._-])s(\\d{1,2})(?:$|[\\s._-])"),
+            Regex("第\\s*(\\d{1,2})\\s*[季期]"),
+            Regex("(?:^|[\\s\\u4E00-\\u9FFF\\u3040-\\u30FF._-])(\\d{1,2})\\s*期"),
+        )
+        patterns.asSequence()
+            .mapNotNull { pattern -> pattern.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            .firstOrNull { it > 0 }
+            ?.let { return it }
+        val chinese = Regex("第\\s*([一二三四五六七八九十两]{1,3})\\s*[季期]")
+            .find(title)
+            ?.groupValues
+            ?.getOrNull(1)
+        chinese?.let(::parseChineseSeasonNumber)?.let { return it }
+        Regex("(?i)\\bs\\s*(\\d{1,2})\\b").find(title)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?.let { return it }
+        for (ch in title) {
+            when (ch) {
+                '\u2161' -> return 2
+                '\u2162' -> return 3
+                '\u2163' -> return 4
+            }
+        }
+        val romanMatch = Regex("(?:^|[\\s._\\-:：/])(II|III|IV)(?:$|[\\s._\\-:：/\\[【(（])").find(title)
+        if (romanMatch != null) {
+            val before = title.substring(0, romanMatch.range.first)
+            if (!Regex("(?i)(?:part|cour)[\\s._\\-:：/]*$").containsMatchIn(before)) {
+                return when (romanMatch.groupValues[1]) {
+                    "II" -> 2
+                    "III" -> 3
+                    "IV" -> 4
+                    else -> null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseChineseSeasonNumber(value: String): Int? {
+        fun digit(char: Char): Int? = when (char) {
+            '一' -> 1
+            '二', '两' -> 2
+            '三' -> 3
+            '四' -> 4
+            '五' -> 5
+            '六' -> 6
+            '七' -> 7
+            '八' -> 8
+            '九' -> 9
+            else -> null
+        }
+        val tenIndex = value.indexOf('十')
+        return if (tenIndex >= 0) {
+            val tens = value.getOrNull(tenIndex - 1)?.let(::digit) ?: 1
+            val ones = value.getOrNull(tenIndex + 1)?.let(::digit) ?: 0
+            (tens * 10 + ones).takeIf { it in 1..99 }
+        } else {
+            value.singleOrNull()?.let(::digit)
+        }
+    }
+
+    /** 将原始文件名清洗为简洁搜索关键词（去除媒体扩展名、括号标签、分辨率与集数尾缀）。 */
+    fun cleanSearchKeyword(fileName: String): String {
+        var s = if (lastSegmentIsKnownCleanExtension(fileName)) fileName.substringBeforeLast('.') else fileName
+        s = Regex("\\[[^\\]]*\\]").replace(s, " ")
+        s = Regex("【[^】]*】").replace(s, " ")
+        s = Regex("(?i)\\d{3,4}p|\\b4k\\b|\\b\\d{2,3}fps\\b").replace(s, " ")
+        val epMarker = Regex("(?i)S\\d{1,2}\\s*E\\d{1,3}|(?i)\\bEP?\\s*\\d{1,3}\\b|第\\s*\\d{1,3}\\s*[话話集]|[-\\s]\\d{1,3}\\b")
+        val cut = epMarker.find(s)?.range?.first ?: s.length
+        s = s.substring(0, cut)
+        s = s.replace(Regex("[-_·]"), " ").replace(Regex("\\s+"), " ").trim()
+        return if (s.length > 40) s.take(40).trim() else s
+    }
+
+    private fun lastSegmentIsKnownCleanExtension(name: String): Boolean {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return false
+        return name.substring(dot + 1).lowercase() in CLEAN_KEYWORD_EXTENSIONS
+    }
+
+    private val CLEAN_KEYWORD_EXTENSIONS = setOf(
+        "mkv", "mp4", "avi", "ts", "m2ts", "webm", "flv", "mov", "wmv", "rmvb", "rm", "m4v", "mpg", "mpeg", "3gp",
+    )
 }

@@ -1,6 +1,8 @@
 package io.github.beingnoability.uvuplayer.core.media
 
 import android.content.Context
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.local.LocalMediaSourceSupport
 
@@ -9,7 +11,10 @@ import io.github.beingnoability.uvuplayer.local.LocalMediaSourceSupport
  */
 class ExternalMediaSourceProvider : MediaSourceProvider {
     override val providerId: String = PROVIDER_ID
-    override val displayName: String = "外部"
+    override val displayName: String = "External"
+
+    override fun resolveDisplayName(context: Context): String =
+        context.localizedStringOrFallback(R.string.player_source_external, displayName)
 
     override suspend fun preparePlayback(
         context: Context,

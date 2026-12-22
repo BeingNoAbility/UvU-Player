@@ -9,8 +9,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
+import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
+import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
+import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
@@ -26,6 +30,7 @@ import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
@@ -60,7 +65,14 @@ class SmbMediaSourceProvider internal constructor(
     override val displayName: String = "SMB"
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.SMB
     override val addChoices: List<AddSourceChoice> = listOf(
-        AddSourceChoice(CHOICE_ADD_SMB, "SMB 网络共享 (SMB2/3)"),
+        AddSourceChoice(CHOICE_ADD_SMB, "SMB Network Share (SMB2/3)"),
+    )
+
+    override fun resolveAddChoices(context: Context): List<AddSourceChoice> = listOf(
+        AddSourceChoice(
+            CHOICE_ADD_SMB,
+            context.localizedStringOrFallback(R.string.player_source_smb_choice, "SMB Network Share (SMB2/3)"),
+        ),
     )
 
     override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
@@ -76,24 +88,39 @@ class SmbMediaSourceProvider internal constructor(
         ExtensionSourceKind.SMB
 
     override fun resolveLogicalPath(target: PreparedPlaybackTarget): String {
+        if (target.logicalPath.isNotBlank()) return target.logicalPath
         val locator = SmbPlaybackLocator.parse(target.recordUrl.ifBlank { target.url }) ?: return ""
-        val relPath = locator.path.replace('\\', '/').replace(Regex("/+"), "/").trim('/')
-        val share = target.smbConnection?.share
-            ?.replace('\\', '/')
-            ?.trim('/')
-            .orEmpty()
-        return listOf(share, relPath).filter { it.isNotEmpty() }.joinToString("/")
+        return locator.path.replace('\\', '/').replace(Regex("/+"), "/").trim('/')
     }
 
-    override fun formatPlaybackError(rawError: String): Pair<String, String?>? {
+    override fun formatPlaybackError(rawError: String): Pair<String, String?>? =
+        resolveSmbPlaybackError(rawError) { _, fallback -> fallback }
+
+    override fun formatPlaybackError(context: Context, rawError: String): Pair<String, String?>? =
+        resolveSmbPlaybackError(rawError) { resId, fallback -> context.localizedStringOrFallback(resId, fallback) }
+
+    private inline fun resolveSmbPlaybackError(
+        rawError: String,
+        str: (resId: Int, fallback: String) -> String,
+    ): Pair<String, String?>? {
         val e = rawError.lowercase()
         return when {
-            "smb 凭据" in e ->
-                "SMB 凭据不可用" to "请返回媒体源重新输入密码后重试"
-            "smb 连接不存在" in e ->
-                "SMB 连接不存在" to "该连接可能已被删除，请返回媒体源重新选择"
-            "smb 连接失败" in e || "smb 播放会话" in e ->
-                "SMB 连接失败" to "请检查网络、NAS 地址、共享名和账号设置"
+            "smb 凭据" in e || "smb credential" in e ->
+                str(R.string.player_err_smb_cred_title, "SMB credentials unavailable") to
+                    str(R.string.player_err_smb_cred_hint, "Return to Media Sources and re-enter the password to retry")
+            "smb 连接不存在" in e || "smb connection does not exist" in e || "smb connection not found" in e ->
+                str(R.string.player_err_smb_conn_missing_title, "SMB connection not found") to
+                    str(
+                        R.string.player_err_smb_conn_missing_hint,
+                        "This connection may have been deleted. Return to Media Sources and select it again.",
+                    )
+            "smb 连接失败" in e || "smb 播放会话" in e || "smb connection failed" in e ||
+                "smb playback session" in e || "smb read" in e || "smb client" in e ->
+                str(R.string.player_err_smb_conn_failed_title, "SMB connection failed") to
+                    str(
+                        R.string.player_err_smb_conn_failed_hint,
+                        "Check your network, NAS address, share name, and account credentials",
+                    )
             else -> null
         }
     }
@@ -106,7 +133,7 @@ class SmbMediaSourceProvider internal constructor(
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val repo = testRepository ?: repositoryProvider(context.applicationContext)
-        return validatePlaybackWithRepository(repo, request)
+        return validatePlaybackWithRepository(repo, request, context)
     }
 
     override suspend fun preparePlayback(
@@ -114,18 +141,38 @@ class SmbMediaSourceProvider internal constructor(
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val repo = testRepository ?: repositoryProvider(context.applicationContext)
-        return validatePlaybackWithRepository(repo, request)
+        return validatePlaybackWithRepository(repo, request, context)
     }
 
     internal suspend fun validatePlaybackWithRepository(
         repo: SmbConnectionRepository,
         request: PlaybackPrepareRequest,
+        context: Context? = null,
     ): PreparedPlaybackTarget {
-        val locator = SmbPlaybackLocator.parse(request.url) ?: error("SMB 播放地址无效")
+        val locator = SmbPlaybackLocator.parse(request.url)
+            ?: error(
+                context?.localizedStringOrFallback(
+                    R.string.player_err_smb_invalid_url,
+                    "Invalid SMB playback URL",
+                ) ?: "Invalid SMB playback URL",
+            )
         val connection = withContext(Dispatchers.IO) {
             repo.loadAll().firstOrNull { it.id == locator.connectionId }
-        } ?: error("SMB 连接不存在，请返回媒体源重新选择")
-        check(!connection.credentialUnavailable) { "SMB 凭据不可用，请重新输入密码" }
+        } ?: error(
+            context?.localizedStringOrFallback(
+                R.string.player_err_smb_conn_missing,
+                "SMB connection does not exist. Return to Media Sources and select again.",
+            ) ?: "SMB connection does not exist. Return to Media Sources and select again.",
+        )
+        check(!connection.credentialUnavailable) {
+            context?.localizedStringOrFallback(
+                R.string.player_err_smb_cred_unavailable,
+                "SMB credentials unavailable. Please re-enter the password.",
+            ) ?: "SMB credentials unavailable. Please re-enter the password."
+        }
+        val cleanShare = connection.share.replace('\\', '/').trim('/')
+        val cleanRelPath = locator.path.replace('\\', '/').replace(Regex("/+"), "/").trim('/')
+        val logicalPath = listOf(cleanShare, cleanRelPath).filter { it.isNotEmpty() }.joinToString("/")
         return PreparedPlaybackTarget(
             url = request.url,
             recordUrl = request.url,
@@ -137,9 +184,95 @@ class SmbMediaSourceProvider internal constructor(
             sourceKind = MediaSourceKind.SMB,
             fileSizeBytes = request.fileSizeBytes,
             metadataBag = request.metadataBag,
-            smbConnection = connection,
-            smbRelativePath = locator.path,
+            logicalPath = logicalPath,
+            byteSessionFactory = createByteSessionFactory(connection, locator.path),
         )
+    }
+
+    private fun createByteSessionFactory(
+        connection: SmbConnection,
+        relativePath: String,
+    ): PlaybackByteSessionFactory {
+        val parentDir = relativePath.replace('\\', '/').substringBeforeLast('/', "")
+        return PlaybackByteSessionFactory {
+            val inner = SmbPlaybackSession(connection)
+            object : PlaybackByteSession {
+                override val isClosedOrAborted: Boolean
+                    get() = inner.isClosedOrAborted()
+
+                override fun openMainByteSource(): MediaByteSource =
+                    inner.openByteSource(relativePath)
+
+                override fun openSiblingByteSource(siblingFileName: String): MediaByteSource {
+                    val sibPath = if (parentDir.isEmpty()) siblingFileName else "$parentDir/$siblingFileName"
+                    return inner.openByteSource(sibPath)
+                }
+
+                override fun registerOnClose(listener: () -> Unit) {
+                    inner.registerOnClose(listener)
+                }
+
+                override fun abortSession() {
+                    inner.abortSession()
+                }
+
+                override fun close() {
+                    inner.close()
+                }
+            }
+        }
+    }
+
+    override suspend fun listOrderedChapterSiblings(
+        context: Context,
+        target: PreparedPlaybackTarget,
+    ): List<OrderedChapterSibling> = withContext(Dispatchers.IO) {
+        val locator = SmbPlaybackLocator.parse(target.recordUrl.ifBlank { target.url }) ?: return@withContext emptyList()
+        if (!locator.path.endsWith(".mkv", ignoreCase = true)) return@withContext emptyList()
+        val repo = testRepository ?: repositoryProvider(context.applicationContext)
+        val conn = runSuspendCatching { repo.loadAll() }.getOrDefault(emptyList())
+            .firstOrNull { it.id == locator.connectionId } ?: return@withContext emptyList()
+        if (conn.credentialUnavailable) return@withContext emptyList()
+        val normalizedPath = locator.path.replace('\\', '/')
+        val parentDir = normalizedPath.substringBeforeLast('/', "")
+        val currentFileName = normalizedPath.substringAfterLast('/')
+        val names = runSuspendCatching {
+            AndroidSmbClient(conn).use { client ->
+                client.list(parentDir)
+                    .asSequence()
+                    .filter { !it.isDirectory }
+                    .map { it.name }
+                    .filter { name ->
+                        !name.equals(currentFileName, ignoreCase = true) &&
+                            (name.endsWith(".mkv", ignoreCase = true) || name.endsWith(".mka", ignoreCase = true))
+                    }
+                    .take(64)
+                    .toList()
+            }
+        }.getOrDefault(emptyList())
+        names.map { sibName ->
+            val sibPath = if (parentDir.isEmpty()) sibName else "$parentDir/$sibName"
+            OrderedChapterSibling(fileName = sibName) {
+                val s = SmbPlaybackSession(conn)
+                val inner = try {
+                    s.openByteSource(sibPath)
+                } catch (t: Throwable) {
+                    runCatching { s.close() }
+                    throw t
+                }
+                object : MediaByteSource by inner {
+                    override fun abort() {
+                        runCatching { inner.abort() }
+                        runCatching { s.abortSession() }
+                    }
+
+                    override fun close() {
+                        runCatching { inner.close() }
+                        runCatching { s.close() }
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun computePrefixMd5AndSize(
@@ -406,7 +539,11 @@ class SmbMediaSourceProvider internal constructor(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "SMB 添加失败，请重试"
+                                operationError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: context.localizedStringOrFallback(
+                                        R.string.player_err_smb_add_failed,
+                                        "Failed to add SMB connection. Please try again.",
+                                    )
                             },
                         )
                     } finally {
@@ -454,7 +591,11 @@ class SmbMediaSourceProvider internal constructor(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "SMB 编辑失败，请重试"
+                                operationError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: context.localizedStringOrFallback(
+                                        R.string.player_err_smb_edit_failed,
+                                        "Failed to update SMB connection. Please try again.",
+                                    )
                             },
                         )
                     } finally {
@@ -469,6 +610,7 @@ class SmbMediaSourceProvider internal constructor(
     @Composable
     override fun BrowserContent(
         itemId: String,
+        initialPath: String?,
         onPlay: (PlayableMedia) -> Unit,
         onExit: () -> Unit,
     ) {
@@ -487,6 +629,7 @@ class SmbMediaSourceProvider internal constructor(
             onPlay = onPlay,
             connection = conn,
             playbackRepository = playbackRepo,
+            initialPath = initialPath,
             onExit = onExit,
         )
     }

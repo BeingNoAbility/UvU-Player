@@ -46,6 +46,9 @@ class SwitchablePlaybackEngine internal constructor(
     @Volatile private var currentConfig: PlayerConfig? = null
     @Volatile private var currentSurface: Surface? = null
     @Volatile private var currentSurfaceSize: Pair<Int, Int>? = null
+    @Volatile private var desiredVolume: Int? = null
+    @Volatile private var desiredMuted: Boolean? = null
+    @Volatile private var desiredNightAudioDrc: Boolean = false
     private var relayJobs: List<Job> = emptyList()
 
     private val _activeEngineKind = MutableStateFlow(initialKind)
@@ -140,6 +143,7 @@ class SwitchablePlaybackEngine internal constructor(
             } else {
                 created.init(config)
             }
+            replayCachedAudioControls(created)
             current = created
             _activeMedia3SubtitleEngine.value =
                 (created as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
@@ -206,6 +210,7 @@ class SwitchablePlaybackEngine internal constructor(
             startRelays(it)
         }
         delegate.init(config)
+        replayCachedAudioControls(delegate)
         if (!existed) {
             currentSurface?.let { surf ->
                 delegate.attachSurface(surf)
@@ -289,14 +294,33 @@ class SwitchablePlaybackEngine internal constructor(
     override fun play() { current?.play() }
     override fun pause() { current?.pause() }
     override fun seekTo(positionMs: Long, exact: Boolean) { current?.seekTo(positionMs, exact) }
-    override fun setVolume(volume: Int) { current?.setVolume(volume) }
-    override fun setMuted(muted: Boolean) { current?.setMuted(muted) }
+    override fun setVolume(volume: Int) {
+        desiredVolume = volume
+        current?.setVolume(volume)
+    }
+
+    override fun setMuted(muted: Boolean) {
+        desiredMuted = muted
+        current?.setMuted(muted)
+    }
+
+    override fun setNightAudioDrc(enabled: Boolean) {
+        desiredNightAudioDrc = enabled
+        current?.setNightAudioDrc(enabled)
+    }
+
+    private fun replayCachedAudioControls(delegate: PlaybackEngine) {
+        desiredVolume?.let { delegate.setVolume(it) }
+        desiredMuted?.let { delegate.setMuted(it) }
+        if (desiredNightAudioDrc) delegate.setNightAudioDrc(true)
+    }
     override fun setRate(rate: Float) { current?.setRate(rate) }
     override fun forceError(message: String) { current?.forceError(message) }
     override fun setAudioTrack(id: Int) { current?.setAudioTrack(id) }
     override fun setSubtitleTrack(id: Int) { current?.setSubtitleTrack(id) }
     override fun setVideoTrack(id: Int) { current?.setVideoTrack(id) }
     override fun addExternalSubtitle(source: ExternalSubtitleSource) { current?.addExternalSubtitle(source) }
+    override fun setSecondarySubtitle(source: ExternalSubtitleSource?) { current?.setSecondarySubtitle(source) }
     override fun applySubtitleStyle(style: SubtitleStyleConfig) { current?.applySubtitleStyle(style) }
     override fun setSubtitleDelayMs(delayMs: Long) { current?.setSubtitleDelayMs(delayMs) }
     override fun setAudioDelayMs(delayMs: Long) { current?.setAudioDelayMs(delayMs) }

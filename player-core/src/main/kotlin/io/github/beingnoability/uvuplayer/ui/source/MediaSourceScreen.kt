@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.source
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -18,17 +19,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.AlertDialog
@@ -63,23 +69,30 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.local.LocalMediaSourceProvider
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.playback.PinnedFolder
+import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
 import io.github.beingnoability.uvuplayer.ui.components.UvUErrorPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvULoadingPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvUMediaSourceRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUProtocolIconBadge
 import io.github.beingnoability.uvuplayer.ui.components.formatCleanSourceSubtitle
 import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentTreeHandler
+import io.github.beingnoability.uvuplayer.ui.settings.TvLanQrBridgeDialog
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerWidthDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 
 private data class ActiveAddChoice(
@@ -94,14 +107,41 @@ internal data class QuickConnectChoice(
     val description: String,
 )
 
-private fun quickConnectDescription(providerId: String, choiceId: String): String = when {
+private fun quickConnectDescription(
+    context: Context?,
+    providerId: String,
+    choiceId: String,
+): String = when {
     providerId.equals("LOCAL", ignoreCase = true) && choiceId == LocalMediaSourceProvider.CHOICE_ADD_DIRECT ->
-        "选取或输入本机 / USB 视频目录"
-    providerId.equals("LOCAL", ignoreCase = true) -> "直接浏览本机视频文件夹"
-    providerId.equals("WEBDAV", ignoreCase = true) -> "连接云盘、Alist 或私有 NAS"
-    providerId.equals("SMB", ignoreCase = true) -> "局域网 SMB2/3 共享直连播放"
-    choiceId.isNotBlank() -> "添加扩展媒体源"
-    else -> "添加媒体源"
+        context?.localizedStringOrFallback(
+            R.string.ui_source_qc_local_direct_desc,
+            "Pick or enter a local / USB video folder",
+        ) ?: "Pick or enter a local / USB video folder"
+    providerId.equals("LOCAL", ignoreCase = true) ->
+        context?.localizedStringOrFallback(
+            R.string.ui_source_qc_local_desc,
+            "Browse video folders on this device",
+        ) ?: "Browse video folders on this device"
+    providerId.equals("WEBDAV", ignoreCase = true) ->
+        context?.localizedStringOrFallback(
+            R.string.ui_source_qc_webdav_desc,
+            "Connect cloud drive, Alist, or private NAS",
+        ) ?: "Connect cloud drive, Alist, or private NAS"
+    providerId.equals("SMB", ignoreCase = true) ->
+        context?.localizedStringOrFallback(
+            R.string.ui_source_qc_smb_desc,
+            "Direct LAN SMB2/3 share streaming",
+        ) ?: "Direct LAN SMB2/3 share streaming"
+    choiceId.isNotBlank() ->
+        context?.localizedStringOrFallback(
+            R.string.ui_source_qc_ext_desc,
+            "Add extension media source",
+        ) ?: "Add extension media source"
+    else ->
+        context?.localizedStringOrFallback(
+            R.string.ui_source_add,
+            "Add media source",
+        ) ?: "Add media source"
 }
 
 /**
@@ -112,6 +152,7 @@ private fun quickConnectDescription(providerId: String, choiceId: String): Strin
 internal fun buildEmptyQuickConnectChoices(
     managedProviders: List<MediaSourceProvider>,
     hasSafTreeHandler: Boolean,
+    context: Context? = null,
 ): List<QuickConnectChoice> {
     val ordered = managedProviders.sortedBy { provider ->
         when (provider.providerId.uppercase()) {
@@ -123,31 +164,35 @@ internal fun buildEmptyQuickConnectChoices(
     }
     return buildList {
         ordered.forEach { provider ->
+            val providerChoices = if (context != null) provider.resolveAddChoices(context) else provider.addChoices
             if (provider.providerId.equals("LOCAL", ignoreCase = true)) {
                 val preferredId = if (hasSafTreeHandler) {
                     LocalMediaSourceProvider.CHOICE_ADD_SAF
                 } else {
                     LocalMediaSourceProvider.CHOICE_ADD_DIRECT
                 }
-                val chosen = provider.addChoices.firstOrNull { it.choiceId == preferredId }
-                    ?: provider.addChoices.firstOrNull()
+                val chosen = providerChoices.firstOrNull { it.choiceId == preferredId }
+                    ?: providerChoices.firstOrNull()
                     ?: return@forEach
                 add(
                     QuickConnectChoice(
                         provider = provider,
                         choiceId = chosen.choiceId,
-                        title = "本地目录",
-                        description = quickConnectDescription(provider.providerId, chosen.choiceId),
+                        title = context?.localizedStringOrFallback(
+                            R.string.ui_source_local_folder_title,
+                            "Local folder",
+                        ) ?: "Local folder",
+                        description = quickConnectDescription(context, provider.providerId, chosen.choiceId),
                     ),
                 )
             } else {
-                provider.addChoices.forEach { choice ->
+                providerChoices.forEach { choice ->
                     add(
                         QuickConnectChoice(
                             provider = provider,
                             choiceId = choice.choiceId,
                             title = choice.label,
-                            description = quickConnectDescription(provider.providerId, choice.choiceId),
+                            description = quickConnectDescription(context, provider.providerId, choice.choiceId),
                         ),
                     )
                 }
@@ -165,64 +210,94 @@ internal fun buildEmptyQuickConnectChoices(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaSourceScreen(
-    onOpenBrowser: (providerId: String, itemId: String) -> Unit,
+    onOpenBrowser: (providerId: String, itemId: String, initialPath: String?) -> Unit,
     mediaSourceViewModel: MediaSourceViewModel? = null,
+    buildInfo: AppBuildInfo = AppBuildInfo(),
 ) {
-    val context = LocalContext.current.applicationContext
+    val uiContext = LocalContext.current
+    val context = uiContext.applicationContext
     val viewModel = mediaSourceViewModel ?: viewModel(
         factory = remember(context) { MediaSourceViewModelFactory(context) },
     )
     val allProviders by MediaSourceRegistry.providers.collectAsStateWithLifecycle()
-    val managedProviders = remember(allProviders) {
-        allProviders.filter { it.addChoices.isNotEmpty() }
+    val managedProviders = remember(allProviders, uiContext) {
+        allProviders.filter { it.resolveAddChoices(uiContext).isNotEmpty() }
     }
     val hasSafTreeHandler = remember(context) { hasOpenDocumentTreeHandler(context) }
-    val emptyQuickChoices = remember(managedProviders, hasSafTreeHandler) {
-        buildEmptyQuickConnectChoices(managedProviders, hasSafTreeHandler)
+    val emptyQuickChoices = remember(managedProviders, hasSafTreeHandler, uiContext) {
+        buildEmptyQuickConnectChoices(managedProviders, hasSafTreeHandler, uiContext)
     }
-    val dialogAddChoices = remember(managedProviders, hasSafTreeHandler) {
+    val dialogAddChoices = remember(managedProviders, hasSafTreeHandler, uiContext) {
         managedProviders.flatMap { provider ->
+            val resolvedChoices = provider.resolveAddChoices(uiContext)
             val filteredChoices = if (provider.providerId.equals("LOCAL", ignoreCase = true) && !hasSafTreeHandler) {
-                provider.addChoices.filterNot { it.choiceId == LocalMediaSourceProvider.CHOICE_ADD_SAF }
-                    .ifEmpty { provider.addChoices }
+                resolvedChoices.filterNot { it.choiceId == LocalMediaSourceProvider.CHOICE_ADD_SAF }
+                    .ifEmpty { resolvedChoices }
             } else {
-                provider.addChoices
+                resolvedChoices
             }
             filteredChoices.map { choice ->
                 QuickConnectChoice(
                     provider = provider,
                     choiceId = choice.choiceId,
                     title = choice.label,
-                    description = quickConnectDescription(provider.providerId, choice.choiceId),
+                    description = quickConnectDescription(uiContext, provider.providerId, choice.choiceId),
                 )
             }
         }
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val resolvedLoadError = uiState.loadError
+        ?: uiState.loadErrorRes?.let { stringResource(it) }
     val listState = rememberLazyListState()
     val isTv = rememberIsTvDevice()
+    val windowWidthDp = rememberWindowContainerWidthDp()
+    val nonTvGridColumns = when {
+        isTv -> 3
+        windowWidthDp >= 840.dp -> 3
+        windowWidthDp >= 600.dp -> 2
+        else -> 1
+    }
 
     val itemFocusRequesters = remember(uiState.items.map { "${it.providerId}:${it.id}" }) {
         List(uiState.items.size) { FocusRequester() }
     }
+    val pinFocusRequesters = remember(uiState.pinnedFolders.map { "${it.providerId}:${it.sourceId}:${it.folderPath}" }) {
+        List(uiState.pinnedFolders.size) { FocusRequester() }
+    }
     val addCardFocusRequester = remember { FocusRequester() }
     var initialAutoFocused by rememberSaveable { mutableStateOf(false) }
     var pendingRefocusIndex by remember { mutableIntStateOf(-1) }
+    var pendingPinRefocusIndex by remember { mutableIntStateOf(-1) }
 
     var showAddKindDialog by remember { mutableStateOf(false) }
+    var showTvQrBridge by remember { mutableStateOf(false) }
     var activeAddChoice by remember { mutableStateOf<ActiveAddChoice?>(null) }
     var editingItem by remember { mutableStateOf<MediaSourceEntryItem?>(null) }
     var tvActionItem by remember { mutableStateOf<MediaSourceEntryItem?>(null) }
     var tvActionItemIndex by remember { mutableIntStateOf(-1) }
     var pendingRemoveItem by remember { mutableStateOf<Pair<MediaSourceEntryItem, Int>?>(null) }
+    var pendingUnpinFolder by remember { mutableStateOf<Pair<PinnedFolder, Int>?>(null) }
 
     LaunchedEffect(managedProviders) {
         viewModel.onProvidersVisible(managedProviders)
     }
 
-    LaunchedEffect(isTv, uiState.items.size) {
+    LaunchedEffect(isTv, uiState.items.size, uiState.pinnedFolders.size) {
         if (!isTv) return@LaunchedEffect
-        if (pendingRefocusIndex >= 0) {
+        if (pendingPinRefocusIndex >= 0) {
+            val idx = pendingPinRefocusIndex
+            pendingPinRefocusIndex = -1
+            withFrameNanos { }
+            if (uiState.pinnedFolders.isNotEmpty()) {
+                val target = idx.coerceIn(0, uiState.pinnedFolders.lastIndex)
+                runCatching { pinFocusRequesters.getOrNull(target)?.requestFocus() }
+            } else if (uiState.items.isNotEmpty()) {
+                runCatching { itemFocusRequesters.firstOrNull()?.requestFocus() }
+            } else {
+                runCatching { addCardFocusRequester.requestFocus() }
+            }
+        } else if (pendingRefocusIndex >= 0) {
             val idx = pendingRefocusIndex
             pendingRefocusIndex = -1
             withFrameNanos { }
@@ -245,16 +320,16 @@ fun MediaSourceScreen(
         topBar = {
             if (!isTv) {
                 TopAppBar(
-                    title = { Text("媒体源") },
+                    title = { Text(stringResource(R.string.ui_tab_media_source)) },
                     windowInsets = TopAppBarDefaults.windowInsets,
                     actions = {
                         IconButton(
                             onClick = { showAddKindDialog = true },
                             enabled = !(uiState.loading && uiState.items.isEmpty()) &&
-                                !(uiState.loadError != null && uiState.items.isEmpty()) &&
+                                !(resolvedLoadError != null && uiState.items.isEmpty()) &&
                                 !uiState.mutationInProgress,
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "添加媒体源")
+                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.ui_source_add))
                         }
                     },
                 )
@@ -269,12 +344,12 @@ fun MediaSourceScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "媒体源",
+                        text = stringResource(R.string.ui_tab_media_source),
                         style = MaterialTheme.typography.headlineMedium,
                     )
                     if (uiState.items.isNotEmpty()) {
                         Text(
-                            text = "长按确认键编辑或更多操作",
+                            text = stringResource(R.string.ui_tv_long_press_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -282,7 +357,7 @@ fun MediaSourceScreen(
                 }
             }
 
-            uiState.loadError?.let { err ->
+            resolvedLoadError?.let { err ->
                 if (uiState.items.isNotEmpty()) {
                     Text(
                         text = err,
@@ -293,11 +368,28 @@ fun MediaSourceScreen(
                 }
             }
 
+            if (uiState.pinnedFolders.isNotEmpty() && uiState.items.isNotEmpty()) {
+                PinnedFoldersStrip(
+                    pins = uiState.pinnedFolders,
+                    itemsBySourceKey = remember(uiState.items) {
+                        uiState.items.associateBy { "${it.providerId}:${it.id}" }
+                    },
+                    isTv = isTv,
+                    pinFocusRequesters = pinFocusRequesters,
+                    onOpen = { pin ->
+                        onOpenBrowser(pin.providerId, pin.sourceId, pin.folderPath)
+                    },
+                    onRequestUnpin = { pin, idx ->
+                        pendingUnpinFolder = pin to idx
+                    },
+                )
+            }
+
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when {
                     uiState.loading && uiState.items.isEmpty() -> UvULoadingPlaceholder()
-                    uiState.loadError != null && uiState.items.isEmpty() -> UvUErrorPlaceholder(
-                        message = uiState.loadError.orEmpty(),
+                    resolvedLoadError != null && uiState.items.isEmpty() -> UvUErrorPlaceholder(
+                        message = resolvedLoadError,
                         onRetry = { viewModel.refresh(managedProviders, force = true) },
                     )
                     uiState.items.isEmpty() -> {
@@ -306,6 +398,7 @@ fun MediaSourceScreen(
                                 choices = emptyQuickChoices,
                                 enabled = !uiState.mutationInProgress,
                                 firstFocusRequester = addCardFocusRequester,
+                                onOpenQrBridge = { showTvQrBridge = true },
                                 onSelect = { choice ->
                                     activeAddChoice = ActiveAddChoice(choice.provider, choice.choiceId)
                                 },
@@ -331,8 +424,8 @@ fun MediaSourceScreen(
                         ) {
                             itemsIndexed(uiState.items, key = { _, it -> "${it.providerId}:${it.id}" }) { index, item ->
                                 val provider = MediaSourceRegistry.find(item.providerId)
-                                val cleanSubtitle = remember(item.providerId, item.subtitle, item.securityBadge) {
-                                    val base = formatCleanSourceSubtitle(item.providerId, item.subtitle)
+                                val cleanSubtitle = remember(uiContext, item.providerId, item.subtitle, item.securityBadge) {
+                                    val base = formatCleanSourceSubtitle(uiContext, item.providerId, item.subtitle)
                                     val badge = item.securityBadge
                                     when {
                                         badge != null && base.isNotBlank() -> "$base · $badge"
@@ -342,13 +435,17 @@ fun MediaSourceScreen(
                                 }
                                 TvMediaSourceCard(
                                     title = item.name,
-                                    providerLabel = provider?.displayName ?: item.providerId,
+                                    providerLabel = provider?.resolveDisplayName(uiContext) ?: item.providerId,
                                     subtitle = cleanSubtitle,
                                     providerId = item.providerId,
                                     isDirectory = item.isDirectory,
-                                    errorHint = if (item.credentialUnavailable) "凭据已失效，长按或按菜单键编辑" else null,
+                                    errorHint = if (item.credentialUnavailable) {
+                                        stringResource(R.string.ui_source_cred_expired_tv)
+                                    } else {
+                                        null
+                                    },
                                     enabled = !uiState.mutationInProgress,
-                                    onClick = { onOpenBrowser(item.providerId, item.id) },
+                                    onClick = { onOpenBrowser(item.providerId, item.id, null) },
                                     onOpenMenu = {
                                         tvActionItem = item
                                         tvActionItemIndex = index
@@ -366,18 +463,19 @@ fun MediaSourceScreen(
                             }
                         }
                     }
-                    else -> {
-                        LazyColumn(
-                            state = listState,
+                    nonTvGridColumns > 1 -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(nonTvGridColumns),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(uiState.items, key = { "${it.providerId}:${it.id}" }) { item ->
                                 val provider = MediaSourceRegistry.find(item.providerId)
-                                val cleanSubtitle = remember(item.providerId, item.subtitle, item.securityBadge) {
-                                    val cleaned = formatCleanSourceSubtitle(item.providerId, item.subtitle)
-                                    val prefix = provider?.displayName ?: item.providerId
+                                val cleanSubtitle = remember(uiContext, provider, item.providerId, item.subtitle, item.securityBadge) {
+                                    val cleaned = formatCleanSourceSubtitle(uiContext, item.providerId, item.subtitle)
+                                    val prefix = provider?.resolveDisplayName(uiContext) ?: item.providerId
                                     listOfNotNull(
                                         prefix.takeIf { it.isNotBlank() },
                                         cleaned.takeIf { it.isNotBlank() },
@@ -390,8 +488,54 @@ fun MediaSourceScreen(
                                     providerId = item.providerId,
                                     isDirectory = item.isDirectory,
                                     enabled = !uiState.mutationInProgress,
-                                    errorHint = if (item.credentialUnavailable) "凭据已失效，请点击更多菜单编辑重输密码" else null,
-                                    onClick = { onOpenBrowser(item.providerId, item.id) },
+                                    errorHint = if (item.credentialUnavailable) {
+                                        stringResource(R.string.ui_source_cred_expired_phone)
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { onOpenBrowser(item.providerId, item.id, null) },
+                                    onEdit = if (provider?.supportsEdit(item.id) == true) {
+                                        { editingItem = item }
+                                    } else {
+                                        null
+                                    },
+                                    onRemove = {
+                                        pendingRemoveItem = item to -1
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(uiState.items, key = { "${it.providerId}:${it.id}" }) { item ->
+                                val provider = MediaSourceRegistry.find(item.providerId)
+                                val cleanSubtitle = remember(uiContext, provider, item.providerId, item.subtitle, item.securityBadge) {
+                                    val cleaned = formatCleanSourceSubtitle(uiContext, item.providerId, item.subtitle)
+                                    val prefix = provider?.resolveDisplayName(uiContext) ?: item.providerId
+                                    listOfNotNull(
+                                        prefix.takeIf { it.isNotBlank() },
+                                        cleaned.takeIf { it.isNotBlank() },
+                                        item.securityBadge?.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · ")
+                                }
+                                UvUMediaSourceRow(
+                                    title = item.name,
+                                    subtitle = cleanSubtitle,
+                                    providerId = item.providerId,
+                                    isDirectory = item.isDirectory,
+                                    enabled = !uiState.mutationInProgress,
+                                    errorHint = if (item.credentialUnavailable) {
+                                        stringResource(R.string.ui_source_cred_expired_phone)
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { onOpenBrowser(item.providerId, item.id, null) },
                                     onEdit = if (provider?.supportsEdit(item.id) == true) {
                                         { editingItem = item }
                                     } else {
@@ -437,7 +581,7 @@ fun MediaSourceScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Icon(Icons.Rounded.Edit, contentDescription = null)
-                            Text("编辑连接", style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(R.string.ui_source_edit_connection), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                     Row(
@@ -460,7 +604,7 @@ fun MediaSourceScreen(
                             tint = MaterialTheme.colorScheme.error,
                         )
                         Text(
-                            "移除媒体源",
+                            stringResource(R.string.ui_source_remove_title),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -470,7 +614,7 @@ fun MediaSourceScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { tvActionItem = null }, modifier = Modifier.tvFocusHighlight()) {
-                    Text("关闭")
+                    Text(stringResource(R.string.ui_action_close))
                 }
             },
         )
@@ -480,9 +624,9 @@ fun MediaSourceScreen(
         val provider = MediaSourceRegistry.find(item.providerId)
         AlertDialog(
             onDismissRequest = { pendingRemoveItem = null },
-            title = { Text("移除媒体源") },
+            title = { Text(stringResource(R.string.ui_source_remove_title)) },
             text = {
-                Text("确定要移除「${item.name}」吗？仅清除连接配置，不会删除您的视频文件。")
+                Text(stringResource(R.string.ui_source_remove_body, item.name))
             },
             confirmButton = {
                 TextButton(
@@ -495,14 +639,14 @@ fun MediaSourceScreen(
                     },
                     modifier = Modifier.tvFocusHighlight(),
                 ) {
-                    Text("确认移除", color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.ui_source_confirm_remove), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { pendingRemoveItem = null },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
             },
         )
     }
@@ -510,9 +654,37 @@ fun MediaSourceScreen(
     if (showAddKindDialog) {
         AlertDialog(
             onDismissRequest = { showAddKindDialog = false },
-            title = { Text("添加媒体源") },
+            title = { Text(stringResource(R.string.ui_source_add)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isTv) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            shape = UvUShapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(UvUShapes.medium)
+                                .tvFocusHighlight(shape = UvUShapes.medium)
+                                .clickable {
+                                    showAddKindDialog = false
+                                    showTvQrBridge = true
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.p5_tv_bridge_add_source_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.p5_tv_bridge_add_source_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     dialogAddChoices.forEach { choice ->
                         KindChoiceRow(choice) {
                             showAddKindDialog = false
@@ -526,7 +698,17 @@ fun MediaSourceScreen(
                 TextButton(
                     onClick = { showAddKindDialog = false },
                     modifier = Modifier.tvFocusHighlight(),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
+            },
+        )
+    }
+
+    if (showTvQrBridge) {
+        TvLanQrBridgeDialog(
+            buildInfo = buildInfo,
+            onDismiss = { showTvQrBridge = false },
+            onCompleted = { _, _ ->
+                viewModel.refresh(managedProviders, force = true)
             },
         )
     }
@@ -537,6 +719,32 @@ fun MediaSourceScreen(
             onItemsUpdated = { viewModel.refresh(managedProviders, force = true) },
             onDismiss = { activeAddChoice = null },
             onError = viewModel::reportError,
+        )
+    }
+
+    pendingUnpinFolder?.let { (pin, idx) ->
+        AlertDialog(
+            onDismissRequest = { pendingUnpinFolder = null },
+            title = { Text(stringResource(R.string.ui_source_unpin_title)) },
+            text = { Text(stringResource(R.string.ui_source_unpin_body, pin.displayName)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingUnpinFolder = null
+                        if (isTv) pendingPinRefocusIndex = idx
+                        viewModel.unpinFolder(pin)
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text(stringResource(R.string.ui_source_confirm_unpin), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingUnpinFolder = null },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) { Text(stringResource(R.string.ui_action_cancel)) }
+            },
         )
     }
 
@@ -564,12 +772,12 @@ private fun PhoneEmptyQuickConnectList(
         item(key = "empty_welcome") {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                 Text(
-                    text = "接入你的影音库",
+                    text = stringResource(R.string.ui_source_empty_phone_title),
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "选择一种来源快速开始播放本地或局域网高清视频",
+                    text = stringResource(R.string.ui_source_empty_phone_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -619,6 +827,7 @@ private fun TvEmptyQuickConnectGrid(
     choices: List<QuickConnectChoice>,
     enabled: Boolean,
     firstFocusRequester: FocusRequester,
+    onOpenQrBridge: () -> Unit,
     onSelect: (QuickConnectChoice) -> Unit,
 ) {
     // 垂直居中与左侧 NavigationRail 3 项完全齐平，彻底消除 TV 空态按 LEFT 焦点死锁
@@ -627,33 +836,73 @@ private fun TvEmptyQuickConnectGrid(
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = "接入你的客厅影音库",
+            text = stringResource(R.string.ui_source_empty_tv_title),
             style = MaterialTheme.typography.titleLarge,
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "选择本地目录、WebDAV 或 SMB2/3 共享即可直接浏览播放",
+            text = stringResource(R.string.ui_source_empty_tv_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         Column(
             modifier = Modifier.fillMaxWidth().focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            choices.chunked(3).forEachIndexed { rowIndex, rowChoices ->
+            // TV 首次开箱零打字入口：一键拉起手机扫码推送配置或直接恢复加密备份
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                shape = UvUShapes.large,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(firstFocusRequester)
+                    .tvFocusHighlight(shape = UvUShapes.large, scaleOnFocus = 1.02f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = enabled,
+                    ) { onOpenQrBridge() },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = stringResource(R.string.p5_tv_bridge_add_source_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(R.string.p5_tv_bridge_add_source_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            choices.chunked(3).forEach { rowChoices ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    rowChoices.forEachIndexed { colIndex, choice ->
-                        val isFirstCard = rowIndex == 0 && colIndex == 0
+                    rowChoices.forEach { choice ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = UvUShapes.large,
                             modifier = Modifier
                                 .weight(1f)
-                                .then(if (isFirstCard) Modifier.focusRequester(firstFocusRequester) else Modifier)
                                 .tvFocusHighlight(shape = UvUShapes.large, scaleOnFocus = 1.04f)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -816,11 +1065,96 @@ private fun TvAddMediaSourceCard(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "添加媒体源",
+                text = stringResource(R.string.ui_source_add),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PinnedFoldersStrip(
+    pins: List<PinnedFolder>,
+    itemsBySourceKey: Map<String, MediaSourceEntryItem>,
+    isTv: Boolean,
+    pinFocusRequesters: List<FocusRequester>,
+    onOpen: (PinnedFolder) -> Unit,
+    onRequestUnpin: (PinnedFolder, Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (isTv) 10.dp else 16.dp,
+                end = if (isTv) 10.dp else 16.dp,
+                top = if (isTv) 0.dp else 6.dp,
+                bottom = 8.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.ui_source_pinned_folders),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            lazyRowItemsIndexed(
+                pins,
+                key = { _, it -> "pin:${it.providerId}:${it.sourceId}:${it.folderPath}" },
+            ) { index, pin ->
+                val parentName = itemsBySourceKey["${pin.providerId}:${pin.sourceId}"]?.name
+                val chipLabel = if (!parentName.isNullOrBlank() && parentName != pin.displayName) {
+                    "$parentName · ${pin.displayName}"
+                } else {
+                    pin.displayName
+                }
+                val reqMod = pinFocusRequesters.getOrNull(index)?.let { Modifier.focusRequester(it) } ?: Modifier
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = reqMod
+                        .widthIn(max = if (isTv) 280.dp else 220.dp)
+                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp))
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Menu) {
+                                onRequestUnpin(pin, index)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clip(RoundedCornerShape(18.dp))
+                        .combinedClickable(
+                            onClick = { onOpen(pin) },
+                            onLongClick = { onRequestUnpin(pin, index) },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = if (isTv) 9.dp else 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = chipLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }

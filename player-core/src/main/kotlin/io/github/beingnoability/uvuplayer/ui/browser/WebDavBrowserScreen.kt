@@ -31,8 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
@@ -40,6 +43,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
@@ -97,9 +101,11 @@ fun WebDavBrowserScreen(
     settingsStore: WebDavSettingsStore,
     playbackRepository: PlaybackRecordRepository? = null,
     initialConnectionId: String,
+    initialPath: String? = null,
     onExit: () -> Unit,
 ) {
     val settings by settingsStore.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
     var selectedConn by remember(initialConnectionId) { mutableStateOf<WebDavConnection?>(null) }
@@ -117,7 +123,12 @@ fun WebDavBrowserScreen(
                     val found = loaded.firstOrNull { it.id == initialConnectionId }
                     if (found == null) onExit() else selectedConn = found
                 },
-                onFailure = { connError = "连接读取失败，请重试" },
+                onFailure = {
+                    connError = context.localizedStringOrFallback(
+                        R.string.ui_webdav_load_conn_failed,
+                        "Failed to load connection. Please retry",
+                    )
+                },
             )
         } finally {
             connLoading = false
@@ -128,6 +139,7 @@ fun WebDavBrowserScreen(
     if (conn != null) {
         WebDavFileBrowser(
             conn = conn,
+            initialPath = initialPath,
             onExit = onExit,
             onPlay = onPlay,
             settings = settings,
@@ -147,7 +159,10 @@ fun WebDavBrowserScreen(
                 windowInsets = if (isTv) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 navigationIcon = {
                     IconButton(onClick = onExit, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.ui_action_back),
+                        )
                     }
                 },
             )
@@ -168,12 +183,14 @@ fun WebDavBrowserScreen(
 @Composable
 private fun WebDavFileBrowser(
     conn: WebDavConnection,
+    initialPath: String? = null,
     onExit: () -> Unit,
     onPlay: (PlayableMedia) -> Unit,
     settings: WebDavSettingsState,
     onSelectSortPreset: (WebDavSortPreset) -> Unit,
     playbackRepository: PlaybackRecordRepository?,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
     val source = remember(conn) { if (conn.credentialUnavailable) null else WebDavSource(conn) }
@@ -241,25 +258,46 @@ private fun WebDavFileBrowser(
                             onStopRequested = { stopSearch || maxReachedFlag.get() },
                         )
                     }
-                }.onFailure { searchError = "搜索失败，请重试" }
+                }.onFailure {
+                    searchError = context.localizedStringOrFallback(
+                        R.string.ui_search_failed,
+                        "Search failed. Please retry",
+                    )
+                }
             } finally {
                 isSearching = false
             }
         }
     }
 
-    val adapter = remember(conn, settings) {
+    val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
+    val adapter = remember(conn, settings, normalizedInitialPath, context) {
         object : MediaBrowserAdapter {
-            override val saveKey: String = "webdav:${conn.id}"
+            override val saveKey: String = "webdav:${conn.id}:${normalizedInitialPath.orEmpty()}"
             // 排序与网络加载解耦：切换 webdavSortPreset 仅变化 sortKey，零 PROPFIND 原地重排
             override val loadKey: Any = Unit
             override val sortKey: Any = settings.webdavSortPreset
             override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
             override val initialStack: List<BrowserCrumb> =
-                webDavPathToCrumbs(conn.name, "/", conn.baseUrl)
+                webDavPathToCrumbs(conn.name, normalizedInitialPath ?: "/", conn.baseUrl)
             override val credentialUnavailable: Boolean get() = conn.credentialUnavailable
-            override val credentialUnavailableMessage: String get() = "WebDAV 凭据已失效，请重新添加连接"
+            override val credentialUnavailableMessage: String
+                get() = context.localizedStringOrFallback(
+                    R.string.ui_webdav_credential_unavailable,
+                    "WebDAV credentials expired. Please re-add or edit the connection",
+                )
             override val searchOverlayActive: Boolean get() = isSearchMode
+            override val openedViaPinnedFolder: Boolean get() = normalizedInitialPath != null
+
+            override fun pinTargetFor(stack: List<BrowserCrumb>): PinFolderTarget? {
+                val leaf = stack.lastOrNull() ?: return null
+                return PinFolderTarget(
+                    providerId = "WEBDAV",
+                    sourceId = conn.id,
+                    folderPath = leaf.path,
+                    displayName = leaf.name,
+                )
+            }
 
             override fun mediaKeyFor(entry: MediaEntry): String = MediaKeys.webDav(conn.id, entry.path)
 
@@ -275,8 +313,14 @@ private fun WebDavFileBrowser(
             override suspend fun transformEntries(rawEntries: List<MediaEntry>): List<MediaEntry> =
                 WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
 
-            override fun formatLoadError(error: Throwable): String =
-                "加载失败: ${error.message ?: error.toString()}"
+            override fun formatLoadError(error: Throwable): String {
+                val detail = error.message ?: error.toString()
+                return context.localizedStringOrFallback(
+                    R.string.ui_browser_load_failed_detail,
+                    "Load failed: $detail",
+                    detail,
+                )
+            }
 
             override fun onEntriesLoaded(
                 stack: List<BrowserCrumb>,
@@ -308,7 +352,7 @@ private fun WebDavFileBrowser(
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth().focusRequester(inputFocusRequester),
                     singleLine = true,
-                    placeholder = { Text("搜索文件名") },
+                    placeholder = { Text(stringResource(R.string.ui_browser_search_placeholder)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { startSearch(currentPath) }),
                     downFocusRequester = downFocusRequester,
@@ -319,14 +363,17 @@ private fun WebDavFileBrowser(
             override fun TopBarActions(currentPath: String) {
                 if (isSearchMode) {
                     IconButton(onClick = { startSearch(currentPath) }, modifier = Modifier.tvFocusHighlight()) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
+                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.ui_action_search))
                     }
                 } else {
                     IconButton(
                         onClick = { showSortPicker = true },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "排序")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = stringResource(R.string.ui_action_sort),
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -335,7 +382,7 @@ private fun WebDavFileBrowser(
                         },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
+                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.ui_action_search))
                     }
                 }
             }
@@ -378,7 +425,12 @@ private fun WebDavFileBrowser(
                                     }
                                 }.fold(
                                     onSuccess = onPlay,
-                                    onFailure = { searchError = "媒体打开失败，请刷新后重试" },
+                                    onFailure = {
+                                        searchError = context.localizedStringOrFallback(
+                                            R.string.ui_browser_play_error,
+                                            "Failed to open media. Please refresh and retry",
+                                        )
+                                    },
                                 )
                             }
                         }

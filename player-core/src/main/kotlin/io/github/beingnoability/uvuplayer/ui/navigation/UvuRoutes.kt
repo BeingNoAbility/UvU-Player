@@ -17,13 +17,11 @@ internal fun encodeNavRouteArg(raw: String): String {
     return ENCODED_ARG_PREFIX + encoded
 }
 
-/** 还原由 [encodeNavRouteArg] 编码的原始参数；兼容未加前缀的直接构造值。 */
+/** 还原由 [encodeNavRouteArg] 编码的原始参数。 */
 internal fun decodeNavRouteArg(value: String): String {
-    if (!value.startsWith(ENCODED_ARG_PREFIX)) return value
+    require(value.startsWith(ENCODED_ARG_PREFIX)) { "Invalid route argument encoding" }
     val payload = value.removePrefix(ENCODED_ARG_PREFIX)
-    return runCatching {
-        String(Base64.getUrlDecoder().decode(payload), Charsets.UTF_8)
-    }.getOrDefault(value)
+    return String(Base64.getUrlDecoder().decode(payload), Charsets.UTF_8)
 }
 
 @Serializable
@@ -33,17 +31,24 @@ data object HomeRoute
 data class MediaBrowserRoute(
     val providerId: String,
     val itemId: String,
+    val initialPath: String? = null,
 ) {
     fun decodeProviderId(): String = decodeNavRouteArg(providerId)
 
     fun decodeItemId(): String = decodeNavRouteArg(itemId)
 
+    fun decodeInitialPath(): String? = initialPath?.let(::decodeNavRouteArg)?.takeIf { it.isNotBlank() }
+
     companion object {
-        fun create(providerId: String, itemId: String): MediaBrowserRoute =
-            MediaBrowserRoute(
-                providerId = encodeNavRouteArg(providerId),
-                itemId = encodeNavRouteArg(itemId),
-            )
+        fun create(
+            providerId: String,
+            itemId: String,
+            initialPath: String? = null,
+        ): MediaBrowserRoute = MediaBrowserRoute(
+            providerId = encodeNavRouteArg(providerId),
+            itemId = encodeNavRouteArg(itemId),
+            initialPath = initialPath?.takeIf { it.isNotBlank() }?.let(::encodeNavRouteArg),
+        )
     }
 }
 

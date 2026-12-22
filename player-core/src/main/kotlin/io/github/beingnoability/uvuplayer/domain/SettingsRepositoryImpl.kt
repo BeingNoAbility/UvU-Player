@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.domain
 
+import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
 import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
@@ -91,9 +92,9 @@ class SettingsRepositoryImpl(
     }
 
     private fun publishWriteFailure(error: Throwable) {
-        val errorType = error::class.simpleName ?: "未知错误"
+        val errorType = error::class.simpleName ?: "UnknownError"
         _writeFailure.value = SettingsWriteFailure(
-            message = "设置保存失败（$errorType），原设置已保留",
+            message = "Failed to save settings ($errorType); previous settings were kept",
             retryAvailable = pendingSettings != null,
         )
     }
@@ -125,8 +126,8 @@ class SettingsRepositoryImpl(
                     throw error
                 } catch (error: Throwable) {
                     _state.value = defaultSettingsState()
-                    val errorType = error::class.simpleName ?: "未知错误"
-                    _loadState.value = SettingsLoadState.Failed("设置读取失败（$errorType）")
+                    val errorType = error::class.simpleName ?: "UnknownError"
+                    _loadState.value = SettingsLoadState.Failed("Failed to load settings ($errorType)")
                 }
             }
         }
@@ -148,6 +149,8 @@ class SettingsRepositoryImpl(
             audioPassthroughMode = readString("audioPassthroughMode", AudioPassthroughMode.AUTO.name)
                 ?.let { runCatching { AudioPassthroughMode.valueOf(it) }.getOrNull() }
                 ?: AudioPassthroughMode.AUTO,
+            audioVolumeBoostPercent = readInt("audioVolumeBoostPercent", 100).coerceIn(100, 200),
+            nightAudioDrc = readBoolean("nightAudioDrc", false),
             tvRefreshRateMode = readString("tvRefreshRateMode", TvRefreshRateMode.SEAMLESS_ONLY.name)
                 ?.let { runCatching { TvRefreshRateMode.valueOf(it) }.getOrNull() }
                 ?: TvRefreshRateMode.SEAMLESS_ONLY,
@@ -164,18 +167,25 @@ class SettingsRepositoryImpl(
             subtitleBorderSize = (readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f).coerceIn(0f, 5f),
             subtitleBold = readBoolean("subtitleBold", false),
             subtitleStyleOverride = readString("subtitleStyleOverride", "no") ?: "no",
+            subtitlePosition = readInt("subtitlePosition", 100).coerceIn(0, 100),
+            subtitleBackgroundBox = readBoolean("subtitleBackgroundBox", false),
+            secondarySubtitlePosition = readInt("secondarySubtitlePosition", 0).coerceIn(0, 100),
+            secondarySubtitleScale = (readString("secondarySubtitleScale", "0.85")?.toFloatOrNull() ?: 0.85f)
+                .coerceIn(0.5f, 1.5f),
             hdrOverlayBrightness = (readString("hdrOverlayBrightness", "0.72")?.toFloatOrNull() ?: 0.72f)
                 .coerceIn(0.4f, 1.0f),
-            danmakuAboveSubtitles = readBoolean("danmakuAboveSubtitles", true),
+            extensionOverlayAboveSubtitles = readBoolean("extensionOverlayAboveSubtitles", true),
             autoLoadSiblingSubtitle = readBoolean("autoLoadSiblingSubtitle", true),
             subtitleLanguagePreference = readString("subtitleLanguagePreference", "sc") ?: "sc",
             defaultSubtitleTrackPattern = readString("defaultSubtitleTrackPattern", DEFAULT_SUBTITLE_TRACK_PATTERN)
                 ?: DEFAULT_SUBTITLE_TRACK_PATTERN,
             defaultAudioTrackPattern = readString("defaultAudioTrackPattern", DEFAULT_AUDIO_TRACK_PATTERN)
                 ?: DEFAULT_AUDIO_TRACK_PATTERN,
+            appLanguage = AppLanguage.fromStored(readString("appLanguage", AppLanguage.SYSTEM.tag)),
             playbackEndBehavior = readString("playbackEndBehavior", PlaybackEndBehavior.AUTO_NEXT.name)
                 ?.let { runCatching { PlaybackEndBehavior.valueOf(it) }.getOrNull() }
                 ?: PlaybackEndBehavior.AUTO_NEXT,
+            autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
             dynamicColor = readBoolean("dynamicColor", true),
             themeMode = ThemeMode.fromStored(readString("themeMode", null), defaultThemeMode),
             startupHome = StartupHome.fromStored(readString("startupHome", StartupHome.MEDIA_SOURCE.name)),
@@ -190,6 +200,8 @@ class SettingsRepositoryImpl(
     private fun StorageBatch.writeSettingsToBatch(s: SettingsState) {
         putString("enginePreference", s.enginePreference.name)
         putString("audioPassthroughMode", s.audioPassthroughMode.name)
+        putInt("audioVolumeBoostPercent", s.audioVolumeBoostPercent.coerceIn(100, 200))
+        putBoolean("nightAudioDrc", s.nightAudioDrc)
         putString("tvRefreshRateMode", s.tvRefreshRateMode.name)
         putString("hwdec", s.hwdec)
         putString("audioOutput", s.audioOutput)
@@ -205,13 +217,19 @@ class SettingsRepositoryImpl(
         putString("subtitleBorderSize", s.subtitleBorderSize.toString())
         putBoolean("subtitleBold", s.subtitleBold)
         putString("subtitleStyleOverride", s.subtitleStyleOverride)
+        putInt("subtitlePosition", s.subtitlePosition.coerceIn(0, 100))
+        putBoolean("subtitleBackgroundBox", s.subtitleBackgroundBox)
+        putInt("secondarySubtitlePosition", s.secondarySubtitlePosition.coerceIn(0, 100))
+        putString("secondarySubtitleScale", s.secondarySubtitleScale.coerceIn(0.5f, 1.5f).toString())
         putString("hdrOverlayBrightness", s.hdrOverlayBrightness.toString())
-        putBoolean("danmakuAboveSubtitles", s.danmakuAboveSubtitles)
+        putBoolean("extensionOverlayAboveSubtitles", s.extensionOverlayAboveSubtitles)
         putBoolean("autoLoadSiblingSubtitle", s.autoLoadSiblingSubtitle)
         putString("subtitleLanguagePreference", s.subtitleLanguagePreference)
         putString("defaultSubtitleTrackPattern", s.defaultSubtitleTrackPattern)
         putString("defaultAudioTrackPattern", s.defaultAudioTrackPattern)
+        putString("appLanguage", s.appLanguage.tag)
         putString("playbackEndBehavior", s.playbackEndBehavior.name)
+        putBoolean("autoLandscapeForWideVideo", s.autoLandscapeForWideVideo)
         putBoolean("dynamicColor", s.dynamicColor)
         putString("themeMode", s.themeMode.name)
         putString("startupHome", s.startupHome.name)

@@ -98,7 +98,7 @@ class WebDavPropfindFallbackTest {
             }
 
             assertNotNull(error)
-            assertTrue(error.message.orEmpty().contains("认证失败"))
+            assertTrue(error.message.orEmpty().contains("authentication failed"))
             assertEquals(1, requestCount.get())
         }
     }
@@ -132,7 +132,7 @@ class WebDavPropfindFallbackTest {
             }
 
             assertNotNull(error)
-            assertTrue(error.message.orEmpty().contains("已尝试 15 个同源候选"))
+            assertTrue(error.message.orEmpty().contains("tried 15 same-origin candidates"))
             assertEquals(15, requestCount.get())
         }
     }

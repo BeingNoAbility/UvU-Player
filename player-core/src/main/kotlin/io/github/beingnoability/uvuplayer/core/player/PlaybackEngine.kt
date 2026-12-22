@@ -1,10 +1,12 @@
 package io.github.beingnoability.uvuplayer.core.player
 
 import android.view.Surface
+import androidx.annotation.StringRes
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
+import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media3.ContainerProbeResult
-import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,24 +18,24 @@ enum class PlaybackEngineKind(val displayName: String) {
 }
 
 /** 用户播放引擎偏好。 */
-enum class EnginePreference(val label: String) {
-    AUTO("自动（推荐）"),
-    MEDIA3("Media3（硬解 / HDR / 省电）"),
-    MPV("兼容内核 (MPV)"),
+enum class EnginePreference(@param:StringRes val labelRes: Int) {
+    AUTO(R.string.enum_engine_auto),
+    MEDIA3(R.string.enum_engine_media3),
+    MPV(R.string.enum_engine_mpv),
 }
 
 /** HDMI 音频直通策略。 */
-enum class AudioPassthroughMode(val label: String) {
-    AUTO("自动探测"),
-    FORCE("强制直通"),
-    OFF("关闭（始终解码为 PCM）"),
+enum class AudioPassthroughMode(@param:StringRes val labelRes: Int) {
+    AUTO(R.string.enum_passthrough_auto),
+    FORCE(R.string.enum_passthrough_force),
+    OFF(R.string.enum_passthrough_off),
 }
 
 /** TV 端显示刷新率匹配策略（默认 SEAMLESS_ONLY 避免 HDMI 黑屏闪烁）。 */
-enum class TvRefreshRateMode(val label: String) {
-    SEAMLESS_ONLY("仅无黑屏切换（推荐）"),
-    ALWAYS("强制匹配（可能短暂黑屏）"),
-    OFF("关闭"),
+enum class TvRefreshRateMode(@param:StringRes val labelRes: Int) {
+    SEAMLESS_ONLY(R.string.enum_refresh_rate_seamless),
+    ALWAYS(R.string.enum_refresh_rate_always),
+    OFF(R.string.enum_refresh_rate_off),
 }
 
 /** 瘦身版 MPV 兼容核静态启动档位（零播中冷重建）。 */
@@ -62,6 +64,14 @@ data class SubtitleStyleConfig(
     val bold: Boolean = false,
     val styleOverride: String = "no",
     val hdrBrightness: Float = 0.72f,
+    /** 垂直位置 `0..100`（`100` = 贴底，`0` = 贴顶，与 `mpv` `sub-pos` 对齐）。 */
+    val position: Int = 100,
+    /** 是否启用半透明深色背景底框（`BorderStyle = 3` + 半透明 `OutlineColour` / `sub-back-color`）。 */
+    val backgroundBox: Boolean = false,
+    /** 副字幕垂直位置 `0..100`（`0` = 贴顶，`100` = 贴底，与 `mpv` `secondary-sub-pos` 对齐）。 */
+    val secondaryPosition: Int = 0,
+    /** 副字幕缩放比例（`0.5..1.5`，相对主字幕略小以保证层次清晰）。 */
+    val secondaryScale: Float = 0.85f,
 )
 
 /** 外挂字幕加载描述（支持文本路径或随机读流，200MiB .sup 零整文件落盘）。 */
@@ -91,8 +101,7 @@ data class PlaybackMediaSource(
     val redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
     val contentUri: String? = null,
     val fileSizeBytes: Long? = null,
-    val smbConnection: SmbConnection? = null,
-    val smbRelativePath: String? = null,
+    val byteSessionFactory: PlaybackByteSessionFactory? = null,
     val siblingNamesInDir: List<String> = emptyList(),
     val siblingByteSourceOpener: ((fileName: String) -> MediaByteSource?)? = null,
     val mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
@@ -139,6 +148,7 @@ interface PlaybackEngine : AutoCloseable {
     fun seekTo(positionMs: Long, exact: Boolean = true)
     fun setVolume(volume: Int)
     fun setMuted(muted: Boolean)
+    fun setNightAudioDrc(enabled: Boolean) {}
     fun setRate(rate: Float)
     fun forceError(message: String)
 
@@ -146,6 +156,7 @@ interface PlaybackEngine : AutoCloseable {
     fun setSubtitleTrack(id: Int)
     fun setVideoTrack(id: Int)
     fun addExternalSubtitle(source: ExternalSubtitleSource)
+    fun setSecondarySubtitle(source: ExternalSubtitleSource?) {}
     fun applySubtitleStyle(style: SubtitleStyleConfig)
     fun setSubtitleDelayMs(delayMs: Long)
     fun setAudioDelayMs(delayMs: Long)

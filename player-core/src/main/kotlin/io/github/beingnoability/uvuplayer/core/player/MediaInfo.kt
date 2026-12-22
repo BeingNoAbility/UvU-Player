@@ -1,5 +1,10 @@
 package io.github.beingnoability.uvuplayer.core.player
 
+import android.content.Context
+import androidx.annotation.StringRes
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+
 /** 媒体技术信息。FILE_LOADED 后拉一次快照(大部分字段不变), HDR/解码器实时 observe。 */
 data class MediaInfo(
     val title: String? = null,
@@ -47,12 +52,27 @@ data class HdrInfo(
 
     val displayBadgeLabel: String
         get() = when {
-            isDolbyVision && dolbyVisionProfile != null -> "杜比视界 (Profile $dolbyVisionProfile)"
-            isDolbyVision -> "杜比视界"
+            isDolbyVision && dolbyVisionProfile != null -> "Dolby Vision (Profile $dolbyVisionProfile)"
+            isDolbyVision -> "Dolby Vision"
             gamma.equals("pq", ignoreCase = true) -> "HDR10"
             gamma.equals("hlg", ignoreCase = true) -> "HLG"
             else -> "HDR"
         }
+
+    fun resolveDisplayBadgeLabel(context: Context): String = when {
+        isDolbyVision && dolbyVisionProfile != null -> context.localizedStringOrFallback(
+            R.string.player_hdr_dv_profile,
+            "Dolby Vision (Profile $dolbyVisionProfile)",
+            dolbyVisionProfile,
+        )
+        isDolbyVision -> context.localizedStringOrFallback(
+            R.string.player_hdr_dv,
+            "Dolby Vision",
+        )
+        gamma.equals("pq", ignoreCase = true) -> "HDR10"
+        gamma.equals("hlg", ignoreCase = true) -> "HLG"
+        else -> "HDR"
+    }
 
     val compactBadgeLabel: String
         get() = when {
@@ -70,10 +90,18 @@ data class ChapterInfo(
 )
 
 /** 画面比例与铺满填充模式。 */
-enum class VideoAspectMode(val label: String) {
-    FIT("适应"),
-    FILL("填充裁切"),
-    STRETCH("拉伸铺满"),
-    RATIO_16_9("16:9"),
-    RATIO_4_3("4:3"),
+enum class VideoAspectMode(@param:StringRes val labelRes: Int) {
+    FIT(R.string.player_aspect_fit),
+    FILL(R.string.player_aspect_fill),
+    STRETCH(R.string.player_aspect_stretch),
+    RATIO_16_9(R.string.player_aspect_16_9),
+    RATIO_4_3(R.string.player_aspect_4_3);
+
+    fun fallbackLabel(): String = when (this) {
+        FIT -> "Fit"
+        FILL -> "Fill"
+        STRETCH -> "Stretch"
+        RATIO_16_9 -> "16:9"
+        RATIO_4_3 -> "4:3"
+    }
 }

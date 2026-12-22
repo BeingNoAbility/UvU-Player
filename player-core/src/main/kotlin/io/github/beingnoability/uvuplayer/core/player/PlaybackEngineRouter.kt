@@ -31,10 +31,10 @@ internal object PlaybackEngineRouter {
         when (preference) {
             EnginePreference.MPV -> {
                 val profile = if (needsDv5Tonemap) MpvLaunchProfile.DV5_TONEMAP else MpvLaunchProfile.COMPAT_SW
-                return PlaybackRouteDecision(PlaybackEngineKind.MPV, profile, "用户偏好强制使用兼容内核 (MPV)")
+                return PlaybackRouteDecision(PlaybackEngineKind.MPV, profile, "User preference forces compatibility engine (MPV)")
             }
             EnginePreference.MEDIA3 -> {
-                return PlaybackRouteDecision(PlaybackEngineKind.MEDIA3, MpvLaunchProfile.COMPAT_SW, "用户偏好强制使用 Media3")
+                return PlaybackRouteDecision(PlaybackEngineKind.MEDIA3, MpvLaunchProfile.COMPAT_SW, "User preference forces Media3")
             }
             EnginePreference.AUTO -> Unit
         }
@@ -44,7 +44,7 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.DV5_TONEMAP,
-                reason = "非杜比视界设备播放 DV Profile 5，启用 libplacebo 重塑",
+                reason = "DV Profile 5 on non-Dolby Vision device; enabling libplacebo tone mapping",
             )
         }
 
@@ -53,7 +53,7 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
-                reason = "H.264 10-bit (Hi10P) 路由至兼容内核软解",
+                reason = "H.264 10-bit (Hi10P) routed to compatibility software decoder",
             )
         }
 
@@ -62,7 +62,7 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
-                reason = "VC-1 / RealVideo 路由至兼容内核",
+                reason = "VC-1 / RealVideo routed to compatibility engine",
             )
         }
 
@@ -71,7 +71,7 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
-                reason = "设备无 AV1 硬解，路由至兼容内核 dav1d 软解",
+                reason = "No hardware AV1 decoder; routed to compatibility engine (dav1d)",
             )
         }
 
@@ -84,7 +84,7 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
-                reason = "传统容器 (${probe.containerKind}) 路由至兼容内核",
+                reason = "Legacy container (${probe.containerKind}) routed to compatibility engine",
             )
         }
 
@@ -93,14 +93,14 @@ internal object PlaybackEngineRouter {
             return PlaybackRouteDecision(
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
-                reason = "有序章节 / 片段链接 MKV 路由至兼容内核",
+                reason = "Ordered chapters / segment-linked MKV routed to compatibility engine",
             )
         }
 
         return PlaybackRouteDecision(
             engineKind = PlaybackEngineKind.MEDIA3,
             mpvProfile = MpvLaunchProfile.COMPAT_SW,
-            reason = "Media3 零拷贝硬解主路径",
+            reason = "Media3 zero-copy hardware decoding primary path",
         )
     }
 

@@ -84,12 +84,15 @@ import json, os, jsonschema
 
 android_settings_path = "plugin-anime/build/spec-parity/canonical-settings-android.json"
 android_spi_path = "plugin-anime/build/spec-parity/canonical-spi-android.json"
+android_anime_path = "plugin-anime/build/spec-parity/canonical-anime-plugin-android.json"
 
 assert os.path.isfile(android_settings_path), f"Missing {android_settings_path}; run without --skip-gradle first"
 assert os.path.isfile(android_spi_path), f"Missing {android_spi_path}; run without --skip-gradle first"
+assert os.path.isfile(android_anime_path), f"Missing {android_anime_path}; run without --skip-gradle first"
 
 settings_schema = json.load(open("spec/schemas/settings.schema.json", encoding="utf-8"))
 spi_schema = json.load(open("spec/schemas/plugin-spi.schema.json", encoding="utf-8"))
+anime_schema = json.load(open("spec/schemas/plugin-anime.schema.json", encoding="utf-8"))
 
 settings_inst = json.load(open(android_settings_path, encoding="utf-8"))
 jsonschema.validate(instance=settings_inst, schema=settings_schema)
@@ -97,7 +100,11 @@ print(f"  OK settings.schema.json <- Kotlin AnimePluginSettings ({android_settin
 
 spi_inst = json.load(open(android_spi_path, encoding="utf-8"))
 jsonschema.validate(instance=spi_inst, schema=spi_schema)
-print(f"  OK plugin-spi.schema.json <- Kotlin live SPI projection ({android_spi_path})")
+print(f"  OK plugin-spi.schema.json <- Kotlin live SPI v1 projection ({android_spi_path})")
+
+anime_inst = json.load(open(android_anime_path, encoding="utf-8"))
+jsonschema.validate(instance=anime_inst, schema=anime_schema)
+print(f"  OK plugin-anime.schema.json <- Kotlin anime domain projection ({android_anime_path})")
 PY
 
 echo "Android contract & golden fixture checks PASSED!"

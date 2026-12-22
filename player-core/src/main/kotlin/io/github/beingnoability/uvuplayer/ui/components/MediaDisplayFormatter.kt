@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.components
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -18,8 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.VIDEO_EXTENSIONS
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 
 /**
  * 清洗视频展示标题：
@@ -119,8 +122,33 @@ fun cleanPlayerOverlayTitle(rawName: String): String {
  * - 清洗 SMB `smb://` 前缀。
  */
 fun formatCleanSourceSubtitle(
+    context: Context,
     providerId: String,
     rawSubtitle: String,
+): String = formatCleanSourceSubtitleInternal(
+    providerId = providerId,
+    rawSubtitle = rawSubtitle,
+    internalStorageLabel = context.localizedStringOrFallback(R.string.ui_storage_internal, "Internal storage"),
+    volumeLabel = { volume ->
+        context.localizedStringOrFallback(R.string.ui_storage_volume, "Storage ($volume)", volume)
+    },
+)
+
+fun formatCleanSourceSubtitle(
+    providerId: String,
+    rawSubtitle: String,
+): String = formatCleanSourceSubtitleInternal(
+    providerId = providerId,
+    rawSubtitle = rawSubtitle,
+    internalStorageLabel = "Internal storage",
+    volumeLabel = { volume -> "Storage ($volume)" },
+)
+
+private fun formatCleanSourceSubtitleInternal(
+    providerId: String,
+    rawSubtitle: String,
+    internalStorageLabel: String,
+    volumeLabel: (String) -> String,
 ): String {
     val raw = rawSubtitle.trim()
     if (raw.isEmpty()) return ""
@@ -138,7 +166,7 @@ fun formatCleanSourceSubtitle(
             if (colonIdx >= 0) {
                 val volume = decoded.substring(0, colonIdx)
                 val rel = decoded.substring(colonIdx + 1).trimStart('/')
-                val prefix = if (volume.equals("primary", ignoreCase = true)) "内部存储" else "存储 ($volume)"
+                val prefix = if (volume.equals("primary", ignoreCase = true)) internalStorageLabel else volumeLabel(volume)
                 return if (rel.isEmpty()) prefix else "$prefix/$rel"
             }
             return decoded
@@ -154,7 +182,7 @@ fun formatCleanSourceSubtitle(
     }
     if (withoutFileScheme == "/storage/emulated/0" || withoutFileScheme.startsWith("/storage/emulated/0/")) {
         val rel = withoutFileScheme.removePrefix("/storage/emulated/0").trimStart('/')
-        return if (rel.isEmpty()) "内部存储" else "内部存储/$rel"
+        return if (rel.isEmpty()) internalStorageLabel else "$internalStorageLabel/$rel"
     }
 
     // 3. WebDAV / HTTP(S)
@@ -176,7 +204,57 @@ fun formatCleanSourceSubtitle(
     return if ('%' in withoutFileScheme) decodeUrlComponentPreservingPlus(withoutFileScheme) else withoutFileScheme
 }
 
-/** 格式化剩余播放时长（如 `"剩余 14 分钟"` / `"已看完"`）。 */
+/** 判断记录是否达到「已看完」阈值（>= 95% 或 >= 5 分钟长片剩余不足 30 秒）。 */
+fun isMediaWatched(
+    positionMs: Long,
+    durationMs: Long,
+): Boolean {
+    if (durationMs <= 0L) return false
+    val pos = positionMs.coerceAtLeast(0L)
+    val remainingMs = (durationMs - pos).coerceAtLeast(0L)
+    val progress = pos.toDouble() / durationMs.toDouble()
+    return progress >= 0.95 || (durationMs >= 5 * 60_000L && remainingMs < 30_000L)
+}
+
+/** 格式化剩余播放时长（随当前语言动态解析）。 */
+fun formatRemainingTime(
+    context: Context,
+    positionMs: Long,
+    durationMs: Long,
+): String {
+    if (durationMs <= 0L) return ""
+    val pos = positionMs.coerceAtLeast(0L)
+    val remainingMs = (durationMs - pos).coerceAtLeast(0L)
+    if (isMediaWatched(positionMs, durationMs)) {
+        return context.localizedStringOrFallback(R.string.ui_remaining_watched, "Watched")
+    }
+    if (remainingMs < 60_000L) {
+        return context.localizedStringOrFallback(R.string.ui_remaining_less_than_min, "< 1 min left")
+    }
+    val totalMinutes = ((remainingMs + 30_000L) / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours > 0L && minutes > 0L -> context.localizedStringOrFallback(
+            R.string.ui_remaining_hours_mins,
+            "${hours}h ${minutes}m left",
+            hours,
+            minutes,
+        )
+        hours > 0L -> context.localizedStringOrFallback(
+            R.string.ui_remaining_hours,
+            "${hours}h left",
+            hours,
+        )
+        else -> context.localizedStringOrFallback(
+            R.string.ui_remaining_mins,
+            "$minutes min left",
+            minutes,
+        )
+    }
+}
+
+/** 纯 JVM 格式化剩余播放时长回退。 */
 fun formatRemainingTime(
     positionMs: Long,
     durationMs: Long,
@@ -184,30 +262,55 @@ fun formatRemainingTime(
     if (durationMs <= 0L) return ""
     val pos = positionMs.coerceAtLeast(0L)
     val remainingMs = (durationMs - pos).coerceAtLeast(0L)
-    val progress = pos.toDouble() / durationMs.toDouble()
-    if (progress >= 0.95 || (durationMs >= 5 * 60_000L && remainingMs < 30_000L)) {
-        return "已看完"
+    if (isMediaWatched(positionMs, durationMs)) {
+        return "Watched"
     }
     if (remainingMs < 60_000L) {
-        return "剩余不足 1 分钟"
+        return "< 1 min left"
     }
     val totalMinutes = ((remainingMs + 30_000L) / 60_000L).coerceAtLeast(1L)
     val hours = totalMinutes / 60L
     val minutes = totalMinutes % 60L
     return when {
-        hours > 0L && minutes > 0L -> "剩余 ${hours} 小时 ${minutes} 分钟"
-        hours > 0L -> "剩余 ${hours} 小时"
-        else -> "剩余 ${minutes} 分钟"
+        hours > 0L && minutes > 0L -> "${hours}h ${minutes}m left"
+        hours > 0L -> "${hours}h left"
+        else -> "$minutes min left"
     }
 }
 
-/** 格式化目录摘要条（如 `"12 个视频 · 2 个子目录"`）。 */
+/** 格式化目录摘要条（随当前语言动态解析）。 */
+fun formatBrowserDirectorySummary(
+    context: Context,
+    videoCount: Int,
+    folderCount: Int,
+): String = buildList {
+    if (videoCount > 0) {
+        add(
+            if (videoCount == 1) {
+                context.localizedStringOrFallback(R.string.ui_browser_summary_video_one, "1 video")
+            } else {
+                context.localizedStringOrFallback(R.string.ui_browser_summary_videos, "$videoCount videos", videoCount)
+            },
+        )
+    }
+    if (folderCount > 0) {
+        add(
+            if (folderCount == 1) {
+                context.localizedStringOrFallback(R.string.ui_browser_summary_folder_one, "1 folder")
+            } else {
+                context.localizedStringOrFallback(R.string.ui_browser_summary_folders, "$folderCount folders", folderCount)
+            },
+        )
+    }
+}.joinToString(" · ")
+
+/** 纯 JVM 目录摘要条格式化回退。 */
 fun formatBrowserDirectorySummary(
     videoCount: Int,
     folderCount: Int,
 ): String = buildList {
-    if (videoCount > 0) add("$videoCount 个视频")
-    if (folderCount > 0) add("$folderCount 个子目录")
+    if (videoCount > 0) add(if (videoCount == 1) "1 video" else "$videoCount videos")
+    if (folderCount > 0) add(if (folderCount == 1) "1 folder" else "$folderCount folders")
 }.joinToString(" · ")
 
 /** 协议专属 40dp Tonal 圆角图标徽标，清晰区分本地 / WebDAV / SMB / 外部媒体。 */

@@ -5,8 +5,8 @@ import io.github.beingnoability.uvuplayer.bangumi.BangumiCandidateSource
 import io.github.beingnoability.uvuplayer.bangumi.StandaloneBangumiAttributionResolver
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiBbCodeParser
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeRef
-import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiRichText
-import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiRichTextNode
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichText
+import io.github.beingnoability.uvuplayer.comment.contract.CommentRichTextNode
 import io.github.beingnoability.uvuplayer.danmaku.dandanplaySignature
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
@@ -330,15 +330,15 @@ class GoldenFixtureParityTest {
             )
             assertEquals(c["expectedHasSpoiler"]!!.jsonPrimitive.boolean, parsed.hasSpoiler, c["name"]!!.jsonPrimitive.content)
             (c["expectedEmojis"] as? JsonArray)?.let { expected ->
-                val emojis = parsed.nodes.filterIsInstance<BangumiRichTextNode.Emoji>().map { it.code }
+                val emojis = parsed.nodes.filterIsInstance<CommentRichTextNode.Emoji>().map { it.code }
                 assertEquals(expected.map { it.jsonPrimitive.content }, emojis, c["name"]!!.jsonPrimitive.content)
             }
             (c["expectedLinks"] as? JsonArray)?.let { expected ->
-                val links = parsed.nodes.filterIsInstance<BangumiRichTextNode.Link>().map { it.url }
+                val links = parsed.nodes.filterIsInstance<CommentRichTextNode.Link>().map { it.url }
                 assertEquals(expected.map { it.jsonPrimitive.content }, links, c["name"]!!.jsonPrimitive.content)
             }
             (c["expectedImageUrls"] as? JsonArray)?.let { expected ->
-                val imgs = parsed.nodes.filterIsInstance<BangumiRichTextNode.ImagePlaceholder>().map { it.url }
+                val imgs = parsed.nodes.filterIsInstance<CommentRichTextNode.ImagePlaceholder>().map { it.url }
                 assertEquals(expected.map { (it as? JsonPrimitive)?.takeUnless { p -> p is JsonNull }?.content }, imgs)
             }
             (c["expectedPlainContains"] as? JsonArray)?.let { expected ->
@@ -445,15 +445,15 @@ class GoldenFixtureParityTest {
         }
     }
 
-    private fun BangumiRichText.collectPlain(): String = buildString {
-        fun walk(list: List<BangumiRichTextNode>) {
+    private fun CommentRichText.collectPlain(): String = buildString {
+        fun walk(list: List<CommentRichTextNode>) {
             list.forEach { n ->
                 when (n) {
-                    is BangumiRichTextNode.Text -> append(n.value)
-                    is BangumiRichTextNode.Styled -> walk(n.children)
-                    is BangumiRichTextNode.Link -> walk(n.children)
-                    is BangumiRichTextNode.ImagePlaceholder -> append(n.url.orEmpty())
-                    is BangumiRichTextNode.Emoji -> append('(').append(n.code).append(')')
+                    is CommentRichTextNode.Text -> append(n.value)
+                    is CommentRichTextNode.Styled -> walk(n.children)
+                    is CommentRichTextNode.Link -> walk(n.children)
+                    is CommentRichTextNode.ImagePlaceholder -> append(n.url.orEmpty())
+                    is CommentRichTextNode.Emoji -> append('(').append(n.code).append(')')
                 }
             }
         }

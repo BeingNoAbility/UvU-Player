@@ -64,16 +64,57 @@ internal object UvuLibAssBridge {
         return cfgFile
     }
 
-    /** 查找系统默认 CJK 兜底字体路径（供无 Fontconfig 命中时立即渲染中文/日文字幕）。 */
+    /**
+     * 查找系统默认 CJK 兜底字体路径（供无 Fontconfig 命中时立即渲染中文/日文字幕）：
+     * 优先命中经典路径，缺失时动态扫描 `/system/fonts`、`/product/fonts`、`/system_ext/fonts` 适配 Android 15–17 OEM 变体。
+     */
     fun findDefaultFallbackFontPath(): String? {
-        val candidates = listOf(
+        val fastCandidates = listOf(
             "/system/fonts/NotoSansCJK-Regular.ttc",
             "/system/fonts/NotoSerifCJK-Regular.ttc",
             "/product/fonts/NotoSansCJK-Regular.ttc",
+            "/system_ext/fonts/NotoSansCJK-Regular.ttc",
             "/system/fonts/DroidSansFallback.ttf",
-            "/system/fonts/Roboto-Regular.ttf",
         )
-        return candidates.firstOrNull { File(it).isFile }
+        fastCandidates.firstOrNull { File(it).isFile }?.let { return it }
+
+        val scanDirs = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts")
+        val allFontFiles = scanDirs.flatMap { dirPath ->
+            runCatching {
+                File(dirPath).listFiles()?.filter { it.isFile }?.toList().orEmpty()
+            }.getOrDefault(emptyList())
+        }
+        selectBestFallbackFontPath(allFontFiles.map { it.absolutePath })?.let { return it }
+        return listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf")
+            .firstOrNull { File(it).isFile }
+    }
+
+    /** 纯函数：从系统字体路径列表中优先选出 Regular 权重的 CJK 字体，其次通用兜底字体。 */
+    internal fun selectBestFallbackFontPath(fontPaths: List<String>): String? {
+        val validExts = setOf("ttc", "ttf", "otf")
+        val scored = fontPaths.mapNotNull { path ->
+            val fileName = path.substringAfterLast('/')
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext !in validExts) return@mapNotNull null
+            val lower = fileName.lowercase()
+            var score = 0
+            if ("cjk" in lower || "hans" in lower || "chinese" in lower || "sourcehan" in lower) score += 100
+            if (Regex("""(^|[_\-])(sc|chs|cn|zh)([_\-.]|$)""").containsMatchIn(lower)) score += 90
+            if ("misans" in lower || "harmony" in lower || "pingfang" in lower || "heiti" in lower || "songti" in lower || "oppocjk" in lower || "oneplussans" in lower) {
+                score += 80
+            }
+            if ("fallback" in lower) score += 60
+            if ("noto" in lower && ("sans" in lower || "serif" in lower)) score += 20
+            if (score == 0) return@mapNotNull null
+            if ("regular" in lower || "normal" in lower) score += 15
+            if ("bold" in lower || "black" in lower || "heavy" in lower || "thin" in lower || "light" in lower || "italic" in lower) {
+                score -= 10
+            }
+            if ("mono" in lower || "emoji" in lower || "symbol" in lower) score -= 80
+            if (score <= 0) return@mapNotNull null
+            path to score
+        }
+        return scored.maxByOrNull { it.second }?.first
     }
 
     internal fun buildFontConfigXml(
@@ -178,8 +219,37 @@ internal object UvuLibAssBridge {
         }
     }
 
+    fun setSecondaryStyleOverride(
+        handle: Long,
+        mode: Int,
+        fontScale: Double,
+        fontName: String?,
+        fontSize: Double,
+        primaryColorAssRgba: Int,
+        outlineColorAssRgba: Int,
+        backColorAssRgba: Int,
+        bold: Boolean,
+        outline: Double,
+        shadow: Double,
+        borderStyle: Int,
+        marginV: Int,
+        linePosition: Double,
+    ) {
+        if (handle != 0L) {
+            nativeSetSecondaryStyleOverride(
+                handle, mode, fontScale, fontName, fontSize,
+                primaryColorAssRgba, outlineColorAssRgba, backColorAssRgba,
+                bold, outline, shadow, borderStyle, marginV, linePosition,
+            )
+        }
+    }
+
     fun openStreamingTrack(handle: Long, codecPrivate: ByteArray, pruneDelayMs: Long = 60_000L): Boolean =
         handle != 0L && nativeOpenStreamingTrack(handle, codecPrivate, pruneDelayMs)
+
+    fun configurePrune(handle: Long, pruneDelayMs: Long) {
+        if (handle != 0L && pruneDelayMs >= 0L) nativeConfigurePrune(handle, pruneDelayMs)
+    }
 
     fun processChunk(handle: Long, chunk: ByteArray, startMs: Long, durationMs: Long) {
         if (handle != 0L && chunk.isNotEmpty()) nativeProcessChunk(handle, chunk, startMs, durationMs)
@@ -187,6 +257,9 @@ internal object UvuLibAssBridge {
 
     fun openMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean =
         handle != 0L && scriptUtf8.isNotEmpty() && nativeOpenMemoryTrack(handle, scriptUtf8)
+
+    fun openSecondaryMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean =
+        handle != 0L && scriptUtf8.isNotEmpty() && nativeOpenSecondaryMemoryTrack(handle, scriptUtf8)
 
     fun flushEvents(handle: Long) {
         if (handle != 0L) nativeFlushEvents(handle)
@@ -196,20 +269,34 @@ internal object UvuLibAssBridge {
         if (handle != 0L) nativeClearTrack(handle)
     }
 
+    fun clearSecondaryTrack(handle: Long) {
+        if (handle != 0L) nativeClearSecondaryTrack(handle)
+    }
+
     fun renderToBitmap(
         handle: Long,
         timeMs: Long,
         bitmap: Bitmap,
         hdrDimmer: Float,
         outDirtyRect: IntArray?,
-    ): Int = if (handle != 0L) nativeRenderToBitmap(handle, timeMs, bitmap, hdrDimmer, outDirtyRect) else RENDER_UNCHANGED
+        renderPrimary: Boolean = true,
+    ): Int = if (handle != 0L) {
+        nativeRenderToBitmap(handle, timeMs, bitmap, hdrDimmer, outDirtyRect, renderPrimary)
+    } else {
+        RENDER_UNCHANGED
+    }
 
     fun prepareGlAtlas(
         handle: Long,
         timeMs: Long,
         hdrDimmer: Float,
         outMeta: IntArray,
-    ): Int = if (handle != 0L) nativePrepareGlAtlas(handle, timeMs, hdrDimmer, outMeta) else RENDER_UNCHANGED
+        renderPrimary: Boolean = true,
+    ): Int = if (handle != 0L) {
+        nativePrepareGlAtlas(handle, timeMs, hdrDimmer, outMeta, renderPrimary)
+    } else {
+        RENDER_UNCHANGED
+    }
 
     fun copyGlAtlas(
         handle: Long,
@@ -286,11 +373,28 @@ internal object UvuLibAssBridge {
         marginV: Int,
         linePosition: Double,
     )
+    @JvmStatic private external fun nativeSetSecondaryStyleOverride(
+        handle: Long,
+        mode: Int,
+        fontScale: Double,
+        fontName: String?,
+        fontSize: Double,
+        primaryColorRgba: Int,
+        outlineColorRgba: Int,
+        backColorRgba: Int,
+        bold: Boolean,
+        outline: Double,
+        shadow: Double,
+        borderStyle: Int,
+        marginV: Int,
+        linePosition: Double,
+    )
     @JvmStatic private external fun nativeOpenStreamingTrack(
         handle: Long,
         codecPrivate: ByteArray,
         pruneDelayMs: Long,
     ): Boolean
+    @JvmStatic private external fun nativeConfigurePrune(handle: Long, pruneDelayMs: Long)
     @JvmStatic private external fun nativeProcessChunk(
         handle: Long,
         chunk: ByteArray,
@@ -298,20 +402,24 @@ internal object UvuLibAssBridge {
         durationMs: Long,
     )
     @JvmStatic private external fun nativeOpenMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean
+    @JvmStatic private external fun nativeOpenSecondaryMemoryTrack(handle: Long, scriptUtf8: ByteArray): Boolean
     @JvmStatic private external fun nativeFlushEvents(handle: Long)
     @JvmStatic private external fun nativeClearTrack(handle: Long)
+    @JvmStatic private external fun nativeClearSecondaryTrack(handle: Long)
     @JvmStatic private external fun nativeRenderToBitmap(
         handle: Long,
         timeMs: Long,
         bitmap: Bitmap,
         hdrDimmer: Float,
         outDirtyRect: IntArray?,
+        renderPrimary: Boolean,
     ): Int
     @JvmStatic private external fun nativePrepareGlAtlas(
         handle: Long,
         timeMs: Long,
         hdrDimmer: Float,
         outMeta: IntArray,
+        renderPrimary: Boolean,
     ): Int
     @JvmStatic private external fun nativeCopyGlAtlas(
         handle: Long,

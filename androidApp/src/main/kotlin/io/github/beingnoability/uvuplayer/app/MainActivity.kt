@@ -11,12 +11,14 @@ import androidx.activity.enableEdgeToEdge
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.core.platform.wrapAppLocaleContext
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
 import io.github.beingnoability.uvuplayer.platform.wrapTvNormalizedDensityContext
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.UvuDatabaseProvider
 import io.github.beingnoability.uvuplayer.ui.App
+import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
 import io.github.beingnoability.uvuplayer.ui.AppDependencies
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,7 @@ class MainActivity : ComponentActivity() {
     private var initialExternalIntentConsumed: Boolean = false
 
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(newBase.wrapTvNormalizedDensityContext())
+        super.attachBaseContext(newBase.wrapAppLocaleContext().wrapTvNormalizedDensityContext())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,6 +57,11 @@ class MainActivity : ComponentActivity() {
             settingsRepository = settingsRepo,
             playbackRepository = playbackRepo,
             appLogger = appLogger,
+            buildInfo = AppBuildInfo(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                flavor = if (BuildConfig.PURE_PLAYER) "pure" else "full",
+            ),
         )
 
         if (!initialExternalIntentConsumed) {

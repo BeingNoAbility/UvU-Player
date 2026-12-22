@@ -1,5 +1,10 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,18 +17,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -42,31 +54,42 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
+import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingCard
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val SOURCE_REPO_URL = "https://github.com/BeingNoAbility/UvU-Player"
 private const val UPSTREAM_REPO_URL = "https://github.com/weiyongzenqi/UnU-Player"
 
-/** 极简独立「关于与开源致谢」路由页面（承载 GPLv3 与 10 库声明 LazyColumn）。 */
+/** 极简独立「关于与开源致谢」路由页面（承载版本/风味/ABI 信息、GPLv3 与开源依赖声明）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
+    buildInfo: AppBuildInfo = AppBuildInfo(),
     isTv: Boolean = rememberIsTvDevice(),
     onBack: () -> Unit,
 ) {
     val spacing = UvUDesignTokens.spacing
     val backFocusRequester = remember { FocusRequester() }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val showMessage: (String) -> Unit = remember(scope, snackbarHostState) {
+        { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    }
 
     LaunchedEffect(isTv) {
         if (isTv) {
@@ -79,9 +102,10 @@ fun AboutScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("关于 UvU-Player") },
+                title = { Text(stringResource(R.string.ui_about_title)) },
                 windowInsets = if (isTv) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 modifier = if (isTv) {
                     Modifier.padding(
@@ -99,7 +123,10 @@ fun AboutScreen(
                             .focusRequester(backFocusRequester)
                             .tvFocusHighlight(),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.ui_action_back),
+                        )
                     }
                 },
             )
@@ -120,22 +147,90 @@ fun AboutScreen(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            aboutItems()
+            aboutItems(buildInfo = buildInfo, showMessage = showMessage)
         }
     }
 }
 
-fun LazyListScope.aboutItems() {
+internal fun formatAboutVersionDiagnosticSummary(buildInfo: AppBuildInfo): String = buildString {
+    val ver = buildInfo.versionName.ifBlank { "dev" }
+    append("UvU-Player $ver")
+    if (buildInfo.versionCode > 0) append(" (${buildInfo.versionCode})")
+    append("\nFlavor: ${buildInfo.flavor}")
+    if (buildInfo.primaryAbi.isNotBlank()) append("\nABI: ${buildInfo.primaryAbi}")
+    append("\nSystem: ${buildInfo.androidVersion}")
+    val device = listOf(Build.MANUFACTURER, Build.MODEL)
+        .filter { !it.isNullOrBlank() }
+        .joinToString(" ")
+    if (device.isNotBlank()) append("\nDevice: $device")
+}
+
+fun LazyListScope.aboutItems(
+    buildInfo: AppBuildInfo = AppBuildInfo(),
+    showMessage: (String) -> Unit = {},
+) {
     item(key = "about_header") {
+        val context = LocalContext.current
+        val ver = buildInfo.versionName.ifBlank { "dev" }
+        val versionPrefix = stringResource(R.string.ui_about_version_prefix, ver)
+        val flavorLabel = stringResource(
+            if (buildInfo.flavor == "pure") R.string.ui_about_flavor_pure else R.string.ui_about_flavor_full,
+        )
+        val versionLine = buildString {
+            append(versionPrefix)
+            if (buildInfo.versionCode > 0) append(" (${buildInfo.versionCode})")
+            append(" · $flavorLabel")
+            if (buildInfo.primaryAbi.isNotBlank()) append(" · ${buildInfo.primaryAbi}")
+        }
         UvUSettingCard {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 Text("UvU-Player", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "纯净 Android / Android TV 媒体播放器，支持插件化扩展。",
+                    stringResource(R.string.ui_about_tagline),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = versionLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = buildInfo.androidVersion,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        val summary = formatAboutVersionDiagnosticSummary(buildInfo)
+                        val copied = runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("UvU-Player", summary))
+                            cm != null
+                        }.getOrDefault(false)
+                        showMessage(
+                            if (copied) {
+                                context.localizedStringOrFallback(
+                                    R.string.ui_about_copy_success,
+                                    "Version and device info copied",
+                                )
+                            } else {
+                                context.localizedStringOrFallback(
+                                    R.string.ui_about_copy_failed,
+                                    "Copy failed",
+                                )
+                            },
+                        )
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.ui_about_copy_info))
+                }
             }
             UvUSettingDivider()
             LicenseSection()
@@ -144,7 +239,7 @@ fun LazyListScope.aboutItems() {
 
     item(key = "about_libs_title") {
         Text(
-            "开源依赖与致谢",
+            stringResource(R.string.ui_about_oss_title),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
@@ -152,7 +247,7 @@ fun LazyListScope.aboutItems() {
     }
 
     ABOUT_LIBRARIES.forEach { lib ->
-        item(key = "lib_${lib.name}") {
+        item(key = "lib_${lib.id}") {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = UvUShapes.medium,
@@ -169,10 +264,10 @@ private fun LicenseSection() {
     val uriHandler = LocalUriHandler.current
     var showGpl3 by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("开源许可", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.ui_about_license_title), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text(
-            "本项目源代码以 GNU General Public License v3（GPLv3）发布。点击查看许可证全文。",
+            stringResource(R.string.ui_about_gpl_tap_hint),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
@@ -192,12 +287,12 @@ private fun LicenseSection() {
                 .padding(vertical = 4.dp),
         )
         Text(
-            "Copyright (C) 2026 BeingNoAbility · 衍生自 UnU-Player（Copyright (C) 2026 weiyongzenqi）",
+            stringResource(R.string.ui_about_copyright),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "上游项目：$UPSTREAM_REPO_URL",
+            stringResource(R.string.ui_about_upstream_project, UPSTREAM_REPO_URL),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
@@ -209,7 +304,7 @@ private fun LicenseSection() {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "二进制发行版包含基于 GPL 的组件（mpv / FFmpeg），组合作品整体受 GPLv3 约束并随包附带许可证副本。",
+            stringResource(R.string.ui_about_binary_gpl_notice),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -224,44 +319,48 @@ private fun LicenseSection() {
 }
 
 private data class OpenSourceLibrary(
+    val id: String,
     val name: String,
+    @param:StringRes val nameRes: Int? = null,
     val license: String,
-    val description: String,
+    @param:StringRes val descriptionRes: Int,
     val url: String,
 )
 
 private val ABOUT_LIBRARIES = listOf(
-    OpenSourceLibrary("UnU-Player (上游项目)", "GPL-3.0", "本项目衍生来源与早期架构（weiyongzenqi）", UPSTREAM_REPO_URL),
-    OpenSourceLibrary("AndroidX Media3 (ExoPlayer)", "Apache-2.0", "Android / TV 零拷贝硬件视频播放主内核", "https://github.com/androidx/media"),
-    OpenSourceLibrary("libdovi (dovi_tool)", "MIT", "Dolby Vision Profile 7 → 8.1 实时 RPU 转换库", "https://github.com/quietvoid/dovi_tool"),
-    OpenSourceLibrary("mpv", "GPL-2.0-or-later", "媒体播放器兼容内核与 libass 渲染库 (mpv 0.42 / libass 0.17.5)", "https://github.com/mpv-player/mpv"),
-    OpenSourceLibrary("FFmpeg", "LGPL-2.1+ / GPL-2.0+", "音视频解码 (FFmpeg 9.0.2，随 libmpv 引入)", "https://ffmpeg.org/"),
-    OpenSourceLibrary("Mbed TLS", "Apache-2.0", "TLS 安全库 (随 libmpv-android 构建引入)", "https://github.com/Mbed-TLS/mbedtls"),
-    OpenSourceLibrary("libmpv-android", "GPL-3.0", "Android 端 libmpv 预编译依赖 (Maven Central)", "https://github.com/jarnedemeulemeester/libmpv-android"),
-    OpenSourceLibrary("Kotlin / Coroutines", "Apache-2.0", "编程语言与协程库", "https://kotlinlang.org/"),
-    OpenSourceLibrary("Compose / Material 3", "Apache-2.0", "声明式 UI 与 Material 3 设计组件", "https://developer.android.com/jetpack/compose"),
-    OpenSourceLibrary("Ktor / OkHttp", "Apache-2.0", "HTTP / WebDAV 客户端网络栈", "https://ktor.io/"),
-    OpenSourceLibrary("SMBJ", "Apache-2.0", "Android SMB2/SMB3 客户端库", "https://github.com/hierynomus/smbj"),
-    OpenSourceLibrary("SQLDelight", "Apache-2.0", "类型安全 SQLite 持久化框架", "https://github.com/cashapp/sqldelight"),
-    OpenSourceLibrary("RE2/J", "Go License", "线性时间正则匹配引擎", "https://github.com/google/re2j"),
+    OpenSourceLibrary("unu", "UnU-Player", R.string.ui_about_lib_unu_name, "GPL-3.0", R.string.ui_about_lib_unu_desc, UPSTREAM_REPO_URL),
+    OpenSourceLibrary("media3", "AndroidX Media3 (ExoPlayer)", null, "Apache-2.0", R.string.ui_about_lib_media3_desc, "https://github.com/androidx/media"),
+    OpenSourceLibrary("libdovi", "libdovi (dovi_tool)", null, "MIT", R.string.ui_about_lib_libdovi_desc, "https://github.com/quietvoid/dovi_tool"),
+    OpenSourceLibrary("mpv", "mpv", null, "GPL-2.0-or-later", R.string.ui_about_lib_mpv_desc, "https://github.com/mpv-player/mpv"),
+    OpenSourceLibrary("ffmpeg", "FFmpeg", null, "LGPL-2.1+ / GPL-2.0+", R.string.ui_about_lib_ffmpeg_desc, "https://ffmpeg.org/"),
+    OpenSourceLibrary("mbedtls", "Mbed TLS", null, "Apache-2.0", R.string.ui_about_lib_mbedtls_desc, "https://github.com/Mbed-TLS/mbedtls"),
+    OpenSourceLibrary("libmpv_android", "libmpv-android", null, "GPL-3.0", R.string.ui_about_lib_libmpv_android_desc, "https://github.com/jarnedemeulemeester/libmpv-android"),
+    OpenSourceLibrary("kotlin", "Kotlin / Coroutines", null, "Apache-2.0", R.string.ui_about_lib_kotlin_desc, "https://kotlinlang.org/"),
+    OpenSourceLibrary("compose", "Compose / Material 3", null, "Apache-2.0", R.string.ui_about_lib_compose_desc, "https://developer.android.com/jetpack/compose"),
+    OpenSourceLibrary("ktor", "Ktor / OkHttp", null, "Apache-2.0", R.string.ui_about_lib_ktor_desc, "https://ktor.io/"),
+    OpenSourceLibrary("smbj", "SMBJ", null, "Apache-2.0", R.string.ui_about_lib_smbj_desc, "https://github.com/hierynomus/smbj"),
+    OpenSourceLibrary("sqldelight", "SQLDelight", null, "Apache-2.0", R.string.ui_about_lib_sqldelight_desc, "https://github.com/cashapp/sqldelight"),
+    OpenSourceLibrary("re2j", "RE2/J", null, "Go License", R.string.ui_about_lib_re2j_desc, "https://github.com/google/re2j"),
 )
 
 @Composable
 private fun OpenSourceLibraryRow(lib: OpenSourceLibrary) {
     val isTv = rememberIsTvDevice()
     val uriHandler = LocalUriHandler.current
+    val displayName = lib.nameRes?.let { stringResource(it) } ?: lib.name
+    val description = stringResource(lib.descriptionRes)
     var dialogAssets by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusHighlight()
             .clickable(role = Role.Button) {
-                dialogAssets = lib.name to licenseAssetList(lib.license)
+                dialogAssets = displayName to licenseAssetList(lib.license)
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(lib.name, style = MaterialTheme.typography.titleSmall)
+            Text(displayName, style = MaterialTheme.typography.titleSmall)
             Text(
                 lib.license,
                 style = MaterialTheme.typography.labelSmall,
@@ -269,7 +368,7 @@ private fun OpenSourceLibraryRow(lib: OpenSourceLibrary) {
             )
         }
         Text(
-            lib.description,
+            description,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -290,7 +389,11 @@ private fun OpenSourceLibraryRow(lib: OpenSourceLibrary) {
         )
     }
     dialogAssets?.let { (title, assets) ->
-        LicenseTextDialog(title = "$title · 开源许可证", assetNames = assets, onDismiss = { dialogAssets = null })
+        LicenseTextDialog(
+            title = stringResource(R.string.ui_about_license_dialog_title, title),
+            assetNames = assets,
+            onDismiss = { dialogAssets = null },
+        )
     }
 }
 
@@ -311,13 +414,20 @@ private fun LicenseTextDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var text by remember(assetNames) { mutableStateOf("加载中…") }
-    LaunchedEffect(assetNames) {
+    val loadingText = stringResource(R.string.ui_loading)
+    var text by remember(assetNames, loadingText) { mutableStateOf(loadingText) }
+    LaunchedEffect(assetNames, context) {
         text = withContext(Dispatchers.IO) {
             assetNames.joinToString("\n\n----------------------------------------\n\n") { name ->
                 runCatching {
                     context.assets.open("licenses/$name").bufferedReader().use { it.readText() }
-                }.getOrDefault("无法读取许可证文件: $name")
+                }.getOrDefault(
+                    context.localizedStringOrFallback(
+                        R.string.ui_about_license_read_error,
+                        "Unable to read license file: $name",
+                        name,
+                    ),
+                )
             }
         }
     }
@@ -335,7 +445,7 @@ private fun LicenseTextDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
-                Text("关闭")
+                Text(stringResource(R.string.ui_action_close))
             }
         },
     )

@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -240,7 +243,7 @@ private class SubtitleOverlayContainer(
                         if (!released) {
                             lastGeometryKey = ""
                             syncGeometryIfNeeded()
-                            switchVisibleLayer(subtitleEngine.currentMode)
+                            switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                             renderOneTick(force = true)
                         }
                     }
@@ -251,7 +254,7 @@ private class SubtitleOverlayContainer(
                         if (!released) {
                             lastGeometryKey = ""
                             syncGeometryIfNeeded()
-                            switchVisibleLayer(subtitleEngine.currentMode)
+                            switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                             renderOneTick(force = true)
                         }
                     }
@@ -401,29 +404,38 @@ private class SubtitleOverlayContainer(
         glTextureView?.updateFrameSize(frameW, frameH)
     }
 
-    private fun switchVisibleLayer(mode: ActiveSubtitleMode) {
+    private fun switchVisibleLayer(mode: ActiveSubtitleMode, hasSecondaryAss: Boolean) {
+        val anyAss = mode == ActiveSubtitleMode.LIBASS || hasSecondaryAss
+        val hasNonAssPrimary = mode == ActiveSubtitleMode.PGS ||
+            mode == ActiveSubtitleMode.VOBSUB ||
+            mode == ActiveSubtitleMode.TEXT_CUES
         val glTv = glTextureView
-        val wantGl = mode == ActiveSubtitleMode.LIBASS && useGlForAss && !glFailed && glTv != null
+        val wantGl = anyAss && useGlForAss && !glFailed && glTv != null
         if (glTv != null) {
-            // Keep TextureView VISIBLE while LIBASS is active so SurfaceTexture initializes EGL;
-            // keep CanvasView visible only until EGL is ready (instant first frame with zero drop).
+            // Keep TextureView VISIBLE while any libass layer (primary or secondary) is active;
+            // keep CanvasView visible whenever non-ASS primary (PGS/VobSub/TEXT_CUES) is active OR EGL isn't ready.
             glTv.visibility = if (wantGl) VISIBLE else GONE
         }
         val glActive = wantGl && glTv.isGlReady
-        canvasView.visibility = if (glActive) GONE else VISIBLE
+        if (glActive) {
+            // Clear any fallback first-frame ASS bitmap painted before EGL became ready so it never ghosts underneath live GL subtitles.
+            canvasView.setAssBitmap(null)
+        }
+        canvasView.visibility = if (glActive && !hasNonAssPrimary) GONE else VISIBLE
         if (PlaybackDiagLog.isEnabled()) {
             val surfaceLabel = when {
-                mode == ActiveSubtitleMode.NONE -> "none"
+                !anyAss && !hasNonAssPrimary -> "none"
+                glActive && hasNonAssPrimary -> "canvas+gl_dual"
                 glActive -> "gl_atlas"
                 else -> "canvas_dirty"
             }
             val fonts = subtitleEngine.embeddedFontCount
             val dim = subtitleEngine.currentHdrDimmer
-            val diagKey = "$mode|$surfaceLabel|$fonts|${(dim * 100).roundToInt()}"
+            val diagKey = "$mode|$hasSecondaryAss|$surfaceLabel|$fonts|${(dim * 100).roundToInt()}"
             if (diagKey != lastSubDiagKey) {
                 lastSubDiagKey = diagKey
                 PlaybackDiagLog.subtitle(
-                    mode = mode.name.lowercase(),
+                    mode = if (hasSecondaryAss) "${mode.name.lowercase()}+sec" else mode.name.lowercase(),
                     surface = surfaceLabel,
                     fonts = fonts,
                     hdrDim = dim,
@@ -435,9 +447,15 @@ private class SubtitleOverlayContainer(
     private fun renderOneTick(force: Boolean) {
         if (released || width <= 0 || height <= 0) return
         val mode = subtitleEngine.currentMode
-        switchVisibleLayer(mode)
+        val hasSecondaryAss = subtitleEngine.hasSecondaryAss
+        val anyAss = mode == ActiveSubtitleMode.LIBASS || hasSecondaryAss
+        val hasNonAssPrimary = mode == ActiveSubtitleMode.PGS ||
+            mode == ActiveSubtitleMode.VOBSUB ||
+            mode == ActiveSubtitleMode.TEXT_CUES
 
-        if (mode == ActiveSubtitleMode.NONE) {
+        switchVisibleLayer(mode, hasSecondaryAss)
+
+        if (!anyAss && !hasNonAssPrimary) {
             lastPgsPtsMs = Long.MIN_VALUE
             lastPgsDimmer = Float.NaN
             if (force || canvasView.hasContent) {
@@ -448,18 +466,26 @@ private class SubtitleOverlayContainer(
         }
 
         val ptsMs = estimateCurrentVideoPtsMs()
+        val style = subtitleEngine.currentStyleConfig
         when (mode) {
-            ActiveSubtitleMode.LIBASS -> renderLibAss(ptsMs)
-            ActiveSubtitleMode.PGS, ActiveSubtitleMode.VOBSUB -> renderBitmapSub(ptsMs, force)
+            ActiveSubtitleMode.PGS, ActiveSubtitleMode.VOBSUB -> renderBitmapSub(ptsMs, force, style.position)
             ActiveSubtitleMode.TEXT_CUES -> {
                 canvasView.setTextCues(
                     lines = subtitleEngine.currentFallbackCueLines(),
                     hdrDimmer = subtitleEngine.currentHdrDimmer,
-                    scale = subtitleEngine.currentStyleConfig.scale,
-                    bold = subtitleEngine.currentStyleConfig.bold,
+                    style = style,
                 )
             }
-            ActiveSubtitleMode.NONE -> Unit
+            ActiveSubtitleMode.LIBASS, ActiveSubtitleMode.NONE -> {
+                canvasView.clearNonAssPrimary()
+            }
+        }
+
+        if (anyAss) {
+            renderLibAss(ptsMs)
+        } else {
+            canvasView.setAssBitmap(null)
+            glTextureView?.clearFrame()
         }
     }
 
@@ -500,13 +526,13 @@ private class SubtitleOverlayContainer(
                         return
                     }
                     glFailed = true
-                    switchVisibleLayer(ActiveSubtitleMode.LIBASS)
+                    switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                     subtitleEngine.forceAssRedraw()
                 }
                 else -> {
                     // Pathological atlas overflow -> transparently fall back to Bitmap path for this session
                     glFailed = true
-                    switchVisibleLayer(ActiveSubtitleMode.LIBASS)
+                    switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                     subtitleEngine.forceAssRedraw()
                 }
             }
@@ -535,36 +561,43 @@ private class SubtitleOverlayContainer(
         }
     }
 
-    private fun renderBitmapSub(ptsMs: Long, force: Boolean) {
+    private fun renderBitmapSub(ptsMs: Long, force: Boolean, subPos: Int) {
         val dimmer = subtitleEngine.currentHdrDimmer
         val frame = subtitleEngine.renderBitmapSubtitleFrame(ptsMs)
         val framePts = frame?.ptsMs ?: Long.MIN_VALUE
-        if (!force && framePts == lastPgsPtsMs && dimmer == lastPgsDimmer) return
+        if (!force && framePts == lastPgsPtsMs && dimmer == lastPgsDimmer) {
+            canvasView.setBitmapSubPos(subPos)
+            return
+        }
         lastPgsPtsMs = framePts
         lastPgsDimmer = dimmer
-        canvasView.setBitmapFrame(frame)
+        canvasView.setBitmapFrame(frame, subPos)
     }
 }
 
 private class SubtitleCanvasView(context: Context) : View(context) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val textFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
+    private val textFillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val textStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
+    private val textStrokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
     }
+    private val boxBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x99000000.toInt()
+    }
     private var assBitmap: Bitmap? = null
     private var bitmapFrame: BitmapSubtitleFrame? = null
+    private var bitmapSubPos: Int = 100
     private var textCueLines: List<String> = emptyList()
     private var textHdrDimmer: Float = 1.0f
-    private var textScale: Float = 1.0f
-    private var textBold: Boolean = false
+    private var textStyle: io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig =
+        io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig()
     private var videoRect = VideoContentRect(0f, 0f, 1f, 1f)
     private val dstRectF = RectF()
+    private val boxRectF = RectF()
     private val fullDstRect = Rect()
 
     val hasContent: Boolean
@@ -580,32 +613,50 @@ private class SubtitleCanvasView(context: Context) : View(context) {
     }
 
     fun setAssBitmap(bmp: Bitmap?) {
-        bitmapFrame = null
-        textCueLines = emptyList()
+        if (assBitmap === bmp && bmp == null) return
         assBitmap = bmp
         invalidate()
     }
 
-    fun setBitmapFrame(frame: BitmapSubtitleFrame?) {
-        assBitmap = null
+    fun clearNonAssPrimary() {
+        if (bitmapFrame != null || textCueLines.isNotEmpty()) {
+            bitmapFrame = null
+            textCueLines = emptyList()
+            invalidate()
+        }
+    }
+
+    fun setBitmapSubPos(subPos: Int) {
+        val clamped = subPos.coerceIn(0, 100)
+        if (bitmapSubPos != clamped) {
+            bitmapSubPos = clamped
+            if (bitmapFrame != null) invalidate()
+        }
+    }
+
+    fun setBitmapFrame(frame: BitmapSubtitleFrame?, subPos: Int = 100) {
         textCueLines = emptyList()
         bitmapFrame = frame
+        bitmapSubPos = subPos.coerceIn(0, 100)
         invalidate()
     }
 
-    fun setTextCues(lines: List<String>, hdrDimmer: Float, scale: Float, bold: Boolean) {
-        if (assBitmap == null && bitmapFrame == null &&
-            textCueLines == lines && textHdrDimmer == hdrDimmer &&
-            textScale == scale && textBold == bold
+    fun setTextCues(
+        lines: List<String>,
+        hdrDimmer: Float,
+        style: io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig,
+    ) {
+        if (bitmapFrame == null &&
+            textCueLines == lines &&
+            textHdrDimmer == hdrDimmer &&
+            textStyle == style
         ) {
             return
         }
-        assBitmap = null
         bitmapFrame = null
         textCueLines = lines
         textHdrDimmer = hdrDimmer
-        textScale = scale
-        textBold = bold
+        textStyle = style
         invalidate()
     }
 
@@ -619,67 +670,135 @@ private class SubtitleCanvasView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        // 1. Primary non-ASS layer (PGS / VobSub / TEXT_CUES) drawn underneath secondary/primary libass
+        if (textCueLines.isNotEmpty()) {
+            drawTextCues(canvas)
+        } else {
+            val frame = bitmapFrame
+            if (frame != null && frame.items.isNotEmpty() && frame.canvasWidth > 0 && frame.canvasHeight > 0) {
+                drawBitmapSubtitleFrame(canvas, frame)
+            }
+        }
+
+        // 2. libass layer (primary ASS, dual merged ASS, or secondary ASS over PGS/VobSub/TEXT_CUES)
         val ass = assBitmap
         if (ass != null && !ass.isRecycled) {
             fullDstRect.set(0, 0, width, height)
             canvas.drawBitmap(ass, null, fullDstRect, paint)
-            return
         }
+    }
 
-        if (textCueLines.isNotEmpty()) {
-            val baseHeight = videoRect.height.takeIf { it > 1f } ?: height.toFloat()
-            val textSizePx = (baseHeight * 0.048f * textScale.coerceIn(0.5f, 2.0f)).coerceIn(18f, 96f)
-            val dim = textHdrDimmer.coerceIn(0.4f, 1.0f)
-            val gray = (255f * dim).roundToInt().coerceIn(0, 255)
-            textFillPaint.textSize = textSizePx
-            textFillPaint.isFakeBoldText = textBold
-            textFillPaint.color = android.graphics.Color.argb(255, gray, gray, gray)
-            textStrokePaint.textSize = textSizePx
-            textStrokePaint.isFakeBoldText = textBold
-            textStrokePaint.strokeWidth = (textSizePx * 0.14f).coerceIn(2f, 8f)
-            textStrokePaint.color = android.graphics.Color.argb(220, 0, 0, 0)
+    private fun drawTextCues(canvas: Canvas) {
+        val baseHeight = videoRect.height.takeIf { it > 1f } ?: height.toFloat()
+        val baseWidth = videoRect.width.takeIf { it > 1f } ?: width.toFloat()
+        val textSizePx = (baseHeight * 0.048f * textStyle.scale.coerceIn(0.5f, 2.5f)).coerceIn(18f, 104f)
+        val dim = textHdrDimmer.coerceIn(0.4f, 1.0f)
+        val baseColor = parseHexColorArgb(textStyle.color, 0xFFFFFFFF.toInt())
+        val r = (android.graphics.Color.red(baseColor) * dim).roundToInt().coerceIn(0, 255)
+        val g = (android.graphics.Color.green(baseColor) * dim).roundToInt().coerceIn(0, 255)
+        val b = (android.graphics.Color.blue(baseColor) * dim).roundToInt().coerceIn(0, 255)
 
-            val cx = videoRect.left + videoRect.width * 0.5f
-            val lineHeight = textSizePx * 1.28f
-            val bottomY = videoRect.bottom - (baseHeight * 0.06f).coerceAtLeast(16f)
-            val totalLines = textCueLines.size
-            for (i in 0 until totalLines) {
-                val y = bottomY - (totalLines - 1 - i) * lineHeight
-                val line = textCueLines[i]
-                canvas.drawText(line, cx, y, textStrokePaint)
-                canvas.drawText(line, cx, y, textFillPaint)
+        textFillPaint.textSize = textSizePx
+        textFillPaint.isFakeBoldText = textStyle.bold
+        textFillPaint.color = android.graphics.Color.argb(255, r, g, b)
+
+        textStrokePaint.textSize = textSizePx
+        textStrokePaint.isFakeBoldText = textStyle.bold
+        textStrokePaint.strokeWidth = (textSizePx * 0.06f * textStyle.borderSize.coerceIn(0f, 5f)).coerceIn(0f, 10f)
+        textStrokePaint.color = android.graphics.Color.argb(225, 0, 0, 0)
+
+        val joined = textCueLines.joinToString("\n")
+        val maxLayoutW = (baseWidth * 0.90f).roundToInt().coerceAtLeast(64)
+        val fillLayout = StaticLayout.Builder.obtain(joined, 0, joined.length, textFillPaint, maxLayoutW)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(0f, 1.18f)
+            .setIncludePad(false)
+            .build()
+
+        val marginY = (baseHeight * 0.055f).coerceAtLeast(14f)
+        val availableVertical = (baseHeight - marginY * 2f - fillLayout.height).coerceAtLeast(0f)
+        val posFraction = (textStyle.position.coerceIn(0, 100) / 100f)
+        val topY = videoRect.top + marginY + availableVertical * posFraction
+        val leftX = videoRect.left + (baseWidth - maxLayoutW) * 0.5f
+
+        if (textStyle.backgroundBox) {
+            var maxLineW = 0f
+            for (i in 0 until fillLayout.lineCount) {
+                val w = fillLayout.getLineWidth(i)
+                if (w > maxLineW) maxLineW = w
             }
-            return
+            val padH = (textSizePx * 0.42f).coerceIn(8f, 24f)
+            val padV = (textSizePx * 0.22f).coerceIn(4f, 14f)
+            val boxCenterX = videoRect.left + baseWidth * 0.5f
+            boxRectF.set(
+                (boxCenterX - maxLineW * 0.5f - padH).coerceAtLeast(videoRect.left),
+                (topY - padV).coerceAtLeast(videoRect.top),
+                (boxCenterX + maxLineW * 0.5f + padH).coerceAtMost(videoRect.right),
+                (topY + fillLayout.height + padV).coerceAtMost(videoRect.bottom),
+            )
+            val radius = (textSizePx * 0.2f).coerceIn(4f, 12f)
+            canvas.drawRoundRect(boxRectF, radius, radius, boxBgPaint)
         }
 
-        val frame = bitmapFrame ?: return
-        if (frame.items.isEmpty() || frame.canvasWidth <= 0 || frame.canvasHeight <= 0) return
+        canvas.save()
+        canvas.translate(leftX, topY)
+        if (!textStyle.backgroundBox && textStrokePaint.strokeWidth > 0.2f) {
+            val strokeLayout = StaticLayout.Builder.obtain(joined, 0, joined.length, textStrokePaint, maxLayoutW)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(0f, 1.18f)
+                .setIncludePad(false)
+                .build()
+            strokeLayout.draw(canvas)
+        }
+        fillLayout.draw(canvas)
+        canvas.restore()
+    }
 
+    private fun drawBitmapSubtitleFrame(canvas: Canvas, frame: BitmapSubtitleFrame) {
         val sx = videoRect.width / frame.canvasWidth.toFloat()
         val sy = videoRect.height / frame.canvasHeight.toFloat()
+        val shiftFrac = (100 - bitmapSubPos.coerceIn(0, 100)) / 100f
+        val yOffsetPx = -shiftFrac * videoRect.height * 0.72f
 
         for (item in frame.items) {
             if (item.bitmap.isRecycled) continue
             val srcW = item.srcRect?.width() ?: item.bitmap.width
             val srcH = item.srcRect?.height() ?: item.bitmap.height
+            val drawW = srcW * sx
+            val drawH = srcH * sy
             val dx = videoRect.left + item.destX * sx
-            val dy = videoRect.top + item.destY * sy
-            dstRectF.set(dx, dy, dx + srcW * sx, dy + srcH * sy)
+            val rawDy = videoRect.top + item.destY * sy
+            val dy = if (shiftFrac > 0.001f) {
+                (rawDy + yOffsetPx).coerceIn(videoRect.top, (videoRect.bottom - drawH).coerceAtLeast(videoRect.top))
+            } else {
+                rawDy
+            }
+            val appliedShiftY = dy - rawDy
+            dstRectF.set(dx, dy, dx + drawW, dy + drawH)
 
             val clip = item.clipRect
             if (clip != null) {
                 canvas.save()
                 canvas.clipRect(
                     videoRect.left + clip.left * sx,
-                    videoRect.top + clip.top * sy,
+                    videoRect.top + clip.top * sy + appliedShiftY,
                     videoRect.left + clip.right * sx,
-                    videoRect.top + clip.bottom * sy,
+                    videoRect.top + clip.bottom * sy + appliedShiftY,
                 )
                 canvas.drawBitmap(item.bitmap, item.srcRect, dstRectF, paint)
                 canvas.restore()
             } else {
                 canvas.drawBitmap(item.bitmap, item.srcRect, dstRectF, paint)
             }
+        }
+    }
+
+    private fun parseHexColorArgb(raw: String, fallback: Int): Int {
+        val clean = raw.trim().removePrefix("#")
+        return when (clean.length) {
+            6 -> (0xFF shl 24) or (clean.toIntOrNull(16) ?: (fallback and 0xFFFFFF))
+            8 -> clean.toLongOrNull(16)?.toInt() ?: fallback
+            else -> fallback
         }
     }
 }

@@ -14,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
@@ -35,6 +37,7 @@ import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
@@ -65,12 +68,25 @@ class WebDavMediaSourceProvider(
     override val providerId: String = "WEBDAV"
     override val displayName: String = "WebDAV"
     override val addChoices: List<AddSourceChoice> = listOf(
-        AddSourceChoice(CHOICE_ADD_WEBDAV, "WebDAV 服务器"),
+        AddSourceChoice(CHOICE_ADD_WEBDAV, "WebDAV Server"),
     )
-    override val settingsCategoryTitle: String = "文件浏览"
-    override val settingsCategorySubtitle: String = "自动进季目录与跨协议目录搜索"
+    override val settingsCategoryTitle: String = "File Browsing"
+    override val settingsCategorySubtitle: String = "Auto-enter season folders & cross-protocol search"
     override val settingsIcon: ImageVector get() = Icons.Rounded.Cloud
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.WEBDAV
+
+    override fun resolveAddChoices(context: Context): List<AddSourceChoice> = listOf(
+        AddSourceChoice(
+            CHOICE_ADD_WEBDAV,
+            context.localizedStringOrFallback(R.string.player_source_webdav_choice, "WebDAV Server"),
+        ),
+    )
+
+    override fun resolveSettingsCategoryTitle(context: Context): String =
+        context.localizedStringOrFallback(R.string.player_settings_browsing_title, settingsCategoryTitle)
+
+    override fun resolveSettingsCategorySubtitle(context: Context): String =
+        context.localizedStringOrFallback(R.string.player_settings_browsing_subtitle, settingsCategorySubtitle)
 
     override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
         mediaKey?.startsWith("webdav:") == true
@@ -91,11 +107,30 @@ class WebDavMediaSourceProvider(
             .trim('/')
     }
 
-    override fun formatPlaybackError(rawError: String): Pair<String, String?>? {
+    override fun formatPlaybackError(rawError: String): Pair<String, String?>? =
+        resolveWebDavPlaybackError(rawError) { _, fallback -> fallback }
+
+    override fun formatPlaybackError(context: Context, rawError: String): Pair<String, String?>? =
+        resolveWebDavPlaybackError(rawError) { resId, fallback -> context.localizedStringOrFallback(resId, fallback) }
+
+    private inline fun resolveWebDavPlaybackError(
+        rawError: String,
+        str: (resId: Int, fallback: String) -> String,
+    ): Pair<String, String?>? {
         val e = rawError.lowercase()
         return when {
-            "webdav 凭据" in e -> "WebDAV 凭据已失效" to "请返回媒体源编辑连接并重新输入密码"
-            "webdav 连接不存在" in e -> "WebDAV 连接不可用" to "该连接可能已被删除或地址已变更，请返回媒体源重新选择"
+            "webdav 凭据" in e || "webdav credential" in e ->
+                str(R.string.player_err_webdav_cred_title, "WebDAV credentials expired") to
+                    str(
+                        R.string.player_err_webdav_cred_hint,
+                        "Return to Media Sources, edit the connection, and re-enter your password",
+                    )
+            "webdav 连接不存在" in e || "webdav connection" in e ->
+                str(R.string.player_err_webdav_conn_title, "WebDAV connection unavailable") to
+                    str(
+                        R.string.player_err_webdav_conn_hint,
+                        "This connection may have been deleted or its address changed. Return to Media Sources and select it again.",
+                    )
             else -> null
         }
     }
@@ -108,14 +143,15 @@ class WebDavMediaSourceProvider(
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val repo = repositoryProvider(context.applicationContext)
-        return validateRecentLaunchWithRepository(repo, request)
+        return validateRecentLaunchWithRepository(repo, request, context)
     }
 
     internal suspend fun validateRecentLaunchWithRepository(
         repo: WebDavConnectionRepository,
         request: PlaybackPrepareRequest,
+        context: Context? = null,
     ): PreparedPlaybackTarget {
-        val (conn, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request)
+        val (conn, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request, context)
         return PreparedPlaybackTarget(
             url = canonicalUrl,
             recordUrl = canonicalUrl,
@@ -136,14 +172,15 @@ class WebDavMediaSourceProvider(
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val repo = repositoryProvider(context.applicationContext)
-        return preparePlaybackWithRepository(repo, request)
+        return preparePlaybackWithRepository(repo, request, context)
     }
 
     internal suspend fun preparePlaybackWithRepository(
         repo: WebDavConnectionRepository,
         request: PlaybackPrepareRequest,
+        context: Context? = null,
     ): PreparedPlaybackTarget {
-        val (conn, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request)
+        val (conn, canonicalUrl) = resolveValidatedConnectionAndCanonicalUrl(repo, request, context)
         val req = withContext(Dispatchers.IO) { repo.preparePlayback(conn.id, canonicalUrl) }
         return PreparedPlaybackTarget(
             url = req.url,
@@ -163,34 +200,24 @@ class WebDavMediaSourceProvider(
     private suspend fun resolveValidatedConnectionAndCanonicalUrl(
         repo: WebDavConnectionRepository,
         request: PlaybackPrepareRequest,
+        context: Context? = null,
     ): Pair<WebDavConnection, String> {
         val conns = withContext(Dispatchers.IO) { repo.loadAll() }
-        // 强制先过同源校验，严禁对跨源记录做地址自愈
+        // 强制先过同源校验，绝不对跨源记录放行
         val conn = selectWebDavConnectionForRecord(conns, request.mediaKey.orEmpty(), request.url)
-            ?: error("WebDAV 连接不存在或播放地址与连接不同源")
-        check(!conn.credentialUnavailable) { "WebDAV 凭据已失效，请重新输入密码" }
-        val canonicalUrl = healSameOriginWebDavRecordUrl(conn, request.mediaKey, request.url)
-        return conn to canonicalUrl
-    }
-
-    private fun healSameOriginWebDavRecordUrl(
-        conn: WebDavConnection,
-        mediaKey: String?,
-        rawUrl: String,
-    ): String {
-        val canonicalPath = parseWebDavRecordPath(mediaKey.orEmpty())
-        val healedFromKey = canonicalPath?.let { path ->
-            runCatching { resolveWebDavUrl(conn.baseUrl, path) }
-                .getOrNull()
-                ?.takeIf { webDavUrlsHaveSameOrigin(conn.baseUrl, it) }
+            ?: error(
+                context?.localizedStringOrFallback(
+                    R.string.player_err_webdav_conn_missing,
+                    "WebDAV connection does not exist or playback URL has a different origin",
+                ) ?: "WebDAV connection does not exist or playback URL has a different origin",
+            )
+        check(!conn.credentialUnavailable) {
+            context?.localizedStringOrFallback(
+                R.string.player_err_webdav_cred_expired,
+                "WebDAV credentials expired; please re-enter your password",
+            ) ?: "WebDAV credentials expired; please re-enter your password"
         }
-        val hasDirtySuffix = '?' in rawUrl || '#' in rawUrl
-        if (healedFromKey != null &&
-            (hasDirtySuffix || canonicalWebDavResourceUrl(healedFromKey) != canonicalWebDavResourceUrl(rawUrl))
-        ) {
-            return healedFromKey
-        }
-        return rawUrl
+        return conn to request.url
     }
 
     override suspend fun computePrefixMd5AndSize(
@@ -231,6 +258,7 @@ class WebDavMediaSourceProvider(
             redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
             allowInsecureTls = allowInsecureTls,
             baseClient = okHttpClientProvider(media.url, allowInsecureTls),
+            headers = headers,
         )
 
         val call = client.newCall(request)
@@ -299,6 +327,7 @@ class WebDavMediaSourceProvider(
             redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
             allowInsecureTls = allowInsecureTls,
             baseClient = okHttpClientProvider(baseMediaUrl, allowInsecureTls),
+            headers = headers,
         ).newBuilder()
             .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
@@ -409,7 +438,13 @@ class WebDavMediaSourceProvider(
         videoTitle: String,
         preference: String,
         clientFactory: (WebDavConnection) -> WebDavClient = { conn ->
-            WebDavClient(createHttpClient(conn.baseUrl, conn.allowInsecureTls), conn.baseUrl, conn.username, conn.password)
+            WebDavClient(
+                createHttpClient(conn.baseUrl, conn.allowInsecureTls),
+                conn.baseUrl,
+                conn.username,
+                conn.password,
+                customHeaders = conn.customHeaders,
+            )
         },
     ): List<SiblingSubtitleCandidate> {
         val resolved = resolveConnectionAndDir(repo, mediaKey) ?: return emptyList()
@@ -424,7 +459,13 @@ class WebDavMediaSourceProvider(
         repo: WebDavConnectionRepository,
         mediaKey: String?,
         clientFactory: (WebDavConnection) -> WebDavClient = { conn ->
-            WebDavClient(createHttpClient(conn.baseUrl, conn.allowInsecureTls), conn.baseUrl, conn.username, conn.password)
+            WebDavClient(
+                createHttpClient(conn.baseUrl, conn.allowInsecureTls),
+                conn.baseUrl,
+                conn.username,
+                conn.password,
+                customHeaders = conn.customHeaders,
+            )
         },
     ): List<SiblingSubtitleCandidate> {
         val resolved = resolveConnectionAndDir(repo, mediaKey) ?: return emptyList()
@@ -452,6 +493,7 @@ class WebDavMediaSourceProvider(
                     initialUrl = url,
                     redirectPolicy = HttpRedirectPolicy.FOLLOW,
                     allowInsecureTls = allowInsecureTls && url.startsWith("https://", ignoreCase = true),
+                    headers = headers,
                 ),
                 knownLength = if (size > 0L) size else -1L,
             )
@@ -492,7 +534,10 @@ class WebDavMediaSourceProvider(
                 subtitle = conn.baseUrl,
                 credentialUnavailable = conn.credentialUnavailable,
                 securityBadge = if (conn.allowInsecureTls && conn.baseUrl.startsWith("https://", ignoreCase = true)) {
-                    "HTTPS(自签)"
+                    context.localizedStringOrFallback(
+                        R.string.player_badge_https_self_signed,
+                        "HTTPS (Self-signed)",
+                    )
                 } else {
                     null
                 },
@@ -536,7 +581,11 @@ class WebDavMediaSourceProvider(
                             },
                             onFailure = { err ->
                                 // 保存失败仅在弹窗内展示错误，避免取消弹窗后在父页残留过期横幅
-                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 添加失败，请重试"
+                                operationError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: context.localizedStringOrFallback(
+                                        R.string.player_err_webdav_add_failed,
+                                        "Failed to add WebDAV connection. Please try again.",
+                                    )
                             },
                         )
                     } finally {
@@ -587,7 +636,11 @@ class WebDavMediaSourceProvider(
                                 onDismiss()
                             },
                             onFailure = { err ->
-                                operationError = err.message?.takeIf { it.isNotBlank() } ?: "WebDAV 编辑失败，请重试"
+                                operationError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: context.localizedStringOrFallback(
+                                        R.string.player_err_webdav_edit_failed,
+                                        "Failed to update WebDAV connection. Please try again.",
+                                    )
                             },
                         )
                     } finally {
@@ -602,6 +655,7 @@ class WebDavMediaSourceProvider(
     @Composable
     override fun BrowserContent(
         itemId: String,
+        initialPath: String?,
         onPlay: (PlayableMedia) -> Unit,
         onExit: () -> Unit,
     ) {
@@ -615,6 +669,7 @@ class WebDavMediaSourceProvider(
             settingsStore = store,
             playbackRepository = playbackRepo,
             initialConnectionId = itemId,
+            initialPath = initialPath,
             onExit = onExit,
         )
     }
@@ -624,7 +679,8 @@ class WebDavMediaSourceProvider(
         isTv: Boolean,
         showMessage: (String) -> Unit,
     ) {
-        val context = LocalContext.current.applicationContext
+        val uiContext = LocalContext.current
+        val context = uiContext.applicationContext
         val store = remember(context) { settingsStoreProvider(context) }
         val state by store.state.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
@@ -634,23 +690,21 @@ class WebDavMediaSourceProvider(
         }
 
         val firstRequester = LocalTvSettingsFirstFocusRequester.current
-        val depthOptions = remember {
-            ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS.map { depth ->
-                UvUSegmentedOption(value = depth, label = formatBrowserSearchDepthLabel(depth))
-            }
+        val depthOptions = ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS.map { depth ->
+            UvUSegmentedOption(value = depth, label = formatBrowserSearchDepthLabel(uiContext, depth))
         }
         // 跨协议文件浏览设置收敛为 2 项：自动进季与统一搜索递归深度（WebDAV / SMB 共享生效）
         UvUSwitchRow(
-            title = "自动进入季度子目录",
-            subtitle = "在 WebDAV 与 SMB 中识别 Season / S01 / 第X季 自动深入",
+            title = stringResource(R.string.player_settings_auto_season_title),
+            subtitle = stringResource(R.string.player_settings_auto_season_subtitle),
             checked = state.webdavAutoEnterSeasonFolder,
             onCheckedChange = { v -> scope.launch { store.update { it.copy(webdavAutoEnterSeasonFolder = v) } } },
             modifier = if (firstRequester != null) Modifier.focusRequester(firstRequester) else Modifier,
         )
         UvUSettingDivider()
         UvUSegmentedRow(
-            title = "目录搜索递归深度",
-            subtitle = "WebDAV 与 SMB 顶栏搜索向下扫描的目录层数",
+            title = stringResource(R.string.player_settings_search_depth_title),
+            subtitle = stringResource(R.string.player_settings_search_depth_subtitle),
             options = depthOptions,
             selectedValue = state.webdavSearchDepthLimit,
             onSelect = { depth -> scope.launch { store.update { it.copy(webdavSearchDepthLimit = depth) } } },

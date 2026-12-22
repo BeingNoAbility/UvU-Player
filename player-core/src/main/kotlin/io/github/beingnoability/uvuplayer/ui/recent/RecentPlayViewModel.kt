@@ -1,8 +1,10 @@
 package io.github.beingnoability.uvuplayer.ui.recent
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
@@ -29,6 +31,7 @@ data class RecentPlayUiState(
     val pendingDeleteKeys: Set<String> = emptySet(),
     val loading: Boolean = true,
     val errorMessage: String? = null,
+    @param:StringRes val errorMessageRes: Int? = null,
 ) {
     val visibleRecords: List<PlaybackRecord>
         get() = if (pendingDeleteKeys.isEmpty()) {
@@ -78,7 +81,7 @@ class RecentPlayViewModel(
         refreshJob?.cancel()
         refreshJob = workScope.launch {
             _uiState.update { state ->
-                state.copy(loading = state.records.isEmpty(), errorMessage = null)
+                state.copy(loading = state.records.isEmpty(), errorMessage = null, errorMessageRes = null)
             }
             runSuspendCatching {
                 flushProgressWriter()
@@ -92,12 +95,17 @@ class RecentPlayViewModel(
                             pendingDeleteKeys = pending,
                             loading = false,
                             errorMessage = null,
+                            errorMessageRes = null,
                         )
                     }
                 },
                 onFailure = {
                     _uiState.update { state ->
-                        state.copy(loading = false, errorMessage = "读取播放记录失败")
+                        state.copy(
+                            loading = false,
+                            errorMessage = null,
+                            errorMessageRes = R.string.ui_recent_load_failed,
+                        )
                     }
                 },
             )
@@ -105,7 +113,7 @@ class RecentPlayViewModel(
     }
 
     fun reportError(message: String?) {
-        _uiState.update { it.copy(errorMessage = message) }
+        _uiState.update { it.copy(errorMessage = message, errorMessageRes = null) }
     }
 
     /**
@@ -129,6 +137,7 @@ class RecentPlayViewModel(
                 records = if (removedPrevious.isEmpty()) state.records else state.records.filterNot { it.media_key in removedPrevious },
                 pendingDeleteKeys = synchronized(pendingOrder) { pendingOrder.toSet() },
                 errorMessage = null,
+                errorMessageRes = null,
             )
         }
         undoTimerJob = workScope.launch {
@@ -188,7 +197,14 @@ class RecentPlayViewModel(
         undoTimerJob?.cancel()
         undoTimerJob = null
         synchronized(pendingOrder) { pendingOrder.clear() }
-        _uiState.update { it.copy(records = emptyList(), pendingDeleteKeys = emptySet(), errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                records = emptyList(),
+                pendingDeleteKeys = emptySet(),
+                errorMessage = null,
+                errorMessageRes = null,
+            )
+        }
         return commitScope.launch {
             commitMutex.withLock {
                 runSuspendCatching {

@@ -13,7 +13,7 @@ internal fun maxExternalSubtitleBytesFor(fileName: String?): Long {
 
 internal class ExternalSubtitleTooLargeException(
     maxBytes: Long = MAX_EXTERNAL_SUBTITLE_BYTES,
-) : IllegalArgumentException("外挂字幕超过 ${maxBytes / (1024L * 1024L)} MiB 上限")
+) : IllegalArgumentException("External subtitle exceeds ${maxBytes / (1024L * 1024L)} MiB limit")
 
 /** 复制主体后额外探测一个字节，恰好等于上限可成功，超过一字节必须失败。 */
 internal fun InputStream.copyExternalSubtitleTo(

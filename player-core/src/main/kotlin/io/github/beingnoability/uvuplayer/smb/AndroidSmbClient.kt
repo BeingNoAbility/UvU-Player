@@ -325,32 +325,69 @@ internal class AndroidSmbClient(
     }
 
     private fun connectShareOnce(smbClient: SMBClient, signingRequired: Boolean): ConnectedShare {
-        if (aborted) throw IOException("SMB 客户端已中止")
+        if (aborted) throw IOException("SMB client aborted")
         val tcp = smbClient.connect(connection.host, connection.port)
         activeConnection = tcp
         if (aborted) {
             runCatching { tcp.close(true) }
             activeConnection = null
-            throw IOException("SMB 客户端已中止")
+            throw IOException("SMB client aborted")
         }
         return try {
             if (!signingRequired && !connection.requireEncryption && tcp.connectionContext.isServerRequiresSigning) {
                 throw SmbServerRequiresSigningException()
             }
-            val authentication = AuthenticationContext(
-                connection.username,
-                connection.password.toCharArray(),
-                connection.domain.ifBlank { null },
-            )
-            val session = tcp.authenticate(authentication)
-            val share = session.connectShare(connection.share) as? DiskShare
-                ?: error("SMB 共享不是磁盘共享")
-            ConnectedShare(tcp, session, share)
+            val authCandidates = buildAuthContexts(connection)
+            connectWithAuthCandidates(smbClient, tcp, authCandidates)
         } catch (error: Throwable) {
-            runCatching { tcp.close(true) }
+            runCatching { (activeConnection ?: tcp).close(true) }
+            if (activeConnection !== tcp) runCatching { tcp.close(true) }
             activeConnection = null
             throw error
         }
+    }
+
+    /**
+     * 执行认证并挂载磁盘共享：
+     * - 当用户名与密码均为空时依次尝试 `AuthenticationContext.guest()` 与 `AuthenticationContext.anonymous()`；
+     * - 首次访客认证被服务端拒绝时关闭已污染的 TCP 连接并新建干净连接后回退匿名会话，兼容 OpenWrt / Samba / Windows 无密共享。
+     */
+    private fun connectWithAuthCandidates(
+        smbClient: SMBClient,
+        initialTcp: com.hierynomus.smbj.connection.Connection,
+        authCandidates: List<AuthenticationContext>,
+    ): ConnectedShare {
+        var tcp = initialTcp
+        var lastError: Throwable? = null
+        for ((index, auth) in authCandidates.withIndex()) {
+            if (aborted) throw IOException("SMB client aborted")
+            if (index > 0) {
+                runCatching { tcp.close(true) }
+                activeConnection = null
+                tcp = smbClient.connect(connection.host, connection.port)
+                activeConnection = tcp
+                if (aborted) {
+                    runCatching { tcp.close(true) }
+                    activeConnection = null
+                    throw IOException("SMB client aborted")
+                }
+            }
+            try {
+                val session = tcp.authenticate(auth)
+                val share = session.connectShare(connection.share) as? DiskShare
+                    ?: error("SMB share is not a disk share")
+                return ConnectedShare(tcp, session, share)
+            } catch (error: Throwable) {
+                lastError = error
+                val hasNext = index < authCandidates.lastIndex
+                if (!hasNext || aborted || !shouldFallbackToAnonymousAuth(error)) {
+                    runCatching { tcp.close(true) }
+                    if (activeConnection === tcp) activeConnection = null
+                    throw error
+                }
+            }
+        }
+        throw lastError ?: IOException("SMB authentication failed")
     }
 
     internal data class ConnectedShare(
@@ -378,6 +415,41 @@ internal class AndroidSmbClient(
 
         internal fun shouldStartWithSigning(conn: SmbConnection): Boolean =
             conn.requireEncryption || signingRequiredCache[signingCacheKey(conn)] == true
+
+        /** 用户名与密码均为空时依次返回 Guest 与 Anonymous 上下文，否则返回显式凭据。 */
+        internal fun buildAuthContexts(conn: SmbConnection): List<AuthenticationContext> =
+            if (conn.username.isBlank() && conn.password.isBlank()) {
+                listOf(AuthenticationContext.guest(), AuthenticationContext.anonymous())
+            } else {
+                listOf(
+                    AuthenticationContext(
+                        conn.username,
+                        conn.password.toCharArray(),
+                        conn.domain.ifBlank { null },
+                    ),
+                )
+            }
+
+        /** 判断 Guest 认证失败后是否应回退至 Anonymous 会话（排除共享名错误、签名升级错误与网络不可达）。 */
+        internal fun shouldFallbackToAnonymousAuth(error: Throwable): Boolean {
+            if (isSigningRequiredError(error)) return false
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 8) {
+                if (cur is SMBApiException) {
+                    val statusName = cur.status?.name.orEmpty()
+                    if ("BAD_NETWORK_NAME" in statusName) return false
+                    return true
+                }
+                val msg = cur.message.orEmpty().lowercase()
+                if ("logon" in msg || "access_denied" in msg || "guest" in msg || "account" in msg || "auth" in msg) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
 
         internal fun markConnectionRequiresSigning(conn: SmbConnection) {
             signingRequiredCache[signingCacheKey(conn)] = true
@@ -435,8 +507,8 @@ internal class AndroidSmbFileHandle(
 
     @Synchronized
     override fun read(offset: Long, destination: ByteArray, size: Int): Int {
-        check(!closed && !aborted) { "SMB 文件已关闭" }
-        require(offset >= 0L && size >= 0 && size <= destination.size) { "SMB 读取范围无效" }
+        check(!closed && !aborted) { "SMB file is closed" }
+        require(offset >= 0L && size >= 0 && size <= destination.size) { "Invalid SMB read range" }
         return file.read(destination, offset, 0, size).let { if (it < 0) 0 else it }
     }
 
