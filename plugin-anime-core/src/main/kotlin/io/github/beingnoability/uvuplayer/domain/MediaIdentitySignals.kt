@@ -28,8 +28,8 @@ enum class MediaFormHint {
 }
 
 /**
- * 从脱敏逻辑路径、文件名与同目录视频列表一次性解析出的结构化媒体身份信号。
- * 与 Go 端 `desktop-mpv-plugin/daemon/extract/signals.go` 保持 100% 规则对称。
+ * 从脱敏逻辑路径、文件名与同目录视频列表一次性解析出的结构化媒体身份信号，
+ * 行为受 `spec/fixtures/media_identity_signals.json` 黄金回归夹具守卫。
  */
 data class MediaIdentitySignals(
     val fileName: String,

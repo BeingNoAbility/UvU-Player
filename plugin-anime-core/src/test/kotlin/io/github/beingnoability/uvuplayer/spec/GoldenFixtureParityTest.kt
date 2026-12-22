@@ -41,7 +41,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * 消费 spec/fixtures/<name>.json 黄金夹具，确保 :plugin-anime-core 与 Go 桌面插件守护进程语义 100% 对等。
+ * 消费 `spec/fixtures/<name>.json` 黄金回归夹具，守卫 `:plugin-anime-core` 核心解析与匹配语义稳定。
  */
 class GoldenFixtureParityTest {
     private val fixturesDir: File by lazy {

@@ -1,6 +1,6 @@
 # 构建与验证说明
 
-本文档说明如何从源码构建并验证 UvU-Player（Android / Android TV 与桌面端原版 `mpv` 插件）。
+本文档说明如何从源码构建并验证 UvU-Player（Android 手机 / Android TV 播放器与插件）。
 
 ---
 
@@ -9,8 +9,7 @@
 - **JDK 21**（Android Gradle 构建与 `:plugin-anime-core` 单测必需）
 - **Android SDK**（`compileSdk = 37`，含 `platforms;android-37.0` / NDK `29.0.14206865` / CMake `3.22.1` / Build Tools `37.0.0`，用于 `:player-core` C11 JNI 桥编译与消费 Maven Central `libmpv:1.1.0`）
 - **Rust + `aarch64-linux-android` / `armv7-linux-androideabi`**（仅在需要重新交叉编译 `tools/libdovi/` 时需要）
-- **Go 1.22+**（编译 `desktop-mpv-plugin/daemon`）
-- **Python 3 + `mpv`（`>= 0.37`）+ `ffmpeg`**（运行桌面端插件与 `scripts/test-mpv-integration.py` 集成测试）
+- **Python 3 + `jsonschema`**（可选，用于本地执行 `./scripts/check-contracts.sh` 契约校验与 `scripts/adb-debug.py` 真机调试）
 
 > 本地低内存环境可添加 `--no-daemon --max-workers=1` 降低 Gradle 内存占用。
 
@@ -82,33 +81,11 @@ Release 构建默认开启 `isMinifyEnabled = true` 与 `isShrinkResources = tru
 
 ---
 
-## 3. 构建与挂载桌面端原版 `mpv` 插件
+## 3. 插件契约与黄金回归夹具校验
 
 ```bash
-cd desktop-mpv-plugin/daemon
-go build -o ../uvu-mpv-daemon .
-# Windows 交叉编译（隐藏控制台窗口）：
-# GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o ../uvu-mpv-daemon.exe .
-```
-
-将 `desktop-mpv-plugin/uvu_plugin.lua`（重命名为 `main.lua`）与编译好的 `uvu-mpv-daemon` 放入 `~/.config/mpv/scripts/uvu/`，或临时挂载运行：
-
-```bash
-mpv --script=desktop-mpv-plugin/uvu_plugin.lua /path/to/video.mkv
-```
-
-更多快捷键与双模式渲染说明见 [desktop-mpv-plugin/README.md](desktop-mpv-plugin/README.md)。
-
----
-
-## 4. 跨端防漂移校验与无头 `mpv` 集成测试
-
-```bash
-# 1. 校验 spec/schemas 与 spec/fixtures/*.json，并联动执行 Kotlin (:plugin-anime-core:test) 与 Go (go vet + go test -race)
-./scripts/check-parity.sh
-
-# 2. 启动本地 Mock Dandanplay/Bangumi 服务 + 合成多流视频，对原版 mpv 执行真实 IPC 端到端集成测试
-python3 scripts/test-mpv-integration.py
+# 校验 spec/schemas/*.json、spec/fixtures/*.json（零孤立夹具）与 Android 插件 SPI/设置投影
+./scripts/check-contracts.sh
 ```
 
 ---
@@ -119,7 +96,7 @@ python3 scripts/test-mpv-integration.py
 |---|---|---|
 | `tools/libdovi/` | 交叉编译双 ABI MIT `libdovi.so`（16KB 对齐） | ✅ |
 | `scripts/verify-libmpv-aar.sh` | Maven Central `libmpv:1.1.0` SHA-256 / 符号 / 16KB 门禁脚本 | ✅ |
+| `scripts/check-contracts.sh` | Android 插件 SPI / 设置 Schema 与黄金回归夹具校验脚本 | ✅ |
 | `scripts/adb-debug.py` | Android / Android TV 真机调试与量化体检 CLI（不入 APK） | ✅ |
-| `desktop-mpv-plugin/uvu-mpv-daemon` | 桌面守护进程编译产物 | ❌ |
 | `tools/downloads/`、`tools/tmp/` | 本地临时下载与测试目录（用完清理） | ❌ |
-| `spec/` | 跨端黄金测试夹具、Schema 与对等矩阵 | ✅ |
+| `spec/` | 插件 SPI / 设置 JSON Schema 与黄金回归测试夹具 | ✅ |

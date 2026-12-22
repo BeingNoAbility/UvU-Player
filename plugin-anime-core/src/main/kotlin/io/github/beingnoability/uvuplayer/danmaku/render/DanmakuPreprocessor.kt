@@ -23,7 +23,7 @@ fun DanmakuConfig.toPreprocessOptions(): DanmakuPreprocessOptions = DanmakuPrepr
 )
 
 /**
- * 跨端确定性弹幕预处理器（Kotlin + Desktop Go 黄金夹具 100% 对等）：
+ * 确定性弹幕预处理器（由 `spec/fixtures/danmaku_preprocess.json` 黄金夹具守卫）：
  * 1. 按类型、彩色（colorRgb != 0xFFFFFF）与忽略大小写关键词过滤；
  * 2. 按 (mode, normalizedText) 分桶，在锚定 5 秒窗口内合并重复刷屏（输出 `原文 ×N`），
  *    仅折叠 `>= 3` 连续相同字符（保留 `100`≠`10`、`2022`≠`202`、`good`≠`god`）。

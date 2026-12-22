@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://uvu-player.local/spec/schemas/plugin-spi.schema.json",
   "title": "UvU Player Anime Plugin SPI Contract",
-  "description": "Cross-platform contract shared by Android PlayerExtensionHost (:player-core <-> :plugin-anime) and desktop vanilla mpv plugin (uvu_plugin.lua <-> uvu-mpv-daemon).",
+  "description": "Android plugin SPI contract shared between :player-core (PlayerExtensionHost) and :plugin-anime.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -55,7 +55,7 @@
     },
     "DanmakuTrackMode": {
       "type": "string",
-      "enum": ["ANDROID_ATLAS", "MPV_SUB_ADD", "MPV_SECONDARY_SUB", "MPV_OSD_POS"]
+      "enum": ["ANDROID_ATLAS"]
     },
     "PlaybackMetadataBag": {
       "type": "object",
@@ -233,7 +233,7 @@
       "properties": {
         "enabled": { "type": "boolean", "default": true },
         "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
-        "fontSize": { "type": "number", "minimum": 0.0, "description": "0=auto responsive sizing on Android; Desktop mpv uses pixel baseline", "default": 0.0 },
+        "fontSize": { "type": "number", "minimum": 0.0, "description": "0=auto responsive sizing on Android Phone/TV", "default": 0.0 },
         "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0, "default": 0.75 },
         "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
         "maxOnScreen": { "type": "integer", "minimum": 0, "description": "0=unlimited", "default": 0 },

@@ -190,7 +190,7 @@ data class AnimePluginSettings(
     fun normalizedNetworkProxyUrl(): String =
         normalizePluginNetworkProxyUrl(networkProxyUrl) ?: ""
 
-    /** 导出符合 `spec/schemas/settings.schema.json` 的真实跨端共享设置子集，用于跨端防漂移门禁校验。 */
+    /** 导出符合 `spec/schemas/settings.schema.json` 的规范设置投影，用于插件契约门禁校验。 */
     fun toCanonicalSchemaJson(): String {
         val safeBangumi = bangumiDataSource.normalizedForUse()
         val obj = buildJsonObject {

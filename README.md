@@ -4,9 +4,9 @@
   <img src="img/icon.png" alt="UvU-Player Logo" width="84" />
 </p>
 
-一个安静、好用的 **Android 手机 / Android TV 视频播放器**，以及一套配套的**弹幕与 Bangumi 评论插件**（同时支持挂进电脑上的原版 `mpv`）。
+一个安静、好用的 **Android 手机 / Android TV 视频播放器**，以及一套配套的**弹幕与 Bangumi 评论插件**。
 
-没有海报墙、没有多余推荐流，打开就能直接浏览并播放本地、SMB 和 WebDAV 里的视频；需要看弹幕和番剧评论时可以装完整版或在电脑 `mpv` 中挂载插件，不需要时也有完全不含插件的纯净版。
+没有海报墙、没有多余推荐流，打开就能直接浏览并播放本地、SMB 和 WebDAV 里的视频；需要看弹幕和番剧评论时可以装完整版（`full`），不需要时也有完全不含插件的纯净版（`pure`）。
 
 ---
 
@@ -44,91 +44,32 @@
 
 ---
 
-## 桌面端原版 `mpv` 插件使用说明
+## 桌面端原版 `mpv` 插件
 
-如果你想在电脑上用**原版 `mpv`（`>= 0.37`，Linux / macOS / Windows）**同时看弹幕和 Bangumi 评论，可以直接挂载本项目的桌面端插件，不需要修改或重编 `mpv`。
-
-### 1. 准备插件文件
-
-你可以从 Release 下载对应平台的压缩包，或本机安装 Go 1.22+ 后自行编译：
-
-```bash
-cd desktop-mpv-plugin/daemon
-# Linux / macOS
-go build -trimpath -ldflags="-s -w" -o ../uvu-mpv-daemon .
-
-# Windows（隐藏后台黑框）
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ../uvu-mpv-daemon.exe .
-```
-
-### 2. 安装到 `mpv`
-
-将 `desktop-mpv-plugin/uvu_plugin.lua`（重命名为 `main.lua`）与编译好的 `uvu-mpv-daemon` 放进同一个脚本子目录：
-
-- **Linux / macOS**：`~/.config/mpv/scripts/uvu/`
-  ```bash
-  mkdir -p ~/.config/mpv/scripts/uvu
-  cp desktop-mpv-plugin/uvu_plugin.lua ~/.config/mpv/scripts/uvu/main.lua
-  cp desktop-mpv-plugin/uvu-mpv-daemon ~/.config/mpv/scripts/uvu/uvu-mpv-daemon
-  ```
-- **Windows**：`%APPDATA%\mpv\scripts\uvu\`（放入 `main.lua` 与 `uvu-mpv-daemon.exe`）
-
-也可以不安装，直接命令行临时挂载测试：
-
-```bash
-mpv --script=desktop-mpv-plugin/uvu_plugin.lua /path/to/video.mkv
-```
-
-### 3. 常用快捷键
-
-| 按键 | 功能 |
-|---|---|
-| `Shift+D` | 开启 / 关闭弹幕 |
-| `Shift+C` | 打开 / 关闭画内 Bangumi 评论抽屉（支持切换单集短评 / 条目长评） |
-| `Shift+M` | 打开手动选番菜单（直接用方向键或数字 `1`–`8` 选择，无需依赖输入法） |
-| `Alt+[` / `Alt+]` | 弹幕时间偏移 `-0.5s` / `+0.5s` |
-| 抽屉/菜单内 | `↑/↓` 移动，`←/→` 或 `Tab` 切标签，`Enter` 展开/确认，`P` 显示剧透，`K` 呼出自定义关键词输入，`R` 刷新，`Esc` 关闭 |
-
-> **关于弹幕与主字幕共存**：当视频当前没有开启字幕时，插件使用字幕层挂载弹幕；一旦视频开启了任意内封/外挂主字幕（ASS / SRT / VTT / PGS），插件会自动切至 OSD 坐标叠字模式，不会顶掉你原本正在看的字幕。
-
-### 4. 可选配置与网络代理
-
-如需配置网络代理（支持 `http://host:port` 或 `socks5://host:port`）或调整弹幕样式、数据源，可在 `mpv` 配置目录新建 `script-opts/uvu_plugin.json`（例如 `~/.config/mpv/script-opts/uvu_plugin.json`）：
-
-```json
-{
-  "networkProxyUrl": "http://127.0.0.1:7890",
-  "bangumiSourcePreset": "GATEWAY",
-  "danmakuEnabled": true,
-  "danmakuOpacity": 0.88,
-  "danmakuFontSize": 38
-}
-```
-
-也支持通过环境变量临时覆盖（如 `UVU_NETWORK_PROXY`、`UVU_BANGUMI_SOURCE_PRESET`）。更多细节见 [desktop-mpv-plugin/README.md](desktop-mpv-plugin/README.md)。
+> [!NOTE]
+> 原先位于本仓库内的桌面端原版 `mpv` 外挂插件（Linux / macOS / Windows）已迁出交由独立团队单独维护与发版（历史归档快照见标签 `archive/desktop-mpv-final`）。本仓库专注 **Android 手机 / Android TV 播放器与播放器插件**——**Android 应用内置的 `libmpv` 兼容播放内核完全保留不受影响**。
 
 ---
 
 ## 技术实现与构建说明
 
 <details>
-<summary>展开查看模块划分、跨端架构与构建入口</summary>
+<summary>展开查看模块划分、插件架构与构建入口</summary>
 
 ### 仓库模块
 
 | 目录 | 职责 |
 |---|---|
 | `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、零重复 C11 JNI 桥（复用 AAR 内 FFmpeg 9.0.2 / `libass 0.17.5` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
-| `plugin-anime-core/` | 纯 JVM 插件核心：弹弹 play 匹配签名、结构化媒体身份提取、Bangumi 归因与 BBCode 解析、弹幕防碰撞布局 |
+| `plugin-anime-core/` | 纯 JVM 插件核心：弹弹 play 匹配签名、结构化媒体身份提取、Bangumi 归因与 BBCode 解析、弹幕防碰撞布局与预处理 |
 | `plugin-anime/` | Android 扩展插件：通过 `ServiceLoader` 动态注入的弹幕（Atlas 渲染）与 Bangumi 评论抽屉 |
 | `androidApp/` | Android & Android TV 应用壳工程（`full` / `pure` 双构建变体，`minSdk = 26`，`arm64-v8a` + `armeabi-v7a`） |
-| `desktop-mpv-plugin/` | 桌面原版 `mpv` 插件：`uvu_plugin.lua` 桥接脚本 + Go 守护进程 `daemon/`（通过 `--input-ipc-server` 通信） |
-| `spec/` & `scripts/` | 跨端 JSON Schema、黄金测试夹具、`check-parity.sh` 联动校验脚本与无头 `mpv` 集成测试 |
+| `spec/` & `scripts/` | 插件 SPI / 设置 JSON Schema、黄金回归测试夹具、`check-contracts.sh` 契约校验脚本、`verify-libmpv-aar.sh` 原生制品门禁与 `adb-debug.py` 真机调试 CLI |
 
 ### 架构要点
 - `:player-core` 与 `:plugin-anime` 无编译期耦合，`:androidApp` 通过 `PlayerExtension` SPI + `ServiceLoader` 动态挂载插件。
-- Kotlin（Android 插件）与 Go（桌面 `mpv` 守护进程）以 `spec/` 作为共同行为契约，通过 `./scripts/check-parity.sh` 与 `spec/parity-matrix.md` 防止两端匹配和解析逻辑漂移。
-- 详细编译环境、Android Release 签名、`libmpv` 双 ABI 重编及测试命令请查阅 [BUILD.md](BUILD.md) 与 [spec/parity-matrix.md](spec/parity-matrix.md)。
+- `spec/schemas/` 与 `spec/fixtures/` 配合 `./scripts/check-contracts.sh` 守卫 Android 插件 SPI、 canonical 设置边界与核心匹配/解析回归基线。
+- 详细编译环境、Android Release 签名、`libmpv` 双 ABI 校验及测试命令请查阅 [BUILD.md](BUILD.md)。
 
 </details>
 

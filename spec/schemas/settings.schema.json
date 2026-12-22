@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://uvu-player.local/spec/schemas/settings.schema.json",
-  "title": "UvU Plugin Shared Settings Contract Schema",
-  "description": "Honest cross-platform shared defaults, bounds, and security invariants enforced by both Android AnimePluginSettings and Desktop mpv daemon config. Platform-specific rendering/UI preferences are intentionally excluded.",
+  "title": "UvU Plugin Canonical Settings Contract Schema",
+  "description": "Canonical defaults, bounds, and security invariants enforced by Android AnimePluginSettings.",
   "type": "object",
   "additionalProperties": false,
   "required": ["bangumiDataSource", "dandanplay", "networkProxyUrl", "danmaku"],
@@ -57,7 +57,7 @@
           "minimum": -60.0,
           "maximum": 60.0,
           "default": 0.0,
-          "description": "Positive delays danmaku, negative advances danmaku; clamped to [-60.0, 60.0] across Android and Desktop."
+          "description": "Positive delays danmaku, negative advances danmaku; clamped to [-60.0, 60.0]."
         }
       }
     }
