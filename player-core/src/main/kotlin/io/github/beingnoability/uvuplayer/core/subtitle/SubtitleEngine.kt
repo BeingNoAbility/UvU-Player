@@ -219,7 +219,9 @@ internal class SubtitleEngine(
     private var assHandle: Long = 0L
     private var fontConfigPath: String? = null
     private var defaultFontPath: String? = null
-    private val embeddedFonts = LinkedHashMap<String, ByteArray>()
+    // 仅在 libass 尚未初始化前暂存内嵌字体字节，注入 Native 后立刻释放，避免 32-bit TV Java+Native 双倍驻留
+    private val pendingEmbeddedFonts = LinkedHashMap<String, ByteArray>()
+    private val embeddedFontNames = LinkedHashSet<String>()
 
     private var activeMode: ActiveSubtitleMode = ActiveSubtitleMode.NONE
     private var isConvertedPlainText: Boolean = false
@@ -467,7 +469,8 @@ internal class SubtitleEngine(
             fallbackCueLines = emptyList()
             lastAssPositionMs = Long.MIN_VALUE
             setActiveModeLocked(ActiveSubtitleMode.NONE)
-            embeddedFonts.clear()
+            pendingEmbeddedFonts.clear()
+            embeddedFontNames.clear()
             cachedEmbeddedFontCount = 0
             pgsRenderer.close()
             vobsubRenderer.close()
@@ -483,10 +486,12 @@ internal class SubtitleEngine(
     /** 注入 MKV 内嵌字体（[MkvFontLoader] 异步调用）。 */
     fun addEmbeddedFont(name: String, bytes: ByteArray) {
         lock.withLock {
-            embeddedFonts[name] = bytes
-            cachedEmbeddedFontCount = embeddedFonts.size
+            embeddedFontNames.add(name)
+            cachedEmbeddedFontCount = embeddedFontNames.size
             if (assHandle != 0L) {
                 UvuLibAssBridge.addFont(assHandle, name, bytes)
+            } else {
+                pendingEmbeddedFonts[name] = bytes
             }
         }
     }
@@ -934,7 +939,8 @@ internal class SubtitleEngine(
         runCatching { externalIoExecutor.shutdownNow() }
         lock.withLock {
             externalTracks.clear()
-            embeddedFonts.clear()
+            pendingEmbeddedFonts.clear()
+            embeddedFontNames.clear()
             cachedEmbeddedFontCount = 0
             fallbackCueLines = emptyList()
             pgsRenderer.close()
@@ -1134,11 +1140,12 @@ internal class SubtitleEngine(
         if (handle == 0L) return null
         assHandle = handle
 
-        // Re-inject any MKV fonts extracted before libass was initialized
-        if (embeddedFonts.isNotEmpty()) {
-            embeddedFonts.forEach { (name, data) ->
+        // 注入 libass 初始化前暂存的 MKV 内嵌字体，随后立即清空 Java 堆字节副本
+        if (pendingEmbeddedFonts.isNotEmpty()) {
+            pendingEmbeddedFonts.forEach { (name, data) ->
                 UvuLibAssBridge.addFont(handle, name, data)
             }
+            pendingEmbeddedFonts.clear()
             UvuLibAssBridge.reloadFonts(
                 handle = handle,
                 fontConfigPath = fontConfigPath,

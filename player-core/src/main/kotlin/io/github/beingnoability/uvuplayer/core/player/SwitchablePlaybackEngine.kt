@@ -41,6 +41,9 @@ class SwitchablePlaybackEngine internal constructor(
 
     private val relayScope = CoroutineScope(SupervisorJob() + relayDispatcher)
     private val switchMutex = Mutex()
+    private val surfaceLock = Any()
+    private val releaseRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val releaseDone = CompletableDeferred<Unit>()
 
     @Volatile private var current: PlaybackEngine? = null
     @Volatile private var currentConfig: PlayerConfig? = null
@@ -49,6 +52,11 @@ class SwitchablePlaybackEngine internal constructor(
     @Volatile private var desiredVolume: Int? = null
     @Volatile private var desiredMuted: Boolean? = null
     @Volatile private var desiredNightAudioDrc: Boolean = false
+    @Volatile private var desiredRate: Float? = null
+    @Volatile private var desiredAspectMode: VideoAspectMode? = null
+    @Volatile private var desiredZoom: Float? = null
+    @Volatile private var desiredSubDelayMs: Long? = null
+    @Volatile private var desiredAudioDelayMs: Long? = null
     private var relayJobs: List<Job> = emptyList()
 
     private val _activeEngineKind = MutableStateFlow(initialKind)
@@ -125,7 +133,7 @@ class SwitchablePlaybackEngine internal constructor(
                 runCatching { existing.detachSurface() }
                 runCatching { existing.releaseAndAwait() }
                 current = null
-                currentSurface = null
+                synchronized(surfaceLock) { currentSurface = null }
                 _activeMedia3SubtitleEngine.value = null
                 _surfaceAttached.value = false
                 _frameClockAnchor.value = null
@@ -143,7 +151,7 @@ class SwitchablePlaybackEngine internal constructor(
             } else {
                 created.init(config)
             }
-            replayCachedAudioControls(created)
+            replayCachedControls(created)
             current = created
             _activeMedia3SubtitleEngine.value =
                 (created as? io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine)?.subtitleEngine
@@ -154,9 +162,10 @@ class SwitchablePlaybackEngine internal constructor(
                 // 通知 Compose 重建全新 SurfaceView，等待新 Surface 回调自动 attachSurface
                 _engineGeneration.value += 1L
             } else {
-                currentSurface?.let { surf ->
-                    created.attachSurface(surf)
-                    currentSurfaceSize?.let { (w, h) -> created.updateSurfaceSize(w, h) }
+                val (surf, size) = synchronized(surfaceLock) { currentSurface to currentSurfaceSize }
+                surf?.let {
+                    created.attachSurface(it)
+                    size?.let { (w, h) -> created.updateSurfaceSize(w, h) }
                 }
             }
             created
@@ -210,11 +219,12 @@ class SwitchablePlaybackEngine internal constructor(
             startRelays(it)
         }
         delegate.init(config)
-        replayCachedAudioControls(delegate)
+        replayCachedControls(delegate)
         if (!existed) {
-            currentSurface?.let { surf ->
-                delegate.attachSurface(surf)
-                currentSurfaceSize?.let { (w, h) -> delegate.updateSurfaceSize(w, h) }
+            val (surf, size) = synchronized(surfaceLock) { currentSurface to currentSurfaceSize }
+            surf?.let {
+                delegate.attachSurface(it)
+                size?.let { (w, h) -> delegate.updateSurfaceSize(w, h) }
             }
         }
     }
@@ -225,25 +235,37 @@ class SwitchablePlaybackEngine internal constructor(
     }
 
     override fun attachSurface(surface: Surface) {
-        currentSurface = surface
-        current?.attachSurface(surface)
+        val delegate = synchronized(surfaceLock) {
+            currentSurface = surface
+            current
+        }
+        delegate?.attachSurface(surface)
     }
 
     override fun updateSurfaceSize(width: Int, height: Int) {
-        currentSurfaceSize = width to height
-        current?.updateSurfaceSize(width, height)
+        val delegate = synchronized(surfaceLock) {
+            currentSurfaceSize = width to height
+            current
+        }
+        delegate?.updateSurfaceSize(width, height)
     }
 
     override fun detachSurface() {
-        currentSurface = null
-        current?.detachSurface()
+        val delegate = synchronized(surfaceLock) {
+            currentSurface = null
+            current
+        }
+        delegate?.detachSurface()
     }
 
     override fun detachSurface(surface: Surface) {
         // 校验 Surface 身份：防止切内核重建 SurfaceView 时，旧 SurfaceView 的 surfaceDestroyed 误卸新内核的表面
-        if (currentSurface !== surface) return
-        currentSurface = null
-        current?.detachSurface(surface)
+        val delegate = synchronized(surfaceLock) {
+            if (currentSurface !== surface) return
+            currentSurface = null
+            current
+        }
+        delegate?.detachSurface(surface)
     }
 
     override suspend fun beginSourceSwitch() {
@@ -251,38 +273,54 @@ class SwitchablePlaybackEngine internal constructor(
     }
 
     override fun releaseAsync(): Deferred<Unit> {
-        val done = CompletableDeferred<Unit>()
-        relayScope.launch {
-            try {
-                switchMutex.withLock {
-                    stopRelays()
-                    val active = current
-                    current = null
-                    currentSurface = null
-                    _activeMedia3SubtitleEngine.value = null
-                    _surfaceAttached.value = false
-                    active?.releaseAndAwait()
-                }
-            } finally {
-                relayScope.cancel()
-                done.complete(Unit)
-            }
+        if (!releaseRequested.compareAndSet(false, true)) {
+            return releaseDone
         }
-        return done
+        val launched = runCatching {
+            val job = relayScope.launch {
+                try {
+                    switchMutex.withLock {
+                        stopRelays()
+                        val active = current
+                        current = null
+                        synchronized(surfaceLock) { currentSurface = null }
+                        _activeMedia3SubtitleEngine.value = null
+                        _surfaceAttached.value = false
+                        active?.releaseAndAwait()
+                    }
+                } finally {
+                    relayScope.cancel()
+                    releaseDone.complete(Unit)
+                }
+            }
+            if (job.isCancelled) {
+                releaseDone.complete(Unit)
+            }
+        }.isSuccess
+        if (!launched) {
+            releaseDone.complete(Unit)
+        }
+        return releaseDone
     }
 
     override fun close() {
+        releaseRequested.set(true)
         stopRelays()
         val active = current
         current = null
-        currentSurface = null
+        synchronized(surfaceLock) { currentSurface = null }
         _activeMedia3SubtitleEngine.value = null
         active?.close()
         relayScope.cancel()
+        releaseDone.complete(Unit)
     }
 
     override fun load(source: PlaybackMediaSource) {
-        current?.load(source)
+        val delegate = current ?: return
+        delegate.load(source)
+        // Media3 / MPV 的 load() 都会清零音画/字幕偏移；正常切集前已 resetPerEpisodeControlCaches()，仅同媒资热切引擎时在此重放非零偏移。
+        desiredSubDelayMs?.takeIf { it != 0L }?.let { delegate.setSubtitleDelayMs(it) }
+        desiredAudioDelayMs?.takeIf { it != 0L }?.let { delegate.setAudioDelayMs(it) }
     }
 
     override suspend fun awaitCurrentLoadTerminal(): PlaybackStatus =
@@ -309,12 +347,27 @@ class SwitchablePlaybackEngine internal constructor(
         current?.setNightAudioDrc(enabled)
     }
 
-    private fun replayCachedAudioControls(delegate: PlaybackEngine) {
+    private fun replayCachedControls(delegate: PlaybackEngine) {
         desiredVolume?.let { delegate.setVolume(it) }
         desiredMuted?.let { delegate.setMuted(it) }
         if (desiredNightAudioDrc) delegate.setNightAudioDrc(true)
+        desiredRate?.takeIf { it != 1.0f }?.let { delegate.setRate(it) }
+        desiredAspectMode?.let { delegate.setVideoAspectMode(it) }
+        desiredZoom?.takeIf { it != 1.0f }?.let { delegate.setVideoZoom(it) }
+        desiredSubDelayMs?.takeIf { it != 0L }?.let { delegate.setSubtitleDelayMs(it) }
+        desiredAudioDelayMs?.takeIf { it != 0L }?.let { delegate.setAudioDelayMs(it) }
     }
-    override fun setRate(rate: Float) { current?.setRate(rate) }
+
+    fun resetPerEpisodeControlCaches() {
+        desiredSubDelayMs = null
+        desiredAudioDelayMs = null
+        desiredZoom = null
+    }
+
+    override fun setRate(rate: Float) {
+        desiredRate = rate
+        current?.setRate(rate)
+    }
     override fun forceError(message: String) { current?.forceError(message) }
     override fun setAudioTrack(id: Int) { current?.setAudioTrack(id) }
     override fun setSubtitleTrack(id: Int) { current?.setSubtitleTrack(id) }
@@ -322,9 +375,21 @@ class SwitchablePlaybackEngine internal constructor(
     override fun addExternalSubtitle(source: ExternalSubtitleSource) { current?.addExternalSubtitle(source) }
     override fun setSecondarySubtitle(source: ExternalSubtitleSource?) { current?.setSecondarySubtitle(source) }
     override fun applySubtitleStyle(style: SubtitleStyleConfig) { current?.applySubtitleStyle(style) }
-    override fun setSubtitleDelayMs(delayMs: Long) { current?.setSubtitleDelayMs(delayMs) }
-    override fun setAudioDelayMs(delayMs: Long) { current?.setAudioDelayMs(delayMs) }
-    override fun setVideoAspectMode(mode: VideoAspectMode) { current?.setVideoAspectMode(mode) }
-    override fun setVideoZoom(zoomFactor: Float) { current?.setVideoZoom(zoomFactor) }
+    override fun setSubtitleDelayMs(delayMs: Long) {
+        desiredSubDelayMs = delayMs
+        current?.setSubtitleDelayMs(delayMs)
+    }
+    override fun setAudioDelayMs(delayMs: Long) {
+        desiredAudioDelayMs = delayMs
+        current?.setAudioDelayMs(delayMs)
+    }
+    override fun setVideoAspectMode(mode: VideoAspectMode) {
+        desiredAspectMode = mode
+        current?.setVideoAspectMode(mode)
+    }
+    override fun setVideoZoom(zoomFactor: Float) {
+        desiredZoom = zoomFactor
+        current?.setVideoZoom(zoomFactor)
+    }
     override suspend fun readLiveStats(): LivePlaybackStats = current?.readLiveStats() ?: LivePlaybackStats()
 }

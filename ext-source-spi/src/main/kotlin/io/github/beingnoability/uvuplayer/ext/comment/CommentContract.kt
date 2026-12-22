@@ -1,0 +1,305 @@
+package io.github.beingnoability.uvuplayer.ext.comment
+
+import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
+import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class CommentGranularity {
+    EPISODE,
+    SUBJECT_ONLY,
+    BOTH,
+}
+
+enum class CommentSortOrder {
+    DEFAULT,
+    HOT,
+    LATEST,
+    TOP_RATED,
+}
+
+enum class CommentPaginationMode {
+    ALL_AT_ONCE,
+    CURSOR_PAGED,
+}
+
+enum class CommentReplyMode {
+    NONE,
+    INLINE,
+    LAZY_LOAD,
+}
+
+sealed interface CommentTarget {
+    data class Subject(val subjectId: String) : CommentTarget
+    data class Episode(val subjectId: String, val episodeId: String) : CommentTarget
+}
+
+data class CommentSourceCapabilities(
+    val granularity: CommentGranularity = CommentGranularity.EPISODE,
+    val paginationMode: CommentPaginationMode = CommentPaginationMode.ALL_AT_ONCE,
+    val replyMode: CommentReplyMode = CommentReplyMode.INLINE,
+    val supportedSorts: Set<CommentSortOrder> = setOf(
+        CommentSortOrder.DEFAULT,
+        CommentSortOrder.HOT,
+        CommentSortOrder.LATEST,
+    ),
+    val serverSideSort: Boolean = false,
+    val supportsDirectSubjectIdSearch: Boolean = false,
+    val externalIdNamespaces: Set<String> = emptySet(),
+)
+
+data class CommentRichText(val nodes: List<CommentRichTextNode>) {
+    val hasSpoiler: Boolean get() = nodes.any(CommentRichTextNode::containsSpoiler)
+}
+
+sealed interface CommentRichTextNode {
+    data class Text(val value: String) : CommentRichTextNode
+    data class Styled(
+        val style: CommentTextStyle,
+        val children: List<CommentRichTextNode>,
+        val value: String? = null,
+    ) : CommentRichTextNode
+
+    data class Link(val url: String, val children: List<CommentRichTextNode>) : CommentRichTextNode
+    data class ImagePlaceholder(val url: String?) : CommentRichTextNode
+    data class Emoji(
+        val code: String,
+        val imageUrl: String? = null,
+        val unicode: String? = null,
+    ) : CommentRichTextNode
+}
+
+enum class CommentTextStyle { BOLD, ITALIC, UNDERLINE, STRIKE, QUOTE, SPOILER, COLOR, SIZE }
+
+private fun CommentRichTextNode.containsSpoiler(): Boolean = when (this) {
+    is CommentRichTextNode.Styled -> style == CommentTextStyle.SPOILER || children.any(CommentRichTextNode::containsSpoiler)
+    is CommentRichTextNode.Link -> children.any(CommentRichTextNode::containsSpoiler)
+    else -> false
+}
+
+data class CommentAuthor(
+    val id: String,
+    val username: String,
+    val nickname: String,
+    val signature: String? = null,
+    val avatarUrl: String? = null,
+) {
+    val displayName: String get() = nickname.ifBlank { username }
+}
+
+data class CommentReply(
+    val id: String,
+    val author: CommentAuthor,
+    val createdAtSeconds: Long,
+    val content: CommentRichText,
+    val relatedCommentId: String = "",
+    val replyToAuthorName: String? = null,
+)
+
+data class CommentThread(
+    val id: String,
+    val author: CommentAuthor,
+    val createdAtSeconds: Long,
+    val content: CommentRichText,
+    val replies: List<CommentReply>,
+    val reactionCount: Int,
+    val replyCount: Int = replies.size,
+    val hasMoreReplies: Boolean = false,
+)
+
+data class CommentPage(
+    val threads: List<CommentThread>,
+    val nextCursor: String? = null,
+    val totalCount: Int? = null,
+)
+
+data class CommentReplyPage(
+    val replies: List<CommentReply>,
+    val nextCursor: String? = null,
+)
+
+data class CommentEpisodeRef(
+    val id: String,
+    val isSpecial: Boolean,
+    val sort: Double,
+    val episodeNumber: Double?,
+    val title: String,
+    val commentCount: Int,
+)
+
+sealed interface CommentEpisodeMapping {
+    data class Mapped(val episode: CommentEpisodeRef) : CommentEpisodeMapping
+    data object InvalidLocalEpisode : CommentEpisodeMapping
+    data object NotFound : CommentEpisodeMapping
+    data object Conflict : CommentEpisodeMapping
+}
+
+enum class CommentAttributionOrigin {
+    MANUAL_OVERRIDE,
+    MANUAL_EMPTY,
+    EXTERNAL_METADATA,
+    LOCAL_CACHE,
+    CROSS_SOURCE_HINT,
+    CATALOG_SEARCH,
+    NONE,
+}
+
+data class CommentSubjectCandidate(
+    val subjectId: String,
+    val title: String,
+    val originalTitle: String? = null,
+    val date: String? = null,
+    val episodeCount: Int? = null,
+)
+
+data class CommentAttributionContext(
+    val mediaCacheKey: String?,
+    val fileName: String,
+    val signals: MediaIdentitySignals,
+    val episodeHint: Int? = null,
+    val seasonHint: Int? = null,
+    val episodeOffsetHint: Long = 0L,
+    val externalIds: Map<String, String> = emptyMap(),
+    val externalHints: Map<String, String> = emptyMap(),
+    val manualSubjectId: String? = null,
+    val folderCacheKey: String? = null,
+)
+
+data class CommentAttributionResult(
+    val sourceId: String,
+    val subjectId: String?,
+    val episodeId: String?,
+    val episodeSort: Double?,
+    val episodeTitle: String?,
+    val subjectTitle: String?,
+    val origin: CommentAttributionOrigin,
+    val conflict: Boolean = false,
+    val candidates: List<CommentSubjectCandidate> = emptyList(),
+    val publishedHints: Map<String, String> = emptyMap(),
+) {
+    val isExplicitlyEmpty: Boolean
+        get() = origin == CommentAttributionOrigin.MANUAL_EMPTY
+}
+
+enum class CommentImageUrlDecision {
+    AUTO_LOAD,
+    CLICK_TO_LOAD,
+    REJECT,
+}
+
+/**
+ * 源级图片安全与鉴权策略契约：
+ * 所有真实图片下载、SSRF 防护、流式读取、磁盘缓存与导出均由 `:ext-comment` 的通用管道统一托管，
+ * 源只需声明白名单策略与可选请求头（如防盗链 Referer / UA）。
+ */
+interface CommentMediaPolicy {
+    val policyVersion: Int get() = 1
+    fun evaluateImageUrl(url: String): CommentImageUrlDecision = CommentImageUrlDecision.CLICK_TO_LOAD
+    fun requestHeaders(url: String): Map<String, String> = emptyMap()
+    fun insecureImageOrigins(): Set<String> = emptySet()
+    fun proxyOverride(): String? = null
+}
+
+object DefaultCommentMediaPolicy : CommentMediaPolicy
+
+/**
+ * 通用集号映射：
+ * 优先按 `episodeNumber` 精确匹配；当条目未提供 `episodeNumber`（为 `null`）时，严格按 KDoc 约定回退至 `sort`。
+ */
+fun mapCommentEpisode(
+    localEpisodeNumber: Long,
+    remoteEpisodes: List<CommentEpisodeRef>,
+    episodeOffset: Long = 0L,
+): CommentEpisodeMapping {
+    if (localEpisodeNumber <= 0L) return CommentEpisodeMapping.InvalidLocalEpisode
+    val regular = remoteEpisodes.filter { it.id.isNotBlank() && !it.isSpecial }
+    fun Double?.exactLong(): Long? =
+        this?.takeIf { it.isFinite() && it > 0.0 && it < Long.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toLong()
+
+    fun matchesByEp(coordinate: Long): List<CommentEpisodeRef> {
+        val byEp = regular.filter { it.episodeNumber.exactLong() == coordinate }
+        if (byEp.isNotEmpty()) return byEp
+        return regular.filter { it.episodeNumber == null && it.sort.exactLong() == coordinate }
+    }
+
+    var matches = if (episodeOffset < 0L) {
+        val shifted = localEpisodeNumber + episodeOffset
+        if (shifted > 0L) matchesByEp(shifted) else emptyList()
+    } else {
+        emptyList()
+    }
+    if (matches.isEmpty()) {
+        matches = matchesByEp(localEpisodeNumber)
+    }
+    return when (matches.size) {
+        0 -> CommentEpisodeMapping.NotFound
+        1 -> CommentEpisodeMapping.Mapped(matches.single())
+        else -> CommentEpisodeMapping.Conflict
+    }
+}
+
+/**
+ * 第三方评论源纯 JVM 契约：
+ * 支持分集评论（`EPISODE`）、整部/电影级评论（`SUBJECT_ONLY`）或双粒度（`BOTH`），
+ * 以及一次性全量或游标分页（`CURSOR_PAGED`）。
+ */
+interface CommentSource {
+    val sourceId: String
+    val displayName: LocalizedText
+    val defaultPriority: Int get() = 100
+    val capabilities: CommentSourceCapabilities
+    val settingsSchema: SourceSettingsSchema get() = SourceSettingsSchema()
+    val mediaPolicyFlow: StateFlow<CommentMediaPolicy>
+        get() = DEFAULT_MEDIA_POLICY_FLOW
+
+    suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {}
+
+    fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError> =
+        emptyList()
+
+    suspend fun resolveAttribution(context: CommentAttributionContext): CommentAttributionResult
+
+    suspend fun searchSubjects(keyword: String, limit: Int = 20): List<CommentSubjectCandidate>
+
+    suspend fun resolveEpisodes(subjectId: String, refresh: Boolean = false): List<CommentEpisodeRef> = emptyList()
+
+    suspend fun fetchComments(
+        target: CommentTarget,
+        sort: CommentSortOrder = CommentSortOrder.DEFAULT,
+        cursor: String? = null,
+        refresh: Boolean = false,
+    ): CommentPage
+
+    suspend fun fetchReplies(
+        threadId: String,
+        cursor: String? = null,
+    ): CommentReplyPage = CommentReplyPage(emptyList())
+
+    fun mapLocalEpisode(
+        localEpisodeNumber: Long,
+        remoteEpisodes: List<CommentEpisodeRef>,
+        episodeOffset: Long = 0L,
+    ): CommentEpisodeMapping = mapCommentEpisode(localEpisodeNumber, remoteEpisodes, episodeOffset)
+
+    suspend fun clearMemoryCache() {}
+
+    fun close() {}
+
+    private companion object {
+        val DEFAULT_MEDIA_POLICY_FLOW: StateFlow<CommentMediaPolicy> =
+            MutableStateFlow<CommentMediaPolicy>(DefaultCommentMediaPolicy).asStateFlow()
+    }
+}
+
+/** `META-INF/services/io.github.beingnoability.uvuplayer.ext.comment.CommentSourceFactory` 服务发现工厂。 */
+interface CommentSourceFactory {
+    val sourceId: String
+    val displayName: LocalizedText
+    val defaultPriority: Int get() = 100
+    val defaultEnabled: Boolean get() = true
+    fun create(context: SourceRuntimeContext): CommentSource
+}

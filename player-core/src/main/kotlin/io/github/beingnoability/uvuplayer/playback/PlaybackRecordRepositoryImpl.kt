@@ -110,6 +110,44 @@ class PlaybackRecordRepositoryImpl internal constructor(
         }
     }
 
+    override suspend fun upsertAll(records: List<PlaybackRecord>) {
+        if (records.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            databaseAccessor.withDatabase { db ->
+                val queries = db.playbackQueries
+                queries.transaction {
+                    for (record in records) {
+                        queries.upsertUpdateIfNewer(
+                            source_kind = record.source_kind,
+                            url = record.url,
+                            content_uri = record.content_uri,
+                            title = record.title,
+                            position_ms = record.position_ms,
+                            duration_ms = record.duration_ms,
+                            watch_progress = record.watch_progress,
+                            is_completed = record.is_completed,
+                            last_played_at = record.last_played_at,
+                            media_key = record.media_key,
+                        )
+                        queries.upsertInsertIfAbsent(
+                            media_key = record.media_key,
+                            source_kind = record.source_kind,
+                            url = record.url,
+                            content_uri = record.content_uri,
+                            title = record.title,
+                            position_ms = record.position_ms,
+                            duration_ms = record.duration_ms,
+                            watch_progress = record.watch_progress,
+                            is_completed = record.is_completed,
+                            last_played_at = record.last_played_at,
+                        )
+                    }
+                    afterCommit(::notifyChanged)
+                }
+            }
+        }
+    }
+
     override suspend fun updatePosition(
         mediaKey: String,
         positionMs: Long,

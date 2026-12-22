@@ -32,8 +32,16 @@ class AppInstrumentationSmokeTest {
             assertTrue("pure flavor must load zero extensions", extensions.isEmpty())
         } else {
             assertTrue(
-                "full flavor must load anime extension via ServiceLoader",
-                extensions.any { it.id == "uvu.plugin.anime" },
+                "full flavor must load danmaku extension via ServiceLoader",
+                extensions.any { it.id == "uvu.ext.danmaku" },
+            )
+            assertTrue(
+                "full flavor must load comment extension via ServiceLoader",
+                extensions.any { it.id == "uvu.ext.comment" },
+            )
+            assertEquals(
+                listOf("uvu.ext.danmaku", "uvu.ext.comment"),
+                extensions.filter { it.id == "uvu.ext.danmaku" || it.id == "uvu.ext.comment" }.map { it.id },
             )
         }
     }

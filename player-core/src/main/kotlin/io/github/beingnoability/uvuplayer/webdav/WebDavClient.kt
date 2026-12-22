@@ -18,6 +18,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.network.HttpDigestCredentials
 import io.github.beingnoability.uvuplayer.core.network.HttpDigestSession
+import io.github.beingnoability.uvuplayer.core.network.NegotiatedAuthScheme
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
@@ -216,36 +217,46 @@ class WebDavClient(
             timeoutSeconds > 0 && (System.currentTimeMillis() - startTime) / 1000 >= timeoutSeconds
         // visited 防环: 服务器 href 可能自指/别名指向祖先(软链 collection/NAS 挂载点), 未去重会
         // 无限重列同一目录直到超时; 归一化(去尾斜杠)后再判重, 幂等路径只展开一次。
+        // 使用有界 BFS 遍历，避免深层慢目录阻塞同级兄弟目录搜索；depth-0 认证/TLS 失败直接上抛不伪装 0 结果。
         val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.addLast(actualStartPath to 0)
 
-        suspend fun recurse(currentPath: String, currentDepth: Int) {
-            if (onStopRequested?.invoke() == true) return
-            if (timedOut()) return
-            if (currentDepth > effectiveDepth) return
+        while (queue.isNotEmpty()) {
+            val (currentPath, currentDepth) = queue.removeFirst()
+            if (onStopRequested?.invoke() == true) break
+            if (timedOut()) break
+            if (currentDepth > effectiveDepth) continue
             val normalized = currentPath.trimEnd('/').ifEmpty { "/" }
-            if (!visited.add(normalized)) return
+            if (!visited.add(normalized)) continue
 
             if (currentDepth > 0 && requestIntervalMs > 0) {
                 delay(requestIntervalMs.toLong())
             }
 
-            val files = runSuspendCatching { listDirectoryAll(currentPath) }.getOrDefault(emptyList())
-            if (onStopRequested?.invoke() == true) return
+            val files = try {
+                listDirectoryAll(currentPath)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (currentDepth == 0 && isFatalSearchRootError(error)) {
+                    throw error
+                }
+                emptyList()
+            }
+            if (onStopRequested?.invoke() == true) break
             searched += files.size
 
-            // 目录内的大小写归一化、目标过滤和关键词匹配是纯 CPU 工作；只把结果
-            // 交回调用者上下文，避免把 UI 回调也挪到 Default。
             val matched = withContext(cpuDispatcher) {
                 BooleanArray(files.size) { index ->
                     val file = files[index]
                     matchesTarget(file, searchTargets) && file.name.lowercase().contains(kw)
                 }
             }
-            // 先产出当前目录的全部命中项，再递归展开子目录，避免上千子目录时 DFS 沉入前几个目录导致顶层同名目录超时失配。
             for (index in files.indices) {
                 val file = files[index]
-                if (onStopRequested?.invoke() == true) return
-                if (timedOut()) return
+                if (onStopRequested?.invoke() == true) return results
+                if (timedOut()) return results
 
                 if (matched[index]) {
                     val result = WebDavSearchResult(
@@ -257,24 +268,27 @@ class WebDavClient(
                     results.add(result)
                     onResultFound?.invoke(result)
                     onProgress?.invoke(searched, results.size)
-                    if (onStopRequested?.invoke() == true) return
+                    if (onStopRequested?.invoke() == true) return results
                 }
-                if ((index and 0x7F) == 0) yield()
-            }
-            for (index in files.indices) {
-                val file = files[index]
-                if (onStopRequested?.invoke() == true) return
-                if (timedOut()) return
-                if (file.isDirectory) {
-                    recurse(file.path, currentDepth + 1)
+                if (file.isDirectory && currentDepth + 1 <= effectiveDepth) {
+                    queue.addLast(file.path to (currentDepth + 1))
                 }
                 if ((index and 0x7F) == 0) yield()
             }
             onProgress?.invoke(searched, results.size)
         }
 
-        recurse(actualStartPath, 0)
         return results
+    }
+
+    private fun isFatalSearchRootError(error: Throwable): Boolean {
+        if (error is WebDavException && (error.statusCode == 401 || error.statusCode == 403)) return true
+        var cur: Throwable? = error
+        while (cur != null) {
+            if (cur is SSLException || cur is CertPathValidatorException) return true
+            cur = cur.cause
+        }
+        return false
     }
 
     /** 搜索目标过滤: 文件夹看 FOLDER, 视频看 VIDEO+扩展名。 */
@@ -497,9 +511,11 @@ class WebDavClient(
     // === 内部 ===
 
     /**
-     * 统一执行带自定义头与 RFC 7616 Digest 401 协商重试的请求：
-     * - 已有缓存 Digest nonce 时直接复用（单调递增 nc，省去额外 401 往返）；
-     * - 首次遇 401 + `WWW-Authenticate: Digest ...` 或 `stale=true` 时立刻按挑战计算摘要并单次重试。
+     * 统一执行带受控跨源重定向剥头 + RFC 7616/7617 Digest/Basic 401 协商重试的请求：
+     * - 逐跳处理 3xx 重定向（上限 5 跳）：允许 `http -> https` 升级、严禁 `https -> http` 降级；
+     *   跨源跳转第三方 CDN 时强制剥离 `Authorization` 与除 CDN 安全头（`User-Agent`/`Referer`/`Accept`）外的全部 Keystore 加密自定义请求头；
+     * - 同源请求：HTTPS 允许首包预发 Basic（单 RTT），明文 HTTP 禁首包抢发 Basic、遇 401 按 `WWW-Authenticate` 协商 Digest 或 Basic 并会话级缓存；
+     * - 重定向不计入认证重试次数，且对 `stale=true` 刷新 nonce。
      */
     private suspend fun <T> executeWithDigestRetry(
         url: String,
@@ -507,52 +523,113 @@ class WebDavClient(
         configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
         block: suspend (io.ktor.client.statement.HttpResponse) -> T,
     ): T {
-        val requestTarget = HttpDigestSession.extractRequestTargetFromUrl(url)
-        val initialAuth = digestSession?.takeIf { it.hasChallenge() }
-            ?.buildAuthorizationHeader(httpMethod.value, requestTarget)
-            ?: authHeader()
+        var currentUrl = url
+        var currentMethod = httpMethod
+        var redirectsFollowed = 0
+        var authRetriesForCurrentHop = 0
+        var explicitAuthOverride: String? = null
+        val visitedRedirects = mutableSetOf(canonicalWebDavRedirectUrl(currentUrl))
 
-        var retryDigestHeader: String? = null
-        val firstResult = httpClient.prepareRequest(url) {
-            method = httpMethod
-            for ((k, v) in sanitizedCustomHeaders) {
-                header(k, v)
+        while (true) {
+            val sameOrigin = webDavUrlsHaveSameOrigin(baseUrl, currentUrl)
+            val requestTarget = HttpDigestSession.extractRequestTargetFromUrl(currentUrl)
+            val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
+            val effectiveAuth: String = when {
+                !sameOrigin -> ""
+                explicitAuthOverride != null -> explicitAuthOverride
+                digestSession != null && digestSession.hasChallenge() ->
+                    digestSession.buildAuthorizationHeader(currentMethod.value, requestTarget).orEmpty()
+                digestSession != null && digestSession.negotiatedScheme() == NegotiatedAuthScheme.BASIC ->
+                    authHeader()
+                isHttps -> authHeader()
+                else -> ""
             }
-            initialAuth.takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
-            configure()
-        }.execute { resp ->
-            if (resp.status.value == 401 && digestSession != null) {
-                val wwwAuthHeaders = resp.headers.getAll(HttpHeaders.WWWAuthenticate).orEmpty()
-                val challenge = digestSession.updateChallenge(wwwAuthHeaders)
-                if (challenge != null) {
-                    val computed = digestSession.buildAuthorizationHeader(httpMethod.value, requestTarget, challenge)
-                    if (computed != null) {
-                        retryDigestHeader = computed
+            explicitAuthOverride = null
+
+            var nextRedirectUrl: String? = null
+            var nextRedirectMethod: HttpMethod = currentMethod
+            var nextAuthRetry: String? = null
+
+            val stepResult = httpClient.prepareRequest(currentUrl) {
+                method = currentMethod
+                for ((k, v) in sanitizedCustomHeaders) {
+                    if (sameOrigin || HttpDigestSession.isCrossOriginSafeCdnHeader(k)) {
+                        header(k, v)
+                    }
+                }
+                effectiveAuth.takeIf { it.isNotEmpty() }?.let { header("Authorization", it) }
+                if (sameOrigin || currentMethod == httpMethod) {
+                    configure()
+                }
+            }.execute { resp ->
+                val statusCode = resp.status.value
+                if (statusCode in WEBDAV_REDIRECT_STATUS_CODES && redirectsFollowed < MAX_WEBDAV_REDIRECT_HOPS) {
+                    val location = resp.headers[HttpHeaders.Location]
+                    val resolved = location?.let { resolveWebDavRedirectUrl(currentUrl, it) }
+                    if (resolved != null && visitedRedirects.add(canonicalWebDavRedirectUrl(resolved))) {
+                        nextRedirectUrl = resolved
+                        nextRedirectMethod = if (statusCode == 303 && currentMethod != HttpMethod.Head) {
+                            HttpMethod.Get
+                        } else {
+                            currentMethod
+                        }
                         runCatching { resp.bodyAsChannel().cancel(null) }
                         return@execute null
                     }
                 }
-            }
-            BoxedResult(block(resp))
-        }
 
-        val retryHeader = retryDigestHeader
-        if (firstResult == null && retryHeader != null) {
-            return httpClient.prepareRequest(url) {
-                method = httpMethod
-                for ((k, v) in sanitizedCustomHeaders) {
-                    header(k, v)
+                if (statusCode == 401 && sameOrigin && digestSession != null && authRetriesForCurrentHop < 2) {
+                    val wwwAuthHeaders = resp.headers.getAll(HttpHeaders.WWWAuthenticate).orEmpty()
+                    val challenge = digestSession.updateChallenge(wwwAuthHeaders)
+                    if (challenge != null) {
+                        val computed = digestSession.buildAuthorizationHeader(currentMethod.value, requestTarget, challenge)
+                        if (computed != null && (challenge.stale || !effectiveAuth.startsWith("Digest ", ignoreCase = true) || authRetriesForCurrentHop == 0)) {
+                            nextAuthRetry = computed
+                            runCatching { resp.bodyAsChannel().cancel(null) }
+                            return@execute null
+                        }
+                    } else if (HttpDigestSession.hasBasicChallenge(wwwAuthHeaders) &&
+                        !effectiveAuth.startsWith("Basic ", ignoreCase = true)
+                    ) {
+                        val basic = authHeader()
+                        if (basic.isNotEmpty()) {
+                            digestSession.markBasicNegotiated()
+                            nextAuthRetry = basic
+                            runCatching { resp.bodyAsChannel().cancel(null) }
+                            return@execute null
+                        }
+                    }
                 }
-                header("Authorization", retryHeader)
-                configure()
-            }.execute { retryResp ->
-                block(retryResp)
+                BoxedResult(block(resp))
             }
+
+            if (stepResult != null) {
+                return stepResult.value
+            }
+            val redirectTo = nextRedirectUrl
+            if (redirectTo != null) {
+                currentUrl = redirectTo
+                currentMethod = nextRedirectMethod
+                redirectsFollowed++
+                authRetriesForCurrentHop = 0
+                continue
+            }
+            val retryAuth = nextAuthRetry
+            if (retryAuth != null) {
+                explicitAuthOverride = retryAuth
+                authRetriesForCurrentHop++
+                continue
+            }
+            error("Unexpected empty stepResult in executeWithDigestRetry")
         }
-        return firstResult!!.value
     }
 
     private class BoxedResult<T>(val value: T)
+
+    private companion object {
+        private const val MAX_WEBDAV_REDIRECT_HOPS = 5
+        private val WEBDAV_REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+    }
 
     /**
      * HTTP Basic Auth 头: "Basic base64(user:pass)"。

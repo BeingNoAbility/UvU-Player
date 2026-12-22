@@ -131,7 +131,13 @@ class MediaSourceRegistryStore(
                 continue
             }
             consecutiveFailures = 0
-            if (registerIfAbsent(provider)) {
+            val added = try {
+                registerIfAbsent(provider)
+            } catch (e: Throwable) {
+                onError?.invoke(e)
+                continue
+            }
+            if (added) {
                 discovered += provider
             }
         }

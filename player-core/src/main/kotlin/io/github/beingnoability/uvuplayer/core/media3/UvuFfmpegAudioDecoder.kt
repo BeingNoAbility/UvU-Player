@@ -10,6 +10,7 @@ import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.decoder.SimpleDecoder
 import androidx.media3.decoder.SimpleDecoderOutputBuffer
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge
+import java.nio.ByteBuffer
 
 @OptIn(UnstableApi::class)
 internal class UvuFfmpegAudioDecoderException(
@@ -86,17 +87,17 @@ internal class UvuFfmpegAudioDecoder(
             UvuFfmpegAudioBridge.flushDecoder(handle)
         }
         val inData = inputBuffer.data
-        if (inData == null || !inData.hasRemaining()) {
-            outputBuffer.init(inputBuffer.timeUs, 0)
-            outputBuffer.shouldBeSkipped = true
-            return null
+        val hasInput = inData != null && inData.hasRemaining()
+        val inputOffset = if (hasInput) inData.position() else 0
+        // inputSize = -1 显式标记 EOS 排空哨兵，驱动 Native 调用 avcodec_send_packet(ctx, NULL)；普通空包传 0 避免提前锁死 EOF
+        val inputSize = when {
+            hasInput -> inData.remaining()
+            inputBuffer.isEndOfStream -> -1
+            else -> 0
         }
-
-        val inputOffset = inData.position()
-        val inputSize = inData.remaining()
         val status = UvuFfmpegAudioBridge.decodePacket(
             handle = handle,
-            inputBuffer = inData,
+            inputBuffer = if (hasInput) inData else EMPTY_DIRECT_BUFFER,
             inputOffset = inputOffset,
             inputSize = inputSize,
             outMeta = outMeta,
@@ -144,6 +145,8 @@ internal class UvuFfmpegAudioDecoder(
     }
 
     companion object {
+        private val EMPTY_DIRECT_BUFFER: ByteBuffer = ByteBuffer.allocateDirect(0)
+
         fun mapMimeTypeToFfmpegCodec(mimeType: String?, pcmEncoding: Int = Format.NO_VALUE): String? =
             when (mimeType?.lowercase()) {
                 MimeTypes.AUDIO_AC3 -> "ac3"

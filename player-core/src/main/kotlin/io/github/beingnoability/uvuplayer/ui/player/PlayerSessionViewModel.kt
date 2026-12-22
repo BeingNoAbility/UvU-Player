@@ -348,6 +348,7 @@ class PlayerSessionViewModel(
         forceReload: Boolean = false,
         engineOverride: SessionEngineOverride? = null,
         explicitResumeMs: Long? = null,
+        preserveExtensions: Boolean = false,
     ) {
         require(request.initialPositionMs >= 0L) { "Initial playback position cannot be negative" }
         if (settings !== latestSettings) mergeGlobalSettings(settings)
@@ -356,14 +357,18 @@ class PlayerSessionViewModel(
         val requestId = loadRequestSeq.incrementAndGet()
         activeLoadRequestId = requestId
         activeEngineOverride = engineOverride
+        val keepActiveExtensions = preserveExtensions && _uiState.value.controllers.isNotEmpty()
         cancelActiveEpisodeJobs()
         subtitleTrackCoordinator.resetEpisodeTrackSelectionLatch()
-        subtitleTrackCoordinator.clearEpisodeTempSubtitles()
+        if (!keepActiveExtensions) {
+            engine.resetPerEpisodeControlCaches()
+            subtitleTrackCoordinator.clearEpisodeTempSubtitles()
+        }
 
         val previousEpisode = progressCoordinator.activeEpisode
         val previousPos = engine.position.value
         val previousState = engine.state.value
-        if (previousEpisode != null) {
+        if (previousEpisode != null && !keepActiveExtensions) {
             onRequestThumbnailCapture?.invoke(previousEpisode.recordKey, previousPos, true)
             PlayerExtensionHost.notifySessionEnded(
                 mediaKey = previousEpisode.recordKey,
@@ -379,19 +384,44 @@ class PlayerSessionViewModel(
         loadJob = viewModelScope.launch {
             if (activeLoadRequestId != requestId) return@launch
 
-            releaseActiveControllers(preservePortraitCollapse = true)
-            progressCoordinator.activateEpisode(null)
+            val preservedControllers = if (keepActiveExtensions) _uiState.value.controllers else emptyMap()
+            val prevUi = _uiState.value
+            if (!keepActiveExtensions) {
+                releaseActiveControllers(preservePortraitCollapse = true)
+                progressCoordinator.activateEpisode(null)
+            }
             val hadNonZeroZoom = zoomThrottle.currentZoom != 0f
-            zoomThrottle.reset()
+            if (!keepActiveExtensions) {
+                zoomThrottle.reset()
+            }
             _uiState.update {
-                PlayerSessionUiState.forNewEpisode(
-                    request = request,
-                    requestId = requestId,
-                    settings = latestSettings,
-                    preservedToast = it.toastMessage,
-                    sleepTimerMode = it.sleepTimerMode,
-                    sleepTimerRemainingSec = it.sleepTimerRemainingSec,
-                )
+                if (keepActiveExtensions) {
+                    PlayerSessionUiState.forNewEpisode(
+                        request = request,
+                        requestId = requestId,
+                        settings = latestSettings,
+                        preservedToast = it.toastMessage,
+                        sleepTimerMode = it.sleepTimerMode,
+                        sleepTimerRemainingSec = it.sleepTimerRemainingSec,
+                    ).copy(
+                        controllers = preservedControllers,
+                        subDelaySec = prevUi.subDelaySec,
+                        audioDelayMs = prevUi.audioDelayMs,
+                        videoAspectMode = prevUi.videoAspectMode,
+                        activeVideoZoom = prevUi.activeVideoZoom,
+                        activeSideDrawerExtId = prevUi.activeSideDrawerExtId,
+                        selectedPortraitCompanionExtId = prevUi.selectedPortraitCompanionExtId,
+                    )
+                } else {
+                    PlayerSessionUiState.forNewEpisode(
+                        request = request,
+                        requestId = requestId,
+                        settings = latestSettings,
+                        preservedToast = it.toastMessage,
+                        sleepTimerMode = it.sleepTimerMode,
+                        sleepTimerRemainingSec = it.sleepTimerRemainingSec,
+                    )
+                }
             }
             syncMediaSessionState(force = true)
             // 每集独立创建兄弟文件名流，杜绝跨集复用导致旧集补建队列串入新集
@@ -401,7 +431,7 @@ class PlayerSessionViewModel(
                 scope = viewModelScope,
                 request = request,
                 settings = latestSettings,
-                hadNonZeroZoom = hadNonZeroZoom,
+                hadNonZeroZoom = hadNonZeroZoom && !keepActiveExtensions,
                 siblingFileNamesFlow = episodeSiblingNamesFlow.asStateFlow(),
                 overlayBrightnessFlow = _overlayBrightness.asStateFlow(),
                 mediaInfoFlow = extensionMediaInfoFlow.asStateFlow(),
@@ -410,6 +440,7 @@ class PlayerSessionViewModel(
                 seekEvents = _seekEvents.asSharedFlow(),
                 isTvDevice = isTvDevice,
                 logger = appLogger,
+                skipExtensionAttach = keepActiveExtensions,
                 onPrepared = { prep ->
                     _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) }
                     targetVolumePercent = latestSettings.audioVolumeBoostPercent.coerceIn(100, 200)
@@ -641,6 +672,7 @@ class PlayerSessionViewModel(
             forceReload = true,
             engineOverride = override,
             explicitResumeMs = explicitResumeMs,
+            preserveExtensions = true,
         )
     }
 
@@ -855,6 +887,7 @@ class PlayerSessionViewModel(
             forceReload = true,
             engineOverride = SessionEngineOverride.ForceMpv(profile),
             explicitResumeMs = resumePos,
+            preserveExtensions = true,
         )
     }
 

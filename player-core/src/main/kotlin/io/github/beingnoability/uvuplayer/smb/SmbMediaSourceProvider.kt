@@ -16,7 +16,8 @@ import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
-import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
+import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
+import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
@@ -275,11 +276,13 @@ class SmbMediaSourceProvider internal constructor(
         }
     }
 
-    override suspend fun computePrefixMd5AndSize(
+    override suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = withContext(Dispatchers.IO) {
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L) return@withContext null
         val locator = SmbPlaybackLocator.parse(media.url) ?: return@withContext null
         val repo = context?.let { repositoryProvider(it.applicationContext) } ?: return@withContext null
@@ -292,19 +295,20 @@ class SmbMediaSourceProvider internal constructor(
             try {
                 client.openRead(locator.path).use { source ->
                     if (source.size <= 0L) return@withContext null
-                    val limit = minOf(maxBytes, source.size)
-                    val acc = Crypto.md5Accumulator()
+                    val start = if (offset < 0L) (source.size + offset).coerceAtLeast(0L) else offset
+                    if (start >= source.size) return@withContext null
+                    val limit = minOf(maxBytes, source.size - start)
                     val buf = ByteArray(STREAM_BUFFER_BYTES)
-                    var offset = 0L
-                    while (offset < limit) {
+                    var readTotal = 0L
+                    while (readTotal < limit) {
                         currentCoroutineContext().ensureActive()
-                        val want = minOf(buf.size.toLong(), limit - offset).toInt()
-                        val n = source.read(offset, buf, want)
+                        val want = minOf(buf.size.toLong(), limit - readTotal).toInt()
+                        val n = source.read(start + readTotal, buf, want)
                         if (n <= 0) break
-                        acc.update(buf, 0, n)
-                        offset += n
+                        onChunk(buf, n)
+                        readTotal += n
                     }
-                    if (offset <= 0L) null else MediaPrefixHash(sizeBytes = source.size, prefixMd5Hex = acc.hexDigest())
+                    if (readTotal <= 0L) null else MediaWindowReadResult(bytesRead = readTotal, totalSizeBytes = source.size)
                 }
             } finally {
                 cancelHandle?.dispose()
@@ -317,7 +321,7 @@ class SmbMediaSourceProvider internal constructor(
         media: PlayableMedia,
         suffixes: List<String>,
         maxBytes: Long,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): SidecarFile? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
         val locator = SmbPlaybackLocator.parse(media.url) ?: parseLocatorFromMediaKey(media.mediaKey) ?: return@withContext null
         val repo = testRepository ?: context?.let { repositoryProvider(it.applicationContext) } ?: return@withContext null
@@ -330,11 +334,12 @@ class SmbMediaSourceProvider internal constructor(
         val stemPath = if (lastDot > lastSlash) normalizedPath.substring(0, lastDot) else normalizedPath
         if (stemPath.isBlank()) return@withContext null
 
-        val candidatePaths = suffixes.mapNotNull { rawSuffix ->
+        val candidatePairs = suffixes.mapNotNull { rawSuffix ->
             val suffix = rawSuffix.trim().trimStart('.')
-            if (suffix.isEmpty()) null else "$stemPath.$suffix"
+            if (suffix.isEmpty()) null else ("$stemPath.$suffix" to suffix)
         }
-        if (candidatePaths.isEmpty()) return@withContext null
+        if (candidatePairs.isEmpty()) return@withContext null
+        val suffixByPath = candidatePairs.toMap()
 
         withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
             runSuspendCatching {
@@ -344,7 +349,14 @@ class SmbMediaSourceProvider internal constructor(
                     }
                     try {
                         currentCoroutineContext().ensureActive()
-                        client.readFirstExistingFile(candidatePaths, maxBytes)
+                        val hit = client.readFirstExistingFile(candidatePairs.map { it.first }, maxBytes)
+                            ?: return@runSuspendCatching null
+                        val matchedSuffix = suffixByPath[hit.first] ?: hit.first.substringAfterLast('.', "")
+                        SidecarFile(
+                            fileName = hit.first.substringAfterLast('/'),
+                            matchedSuffix = matchedSuffix,
+                            bytes = hit.second,
+                        )
                     } finally {
                         cancelHandle?.dispose()
                     }

@@ -28,7 +28,10 @@ rootProject.name = "UvU-Player"
 // :composeApp 与 :desktopApp 已在 Phase 2.4 收尾后彻底剥离删除。
 include(":player-core-spi")
 include(":player-core-ui-kit")
-include(":plugin-anime-core")
+include(":ext-source-spi")
+include(":ext-danmaku")
+include(":ext-comment")
+include(":source-dandanplay")
+include(":source-bangumi")
 include(":player-core")
-include(":plugin-anime")
 include(":androidApp")

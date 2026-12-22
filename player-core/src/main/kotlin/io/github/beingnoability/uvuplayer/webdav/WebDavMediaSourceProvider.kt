@@ -19,7 +19,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
-import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
+import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
+import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
@@ -220,11 +221,13 @@ class WebDavMediaSourceProvider(
         return conn to request.url
     }
 
-    override suspend fun computePrefixMd5AndSize(
+    override suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = withContext(Dispatchers.IO) {
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L) return@withContext null
         val repo = context?.let { repositoryProvider(it.applicationContext) }
         val connId = parseWebDavRecordConnectionId(media.mediaKey.orEmpty())
@@ -245,9 +248,16 @@ class WebDavMediaSourceProvider(
             media.url.startsWith("https://", ignoreCase = true) &&
             webDavUrlsHaveSameOrigin(matchedConn.baseUrl, media.url)
 
+        val rangeHeader = if (offset < 0L) {
+            if (offset == Long.MIN_VALUE) return@withContext null
+            // 请求从距文件尾 -offset 字节起的尾部区间，并由 streamInputStream 按 maxBytes 截断读取窗口前半段
+            "bytes=-${-offset}"
+        } else {
+            "bytes=$offset-${offset + maxBytes - 1}"
+        }
         val requestBuilder = Request.Builder()
             .url(media.url)
-            .header("Range", "bytes=0-${maxBytes - 1}")
+            .header("Range", rangeHeader)
         for ((k, v) in headers) {
             requestBuilder.header(k, v)
         }
@@ -274,11 +284,24 @@ class WebDavMediaSourceProvider(
                 val totalSize = totalFromRange
                     ?: media.fileSizeBytes?.takeIf { it > 0L }
                     ?: (if (resp.code == 200) totalFromLen else null)
-                    ?: return@withContext null
-                val body = resp.body
-                val (hashed, hex) = StreamingPrefixHasher.hashStreamPrefix(body.byteStream(), maxBytes)
+                val skipBytes = if (resp.code == 200) {
+                    if (offset < 0L) {
+                        val sz = totalSize ?: return@withContext null
+                        (sz + offset).coerceAtLeast(0L)
+                    } else {
+                        offset
+                    }
+                } else {
+                    0L
+                }
+                val readBytes = StreamingPrefixHasher.streamInputStream(
+                    input = resp.body.byteStream(),
+                    skipBytes = skipBytes,
+                    maxBytes = maxBytes,
+                    onChunk = onChunk,
+                )
                 call.cancel()
-                if (hashed <= 0L) null else MediaPrefixHash(sizeBytes = totalSize, prefixMd5Hex = hex)
+                if (readBytes <= 0L) null else MediaWindowReadResult(bytesRead = readBytes, totalSizeBytes = totalSize)
             }
         } catch (cancelled: CancellationException) {
             call.cancel()
@@ -296,7 +319,7 @@ class WebDavMediaSourceProvider(
         media: PlayableMedia,
         suffixes: List<String>,
         maxBytes: Long,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): SidecarFile? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
         val repo = context?.let { repositoryProvider(it.applicationContext) }
         val connId = parseWebDavRecordConnectionId(media.mediaKey.orEmpty())
@@ -311,6 +334,9 @@ class WebDavMediaSourceProvider(
         val lastDot = baseMediaUrl.lastIndexOf('.')
         if (lastSlash < 0 || lastDot <= lastSlash) return@withContext null
         val stemUrl = baseMediaUrl.substring(0, lastDot)
+        val stemName = media.title.substringBeforeLast('.', missingDelimiterValue = "").ifBlank {
+            baseMediaUrl.substring(lastSlash + 1, lastDot)
+        }
         val headers = if (media.headers.isNotEmpty()) {
             media.headers
         } else if (connId != null && repo != null) {
@@ -354,7 +380,13 @@ class WebDavMediaSourceProvider(
                         if (contentLength != null && contentLength > maxBytes) return@use
                         val body = resp.body
                         val bytes = readBoundedBytes(body.byteStream(), maxBytes)
-                        if (bytes != null && bytes.isNotEmpty()) return@withTimeoutOrNull bytes
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            return@withTimeoutOrNull SidecarFile(
+                                fileName = "$stemName.$suffix",
+                                matchedSuffix = suffix,
+                                bytes = bytes,
+                            )
+                        }
                     }
                 } catch (cancelled: CancellationException) {
                     call.cancel()

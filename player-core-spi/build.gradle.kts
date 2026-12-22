@@ -48,3 +48,7 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
 }
+
+tasks.withType<Test>().configureEach {
+    outputs.file(layout.buildDirectory.file("spec-parity/canonical-spi-android.json"))
+}

@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
  * 进程被杀恢复用的中心滑动窗口队列编解码器：
  * - 以 `currentIndex` 为中心向两侧对称扩展，严格控制 UTF-8 序列化体积 `<= maxBytes`（默认 64 KiB），
  *   避免 200+ 集大队列因 Binder 事务超限抛 TransactionTooLargeException，也不会在超限时粗暴塌缩为单集；
- * - 显式剥离 `headers` 凭据头，保留结构化 `metadataBag`（弹幕/Bangumi 归属元数据）。
+ * - 显式剥离 `headers` 凭据头，保留结构化 `metadataBag`（跨扩展只读归属元数据）。
  */
 object PlaybackQueueSnapshotCodec {
     const val MAX_SNAPSHOT_BYTES: Int = 64 * 1024

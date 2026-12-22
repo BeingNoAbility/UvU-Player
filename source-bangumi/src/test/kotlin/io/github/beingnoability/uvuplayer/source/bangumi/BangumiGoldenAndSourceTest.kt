@@ -1,0 +1,209 @@
+package io.github.beingnoability.uvuplayer.source.bangumi
+
+import io.github.beingnoability.uvuplayer.ext.comment.CommentImageUrlDecision
+import io.github.beingnoability.uvuplayer.ext.comment.CommentRichText
+import io.github.beingnoability.uvuplayer.ext.comment.CommentRichTextNode
+import io.github.beingnoability.uvuplayer.ext.comment.CommentSourceFactory
+import io.github.beingnoability.uvuplayer.ext.identity.EpisodeNumberExtractor
+import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
+import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
+import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceSecretStore
+import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.io.File
+import java.util.ServiceLoader
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class BangumiGoldenAndSourceTest {
+    private val fixturesDir: File by lazy {
+        listOf(File("spec/fixtures"), File("../spec/fixtures"))
+            .firstOrNull { it.isDirectory }
+            ?: error("Unable to locate spec/fixtures")
+    }
+
+    private fun loadFixture(name: String): JsonObject =
+        Json.parseToJsonElement(File(fixturesDir, name).readText(Charsets.UTF_8)).jsonObject
+
+    private fun JsonObject.intOrNull(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.int
+
+    private fun JsonObject.longOrNull(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.long
+
+    private fun JsonObject.strOrNull(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
+
+    private fun JsonObject.doubleOrNull(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.double
+
+    @Test
+    fun `bangumi_attribution golden fixture`() {
+        val root = loadFixture("bangumi_attribution.json")
+        for (elem in root["standaloneAttributionCases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val fileName = c["fileName"]!!.jsonPrimitive.content
+            val logicalPath = c.strOrNull("logicalPath").orEmpty()
+            val siblings = (c["siblingFileNames"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty()
+            val signals = if (logicalPath.isNotEmpty() || siblings.isNotEmpty()) {
+                MediaIdentityParser.parse(fileName, logicalPath, siblings)
+            } else null
+            val allowedTypes = (c["allowedTypes"] as? JsonArray)?.map { it.jsonPrimitive.int }
+                ?: signals?.categoryHint?.primaryBangumiTypes()
+                ?: listOf(2)
+            val query = c.strOrNull("dandanAnimeTitle")
+                ?: signals?.queryCandidates?.firstOrNull()
+                ?: MediaIdentityParser.cleanSearchKeyword(fileName)
+            val season = c.strOrNull("dandanAnimeTitle")?.let(MediaIdentityParser::extractExplicitSeason)
+                ?: signals?.seasonHint
+                ?: EpisodeNumberExtractor.extractSeason(fileName)
+            val ep = c.intOrNull("episodeHint")
+            val candidates = c["bangumiSearchResults"]!!.jsonArray.mapNotNull { item ->
+                val obj = item.jsonObject
+                val type = obj.intOrNull("type")
+                if (type != null && type !in allowedTypes) null else BangumiCandidate(
+                    subjectId = obj["subjectId"]!!.jsonPrimitive.long,
+                    title = obj["title"]!!.jsonPrimitive.content,
+                    type = type,
+                    date = obj.strOrNull("date"),
+                    episodeCount = obj.intOrNull("episodeCount"),
+                    platform = obj.strOrNull("platform"),
+                    ratingTotal = obj.intOrNull("ratingTotal"),
+                    sources = setOf(BangumiCandidateSource.TITLE_SEARCH),
+                )
+            }
+            val sel = StandaloneBangumiAttributionResolver.disambiguateCandidates(
+                candidates = candidates,
+                queryTitle = query,
+                targetSeason = season,
+                episodeNumber = ep,
+                signals = signals,
+                allowedTypes = allowedTypes,
+            )
+            assertEquals(c.longOrNull("expectedSubjectId"), sel.chosen?.subjectId, c["name"]!!.jsonPrimitive.content)
+            assertEquals(c["expectedConflict"]!!.jsonPrimitive.boolean, sel.conflict, c["name"]!!.jsonPrimitive.content)
+        }
+        for (elem in root["resolveEpisodeCases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val episodes = c["episodes"]!!.jsonArray.map { item ->
+                val obj = item.jsonObject
+                val title = obj.strOrNull("nameCn")?.takeIf { it.isNotBlank() } ?: obj.strOrNull("name").orEmpty()
+                BangumiEpisodeRef(
+                    id = obj["id"]!!.jsonPrimitive.long,
+                    type = obj["type"]!!.jsonPrimitive.int,
+                    sort = obj["sort"]!!.jsonPrimitive.double,
+                    episodeNumber = obj.doubleOrNull("ep"),
+                    title = title,
+                    commentCount = 0,
+                )
+            }
+            val allowSortFallback = (c["allowCumulativeSortFallback"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
+            val allowZero = (c["allowZero"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
+            val isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
+            val (epRef, conflict) = StandaloneBangumiAttributionResolver.resolveEpisodeFromList(
+                episodes = episodes,
+                episodeNumber = c.intOrNull("episodeHint"),
+                allowCumulativeSortFallback = allowSortFallback,
+                siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
+                allowZero = allowZero,
+                isSpecial = isSpecial,
+                specialIndex = c.intOrNull("specialIndex"),
+                episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
+            )
+            assertEquals(c.longOrNull("expectedEpisodeId"), epRef?.id, c["name"]!!.jsonPrimitive.content)
+            assertEquals(c["expectedConflict"]!!.jsonPrimitive.boolean, conflict, c["name"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `bbcode_parse golden fixture and direct emoji imageUrl resolution`() {
+        val root = loadFixture("bbcode_parse.json")
+        for (elem in root["parseCases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val base = c["imageBaseUrl"]!!.jsonPrimitive.content
+            val parsed = BangumiBbCodeParser.parse(c["input"]!!.jsonPrimitive.content, base)
+            assertEquals(c["expectedHasSpoiler"]!!.jsonPrimitive.boolean, parsed.hasSpoiler, c["name"]!!.jsonPrimitive.content)
+            (c["expectedEmojis"] as? JsonArray)?.let { expected ->
+                val emojiNodes = parsed.nodes.filterIsInstance<CommentRichTextNode.Emoji>()
+                assertEquals(expected.map { it.jsonPrimitive.content }, emojiNodes.map { it.code }, c["name"]!!.jsonPrimitive.content)
+                emojiNodes.forEach { emoji ->
+                    if (bangumiEmojiImagePath(emoji.code) != null) {
+                        assertTrue(emoji.imageUrl?.startsWith(base.trimEnd('/')) == true, "Emoji ${emoji.code} must carry resolved imageUrl")
+                    }
+                }
+            }
+            (c["expectedLinks"] as? JsonArray)?.let { expected ->
+                val links = parsed.nodes.filterIsInstance<CommentRichTextNode.Link>().map { it.url }
+                assertEquals(expected.map { it.jsonPrimitive.content }, links, c["name"]!!.jsonPrimitive.content)
+            }
+            (c["expectedImageUrls"] as? JsonArray)?.let { expected ->
+                val imgs = parsed.nodes.filterIsInstance<CommentRichTextNode.ImagePlaceholder>().map { it.url }
+                assertEquals(expected.map { (it as? JsonPrimitive)?.takeUnless { p -> p is JsonNull }?.content }, imgs)
+            }
+            (c["expectedPlainContains"] as? JsonArray)?.let { expected ->
+                val plain = parsed.collectPlain()
+                for (sub in expected) {
+                    assertTrue(plain.contains(sub.jsonPrimitive.content), "missing ${sub.jsonPrimitive.content} in $plain")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `ServiceLoader discovers BangumiCommentSourceFactory and exposes CommentMediaPolicy`() {
+        val factories = ServiceLoader.load(CommentSourceFactory::class.java).toList()
+        val factory = factories.firstOrNull { it.sourceId == BANGUMI_SOURCE_ID }
+        assertNotNull(factory)
+        val http = HttpClient(OkHttp)
+        try {
+            val source = factory.create(
+                object : SourceRuntimeContext {
+                    override val sourceId: String = BANGUMI_SOURCE_ID
+                    override val kvStore = InMemorySourceKeyValueStore()
+                    override val secretStore = InMemorySourceSecretStore()
+                    override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
+                    override fun httpClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyOverride: String?): HttpClient = http
+                },
+            )
+            val policy = source.mediaPolicyFlow.value
+            val gwImage = BangumiGatewayConfig.imageBaseUrl().trimEnd('/') + "/pic/photo/l/test.jpg"
+            assertEquals(CommentImageUrlDecision.AUTO_LOAD, policy.evaluateImageUrl(gwImage))
+            assertTrue("X-API-Key" in policy.requestHeaders(gwImage))
+            assertEquals(CommentImageUrlDecision.CLICK_TO_LOAD, policy.evaluateImageUrl("https://cdn.other.invalid/pic.jpg"))
+            assertTrue("X-API-Key" !in policy.requestHeaders("https://cdn.other.invalid/pic.jpg"))
+            source.close()
+        } finally {
+            http.close()
+        }
+    }
+
+    private fun CommentRichText.collectPlain(): String = buildString {
+        fun walk(list: List<CommentRichTextNode>) {
+            list.forEach { n ->
+                when (n) {
+                    is CommentRichTextNode.Text -> append(n.value)
+                    is CommentRichTextNode.Styled -> walk(n.children)
+                    is CommentRichTextNode.Link -> walk(n.children)
+                    is CommentRichTextNode.ImagePlaceholder -> append(n.url.orEmpty())
+                    is CommentRichTextNode.Emoji -> append('(').append(n.code).append(')')
+                }
+            }
+        }
+        walk(nodes)
+    }
+}

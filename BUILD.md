@@ -6,7 +6,7 @@
 
 ## 环境要求
 
-- **JDK 21**（Android Gradle 构建与 `:plugin-anime-core` 单测必需）
+- **JDK 21**（Android Gradle 构建与纯 JVM 模块 `:ext-source-spi` / `:source-dandanplay` / `:source-bangumi` 单测必需）
 - **Android SDK**（`compileSdk = 37`，含 `platforms;android-37.0` / NDK `29.0.14206865` / CMake `3.22.1` / Build Tools `37.0.0`，用于 `:player-core` C11 JNI 桥编译与消费 Maven Central `libmpv:1.1.0`）
 - **Rust + `aarch64-linux-android` / `armv7-linux-androideabi`**（仅在需要重新交叉编译 `tools/libdovi/` 时需要）
 - **Python 3 + `jsonschema`**（可选，用于本地执行 `./scripts/check-contracts.sh` 契约校验与 `scripts/adb-debug.py` 真机调试）
@@ -29,20 +29,28 @@ Android 端兼容内核与共享 FFmpeg `9.0.2` / `libass 0.17.5` 原生库直�
 ## 2. 构建 Android & Android TV 应用（`full` / `pure` 变体）
 
 `:androidApp` 在 `distribution` 维度定义了两个 product flavor：
-- **`full`**（默认）：通过 `META-INF/services/io.github.beingnoability.uvuplayer.extension.PlayerExtension` 打包并动态加载 `:plugin-anime` 扩展插件（弹幕 + Bangumi 评论）。
-- **`pure`**：纯净播放器构建（`BuildConfig.PURE_PLAYER = true`），编译期与运行期均不包含 `:plugin-anime` 及相关插件 UI/权限/依赖。
+- **`full`**（默认）：通过 `META-INF/services/` 装配并动态加载 `:ext-danmaku`、`:ext-comment` 扩展宿主以及 `:source-dandanplay`、`:source-bangumi` 纯 JVM 数据源。
+- **`pure`**：纯净播放器构建（`BuildConfig.PURE_PLAYER = true`），编译期与运行期均不包含任何 `:ext-*` 或 `:source-*` 模块及相关 UI/依赖。
 
 ### 单元测试与 Android Lint
 
 ```bash
 ./gradlew --no-daemon \
-  :plugin-anime-core:test \
+  :ext-source-spi:test \
+  :source-dandanplay:test \
+  :source-bangumi:test \
+  :player-core-spi:testDebugUnitTest \
+  :player-core-ui-kit:testDebugUnitTest \
   :player-core:testDebugUnitTest \
-  :plugin-anime:testDebugUnitTest \
+  :ext-danmaku:testDebugUnitTest \
+  :ext-comment:testDebugUnitTest \
   :androidApp:testPureDebugUnitTest \
   :androidApp:testFullDebugUnitTest \
+  :player-core-spi:lintDebug \
+  :player-core-ui-kit:lintDebug \
   :player-core:lintDebug \
-  :plugin-anime:lintDebug \
+  :ext-danmaku:lintDebug \
+  :ext-comment:lintDebug \
   :androidApp:lintDebug
 ```
 
@@ -60,7 +68,7 @@ Android 端兼容内核与共享 FFmpeg `9.0.2` / `libass 0.17.5` 原生库直�
 
 ### Release APK（R8 压缩与混淆）
 
-Release 构建默认开启 `isMinifyEnabled = true` 与 `isShrinkResources = true`（并在 `plugin-anime/consumer-rules.pro` 保留 `ServiceLoader` 实现类），需要在用户级 `~/.gradle/gradle.properties` 中提供正式签名属性：
+Release 构建默认开启 `isMinifyEnabled = true` 与 `isShrinkResources = true`（通过 `player-core-spi/consumer-rules.pro`、`ext-danmaku/consumer-rules.pro`、`ext-comment/consumer-rules.pro` 与纯 JVM `ext-source-spi/src/main/resources/META-INF/proguard/ext-source-spi.pro` 自动保留全部 `ServiceLoader` 实现与 SPI 模型），需要在用户级 `~/.gradle/gradle.properties` 中提供正式签名属性：
 - `uvu.storeFile`
 - `uvu.storePassword`
 - `uvu.keyAlias`

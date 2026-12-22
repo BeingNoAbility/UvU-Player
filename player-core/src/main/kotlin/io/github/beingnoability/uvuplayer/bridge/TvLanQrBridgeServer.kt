@@ -235,15 +235,22 @@ class TvLanQrBridgeServer(
                 runCatching { socket.close() }
                 continue
             }
-            executor.execute { handleClient(socket) }
+            try {
+                executor.execute { handleClient(socket) }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                runCatching { socket.close() }
+            }
         }
     }
 
+    private class HeaderLimitExceededException(message: String) : IllegalStateException(message)
+
     private fun handleClient(socket: Socket) {
         try {
-            socket.soTimeout = 15_000
+            // 认证前收紧读头超时，防未认证慢连接或超长/海量 Header 在 32-bit TV 上打爆堆内存
+            socket.soTimeout = HEADER_READ_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
-            val requestLine = readAsciiLine(input) ?: return
+            val requestLine = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: return
             val parts = requestLine.split(' ')
             if (parts.size < 2) return
             val method = parts[0].uppercase(Locale.US)
@@ -252,9 +259,16 @@ class TvLanQrBridgeServer(
             val query = rawTarget.substringAfter('?', "")
 
             val headers = LinkedHashMap<String, String>()
+            var headerCount = 0
+            var totalHeaderBytes = requestLine.length
             while (true) {
-                val line = readAsciiLine(input) ?: break
+                val line = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: break
                 if (line.isEmpty()) break
+                headerCount++
+                totalHeaderBytes += line.length + 2
+                if (headerCount > MAX_HEADER_COUNT || totalHeaderBytes > MAX_TOTAL_HEADER_BYTES) {
+                    throw HeaderLimitExceededException("HTTP headers exceed bridge limits")
+                }
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     headers[line.substring(0, colon).trim().lowercase(Locale.US)] =
@@ -312,24 +326,38 @@ class TvLanQrBridgeServer(
                 return
             }
 
+            socket.soTimeout = 15_000
+            val contentType = headers["content-type"].orEmpty().lowercase(Locale.US)
+            val isBinaryBackupImport = path == "/api/backup/import" && contentType.startsWith("application/octet-stream")
+            val maxBodyBytes = if (isBinaryBackupImport) MAX_BINARY_BACKUP_IMPORT_BYTES else MAX_REQUEST_BODY_BYTES
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-            if (contentLength < 0 || contentLength > MAX_REQUEST_BODY_BYTES) {
+            if (contentLength < 0 || contentLength > maxBodyBytes) {
                 writeJson(socket, 413, """{"ok":false,"error":"Request payload too large"}""")
                 return
             }
             val bodyBytes = readExactBytes(input, contentLength)
-            val bodyText = String(bodyBytes, Charsets.UTF_8)
 
             kotlinx.coroutines.runBlocking {
-                when (path) {
-                    "/api/test-source" -> handleSourceAction(socket, bodyText, persist = false)
-                    "/api/push-source" -> handleSourceAction(socket, bodyText, persist = true)
-                    "/api/backup/export" -> handleBackupExport(socket, bodyText)
-                    "/api/backup/import" -> handleBackupImport(socket, bodyText)
-                    "/api/diagnostics/download" -> handleDiagnosticsDownload(socket)
-                    else -> writeJson(socket, 404, """{"ok":false,"error":"Not found"}""")
+                if (isBinaryBackupImport) {
+                    val passphrase = runCatching {
+                        String(Base64.getDecoder().decode(headers["x-uvu-passphrase-b64"].orEmpty()), Charsets.UTF_8)
+                    }.getOrDefault("")
+                    val restoreSecrets = headers["x-uvu-restore-secrets"]?.equals("false", ignoreCase = true) != true
+                    handleBinaryBackupImport(socket, bodyBytes, passphrase, restoreSecrets)
+                } else {
+                    val bodyText = String(bodyBytes, Charsets.UTF_8)
+                    when (path) {
+                        "/api/test-source" -> handleSourceAction(socket, bodyText, persist = false)
+                        "/api/push-source" -> handleSourceAction(socket, bodyText, persist = true)
+                        "/api/backup/export" -> handleBackupExport(socket, bodyText)
+                        "/api/backup/import" -> handleBackupImport(socket, bodyText)
+                        "/api/diagnostics/download" -> handleDiagnosticsDownload(socket)
+                        else -> writeJson(socket, 404, """{"ok":false,"error":"Not found"}""")
+                    }
                 }
             }
+        } catch (_: HeaderLimitExceededException) {
+            runCatching { writeJson(socket, 431, """{"ok":false,"error":"Request header fields too large"}""") }
         } catch (_: Throwable) {
             runCatching { writeJson(socket, 500, """{"ok":false,"error":"Internal bridge error"}""") }
         } finally {
@@ -434,6 +462,29 @@ class TvLanQrBridgeServer(
                 "Content-Disposition" to "attachment; filename=\"uvu-backup-$stamp.uvubak\"",
             ),
         )
+    }
+
+    private suspend fun handleBinaryBackupImport(
+        socket: Socket,
+        archiveBytes: ByteArray,
+        passphrase: String,
+        restoreSecrets: Boolean,
+    ) {
+        if (passphrase.isEmpty() || archiveBytes.isEmpty()) {
+            writeJson(socket, 400, """{"ok":false,"error":"Backup file and passphrase are required"}""")
+            return
+        }
+        try {
+            val summary = callbacks.importBackup(archiveBytes, passphrase, restoreSecrets)
+            val langChanged = summary.contains("LANG_CHANGED")
+            val cleanSummary = summary.removeSuffix("|LANG_CHANGED")
+            writeJson(socket, 200, """{"ok":true,"action":"backup_imported","summary":${jsonString(cleanSummary)}}""")
+            completeAndClose("backup_imported", languageChanged = langChanged)
+        } catch (_: InvalidBackupPassphraseException) {
+            writeJson(socket, 400, """{"ok":false,"error":"Incorrect passphrase or tampered backup"}""")
+        } catch (t: Throwable) {
+            writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Import failed")))
+        }
     }
 
     private suspend fun handleBackupImport(socket: Socket, bodyText: String) {
@@ -580,14 +631,14 @@ class TvLanQrBridgeServer(
 
     private fun jsonString(s: String): String = json.encodeToString(String.serializer(), s)
 
-    private fun readAsciiLine(input: BufferedInputStream): String? {
+    private fun readAsciiLine(input: BufferedInputStream, maxLineBytes: Int = MAX_HEADER_LINE_BYTES): String? {
         val baos = ByteArrayOutputStream(128)
         while (true) {
             val b = input.read()
             if (b == -1) return if (baos.size() == 0) null else String(baos.toByteArray(), Charsets.ISO_8859_1)
             if (b == '\n'.code) break
             if (b != '\r'.code) baos.write(b)
-            if (baos.size() > 8 * 1024) throw IllegalStateException("HTTP header line too long")
+            if (baos.size() > maxLineBytes) throw HeaderLimitExceededException("HTTP header line too long")
         }
         return String(baos.toByteArray(), Charsets.ISO_8859_1)
     }
@@ -650,7 +701,12 @@ class TvLanQrBridgeServer(
     companion object {
         const val DEFAULT_TTL_MS: Long = 5L * 60L * 1_000L
         const val MAX_PIN_ATTEMPTS: Int = 5
+        private const val HEADER_READ_TIMEOUT_MS: Int = 5_000
+        private const val MAX_HEADER_COUNT: Int = 64
+        private const val MAX_HEADER_LINE_BYTES: Int = 4 * 1024
+        private const val MAX_TOTAL_HEADER_BYTES: Int = 16 * 1024
         private const val MAX_REQUEST_BODY_BYTES: Int = 6 * 1024 * 1024
+        private const val MAX_BINARY_BACKUP_IMPORT_BYTES: Int = io.github.beingnoability.uvuplayer.backup.UVU_BACKUP_MAX_ARCHIVE_BYTES
         private val json = Json { ignoreUnknownKeys = true }
     }
 }
@@ -869,14 +925,20 @@ document.getElementById("btnImp").onclick = async () => {
   const f = document.getElementById("imp-file").files[0];
   if(!f){ setMsg("msg-imp", t("pickFile"), false); return; }
   setMsg("msg-imp", t("working"), true);
-  const bytes = new Uint8Array(await f.arrayBuffer());
-  let bin = ""; for(let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
-  const b64 = btoa(bin);
-  const {data} = await postJson("/api/backup/import", pin, {
-    passphrase:document.getElementById("imp-pass").value,
-    restoreSecrets:document.getElementById("imp-sec").checked,
-    archiveBase64:b64
+  const passBytes = new TextEncoder().encode(document.getElementById("imp-pass").value);
+  let passBin = ""; for(let i=0;i<passBytes.length;i++) passBin += String.fromCharCode(passBytes[i]);
+  const res = await fetch("/api/backup/import", {
+    method:"POST",
+    headers:{
+      "Content-Type":"application/octet-stream",
+      "X-UvU-Token":TOKEN,
+      "X-UvU-Pin":pin,
+      "X-UvU-Passphrase-B64":btoa(passBin),
+      "X-UvU-Restore-Secrets":String(document.getElementById("imp-sec").checked)
+    },
+    body:f
   });
+  const data = await res.json().catch(()=>({ok:false,error:"HTTP "+res.status}));
   setMsg("msg-imp", data.ok ? (t("imported") + (data.summary ? "\n"+data.summary : "")) : (data.error || "Failed"), !!data.ok);
 };
 document.getElementById("btnDiag").onclick = async () => {

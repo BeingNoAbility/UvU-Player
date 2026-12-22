@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 class StreamPrefixHashAndHostTest {
 
     @Test
-    fun `streaming prefix MD5 hashes strictly up to maxBytes while preserving total file size`() = runBlocking {
+    fun `streaming media window reads bounded head and negative tail offsets while preserving total file size`() = runBlocking {
         val dir = Files.createTempDirectory("uvu-hash-test").toFile()
         try {
             val file = File(dir, "sample.mkv")
@@ -33,21 +33,37 @@ class StreamPrefixHashAndHostTest {
             file.writeBytes(content)
 
             val expectedPrefixHex = Crypto.md5Hex(content.copyOfRange(0, prefixBytes.toInt()))
-
-            val provider = StreamPrefixHashProvider(context = null)
-            val result = provider.computePrefixMd5AndSize(
-                media = PlayableMedia(
-                    url = file.toURI().toString(),
-                    title = file.name,
-                    sourceKind = MediaSourceKind.LOCAL,
-                    contentUri = file.absolutePath,
-                ),
-                maxBytes = prefixBytes,
+            val media = PlayableMedia(
+                url = file.toURI().toString(),
+                title = file.name,
+                sourceKind = MediaSourceKind.LOCAL,
+                contentUri = file.absolutePath,
             )
 
-            assertNotNull(result)
-            assertEquals(totalSize.toLong(), result.sizeBytes)
-            assertEquals(expectedPrefixHex, result.prefixMd5Hex)
+            val provider = StreamPrefixHashProvider(context = null)
+            val acc = Crypto.md5Accumulator()
+            val headResult = provider.streamMediaWindow(
+                media = media,
+                offset = 0L,
+                maxBytes = prefixBytes,
+            ) { buf, len -> acc.update(buf, 0, len) }
+
+            assertNotNull(headResult)
+            assertEquals(prefixBytes, headResult.bytesRead)
+            assertEquals(totalSize.toLong(), headResult.totalSizeBytes)
+            assertEquals(expectedPrefixHex, acc.hexDigest())
+
+            // Negative offset reads exact tail window (e.g. OpenSubtitles 64 KiB tail)
+            val tailBytes = java.io.ByteArrayOutputStream()
+            val tailResult = provider.streamMediaWindow(
+                media = media,
+                offset = -1024L,
+                maxBytes = 1024L,
+            ) { buf, len -> tailBytes.write(buf, 0, len) }
+            assertNotNull(tailResult)
+            assertEquals(1024L, tailResult.bytesRead)
+            assertEquals(totalSize.toLong(), tailResult.totalSizeBytes)
+            assertTrue(content.copyOfRange(totalSize - 1024, totalSize).contentEquals(tailBytes.toByteArray()))
         } finally {
             dir.deleteRecursively()
         }

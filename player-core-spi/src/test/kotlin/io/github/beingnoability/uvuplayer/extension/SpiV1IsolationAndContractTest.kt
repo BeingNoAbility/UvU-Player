@@ -198,4 +198,136 @@ class SpiV1IsolationAndContractTest {
         assertFalse(isPluginLoopbackHost("api.dandanplay.net"))
         assertFalse(isPluginLoopbackHost("192.168.1.50"))
     }
+
+    @Test
+    fun `SessionSignalBus supplements unread keys without overwriting and PlayerExtensionHost sorts deterministically by priority`() {
+        val bus = DefaultSessionSignalBus()
+        bus.publish("ext.a", mapOf("series_title" to "Frieren", "ext_id:bangumi" to "400602"))
+        bus.publish("ext.b", mapOf("series_title" to "Overwritten", "year" to "2023"))
+        assertEquals(mapOf("series_title" to "Frieren", "ext_id:bangumi" to "400602", "year" to "2023"), bus.hints.value)
+
+        fun dummyExt(extId: String, prio: Int): PlayerExtension = object : PlayerExtension {
+            override val id: String = extId
+            override val displayName: String = extId
+            override val priority: Int = prio
+            override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController = error("unused")
+            @Composable override fun SettingsSectionContent(isTv: Boolean, showMessage: (String) -> Unit) {}
+        }
+        val late = dummyExt("test.prio.b", 20)
+        val early = dummyExt("test.prio.a", 10)
+        try {
+            PlayerExtensionHost.registerIfAbsent(late)
+            PlayerExtensionHost.registerIfAbsent(early)
+            val ids = PlayerExtensionHost.extensions.value.map { it.id }.filter { it.startsWith("test.prio.") }
+            assertEquals(listOf("test.prio.a", "test.prio.b"), ids)
+        } finally {
+            PlayerExtensionHost.unregister(late.id)
+            PlayerExtensionHost.unregister(early.id)
+        }
+    }
+
+    @Test
+    fun `emits canonical SPI v1 contract projection for schema validation`() {
+        val media = MediaPlaybackContext(
+            mediaKey = "webdav:c1:/Anime/Show/ep01.mkv",
+            fileName = "ep01.mkv",
+            urlOrPath = "https://nas.example.invalid/dav/ep01.mkv",
+            stableRemoteKey = "webdav:c1:/Anime/Show/ep01.mkv",
+            sourceKind = ExtensionSourceKind.WEBDAV,
+            fileSizeBytes = 1024L,
+            httpHeaders = sanitizeExtensionHttpHeaders(mapOf("User-Agent" to "UvU-Player/1.0", "Authorization" to "secret")),
+            sourceProviderId = "WEBDAV",
+            metadataBag = PlaybackMetadataBag(
+                externalIds = mapOf(
+                    ExternalIdKeys.TMDB to "209867",
+                    ExternalIdKeys.ANILIST to "154587",
+                ),
+                seriesTitle = "Show",
+                episodeNumber = 1,
+                sourceProviderId = "WEBDAV",
+            ),
+            logicalPath = "Anime/Show/ep01.mkv",
+            siblingFileNames = listOf("ep01.mkv", "ep02.mkv"),
+        )
+        val outDir = File("build/spec-parity").apply { mkdirs() }
+        val json = """
+        {
+          "spiVersion": $SPI_VERSION,
+          "mediaContext": {
+            "mediaKey": "${media.mediaKey}",
+            "fileName": "${media.fileName}",
+            "urlOrPath": "${media.urlOrPath}",
+            "stableRemoteKey": "${media.stableRemoteKey}",
+            "sourceKind": "${media.sourceKind.name}",
+            "sourceProviderId": "${media.sourceProviderId}",
+            "fileSizeBytes": ${media.fileSizeBytes},
+            "contentUri": null,
+            "httpHeaders": {"User-Agent": "UvU-Player/1.0"},
+            "metadataBag": {
+              "externalIds": {"tmdb": "209867", "anilist": "154587"},
+              "seriesTitle": "Show",
+              "episodeNumber": 1,
+              "episodeOffset": null,
+              "sourceProviderId": "WEBDAV"
+            },
+            "logicalPath": "${media.logicalPath}",
+            "siblingFileNames": ["ep01.mkv", "ep02.mkv"],
+            "mediaWindowMaxBytes": $MEDIA_WINDOW_MAX_BYTES,
+            "supportsSidecarFile": true
+          },
+          "playerExtension": {
+            "id": "org.example.extension",
+            "displayName": "Example Extension",
+            "shortDisplayName": "Example",
+            "priority": 100,
+            "lifecycleHooks": [
+              "initialize",
+              "resolveDisplayName",
+              "resolveShortDisplayName",
+              "onMediaHistoryRemoved",
+              "onMediaHistoryCleared",
+              "onPlaybackCompleted",
+              "onSessionEnded",
+              "onTrimMemory",
+              "storageCacheBuckets",
+              "exportBackupData",
+              "importBackupData",
+              "createSession",
+              "SettingsSectionContent"
+            ]
+          },
+          "playerSession": {
+            "media": {
+              "mediaKey": "${media.mediaKey}",
+              "fileName": "${media.fileName}",
+              "sourceKind": "${media.sourceKind.name}",
+              "mediaWindowMaxBytes": $MEDIA_WINDOW_MAX_BYTES,
+              "supportsSidecarFile": true
+            },
+            "isTvDevice": false,
+            "channels": [
+              "positionMs",
+              "playbackState",
+              "mediaInfo",
+              "seekEvents",
+              "siblingFileNamesFlow",
+              "overlayBrightness",
+              "signalBus"
+            ],
+            "sessionCapabilities": ["getOrComputeFingerprint"],
+            "subtitleHooks": ["readActiveOrSiblingTextSubtitle", "attachGeneratedSubtitle"]
+          },
+          "controlAction": {
+            "actionId": "example_action",
+            "label": "Example Action",
+            "shortLabel": "Example",
+            "priority": 10,
+            "placement": "PRIMARY",
+            "opensSideDrawer": false
+          }
+        }
+        """.trimIndent()
+        File(outDir, "canonical-spi-android.json").writeText(json, Charsets.UTF_8)
+        assertTrue(File(outDir, "canonical-spi-android.json").isFile)
+    }
 }

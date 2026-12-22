@@ -526,12 +526,14 @@ private class SubtitleOverlayContainer(
                         return
                     }
                     glFailed = true
+                    glTv.releaseGl()
                     switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                     subtitleEngine.forceAssRedraw()
                 }
                 else -> {
                     // Pathological atlas overflow -> transparently fall back to Bitmap path for this session
                     glFailed = true
+                    glTv.releaseGl()
                     switchVisibleLayer(subtitleEngine.currentMode, subtitleEngine.hasSecondaryAss)
                     subtitleEngine.forceAssRedraw()
                 }

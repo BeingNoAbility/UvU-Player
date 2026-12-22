@@ -104,6 +104,7 @@ internal data class ActiveLoad(
     val loadId: Long,
     val url: String,
     var awaitingFileLoad: Boolean = true,
+    var nativeDispatched: Boolean = false,
     var recentMpvLoadError: String? = null,
     var subDelaySec: Double = 0.0,
     var audioDelaySec: Double = 0.0,
@@ -248,6 +249,9 @@ internal object MpvConfigSpec {
         }
         if (previousConfig == null || previousConfig.subtitleBorderSize != config.subtitleBorderSize) {
             target += "sub-border-size" to config.subtitleBorderSize.toString()
+        }
+        if (previousConfig == null) {
+            target += "sub-bold" to if (config.subtitleBold) "yes" else "no"
         }
         if (previousConfig == null || previousConfig.subtitlePosition != config.subtitlePosition) {
             target += "sub-pos" to config.subtitlePosition.coerceIn(0, 100).toString()
@@ -555,6 +559,18 @@ internal class MpvEngineActor(
         } catch (_: CancellationException) {
             destroyNativeOnActor()
         } finally {
+            // 关闭并排空 commands 队列，防止并发排队的 StartPlaybackAt/BeginSourceSwitch/Destroy 永久挂起
+            commands.close()
+            while (true) {
+                val pending = commands.tryReceive().getOrNull() ?: break
+                when (pending) {
+                    is EngineCmd.User.BeginSourceSwitch -> pending.completion.complete(Unit)
+                    is EngineCmd.User.StartPlaybackAt -> pending.completion.complete(false)
+                    is EngineCmd.User.ReadLiveStats -> pending.completion.complete(LivePlaybackStats())
+                    is EngineCmd.User.Destroy -> pending.completion.complete(Unit)
+                    else -> Unit
+                }
+            }
             releaseDone.complete(Unit)
             actorScope.cancel()
             actorExecutor.shutdown()
@@ -620,6 +636,7 @@ internal class MpvEngineActor(
 
             phase = EnginePhase.Ready(mpv = mpv, profile = profile, config = config)
             launchProfile = profile
+            lastSubtitleStyle = config.toSubtitleStyleConfig(lastSubtitleStyle.hdrBrightness)
             scaletempoActive = false
             if (nightDrcActive) {
                 rebuildAudioFiltersOnActor(mpv, config)
@@ -692,8 +709,24 @@ internal class MpvEngineActor(
         if (ready.config.subtitleBold != config.subtitleBold) {
             runCatching { ready.mpv.setPropertyBoolean("sub-bold", config.subtitleBold) }
         }
+        lastSubtitleStyle = config.toSubtitleStyleConfig(lastSubtitleStyle.hdrBrightness)
         ready.config = config
     }
+
+    private fun PlayerConfig.toSubtitleStyleConfig(hdrBrightness: Float): SubtitleStyleConfig = SubtitleStyleConfig(
+        font = subtitleFont,
+        fontDir = subtitleFontDir,
+        scale = subtitleScale,
+        color = subtitleColor,
+        borderSize = subtitleBorderSize,
+        bold = subtitleBold,
+        styleOverride = subtitleStyleOverride,
+        hdrBrightness = hdrBrightness,
+        position = subtitlePosition,
+        backgroundBox = subtitleBackgroundBox,
+        secondaryPosition = secondarySubtitlePosition,
+        secondaryScale = secondarySubtitleScale,
+    )
 
     private fun beginSourceSwitchOnActor() {
         val ready = phase as? EnginePhase.Ready ?: return
@@ -783,9 +816,12 @@ internal class MpvEngineActor(
                 )
             }
             ready.mpv.setPropertyBoolean("pause", true)
+            active.nativeDispatched = true
             ready.nativeFileSlots.onNativeLoadDispatched()
             ready.mpv.command(arrayOf("loadfile", url, "replace"))
         }.onFailure { err ->
+            active.awaitingFileLoad = false
+            finishPendingInitialStarts(active, false)
             loadReadyGate.publishError {
                 val msg = err.message.orEmpty()
                 val errMsg = androidContext?.localizedStringOrFallback(
@@ -838,10 +874,21 @@ internal class MpvEngineActor(
     }
 
     /**
-     * 护栏：切后台或旋转时 Android 销毁 SurfaceView，故意**不**调用 `MPVLib.detachSurface()`，
-     * 避免 `vo=gpu-next` 在后台释放 EGL 后前台重新 attachSurface 时黑屏。
+     * 经 actor 线程收敛 Surface 销毁：先暂停播放降低渲染竞态，
+     * 仅对 `vo=gpu`（COMPAT_SW）安全解绑 Surface 防 HDMI/退后台 `EGL_BAD_SURFACE`；
+     * 对 `vo=gpu-next`（DV5_TONEMAP）继续保留护栏不主动 `detachSurface()`，防前台恢复黑屏。
      */
     fun onSurfaceDestroyed() {
+        val ready = phase as? EnginePhase.Ready
+        if (ready != null) {
+            if (!_state.value.paused) {
+                runCatching { ready.mpv.setPropertyBoolean("pause", true) }
+            }
+            if (ready.profile != MpvLaunchProfile.DV5_TONEMAP && nativeHasSurface) {
+                runCatching { ready.mpv.detachSurface() }
+                nativeHasSurface = false
+            }
+        }
         surface = surface.copy(current = null, attached = false, appliedSize = null)
         _surfaceAttached.value = false
     }
@@ -1255,6 +1302,10 @@ internal class MpvEngineActor(
         if (wasReplaced) return
 
         val active = ready.activeLoad
+        // 2b. 若新集处于 prepareAsyncLoad() 占位期尚未向 native 派发 loadfile，此时到达的 END_FILE 必属上一集残余关闭，直接吸收不污染新集 loadReadyGate
+        if (active != null && !active.nativeDispatched) {
+            return
+        }
         // 3. 显式停止/退出：不误报错误或播完，但若仍在等待首帧启动必须解除挂起
         if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_STOP ||
             reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_QUIT

@@ -84,8 +84,8 @@
           "maxItems": 250,
           "description": "Sibling video file names in the same folder (up to 250 entries, zero extra network I/O)."
         },
-        "prefixMd5Hex": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
-        "prefixMd5MaxBytes": { "type": "integer", "const": 16777216 }
+        "mediaWindowMaxBytes": { "type": "integer", "const": 16777216 },
+        "supportsSidecarFile": { "type": "boolean" }
       }
     },
     "PlaybackStatusSnapshot": {
@@ -118,11 +118,12 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Application-scoped plugin SPI v1 contract discoverable via ServiceLoader.",
-      "required": ["id", "displayName", "shortDisplayName", "lifecycleHooks"],
+      "required": ["id", "displayName", "shortDisplayName", "priority", "lifecycleHooks"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "displayName": { "type": "string", "minLength": 1 },
         "shortDisplayName": { "type": "string", "minLength": 1 },
+        "priority": { "type": "integer" },
         "lifecycleHooks": {
           "type": "array",
           "items": {
@@ -151,7 +152,7 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Per-playback session host contract passed to PlayerExtension.createSession.",
-      "required": ["media", "isTvDevice", "channels", "subtitleHooks"],
+      "required": ["media", "isTvDevice", "channels", "sessionCapabilities", "subtitleHooks"],
       "properties": {
         "media": { "$ref": "#/$defs/MediaPlaybackContext" },
         "isTvDevice": { "type": "boolean" },
@@ -159,7 +160,14 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["positionMs", "playbackState", "mediaInfo", "seekEvents", "siblingFileNamesFlow", "overlayBrightness"]
+            "enum": ["positionMs", "playbackState", "mediaInfo", "seekEvents", "siblingFileNamesFlow", "overlayBrightness", "signalBus"]
+          }
+        },
+        "sessionCapabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["getOrComputeFingerprint"]
           }
         },
         "subtitleHooks": {

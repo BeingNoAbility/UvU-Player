@@ -119,12 +119,17 @@ class LoopbackRangeBridge : AutoCloseable {
     private fun handleSocket(socket: Socket) {
         var activeSource: MediaByteSource? = null
         try {
-            socket.soTimeout = 30_000
+            socket.soTimeout = HEADER_READ_TIMEOUT_MS
             socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream(), 8192)
             val output = BufferedOutputStream(socket.getOutputStream(), STREAM_CHUNK_BYTES)
 
-            val requestLine = readHttpLine(input) ?: return
+            val requestLine = try {
+                readHttpLine(input, MAX_HEADER_LINE_BYTES)
+            } catch (_: IllegalStateException) {
+                writeError(output, 431, "Request Header Fields Too Large")
+                return
+            } ?: return
             val parts = requestLine.split(' ')
             if (parts.size < 2) {
                 writeError(output, 400, "Bad Request")
@@ -133,9 +138,22 @@ class LoopbackRangeBridge : AutoCloseable {
             val method = parts[0].uppercase()
             val rawTarget = parts[1].substringBefore('?')
             var rangeHeader: String? = null
+            var headerCount = 0
+            var totalHeaderBytes = requestLine.length
             while (true) {
-                val line = readHttpLine(input) ?: break
+                val line = try {
+                    readHttpLine(input, MAX_HEADER_LINE_BYTES)
+                } catch (_: IllegalStateException) {
+                    writeError(output, 431, "Request Header Fields Too Large")
+                    return
+                } ?: break
                 if (line.isEmpty()) break
+                headerCount++
+                totalHeaderBytes += line.length + 2
+                if (headerCount > MAX_HEADER_COUNT || totalHeaderBytes > MAX_TOTAL_HEADER_BYTES) {
+                    writeError(output, 431, "Request Header Fields Too Large")
+                    return
+                }
                 val colon = line.indexOf(':')
                 if (colon > 0 && line.substring(0, colon).trim().equals("Range", ignoreCase = true)) {
                     rangeHeader = line.substring(colon + 1).trim()
@@ -151,6 +169,7 @@ class LoopbackRangeBridge : AutoCloseable {
                 writeError(output, 403, "Forbidden")
                 return
             }
+            socket.soTimeout = 30_000
             val entryId = rawTarget.removePrefix(expectedPrefix)
             val reg = entries[entryId]
             if (reg == null) {
@@ -243,6 +262,10 @@ class LoopbackRangeBridge : AutoCloseable {
     companion object {
         private const val MAX_WORKERS = 8
         private const val STREAM_CHUNK_BYTES = 64 * 1024
+        private const val HEADER_READ_TIMEOUT_MS = 5_000
+        private const val MAX_HEADER_COUNT = 64
+        private const val MAX_HEADER_LINE_BYTES = 4 * 1024
+        private const val MAX_TOTAL_HEADER_BYTES = 16 * 1024
 
         private fun generateToken(): String {
             val bytes = ByteArray(16)
@@ -250,20 +273,22 @@ class LoopbackRangeBridge : AutoCloseable {
             return bytes.joinToString("") { "%02x".format(it) }
         }
 
-        private fun readHttpLine(input: BufferedInputStream): String? {
+        private fun readHttpLine(input: BufferedInputStream, maxLineBytes: Int = MAX_HEADER_LINE_BYTES): String? {
             val sb = StringBuilder(128)
             var prevCr = false
-            while (sb.length < 8192) {
+            while (true) {
                 val ch = input.read()
                 if (ch == -1) return if (sb.isEmpty()) null else sb.toString()
                 if (ch == '\n'.code) {
                     if (prevCr && sb.isNotEmpty()) sb.setLength(sb.length - 1)
                     return sb.toString()
                 }
+                if (sb.length >= maxLineBytes) {
+                    throw IllegalStateException("HTTP header line too long")
+                }
                 prevCr = ch == '\r'.code
                 sb.append(ch.toChar())
             }
-            return sb.toString()
         }
 
         private fun writeError(out: BufferedOutputStream, code: Int, reason: String) {

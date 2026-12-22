@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uvu-player.local/spec/schemas/ext-danmaku.schema.json",
+  "title": "UvU-Player Generic Danmaku Extension Host Contract",
+  "description": "Platform-agnostic danmaku host projection owned by :ext-danmaku (zero third-party source coupling).",
+  "type": "object",
+  "required": [
+    "extensionId",
+    "schemaVersion",
+    "strategy",
+    "defaults",
+    "builtInSources",
+    "bindingIsolation",
+    "domainManualEmptySentinel"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "extensionId": { "type": "string", "const": "uvu.ext.danmaku" },
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "strategy": { "type": "string", "const": "FALLBACK_CHAIN" },
+    "defaults": {
+      "type": "object",
+      "required": [
+        "featureEnabled",
+        "defaultShow",
+        "opacity",
+        "displayArea",
+        "speedMultiplier",
+        "mergeDuplicates",
+        "engineType"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "featureEnabled": { "type": "boolean" },
+        "defaultShow": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0 },
+        "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0 },
+        "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
+        "mergeDuplicates": { "type": "boolean" },
+        "engineType": { "type": "string", "enum": ["ATLAS", "COMPOSE"] }
+      }
+    },
+    "builtInSources": {
+      "type": "array",
+      "items": { "type": "string" },
+      "contains": { "const": "local" }
+    },
+    "bindingIsolation": { "type": "string", "const": "COMPOSITE_SOURCE_MEDIA_KEY" },
+    "domainManualEmptySentinel": { "type": "string", "const": "*" }
+  }
+}

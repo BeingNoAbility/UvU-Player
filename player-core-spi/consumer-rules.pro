@@ -22,7 +22,12 @@
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionActionPlacement { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.MediaMetadataPriorityTier { *; }
--keep class io.github.beingnoability.uvuplayer.extension.MediaPrefixHashResult { *; }
+-keep class io.github.beingnoability.uvuplayer.extension.SidecarFile { *; }
+-keep class io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult { *; }
+-keep class io.github.beingnoability.uvuplayer.extension.MediaFingerprintResult { *; }
+-keep interface io.github.beingnoability.uvuplayer.extension.MediaWindowStreamer { *; }
+-keep interface io.github.beingnoability.uvuplayer.extension.SessionSignalBus { *; }
+-keep class io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus { *; }
 -keep class io.github.beingnoability.uvuplayer.extension.ValidatedPluginProxy { *; }
 
 # Keep MediaSourceProvider SPI v1 interfaces, ServiceLoader implementations & DTOs across R8 optimization
@@ -36,7 +41,6 @@
 -keep class io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.AddSourceChoice { *; }
--keep class io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate { *; }
 -keep enum io.github.beingnoability.uvuplayer.core.media.MediaSourceKind { *; }
 -keep interface io.github.beingnoability.uvuplayer.core.io.MediaByteSource { *; }

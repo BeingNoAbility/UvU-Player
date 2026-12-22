@@ -88,22 +88,46 @@ internal fun normalizeTlsHost(raw: String): String {
 }
 
 /**
+ * 单向防 HTTPS -> HTTP 协议降级网络拦截器：
+ * - 允许 `http://` -> `https://` 协议升级（如局域网 OpenList/AList 302 跳转网盘 HTTPS CDN）；
+ * - 严格阻断任意 `https://` -> `http://` 3xx 重定向降级，防止 TLS 会话降级泄漏凭据或被劫持。
+ */
+internal fun createNoHttpsDowngradeInterceptor(): Interceptor = Interceptor { chain ->
+    val request = chain.request()
+    val response = chain.proceed(request)
+    if (request.url.isHttps && response.code in REDIRECT_STATUS_CODES) {
+        val location = response.header("Location")
+        val target = location?.let { request.url.resolve(it) }
+        if (target != null && !target.isHttps) {
+            response.close()
+            throw IOException("HTTPS-to-HTTP redirect downgrade blocked: ${target.host}")
+        }
+    }
+    response
+}
+
+private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+/**
  * 全应用唯一 HTTP / TLS 运行时（严格源级 `(host, port)` 隔离）：
  * - `strict`：始终使用系统默认 CA 与默认 [javax.net.ssl.HostnameVerifier]，绝不放行任何自签证书；
  * - `originScoped`：仅对调用方显式声明的 `(host, port)` 集合放行自签证书与主机名校验，
  *   302 跳转至同主机异端口或公网 CDN 时自动恢复 100% 严格系统 CA 校验；
  * - 有界 **LRU(max = 8)** 源级客户端槽位，共享单一 `customTlsConnectionPool` 与 `customTlsDispatcher`，
  *   编辑/删除连接时可通过 [evictOrigin] 立即驱逐旧连接池并关闭对应 Ktor 客户端；
- * - `proxySlot`：有界单活跃插件代理槽位，使用 [InetSocketAddress.createUnresolved] 零主线程 DNS 解析。
+ * - `proxySlots`：有界 **LRU(max = 4)** 插件代理槽位，支持多扩展/多源异构代理并发不互杀，
+ *   使用 [InetSocketAddress.createUnresolved] 零主线程 DNS 解析。
  */
 object AppHttpTlsRuntime : ExtensionHttpClientProvider {
     private const val MAX_ORIGIN_CLIENT_SLOTS = 8
+    private const val MAX_PROXY_SLOTS = 4
 
     private val policyLock = Any()
 
     private val strictConnectionPool = ConnectionPool()
     private val customTlsConnectionPool = ConnectionPool()
     private val customTlsDispatcher = Dispatcher()
+    private val noHttpsDowngradeInterceptor = createNoHttpsDowngradeInterceptor()
 
     private data class OriginClientCacheKey(
         val authorities: Set<TlsAuthority>,
@@ -143,8 +167,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         }
     }
 
-    @Volatile
-    private var activeProxySlot: ProxyClientSlot? = null
+    private val proxySlots = LinkedHashMap<String, ProxyClientSlot>(8, 0.75f, true)
 
     private val originSlots = LinkedHashMap<OriginClientCacheKey, OriginClientSlot>(16, 0.75f, true)
 
@@ -218,7 +241,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 followRedirects -> strictFollowClient
                 else -> strictNoRedirectClient
             }
-        val slot = getOrReplaceProxySlot(validated)
+        val slot = getOrCreateProxySlot(validated)
         return when {
             enforceHttps && followRedirects -> slot.pluginHttpsStrictFollow
             enforceHttps -> slot.pluginHttpsStrictNoRedirect
@@ -284,6 +307,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
     /** 编辑或删除 WebDAV 连接 / 修改自签策略时调用，立即驱逐关联源槽位与闲置自定义连接池。 */
     fun evictOrigin(authority: TlsAuthority) {
         val retired = mutableListOf<OriginClientSlot>()
+        val activeProxies: List<ProxyClientSlot>
         synchronized(policyLock) {
             val iterator = originSlots.entries.iterator()
             while (iterator.hasNext()) {
@@ -293,10 +317,11 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                     iterator.remove()
                 }
             }
+            activeProxies = proxySlots.values.toList()
         }
         retired.forEach { it.closeQuietly() }
         customTlsConnectionPool.evictAll()
-        activeProxySlot?.customPool?.evictAll()
+        activeProxies.forEach { it.customPool.evictAll() }
     }
 
     override fun evictOriginByUrl(url: String?) {
@@ -305,16 +330,39 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
 
     internal fun evictAllOriginScopedClientsForTest() {
         val retired: List<OriginClientSlot>
+        val activeProxies: List<ProxyClientSlot>
         synchronized(policyLock) {
             retired = originSlots.values.toList()
             originSlots.clear()
+            activeProxies = proxySlots.values.toList()
         }
         retired.forEach { it.closeQuietly() }
         customTlsConnectionPool.evictAll()
-        activeProxySlot?.customPool?.evictAll()
+        activeProxies.forEach { it.customPool.evictAll() }
+    }
+
+    internal fun evictAllProxySlotsForTest() {
+        val retiredProxies: List<ProxyClientSlot>
+        val retiredOrigins = mutableListOf<OriginClientSlot>()
+        synchronized(policyLock) {
+            retiredProxies = proxySlots.values.toList()
+            proxySlots.clear()
+            val iterator = originSlots.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key.proxyCanonicalUrl != null) {
+                    retiredOrigins += entry.value
+                    iterator.remove()
+                }
+            }
+        }
+        retiredOrigins.forEach { it.closeQuietly() }
+        retiredProxies.forEach { it.closeQuietly() }
     }
 
     internal fun originSlotCountForTest(): Int = synchronized(policyLock) { originSlots.size }
+
+    internal fun proxySlotCountForTest(): Int = synchronized(policyLock) { proxySlots.size }
 
     internal fun inspectIsolationSnapshot(): Pair<ConnectionPool, ConnectionPool> =
         strictConnectionPool to customTlsConnectionPool
@@ -325,7 +373,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         enforceHttps: Boolean,
         validatedProxy: ValidatedPluginProxy?,
     ): OriginClientSlot {
-        val proxySlot = validatedProxy?.let(::getOrReplaceProxySlot)
+        val proxySlot = validatedProxy?.let(::getOrCreateProxySlot)
         val key = OriginClientCacheKey(
             authorities = authorities,
             allowedCleartextAuthorities = allowedCleartextAuthorities,
@@ -357,33 +405,17 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         return slot
     }
 
-    private fun getOrReplaceProxySlot(validated: ValidatedPluginProxy): ProxyClientSlot {
-        val current = activeProxySlot
-        if (current != null && current.canonicalUrl == validated.canonicalUrl) return current
-        var retiredProxy: ProxyClientSlot? = null
-        val retiredOriginSlots = mutableListOf<OriginClientSlot>()
-        val next = synchronized(policyLock) {
-            val again = activeProxySlot
-            if (again != null && again.canonicalUrl == validated.canonicalUrl) {
-                return@synchronized again
-            }
-            retiredProxy = again
-            if (again != null) {
-                val iterator = originSlots.entries.iterator()
-                while (iterator.hasNext()) {
-                    val entry = iterator.next()
-                    if (entry.key.proxyCanonicalUrl == again.canonicalUrl) {
-                        retiredOriginSlots += entry.value
-                        iterator.remove()
-                    }
-                }
-            }
+    private fun getOrCreateProxySlot(validated: ValidatedPluginProxy): ProxyClientSlot {
+        var evictedProxy: ProxyClientSlot? = null
+        val evictedOriginSlots = mutableListOf<OriginClientSlot>()
+        val slot = synchronized(policyLock) {
+            proxySlots[validated.canonicalUrl]?.let { return@synchronized it }
             val proxyType = if (validated.scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
             // 严禁在主线程触发 DNS 解析（防止 NetworkOnMainThreadException）
             val javaProxy = Proxy(proxyType, InetSocketAddress.createUnresolved(validated.host, validated.port))
             val strictPool = ConnectionPool()
             val customPool = ConnectionPool()
-            ProxyClientSlot(
+            val created = ProxyClientSlot(
                 canonicalUrl = validated.canonicalUrl,
                 javaProxy = javaProxy,
                 strictPool = strictPool,
@@ -392,11 +424,29 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 strictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy, enforceHttps = false),
                 pluginHttpsStrictNoRedirect = buildStrictClient(followRedirects = false, pool = strictPool, proxy = javaProxy, enforceHttps = true),
                 pluginHttpsStrictFollow = buildStrictClient(followRedirects = true, pool = strictPool, proxy = javaProxy, enforceHttps = true),
-            ).also { activeProxySlot = it }
+            )
+            proxySlots[validated.canonicalUrl] = created
+            if (proxySlots.size > MAX_PROXY_SLOTS) {
+                val eldest = proxySlots.entries.iterator()
+                if (eldest.hasNext()) {
+                    val removed = eldest.next().value
+                    evictedProxy = removed
+                    eldest.remove()
+                    val originIt = originSlots.entries.iterator()
+                    while (originIt.hasNext()) {
+                        val entry = originIt.next()
+                        if (entry.key.proxyCanonicalUrl == removed.canonicalUrl) {
+                            evictedOriginSlots += entry.value
+                            originIt.remove()
+                        }
+                    }
+                }
+            }
+            created
         }
-        retiredOriginSlots.forEach { it.closeQuietly() }
-        retiredProxy?.closeQuietly()
-        return next
+        evictedOriginSlots.forEach { it.closeQuietly() }
+        evictedProxy?.closeQuietly()
+        return slot
     }
 
     private fun buildOriginSlot(
@@ -437,14 +487,15 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
         }
         val baseOkHttp = baseBuilder.build()
         // 使用 preconfigured 共享同一个 ConnectionPool 与 Dispatcher，确保驱逐槽位调用 Ktor.close() 不会关闭共享线程池；
-        // 同时按 followRedirects 派生子 OkHttpClient 严格控制底层重定向与 followSslRedirects(false)。
+        // follow 分支允许 HTTP -> HTTPS 协议升级，同时通过 noHttpsDowngradeInterceptor 严格阻断 HTTPS -> HTTP 降级。
         val noRedirectOkHttp = baseOkHttp.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
         val followOkHttp = baseOkHttp.newBuilder()
             .followRedirects(true)
-            .followSslRedirects(false)
+            .followSslRedirects(true)
+            .addNetworkInterceptor(noHttpsDowngradeInterceptor)
             .build()
         val ktorNoRedirect = HttpClient(OkHttp) {
             this.followRedirects = false
@@ -473,7 +524,11 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
                 connectTimeout(15, TimeUnit.SECONDS)
                 readTimeout(60, TimeUnit.SECONDS)
                 writeTimeout(60, TimeUnit.SECONDS)
-                followSslRedirects(false)
+                followRedirects(followRedirects)
+                followSslRedirects(followRedirects)
+                if (followRedirects) {
+                    addNetworkInterceptor(noHttpsDowngradeInterceptor)
+                }
                 connectionPool(pool)
                 hostnameVerifier(strictHostnameVerifier)
                 if (enforceHttps) {

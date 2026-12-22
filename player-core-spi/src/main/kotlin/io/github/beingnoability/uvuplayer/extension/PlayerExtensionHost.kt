@@ -25,7 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** UvU Player 扩展 SPI 主版本号（v1.0 冻结）。 */
 const val SPI_VERSION: Int = 1
 
-const val PREFIX_HASH_MAX_BYTES: Long = 16L * 1024L * 1024L
+const val MEDIA_WINDOW_MAX_BYTES: Long = 16L * 1024L * 1024L
 
 private val EXTENSION_SAFE_HTTP_HEADERS = setOf(
     "user-agent",
@@ -52,7 +52,7 @@ fun sanitizeExtensionHttpHeaders(headers: Map<String, String>): Map<String, Stri
 
 private val VALID_EXTENSION_ID_REGEX = Regex("^[a-z0-9_]+(\\.[a-z0-9_-]+)+$")
 
-/** 校验并返回规范的反向域名格式扩展 ID（如 `uvu.plugin.anime`），拒绝冒号/路径分隔符以防前缀重叠与目录穿越。 */
+/** 校验并返回规范的反向域名格式扩展 ID（如 `uvu.ext.danmaku`），拒绝冒号/路径分隔符以防前缀重叠与目录穿越。 */
 fun validateExtensionId(extensionId: String): String {
     val cleanId = extensionId.trim()
     require(VALID_EXTENSION_ID_REGEX.matches(cleanId)) {
@@ -90,6 +90,10 @@ object ExternalIdKeys {
     const val BANGUMI = "bangumi"
     const val IMDB = "imdb"
     const val ANIDB = "anidb"
+    const val ANILIST = "anilist"
+    const val MAL = "mal"
+    const val BILIBILI = "bilibili"
+    const val DOUBAN = "douban"
 }
 
 /**
@@ -117,10 +121,77 @@ data class PlaybackMetadataBag(
             "episodeOffset=$episodeOffset, sourceProviderId=$sourceProviderId)"
 }
 
-data class MediaPrefixHashResult(
-    val sizeBytes: Long,
-    val prefixMd5Hex: String,
+/** 旁挂文件读取结果（含真实文件名与命中后缀，供多格式扩展按后缀分派解析器）。 */
+data class SidecarFile(
+    val fileName: String,
+    val matchedSuffix: String,
+    val bytes: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SidecarFile) return false
+        return fileName == other.fileName && matchedSuffix == other.matchedSuffix && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = fileName.hashCode()
+        result = 31 * result + matchedSuffix.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+data class MediaWindowReadResult(
+    val bytesRead: Long,
+    val totalSizeBytes: Long? = null,
 )
+
+data class MediaFingerprintResult(
+    val value: String,
+    val totalSizeBytes: Long? = null,
+)
+
+/** 有界流式媒体切片读取（offset < 0 表示距文件尾倒数；单块 <= 64 KiB，零大数组堆分配）。 */
+fun interface MediaWindowStreamer {
+    suspend fun stream(
+        offset: Long,
+        maxBytes: Long,
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult?
+}
+
+/** 跨 PlayerExtension 会话内只读线索总线（仅补充未设置键，永不触发跨扩展写操作）。 */
+interface SessionSignalBus {
+    val hints: StateFlow<Map<String, String>>
+    fun publish(publisherId: String, entries: Map<String, String>)
+}
+
+class DefaultSessionSignalBus : SessionSignalBus {
+    private val lock = Any()
+    private val mutableHints = MutableStateFlow<Map<String, String>>(emptyMap())
+    override val hints: StateFlow<Map<String, String>> = mutableHints.asStateFlow()
+
+    override fun publish(publisherId: String, entries: Map<String, String>) {
+        if (entries.isEmpty()) return
+        synchronized(lock) {
+            val current = mutableHints.value
+            var changed = false
+            val next = LinkedHashMap<String, String>(current)
+            for ((rawKey, rawValue) in entries) {
+                val key = rawKey.trim()
+                val value = rawValue.trim()
+                if (key.isEmpty() || value.isEmpty()) continue
+                if (next[key].isNullOrBlank()) {
+                    next[key] = value
+                    changed = true
+                }
+            }
+            if (changed) {
+                mutableHints.value = next.toMap()
+            }
+        }
+    }
+}
 
 /** 播放器向扩展插件公开的不可变媒体技术摘要（零 Media3/MPV 内部类型泄漏）。 */
 data class ExtensionMediaInfo(
@@ -159,8 +230,8 @@ data class MediaPlaybackContext(
     val metadataBag: PlaybackMetadataBag = PlaybackMetadataBag(sourceProviderId = sourceProviderId),
     val logicalPath: String = "",
     val siblingFileNames: List<String> = emptyList(),
-    val computePrefixMd5AndSize: suspend (maxBytes: Long) -> MediaPrefixHashResult? = { null },
-    val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> ByteArray? = { _, _ -> null },
+    val streamMediaWindow: MediaWindowStreamer = MediaWindowStreamer { _, _, _ -> null },
+    val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> SidecarFile? = { _, _ -> null },
 ) {
     override fun toString(): String =
         "MediaPlaybackContext(mediaKey=$mediaKey, fileName=$fileName, urlOrPath=<redacted>, " +
@@ -266,10 +337,22 @@ private val DEFAULT_FULL_BRIGHTNESS_FLOW: StateFlow<Float> =
     MutableStateFlow(1.0f).asStateFlow()
 private val DEFAULT_NULL_MEDIA_INFO_FLOW: StateFlow<ExtensionMediaInfo?> =
     MutableStateFlow<ExtensionMediaInfo?>(null).asStateFlow()
+private val EMPTY_SESSION_SIGNAL_BUS: SessionSignalBus = object : SessionSignalBus {
+    override val hints: StateFlow<Map<String, String>> = MutableStateFlow<Map<String, String>>(emptyMap()).asStateFlow()
+    override fun publish(publisherId: String, entries: Map<String, String>) {}
+}
 
 interface ExtensionPlayerSession {
     val context: Context
     val media: MediaPlaybackContext
+    /** 跨扩展会话内只读线索总线（热切播放引擎时保留，切集时重建）。 */
+    val signalBus: SessionSignalBus
+        get() = EMPTY_SESSION_SIGNAL_BUS
+    /** 会话级摘要单飞记忆化（仅缓存几十字节 hex + 总大小；返回 null 或失败时自动驱逐以便重试）。 */
+    suspend fun getOrComputeFingerprint(
+        cacheKey: String,
+        compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
+    ): MediaFingerprintResult? = compute(media.streamMediaWindow)
     /** 高频播放进度流（毫秒），禁止并入 PlaybackStatusSnapshot。 */
     val positionMs: StateFlow<Long>
     /** 低频状态快照流。 */
@@ -374,6 +457,8 @@ data class ExtensionBackupData(
 interface PlayerExtension {
     val id: String
     val displayName: String
+    /** 确定性排序优先级（数值越小越靠前，用于控制栏/设置页稳定排序与 TV 首焦定位）。 */
+    val priority: Int get() = 100
     /** 供 TV 左侧设置栏等窄槽位展示的短名称（默认回退 [displayName]）。 */
     val shortDisplayName: String get() = displayName
 
@@ -438,7 +523,11 @@ object PlayerExtensionHost {
         val cleanId = validateExtensionId(extension.id)
         synchronized(this) {
             if (extensionsList.any { it.id == cleanId }) return false
-            extensionsList.add(extension)
+            val sorted = (extensionsList + extension).sortedWith(
+                compareBy<PlayerExtension>({ it.priority }, { it.id }),
+            )
+            extensionsList.clear()
+            extensionsList.addAll(sorted)
             _extensions.value = extensionsList.toList()
             return true
         }
@@ -450,7 +539,7 @@ object PlayerExtensionHost {
 
     /**
      * 通过标准 [ServiceLoader] 从 `META-INF/services/...PlayerExtension` 发现并注册插件，
-     * 使 `:androidApp` 宿主与 `:plugin-anime` 及第三方插件保持零编译期耦合。
+     * 使 `:androidApp` 宿主与 `:ext-*` 及第三方插件保持零编译期耦合。
      */
     fun discoverAndRegister(
         classLoader: ClassLoader = PlayerExtension::class.java.classLoader ?: ClassLoader.getSystemClassLoader(),
@@ -554,6 +643,8 @@ object PlayerExtensionHost {
                 ext.initialize(scoped)
             }.onSuccess {
                 initializedIds.add(ext.id)
+            }.onFailure { err ->
+                runCatching { android.util.Log.w("UvUExtHost", "Extension initialize failed (${ext.id}): ${err.javaClass.simpleName}") }
             }
         }
         _initialized.value = true
@@ -615,7 +706,11 @@ object PlayerExtensionHost {
         defaultServicesProvider?.let { provider -> ensureInitialized { provider(appContext) } }
         val result = LinkedHashMap<String, ExtensionBackupData>()
         for (ext in extensionsList) {
-            val payload = runSuspendCatching { ext.exportBackupData(includeSecrets) }.getOrNull()
+            val payload = runSuspendCatching { ext.exportBackupData(includeSecrets) }
+                .onFailure { err ->
+                    runCatching { android.util.Log.w("UvUExtHost", "Extension backup export failed (${ext.id}): ${err.javaClass.simpleName}") }
+                }
+                .getOrNull()
             if (payload != null) {
                 result[ext.id] = payload
             }
@@ -627,12 +722,18 @@ object PlayerExtensionHost {
         context: Context,
         dataByExtId: Map<String, ExtensionBackupData>,
         includeSecrets: Boolean,
-    ) {
+    ): Int {
         val appContext = context.applicationContext
         defaultServicesProvider?.let { provider -> ensureInitialized { provider(appContext) } }
+        var restoredCount = 0
         for (ext in extensionsList) {
             val payload = dataByExtId[ext.id] ?: continue
             runSuspendCatching { ext.importBackupData(payload, includeSecrets) }
+                .onSuccess { restoredCount++ }
+                .onFailure { err ->
+                    runCatching { android.util.Log.w("UvUExtHost", "Extension backup import failed (${ext.id}): ${err.javaClass.simpleName}") }
+                }
         }
+        return restoredCount
     }
 }

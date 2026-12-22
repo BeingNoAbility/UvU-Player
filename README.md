@@ -39,8 +39,8 @@
 - **面向电视大屏的交互**：全站支持遥控器方向键，设置页分为清晰的 5 大类；对于精简掉系统文件选择器的电视盒子，也能直接添加并浏览本地路径。
 
 ### 两个 Android 构建版本
-- **完整版（`full`）**：播放器 + 弹幕与 Bangumi 评论插件。自动结合文件特征与目录结构匹配弹幕和番剧单集评论/条目长评，支持楼中楼展开、剧透折叠、手动搜番换绑以及配置可选 HTTP/SOCKS5 网络代理。
-- **纯净版（`pure`）**：纯播放器，编译与运行阶段均不包含弹幕、评论插件及对应网络匹配功能。
+- **完整版（`full`）**：播放器 + 独立弹幕扩展（`:ext-danmaku`）与独立评论扩展（`:ext-comment`），默认装配纯 JVM 弹弹 play 弹幕源（`:source-dandanplay`）与 Bangumi 评论源（`:source-bangumi`）。自动结合文件流式指纹与目录结构匹配弹幕与评论，支持楼中楼展开、剧透折叠、手动搜番/置空换绑以及可选 HTTP/SOCKS5 网络代理。
+- **纯净版（`pure`）**：纯播放器，编译与运行阶段均不包含弹幕、评论扩展及任何第三方数据源。
 
 ---
 
@@ -56,19 +56,24 @@
 <details>
 <summary>展开查看模块划分、插件架构与构建入口</summary>
 
-### 仓库模块
+### 仓库模块（9 模块零耦合拓扑）
 
 | 目录 | 职责 |
 |---|---|
-| `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、零重复 C11 JNI 桥（复用 AAR 内 FFmpeg 9.0.2 / `libass 0.17.5` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、手机与 TV UI、`PlayerExtension` SPI |
-| `plugin-anime-core/` | 纯 JVM 插件核心：弹弹 play 匹配签名、结构化媒体身份提取、Bangumi 归因与 BBCode 解析、弹幕防碰撞布局与预处理 |
-| `plugin-anime/` | Android 扩展插件：通过 `ServiceLoader` 动态注入的弹幕（Atlas 渲染）与 Bangumi 评论抽屉 |
+| `player-core-spi/` | 100% 领域无关的播放器扩展与媒体源契约（`PlayerExtension`、`MediaSourceProvider`、流式窗口读取、单飞摘要记忆化、`SessionSignalBus`） |
+| `player-core-ui-kit/` | 手机 / 10-Foot TV 共用 Material 3 UI 与 D-Pad 焦点组件库 |
+| `player-core/` | 纯净播放器内核：Media3 主核 + 瘦身 `libmpv` 兼容核、C11 JNI 桥（复用 Maven Central `libmpv:1.1.0` 内 FFmpeg 9.0.2 / `libass 0.17.5` + MIT `libdovi`）、独立字幕引擎、SMB/WebDAV/本地媒体源、SQLDelight 播放记录、加密备份、TV 扫码助手与手机/TV 界面 |
+| `ext-source-spi/` | 纯 JVM 多源弹幕/评论契约与声明式设置 Schema（零 Android 依赖、零具体平台耦合） |
+| `ext-danmaku/` | 通用弹幕扩展宿主（`PlayerExtension`）：Atlas 渲染引擎、内置本地旁挂弹幕源、多源优先级回落调度与能力自适应 UI |
+| `ext-comment/` | 通用评论扩展宿主（`PlayerExtension`）：单活多源切换、防 SSRF 流式图片管道、双粒度评论面板与声明式设置 |
+| `source-dandanplay/` | 纯 JVM 弹弹 play 弹幕源实现（`ServiceLoader` 装配） |
+| `source-bangumi/` | 纯 JVM Bangumi 评论源实现（`ServiceLoader` 装配） |
 | `androidApp/` | Android & Android TV 应用壳工程（`full` / `pure` 双构建变体，`minSdk = 26`，`arm64-v8a` + `armeabi-v7a`） |
-| `spec/` & `scripts/` | 插件 SPI / 设置 JSON Schema、黄金回归测试夹具、`check-contracts.sh` 契约校验脚本、`verify-libmpv-aar.sh` 原生制品门禁与 `adb-debug.py` 真机调试 CLI |
+| `spec/` & `scripts/` | 插件 SPI / 扩展设置 JSON Schema、黄金回归测试夹具、`check-contracts.sh` 9 模块零耦合门禁、`verify-libmpv-aar.sh` 原生制品门禁与 `adb-debug.py` 真机调试 CLI |
 
 ### 架构要点
-- `:player-core` 与 `:plugin-anime` 无编译期耦合，`:androidApp` 通过 `PlayerExtension` SPI + `ServiceLoader` 动态挂载插件。
-- `spec/schemas/` 与 `spec/fixtures/` 配合 `./scripts/check-contracts.sh` 守卫 Android 插件 SPI、 canonical 设置边界与核心匹配/解析回归基线。
+- `:player-core*` 零依赖任何 `:ext-*` / `:source-*`，`:ext-danmaku` 与 `:ext-comment` 互不依赖且源码零耦合具体平台，`:androidApp` 在 `full` 变体通过 `ServiceLoader` 动态装配全部扩展与数据源，第三方弹幕源/评论源可直接平级接入。
+- `spec/schemas/` 与 `spec/fixtures/` 配合 `./scripts/check-contracts.sh` 守卫 9 模块零耦合边界、SPI `@Composable` R8 安全门禁、Schema 投影与核心匹配/解析回归基线。
 - 详细编译环境、Android Release 签名、`libmpv` 双 ABI 校验及测试命令请查阅 [BUILD.md](BUILD.md)。
 
 </details>

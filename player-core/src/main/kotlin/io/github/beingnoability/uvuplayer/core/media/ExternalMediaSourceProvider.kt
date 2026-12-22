@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
+import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.local.LocalMediaSourceSupport
 
 /**
@@ -34,15 +35,19 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         )
     }
 
-    override suspend fun computePrefixMd5AndSize(
+    override suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = LocalMediaSourceSupport.computePrefixMd5AndSize(
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = LocalMediaSourceSupport.streamMediaWindow(
         context = context,
         rawUriOrPath = media.contentUri ?: media.url,
         hintSize = media.fileSizeBytes,
+        offset = offset,
         maxBytes = maxBytes,
+        onChunk = onChunk,
     )
 
     override suspend fun listSiblingSubtitles(

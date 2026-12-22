@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cm_ep_chip_sp" translatable="false">[SP] %1$s ▾</string>
+
+    <!-- Common -->
+    <string name="cm_done">Done</string>
+    <string name="cm_close">Close</string>
+    <string name="cm_cancel">Cancel</string>
+    <string name="cm_save">Save</string>
+    <string name="cm_search">Search</string>
+    <string name="cm_retry">Retry</string>
+    <string name="cm_edit">Edit</string>
+    <string name="cm_expand">Expand</string>
+    <string name="cm_collapse">Collapse</string>
+    <string name="cm_unknown_error">Unknown error</string>
+    <string name="cm_secret_show">Show</string>
+    <string name="cm_secret_hide">Hide</string>
+
+    <!-- Extension metadata & cache bucket -->
+    <string name="cm_ext_display_name">Comments</string>
+    <string name="cm_ext_short_name">Comments</string>
+    <string name="cm_cache_bucket_title">Comment Match &amp; Image Cache</string>
+    <string name="cm_cache_bucket_subtitle">Comment subject bindings and in-memory image cache</string>
+
+    <!-- Player control actions -->
+    <string name="cm_action_comments">Comments</string>
+    <string name="cm_action_comments_short">Comments</string>
+
+    <!-- Toasts -->
+    <string name="cm_toast_bound">Bound %1$s comments: %2$s</string>
+    <string name="cm_toast_bind_failed">Failed to bind comment subject</string>
+    <string name="cm_toast_cleared">Set to no comments for this episode</string>
+    <string name="cm_toast_reset_auto">Restoring automatic comment match…</string>
+
+    <!-- Panel header & states -->
+    <string name="cm_panel_title">Comments</string>
+    <string name="cm_count_short">%1$d posts</string>
+    <string name="cm_sort_default">Default</string>
+    <string name="cm_sort_hot">Hot</string>
+    <string name="cm_sort_latest">Latest</string>
+    <string name="cm_sort_top_rated">Top</string>
+    <string name="cm_load_index_failed">Failed to load episode index</string>
+    <string name="cm_load_comments_failed">Failed to load comments</string>
+    <string name="cm_likes">Likes %1$d</string>
+    <string name="cm_reply_to">Reply @%1$s</string>
+    <string name="cm_collapse_replies">Hide replies</string>
+    <string name="cm_expand_replies">Show %1$d more replies</string>
+    <string name="cm_avatar_cd">%1$s\'s avatar</string>
+    <string name="cm_anonymous_user">Anonymous</string>
+    <string name="cm_no_episode_index">No episode index available on %1$s</string>
+    <string name="cm_episode_unmapped">Could not locate this episode automatically. Tap Episodes above to pick one.</string>
+    <string name="cm_comments_empty">No comments yet</string>
+    <string name="cm_all_shown">Showing all %1$d comments</string>
+    <string name="cm_load_more">Load More</string>
+    <string name="cm_cd_change_subject">Change %1$s comment subject</string>
+    <string name="cm_cd_refresh">Refresh comments</string>
+    <string name="cm_cd_close_drawer">Close comments drawer</string>
+    <string name="cm_cd_collapse">Collapse comments</string>
+    <string name="cm_cd_expand">Expand comments</string>
+    <string name="cm_identifying">Identifying title…</string>
+    <string name="cm_manual_bind">Bind Manually</string>
+    <string name="cm_no_subject_linked">No %1$s subject linked yet</string>
+    <string name="cm_cleared_summary">Set to no comments</string>
+    <string name="cm_cleared_body">Manually set to no comments. Auto-matching is paused for this episode.</string>
+    <string name="cm_search_and_bind">Search &amp; Bind Subject</string>
+    <string name="cm_pick_episode_title">Select %1$s Episode</string>
+    <string name="cm_pick_source_title">Select Comment Source</string>
+    <string name="cm_ep_chip_unmatched">Unmatched · Episodes ▾</string>
+    <string name="cm_ep_chip_normal">Ep %1$s ▾</string>
+    <string name="cm_ep_row_normal">Ep %1$s</string>
+    <string name="cm_episode_number_short">Ep %1$s</string>
+    <string name="cm_attribution_conflict">%1$s (multiple candidates, tap edit)</string>
+    <string name="cm_time_unknown">Unknown time</string>
+    <string name="cm_time_just_now">Just now</string>
+    <string name="cm_time_minutes_ago">%1$dm ago</string>
+    <string name="cm_time_hours_ago">%1$dh ago</string>
+    <string name="cm_time_days_ago">%1$dd ago</string>
+
+    <!-- Subject picker dialog -->
+    <string name="cm_picker_title_with_id">Change %1$s Subject (Name or ID)</string>
+    <string name="cm_picker_title">Change %1$s Subject</string>
+    <string name="cm_picker_label_with_id">Title or Subject ID</string>
+    <string name="cm_picker_label">Title</string>
+    <string name="cm_picker_no_results">No matching %1$s subjects found</string>
+    <string name="cm_picker_search_failed">Query failed: %1$s</string>
+    <string name="cm_picker_episode_count">%1$d eps</string>
+    <string name="cm_clear_action">Set to None</string>
+    <string name="cm_reset_auto_action">Reset to Auto</string>
+
+    <!-- Rich text & image preview -->
+    <string name="cm_rt_invalid_image">[Invalid image]</string>
+    <string name="cm_rt_blocked_image">[Image blocked]</string>
+    <string name="cm_rt_image">[Image]</string>
+    <string name="cm_rt_remote_image">[Remote image]</string>
+    <string name="cm_rt_spoiler_show">Tap to reveal spoiler</string>
+    <string name="cm_rt_spoiler_show_bracketed">[Tap to reveal spoiler]</string>
+    <string name="cm_rt_spoiler_hide">[Hide spoiler]</string>
+    <string name="cm_rt_emoji_cd">Emoji %1$s</string>
+    <string name="cm_rt_image_failed">Image failed to load. Tap to retry</string>
+    <string name="cm_rt_image_click">Tap to load external image · %1$s</string>
+    <string name="cm_rt_image_decode_failed">Image decode failed. Tap to retry</string>
+    <string name="cm_rt_image_cd">Comment image</string>
+    <string name="cm_preview_title">Comment Image Preview</string>
+    <string name="cm_preview_cd">Full-size comment image</string>
+    <string name="cm_save_success">Saved: %1$s</string>
+    <string name="cm_save_failed">Save failed: %1$s</string>
+    <string name="cm_saving">Saving…</string>
+    <string name="cm_save_to_gallery">Save to Gallery</string>
+
+    <!-- Settings -->
+    <string name="cm_settings_summary_disabled">Disabled</string>
+    <string name="cm_settings_summary_tv">Enabled · %1$d sources</string>
+    <string name="cm_settings_summary_expanded">Portrait expanded · %1$d sources</string>
+    <string name="cm_settings_summary_collapsed">Portrait collapsed · %1$d sources</string>
+    <string name="cm_settings_enable_title">Enable Comments</string>
+    <string name="cm_settings_enable_subtitle">Load attribution and comments from enabled comment sources</string>
+    <string name="cm_settings_portrait_expanded_title">Expand Comments in Portrait by Default</string>
+    <string name="cm_settings_portrait_expanded_subtitle">When off, portrait playback starts collapsed with video centered</string>
+    <string name="cm_settings_sources_title">Comment Sources</string>
+    <string name="cm_settings_sources_summary">Single active source per playback; switch freely when multiple are enabled</string>
+    <string name="cm_settings_default_badge">Default</string>
+    <string name="cm_settings_set_default">Set Default</string>
+    <string name="cm_settings_source_saved">Saved %1$s settings</string>
+    <string name="cm_settings_proxy_title">Optional Comment Network Proxy</string>
+    <string name="cm_settings_proxy_direct_subtitle">Direct (applies only to comment sources, not SMB/WebDAV)</string>
+    <string name="cm_settings_proxy_direct">Direct</string>
+    <string name="cm_settings_proxy_enabled">Enabled</string>
+    <string name="cm_settings_proxy_dialog_desc">Applies only to comment sources and images. Supports http://host:port or socks5://host:port (no user:pass@).</string>
+    <string name="cm_settings_proxy_dialog_label">Proxy URL</string>
+    <string name="cm_settings_proxy_dialog_placeholder">e.g. http://127.0.0.1:7890</string>
+    <string name="cm_settings_proxy_invalid">Invalid format: only credential-free http://host:port or socks5://host:port is supported</string>
+    <string name="cm_settings_proxy_cleared">Comment proxy cleared</string>
+    <string name="cm_settings_proxy_saved">Comment proxy enabled: %1$s</string>
+</resources>

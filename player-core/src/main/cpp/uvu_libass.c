@@ -143,7 +143,9 @@ typedef struct {
     int sec_glyph_cache_max;
     int sec_bitmap_cache_mb;
 
-    /* Cached font settings so lazy secondary_renderer initializes identically. */
+    /* Cached cache limits & font settings so primary/secondary renderer re-init identically. */
+    int pri_glyph_cache_max;
+    int pri_bitmap_cache_mb;
     char *font_config_path;
     char *default_font_path;
     char *default_font_family;
@@ -159,6 +161,22 @@ typedef struct {
     int margin_r;
     int use_margins;
     double par;
+
+    /* Cached primary style override (re-applied when nativeClearFonts recreates primary renderer). */
+    int pri_style_configured;
+    int pri_override_mode;
+    double pri_font_scale;
+    char *pri_font_name;
+    double pri_font_size;
+    uint32_t pri_primary_color;
+    uint32_t pri_outline_color;
+    uint32_t pri_back_color;
+    int pri_bold;
+    double pri_outline;
+    double pri_shadow;
+    int pri_border_style;
+    int pri_margin_v;
+    double pri_line_position;
 
     /* Cached secondary style override (re-applied when secondary_renderer lazily initializes). */
     int sec_style_configured;
@@ -390,6 +408,8 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
     ctx->last_dimmer = 1.0f;
     ctx->force_next_render = 1;
     /* Cap secondary renderer cache strictly on 32-bit constrained TV (512 glyphs / 4 MiB). */
+    ctx->pri_glyph_cache_max = glyphCacheMax;
+    ctx->pri_bitmap_cache_mb = bitmapCacheMb;
     ctx->sec_glyph_cache_max = (glyphCacheMax > 0 && glyphCacheMax <= 1024) ? 512 : 1024;
     ctx->sec_bitmap_cache_mb = (bitmapCacheMb > 0 && bitmapCacheMb <= 8) ? 4 : 8;
 
@@ -515,7 +535,71 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
     JNIEnv *env, jclass clazz, jlong handle) {
     UvuAssCtx *ctx = (UvuAssCtx *) (intptr_t) handle;
     if (!ctx || !ctx->lib || !ensure_ass_api()) return;
+
+    /* ass.h contract: ass_clear_fonts() is ONLY safe after all ASS_Track and ASS_Renderer
+     * instances tied to ctx->lib have been destroyed. Free tracks & renderers first, clear fonts,
+     * then rebuild the primary renderer with cached cache limits, fonts, geometry, and style. */
+    if (ctx->secondary_track) {
+        g_ass.ass_free_track(ctx->secondary_track);
+        ctx->secondary_track = NULL;
+    }
+    if (ctx->secondary_renderer) {
+        g_ass.ass_renderer_done(ctx->secondary_renderer);
+        ctx->secondary_renderer = NULL;
+    }
+    if (ctx->track) {
+        g_ass.ass_free_track(ctx->track);
+        ctx->track = NULL;
+    }
+    if (ctx->renderer) {
+        g_ass.ass_renderer_done(ctx->renderer);
+        ctx->renderer = NULL;
+    }
+
     g_ass.ass_clear_fonts(ctx->lib);
+
+    ASS_Renderer *rebuilt = g_ass.ass_renderer_init(ctx->lib);
+    if (rebuilt) {
+        g_ass.ass_set_hinting(rebuilt, ASS_HINTING_NONE);
+        if (ctx->pri_glyph_cache_max > 0 || ctx->pri_bitmap_cache_mb > 0) {
+            g_ass.ass_set_cache_limits(rebuilt, ctx->pri_glyph_cache_max, ctx->pri_bitmap_cache_mb);
+        }
+        g_ass.ass_set_fonts(
+            rebuilt,
+            ctx->default_font_path,
+            ctx->default_font_family ? ctx->default_font_family : "sans-serif",
+            ctx->font_config_path ? ASS_FONTPROVIDER_FONTCONFIG : ASS_FONTPROVIDER_AUTODETECT,
+            ctx->font_config_path,
+            1
+        );
+        apply_geometry_to_renderer(rebuilt, ctx);
+        if (ctx->pri_style_configured) {
+            apply_style_to_renderer(
+                rebuilt,
+                ctx->pri_override_mode,
+                ctx->pri_font_scale,
+                ctx->pri_font_name,
+                ctx->pri_font_size,
+                ctx->pri_primary_color,
+                ctx->pri_outline_color,
+                ctx->pri_back_color,
+                ctx->pri_bold,
+                ctx->pri_outline,
+                ctx->pri_shadow,
+                ctx->pri_border_style,
+                ctx->pri_margin_v,
+                ctx->pri_line_position
+            );
+        }
+        ctx->renderer = rebuilt;
+    } else {
+        LOGE("ass_renderer_init failed after ass_clear_fonts");
+    }
+
+    ctx->has_content = 0;
+    ctx->last_x0 = ctx->last_y0 = ctx->last_x1 = ctx->last_y1 = 0;
+    ctx->last_render_primary = 0;
+    ctx->last_render_secondary = 0;
     ctx->force_next_render = 1;
 }
 
@@ -578,21 +662,35 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
     if (!ctx || !ctx->renderer || !ensure_ass_api()) return;
 
     const char *font_name = jFontName ? (*env)->GetStringUTFChars(env, jFontName, NULL) : NULL;
+    ctx->pri_style_configured = 1;
+    ctx->pri_override_mode = mode;
+    ctx->pri_font_scale = fontScale;
+    replace_cstr(&ctx->pri_font_name, font_name);
+    ctx->pri_font_size = fontSize;
+    ctx->pri_primary_color = (uint32_t) primaryColorRgba;
+    ctx->pri_outline_color = (uint32_t) outlineColorRgba;
+    ctx->pri_back_color = (uint32_t) backColorRgba;
+    ctx->pri_bold = bold ? 1 : 0;
+    ctx->pri_outline = outline;
+    ctx->pri_shadow = shadow;
+    ctx->pri_border_style = borderStyle;
+    ctx->pri_margin_v = marginV;
+    ctx->pri_line_position = linePosition;
     apply_style_to_renderer(
         ctx->renderer,
-        mode,
-        fontScale,
-        font_name,
-        fontSize,
-        (uint32_t) primaryColorRgba,
-        (uint32_t) outlineColorRgba,
-        (uint32_t) backColorRgba,
-        bold ? 1 : 0,
-        outline,
-        shadow,
-        borderStyle,
-        marginV,
-        linePosition
+        ctx->pri_override_mode,
+        ctx->pri_font_scale,
+        ctx->pri_font_name,
+        ctx->pri_font_size,
+        ctx->pri_primary_color,
+        ctx->pri_outline_color,
+        ctx->pri_back_color,
+        ctx->pri_bold,
+        ctx->pri_outline,
+        ctx->pri_shadow,
+        ctx->pri_border_style,
+        ctx->pri_margin_v,
+        ctx->pri_line_position
     );
     if (font_name) (*env)->ReleaseStringUTFChars(env, jFontName, font_name);
     ctx->force_next_render = 1;
@@ -846,9 +944,16 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
         AndroidBitmapInfo info;
         void *pixels = NULL;
         if (AndroidBitmap_getInfo(env, bitmap, &info) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
             AndroidBitmap_lockPixels(env, bitmap, &pixels) == ANDROID_BITMAP_RESULT_SUCCESS && pixels) {
-            if (ctx->has_content) {
-                clear_bitmap_rect((uint8_t *) pixels, info.stride, ctx->last_x0, ctx->last_y0, ctx->last_x1, ctx->last_y1);
+            int bmp_w = (int) info.width;
+            int bmp_h = (int) info.height;
+            if (ctx->has_content && !forced) {
+                int cx0 = ctx->last_x0 < 0 ? 0 : (ctx->last_x0 > bmp_w ? bmp_w : ctx->last_x0);
+                int cy0 = ctx->last_y0 < 0 ? 0 : (ctx->last_y0 > bmp_h ? bmp_h : ctx->last_y0);
+                int cx1 = ctx->last_x1 < 0 ? 0 : (ctx->last_x1 > bmp_w ? bmp_w : ctx->last_x1);
+                int cy1 = ctx->last_y1 < 0 ? 0 : (ctx->last_y1 > bmp_h ? bmp_h : ctx->last_y1);
+                clear_bitmap_rect((uint8_t *) pixels, info.stride, cx0, cy0, cx1, cy1);
             } else {
                 memset(pixels, 0, (size_t) info.stride * info.height);
             }
@@ -1285,6 +1390,7 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuLibAssBridge_native
     free(ctx->font_config_path);
     free(ctx->default_font_path);
     free(ctx->default_font_family);
+    free(ctx->pri_font_name);
     free(ctx->sec_font_name);
     free(ctx->gl_quads);
     free(ctx->gl_atlas);

@@ -10,28 +10,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 零 OOM 流式前缀哈希提供者：
+ * 零 OOM 流式媒体窗口提供者：
  * 统一通过 [MediaSourceRegistry] 委托给对应 `providerId` 的媒体源实现，
- * 消除核心层对具体 WebDAV / SMB 仓库的硬编码分支。
+ * 供扩展按需流式计算任意偏移窗口的摘要（MD5 / OpenSubtitles 尾 64 KiB 等），零 16 MiB 连续堆分配。
  */
 class StreamPrefixHashProvider(
     private val context: Context? = null,
     private val registry: MediaSourceRegistryStore? = null,
 ) {
-    suspend fun computePrefixMd5AndSize(
+    suspend fun streamMediaWindow(
         media: PlayableMedia,
-        maxBytes: Long = PREFIX_HASH_MAX_BYTES,
-    ): MediaPrefixHashResult? = withContext(Dispatchers.IO) {
-        if (maxBytes <= 0L) return@withContext null
+        offset: Long,
+        maxBytes: Long,
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = withContext(Dispatchers.IO) {
+        val bounded = maxBytes.coerceAtMost(MEDIA_WINDOW_MAX_BYTES)
+        if (bounded <= 0L) return@withContext null
         try {
             val provider = if (registry != null) {
                 registry.find(media.providerId)
             } else {
                 MediaSourceRegistry.find(media.providerId)
             } ?: return@withContext null
-            provider.computePrefixMd5AndSize(context, media, maxBytes)?.let { hash ->
-                MediaPrefixHashResult(sizeBytes = hash.sizeBytes, prefixMd5Hex = hash.prefixMd5Hex)
-            }
+            provider.streamMediaWindow(context, media, offset, bounded, onChunk)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {

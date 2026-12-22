@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dm_area_quarter" translatable="false">1/4</string>
+
+    <!-- Common -->
+    <string name="dm_done">Done</string>
+    <string name="dm_close">Close</string>
+    <string name="dm_cancel">Cancel</string>
+    <string name="dm_save">Save</string>
+    <string name="dm_search">Search</string>
+    <string name="dm_confirm">Confirm</string>
+    <string name="dm_auto">Auto</string>
+    <string name="dm_set">Set</string>
+    <string name="dm_edit">Edit</string>
+    <string name="dm_move_up">Move up</string>
+    <string name="dm_move_down">Move down</string>
+    <string name="dm_unknown_error">Unknown error</string>
+
+    <!-- Extension metadata & cache bucket -->
+    <string name="dm_ext_display_name">Danmaku</string>
+    <string name="dm_ext_short_name">Danmaku</string>
+    <string name="dm_cache_bucket_title">Danmaku Match Cache</string>
+    <string name="dm_cache_bucket_subtitle">Auto-match and manual danmaku bindings (re-matches automatically after clearing)</string>
+
+    <!-- Player control actions -->
+    <string name="dm_action_hide">Hide Danmaku</string>
+    <string name="dm_action_show">Show Danmaku</string>
+    <string name="dm_action_short_on">Danmaku On</string>
+    <string name="dm_action_short_off">Danmaku Off</string>
+    <string name="dm_action_settings">Danmaku Settings</string>
+
+    <!-- Toasts -->
+    <string name="dm_toast_enabled">Danmaku enabled</string>
+    <string name="dm_toast_disabled">Danmaku disabled</string>
+    <string name="dm_toast_sidecar_loaded">Loaded sidecar danmaku (%1$d)</string>
+    <string name="dm_toast_loaded_cache">Danmaku loaded from cache (%1$s)</string>
+    <string name="dm_toast_matched_folder">Danmaku matched via folder binding (%1$s)</string>
+    <string name="dm_toast_matched_source">Danmaku matched via %1$s (%2$s)</string>
+    <string name="dm_toast_matched_rescue">Danmaku matched via session hints (%1$s)</string>
+    <string name="dm_toast_rate_limited">Danmaku source rate-limited</string>
+    <string name="dm_toast_rate_limited_retry">Danmaku source rate-limited (retry in ~%1$ds)</string>
+    <string name="dm_toast_auth_failed">Danmaku source authentication failed. Check source settings.</string>
+    <string name="dm_toast_network_error">Danmaku network error. Try manual match later.</string>
+    <string name="dm_toast_no_match">No danmaku matched automatically</string>
+    <string name="dm_toast_local_loaded">Loaded local danmaku (%1$d)</string>
+    <string name="dm_toast_local_empty">No valid danmaku found in file</string>
+    <string name="dm_toast_manual_matched">Danmaku matched: %1$s</string>
+    <string name="dm_toast_manual_fetch_failed">Failed to fetch danmaku; previous binding unchanged</string>
+    <string name="dm_toast_cleared">Set to no danmaku for this episode</string>
+    <string name="dm_toast_reset_auto">Restoring automatic danmaku match…</string>
+
+    <!-- Quick settings drawer -->
+    <string name="dm_area_half">Half</string>
+    <string name="dm_area_anti_sub">No Subs</string>
+    <string name="dm_area_full">Full</string>
+    <string name="dm_quick_show">Show Danmaku</string>
+    <string name="dm_quick_source_label">Active Source</string>
+    <string name="dm_quick_manual_match">Manual Match</string>
+    <string name="dm_quick_clear">No Danmaku</string>
+    <string name="dm_quick_reset_auto">Auto-Match</string>
+    <string name="dm_quick_import_local">Import Local Danmaku File</string>
+    <string name="dm_quick_opacity">Opacity</string>
+    <string name="dm_quick_font_size">Font Size</string>
+    <string name="dm_quick_scroll_speed">Scroll Speed</string>
+    <string name="dm_quick_display_area">Display Area</string>
+    <string name="dm_quick_time_offset">Episode Time Offset</string>
+    <string name="dm_quick_offset_sync">Sync</string>
+    <string name="dm_quick_official_shift">Source %1$s</string>
+    <string name="dm_quick_filter_types">Blocked Types (highlighted = blocked)</string>
+    <string name="dm_filter_scroll">Scroll</string>
+    <string name="dm_filter_top">Top</string>
+    <string name="dm_filter_bottom">Bottom</string>
+    <string name="dm_filter_colored">Color</string>
+
+    <!-- Match status -->
+    <string name="dm_origin_local">Local</string>
+    <string name="dm_origin_manual">Manual</string>
+    <string name="dm_origin_folder">Folder</string>
+    <string name="dm_origin_external_id">External ID</string>
+    <string name="dm_origin_fingerprint">Fingerprint</string>
+    <string name="dm_origin_search">Title Search</string>
+    <string name="dm_origin_hint">Session Hint</string>
+    <string name="dm_origin_matched">Matched</string>
+    <string name="dm_status_matched_with_ep">%1$s · %2$s %3$s · %4$s · %5$d</string>
+    <string name="dm_status_matched">%1$s · %2$s · %3$s · %4$d</string>
+    <string name="dm_status_cleared">Set to no danmaku · Auto-match paused</string>
+    <string name="dm_status_no_match">No auto-match · Tap Manual Match below</string>
+    <string name="dm_status_network_error">Network error · Check connection or proxy</string>
+    <string name="dm_status_rate_limited">Source rate-limited · Try again later</string>
+    <string name="dm_status_rate_limited_retry">Source rate-limited · Retry in %1$ds</string>
+    <string name="dm_status_auth_error">Authentication failed · Check source credentials</string>
+    <string name="dm_status_matching">Matching danmaku…</string>
+    <string name="dm_status_loaded_count">Loaded %1$d danmaku</string>
+    <string name="dm_status_idle">No danmaku loaded</string>
+
+    <!-- Manual match dialog -->
+    <string name="dm_manual_title_step1">Manual Danmaku Match</string>
+    <string name="dm_manual_title_step2">Select Episode</string>
+    <string name="dm_manual_keyword_label">Search title</string>
+    <string name="dm_manual_direct_id_label">Direct ID or URL</string>
+    <string name="dm_manual_no_results">No matching results found</string>
+    <string name="dm_manual_search_failed">Search failed: %1$s</string>
+    <string name="dm_manual_empty_items">No episodes found</string>
+    <string name="dm_manual_items_failed">Failed to load episodes: %1$s</string>
+    <string name="dm_manual_selected">Selected: %1$s</string>
+    <string name="dm_manual_current">Current</string>
+    <string name="dm_manual_back">Back to Search</string>
+    <string name="dm_manual_clear_action">Set to None</string>
+    <string name="dm_manual_reset_action">Reset to Auto</string>
+    <string name="dm_episode_number_short">Ep %1$s</string>
+    <string name="dm_episode_number_with_title">Ep %1$s  %2$s</string>
+
+    <!-- Settings section -->
+    <string name="dm_settings_summary_disabled">Disabled</string>
+    <string name="dm_settings_summary_on">On by default · %1$d sources</string>
+    <string name="dm_settings_summary_hidden">Hidden by default · %1$d sources</string>
+    <string name="dm_settings_enable_title">Enable Danmaku</string>
+    <string name="dm_settings_enable_subtitle">Auto-match danmaku from enabled sources and local sidecar files</string>
+    <string name="dm_settings_default_show">Show Danmaku by Default</string>
+    <string name="dm_settings_auto_manual">Prompt Manual Match on Failure</string>
+    <string name="dm_settings_show_toast">Show Match Method Toast</string>
+    <string name="dm_settings_style_title">Appearance &amp; Filters</string>
+    <string name="dm_settings_style_summary">Opacity · Merge duplicates · Bold · Keywords · Stroke · Max count</string>
+    <string name="dm_settings_default_opacity">Default Opacity</string>
+    <string name="dm_settings_merge_title">Merge Duplicate Danmaku</string>
+    <string name="dm_settings_merge_subtitle">Collapse identical danmaku within 5s into \"Text ×N\"</string>
+    <string name="dm_settings_bold_title">Bold Text</string>
+    <string name="dm_settings_bold_follow">Following device default (On for TV / Off for phone)</string>
+    <string name="dm_settings_bold_manual">Manually set</string>
+    <string name="dm_settings_keywords_title">Blocked Keywords</string>
+    <string name="dm_settings_keywords_empty">None (comma-separated, case-insensitive)</string>
+    <string name="dm_settings_keywords_count">%1$d set</string>
+    <string name="dm_settings_keywords_dialog_title">Blocked Keywords</string>
+    <string name="dm_settings_keywords_dialog_label">Keywords (comma-separated)</string>
+    <string name="dm_settings_keywords_dialog_placeholder">e.g. spoiler, spam</string>
+    <string name="dm_settings_keywords_cleared">Cleared blocked keywords</string>
+    <string name="dm_settings_keywords_saved">Saved %1$d blocked keywords</string>
+    <string name="dm_settings_stroke_title">Default Stroke Width</string>
+    <string name="dm_settings_stroke_none">None</string>
+    <string name="dm_settings_max_title">Max On-Screen Danmaku</string>
+    <string name="dm_settings_max_count">%1$d</string>
+    <string name="dm_settings_sources_title">Danmaku Sources &amp; Priority</string>
+    <string name="dm_settings_sources_summary">Sources are tried in order; first match wins</string>
+    <string name="dm_settings_source_configured">Configured</string>
+    <string name="dm_settings_source_unconfigured">Needs setup</string>
+    <string name="dm_settings_source_saved">Saved %1$s settings</string>
+    <string name="dm_settings_proxy_title">Optional Danmaku Network Proxy</string>
+    <string name="dm_settings_proxy_direct_subtitle">Direct (applies only to danmaku sources, not SMB/WebDAV)</string>
+    <string name="dm_settings_proxy_direct">Direct</string>
+    <string name="dm_settings_proxy_enabled">Enabled</string>
+    <string name="dm_settings_proxy_dialog_desc">Applies only to danmaku network sources. Supports http://host:port or socks5://host:port (no user:pass@). Leave blank for direct.</string>
+    <string name="dm_settings_proxy_dialog_label">Proxy URL</string>
+    <string name="dm_settings_proxy_dialog_placeholder">e.g. http://127.0.0.1:7890</string>
+    <string name="dm_settings_proxy_invalid">Invalid format: only credential-free http://host:port or socks5://host:port is supported</string>
+    <string name="dm_settings_proxy_cleared">Danmaku proxy cleared</string>
+    <string name="dm_settings_proxy_saved">Danmaku proxy enabled: %1$s</string>
+    <string name="dm_secret_show">Show</string>
+    <string name="dm_secret_hide">Hide</string>
+</resources>

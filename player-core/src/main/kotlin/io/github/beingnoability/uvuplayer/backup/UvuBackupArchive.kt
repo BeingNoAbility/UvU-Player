@@ -60,7 +60,8 @@ private const val AES_KEY_BITS = 256
 private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val GCM_TAG_BITS = 128
-private const val MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
+const val UVU_BACKUP_MAX_ARCHIVE_BYTES: Int = 16 * 1024 * 1024
+private const val MAX_ARCHIVE_BYTES = UVU_BACKUP_MAX_ARCHIVE_BYTES
 private const val MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 
 class InvalidBackupPassphraseException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -364,8 +365,10 @@ class UvuBackupManager(
     private val pinnedFolderRepository: PinnedFolderRepository,
     private val playbackRecordRepository: PlaybackRecordRepository,
     private val exportExtensions: suspend (Boolean) -> Map<String, ExtensionBackupData> = { emptyMap() },
-    private val importExtensions: suspend (Map<String, ExtensionBackupData>, Boolean) -> Unit = { _, _ -> },
+    private val importExtensions: suspend (Map<String, ExtensionBackupData>, Boolean) -> Int = { map, _ -> map.size },
     private val onLanguageApplied: (AppLanguage) -> Unit = {},
+    private val progressWriter: io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter? =
+        io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter.default,
 ) {
     suspend fun exportArchive(
         passphrase: String,
@@ -373,6 +376,7 @@ class UvuBackupManager(
     ): ByteArray = withContext(Dispatchers.IO) {
         val chars = passphrase.toCharArray()
         try {
+            progressWriter?.flush()
             settingsRepository.awaitLoaded()
             webDavSettingsStore.awaitLoaded()
             val s = settingsRepository.state.value
@@ -514,28 +518,28 @@ class UvuBackupManager(
                 audioVolumeBoostPercent = bs.audioVolumeBoostPercent.coerceIn(100, 200),
                 nightAudioDrc = bs.nightAudioDrc,
                 tvRefreshRateMode = runCatching { TvRefreshRateMode.valueOf(bs.tvRefreshRateMode) }.getOrDefault(cur.tvRefreshRateMode),
-                hwdec = bs.hwdec.ifBlank { cur.hwdec },
-                audioOutput = bs.audioOutput.ifBlank { cur.audioOutput },
+                hwdec = sanitizeWhitelisted(bs.hwdec, ALLOWED_HWDEC, cur.hwdec),
+                audioOutput = sanitizeWhitelisted(bs.audioOutput, ALLOWED_AUDIO_OUTPUT, cur.audioOutput),
                 cacheSize = bs.cacheSize.coerceIn(16, 512),
                 cacheSecs = bs.cacheSecs.coerceIn(5, 120),
                 perfMonitorOverlay = bs.perfMonitorOverlay,
-                longPressSpeed = bs.longPressSpeed.coerceIn(1.25f, 4f),
-                subtitleFont = bs.subtitleFont,
-                subtitleScale = bs.subtitleScale.coerceIn(0.5f, 2.5f),
-                subtitleColor = bs.subtitleColor.ifBlank { cur.subtitleColor },
-                subtitleBorderSize = bs.subtitleBorderSize.coerceIn(0f, 5f),
+                longPressSpeed = sanitizeFiniteFloat(bs.longPressSpeed, 1.25f, 4f, cur.longPressSpeed),
+                subtitleFont = bs.subtitleFont.take(128),
+                subtitleScale = sanitizeFiniteFloat(bs.subtitleScale, 0.5f, 2.5f, cur.subtitleScale),
+                subtitleColor = bs.subtitleColor.takeIf { HEX_COLOR_REGEX.matches(it) } ?: cur.subtitleColor,
+                subtitleBorderSize = sanitizeFiniteFloat(bs.subtitleBorderSize, 0f, 5f, cur.subtitleBorderSize),
                 subtitleBold = bs.subtitleBold,
-                subtitleStyleOverride = bs.subtitleStyleOverride.ifBlank { cur.subtitleStyleOverride },
+                subtitleStyleOverride = sanitizeWhitelisted(bs.subtitleStyleOverride, ALLOWED_SUB_OVERRIDE, cur.subtitleStyleOverride),
                 subtitlePosition = bs.subtitlePosition.coerceIn(0, 100),
                 subtitleBackgroundBox = bs.subtitleBackgroundBox,
                 secondarySubtitlePosition = bs.secondarySubtitlePosition.coerceIn(0, 100),
-                secondarySubtitleScale = bs.secondarySubtitleScale.coerceIn(0.5f, 1.5f),
-                hdrOverlayBrightness = bs.hdrOverlayBrightness.coerceIn(0.4f, 1.0f),
+                secondarySubtitleScale = sanitizeFiniteFloat(bs.secondarySubtitleScale, 0.5f, 1.5f, cur.secondarySubtitleScale),
+                hdrOverlayBrightness = sanitizeFiniteFloat(bs.hdrOverlayBrightness, 0.4f, 1.0f, cur.hdrOverlayBrightness),
                 extensionOverlayAboveSubtitles = bs.extensionOverlayAboveSubtitles,
                 autoLoadSiblingSubtitle = bs.autoLoadSiblingSubtitle,
-                subtitleLanguagePreference = bs.subtitleLanguagePreference.ifBlank { cur.subtitleLanguagePreference },
-                defaultSubtitleTrackPattern = bs.defaultSubtitleTrackPattern.ifBlank { cur.defaultSubtitleTrackPattern },
-                defaultAudioTrackPattern = bs.defaultAudioTrackPattern.ifBlank { cur.defaultAudioTrackPattern },
+                subtitleLanguagePreference = sanitizeWhitelisted(bs.subtitleLanguagePreference, ALLOWED_SUB_LANG, cur.subtitleLanguagePreference),
+                defaultSubtitleTrackPattern = sanitizeTrackPattern(bs.defaultSubtitleTrackPattern, cur.defaultSubtitleTrackPattern),
+                defaultAudioTrackPattern = sanitizeTrackPattern(bs.defaultAudioTrackPattern, cur.defaultAudioTrackPattern),
                 appLanguage = restoredLang,
                 playbackEndBehavior = runCatching { PlaybackEndBehavior.valueOf(bs.playbackEndBehavior) }.getOrDefault(cur.playbackEndBehavior),
                 autoLandscapeForWideVideo = bs.autoLandscapeForWideVideo,
@@ -543,8 +547,8 @@ class UvuBackupManager(
                 themeMode = ThemeMode.fromStored(bs.themeMode, cur.themeMode),
                 startupHome = StartupHome.fromStored(bs.startupHome),
                 enableLogs = bs.enableLogs,
-                logLevel = bs.logLevel.ifBlank { cur.logLevel },
-                appLogLevel = bs.appLogLevel.ifBlank { cur.appLogLevel },
+                logLevel = sanitizeWhitelisted(bs.logLevel, ALLOWED_MPV_LOG_LEVELS, cur.logLevel),
+                appLogLevel = sanitizeWhitelisted(bs.appLogLevel, ALLOWED_APP_LOG_LEVELS, cur.appLogLevel),
             )
         }
         onLanguageApplied(restoredLang)
@@ -553,24 +557,28 @@ class UvuBackupManager(
             cur.copy(
                 webdavSortPreset = WebDavSortPreset.fromValue(bs.webdavSortPreset),
                 webdavAutoEnterSeasonFolder = bs.webdavAutoEnterSeasonFolder,
-                webdavSearchDepthLimit = bs.webdavSearchDepthLimit,
+                webdavSearchDepthLimit = bs.webdavSearchDepthLimit.coerceIn(1, 10),
             )
         }
 
-        // Merge WebDAV connections by id (preserve local password/headers if backup excluded secrets)
+        // Merge WebDAV connections by id (never overwrite an intact local ciphertext marked credentialUnavailable when restoreSecrets=false)
         val existingWebDavs = webDavRepository.loadAll().associateBy { it.id }
         var restoredWebDavs = 0
         var missingCreds = 0
         payload.webDavConnections.forEach { item ->
             val existing = existingWebDavs[item.id]
+            if (!effectiveRestoreSecrets && existing != null && existing.credentialUnavailable) {
+                missingCreds++
+                return@forEach
+            }
             val merged = WebDavConnection(
                 id = item.id,
                 name = item.name,
                 baseUrl = item.baseUrl,
                 username = item.username,
-                password = if (effectiveRestoreSecrets) item.password else (existing?.takeIf { !it.credentialUnavailable }?.password ?: ""),
+                password = if (effectiveRestoreSecrets) item.password else (existing?.password ?: ""),
                 allowInsecureTls = item.allowInsecureTls,
-                customHeaders = if (effectiveRestoreSecrets) item.customHeaders else (existing?.takeIf { !it.credentialUnavailable }?.customHeaders ?: emptyMap()),
+                customHeaders = if (effectiveRestoreSecrets) item.customHeaders else (existing?.customHeaders ?: emptyMap()),
             )
             val saved = runCatching {
                 if (existing != null) {
@@ -588,19 +596,23 @@ class UvuBackupManager(
             }
         }
 
-        // Merge SMB connections by id
+        // Merge SMB connections by id (preserve local ciphertext when credentialUnavailable and restoreSecrets=false)
         val existingSmbs = smbRepository.loadAll().associateBy { it.id }
         var restoredSmbs = 0
         payload.smbConnections.forEach { item ->
             val existing = existingSmbs[item.id]
+            if (!effectiveRestoreSecrets && existing != null && existing.credentialUnavailable) {
+                missingCreds++
+                return@forEach
+            }
             val merged = SmbConnection(
                 id = item.id,
                 name = item.name,
                 host = item.host,
-                port = item.port,
+                port = item.port.coerceIn(1, 65535),
                 share = item.share,
                 username = item.username,
-                password = if (effectiveRestoreSecrets) item.password else (existing?.takeIf { !it.credentialUnavailable }?.password ?: ""),
+                password = if (effectiveRestoreSecrets) item.password else (existing?.password ?: ""),
                 domain = item.domain,
                 requireEncryption = item.requireEncryption,
             )
@@ -616,7 +628,7 @@ class UvuBackupManager(
             }
         }
 
-        // Merge pinned folders
+        // Merge pinned folders (preserve original createdAt timestamp)
         var restoredPins = 0
         payload.pinnedFolders.forEach { pin ->
             runCatching {
@@ -625,35 +637,41 @@ class UvuBackupManager(
                     sourceId = pin.sourceId,
                     folderPath = pin.folderPath,
                     displayName = pin.displayName,
+                    createdAt = pin.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 )
                 restoredPins++
             }
         }
 
-        // Merge playback history (upsertUpdateIfNewer preserves newer local progress automatically)
-        var restoredRecords = 0
-        payload.playbackHistory.forEach { rec ->
-            runCatching {
-                playbackRecordRepository.upsert(
-                    PlaybackRecord(
-                        id = 0L,
-                        media_key = rec.mediaKey,
-                        source_kind = rec.sourceKind,
-                        url = rec.url,
-                        content_uri = rec.contentUri,
-                        title = rec.title,
-                        position_ms = rec.positionMs,
-                        duration_ms = rec.durationMs,
-                        watch_progress = rec.watchProgress,
-                        is_completed = rec.isCompleted,
-                        last_played_at = rec.lastPlayedAt,
-                    ),
-                )
-                restoredRecords++
+        // Merge playback history inside PlaybackProgressWriter barrier + single DB transaction
+        val recordsToUpsert = payload.playbackHistory.map { rec ->
+            PlaybackRecord(
+                id = 0L,
+                media_key = rec.mediaKey,
+                source_kind = rec.sourceKind,
+                url = rec.url,
+                content_uri = rec.contentUri,
+                title = rec.title,
+                position_ms = rec.positionMs.coerceAtLeast(0L),
+                duration_ms = rec.durationMs.coerceAtLeast(0L),
+                watch_progress = if (rec.watchProgress.isFinite()) rec.watchProgress.coerceIn(0.0, 1.0) else 0.0,
+                is_completed = if (rec.isCompleted != 0L) 1L else 0L,
+                last_played_at = rec.lastPlayedAt.coerceAtLeast(0L),
+            )
+        }
+        val restoredRecords = if (recordsToUpsert.isEmpty()) {
+            0
+        } else {
+            val doBatch: suspend () -> Int = {
+                runCatching {
+                    playbackRecordRepository.upsertAll(recordsToUpsert)
+                    recordsToUpsert.size
+                }.getOrDefault(0)
             }
+            progressWriter?.runBarrier { doBatch() } ?: doBatch()
         }
 
-        // Restore installed extensions
+        // Restore installed extensions and report actual restored installed extension count
         val extMap = payload.extensions.mapValues { (_, data) ->
             ExtensionBackupData(
                 schemaVersion = data.schemaVersion,
@@ -662,7 +680,7 @@ class UvuBackupManager(
                 opaquePayloadJson = data.opaquePayloadJson,
             )
         }
-        importExtensions(extMap, effectiveRestoreSecrets)
+        val restoredExtensions = importExtensions(extMap, effectiveRestoreSecrets)
 
         BackupImportSummary(
             settingsRestored = true,
@@ -670,7 +688,7 @@ class UvuBackupManager(
             smbCount = restoredSmbs,
             pinnedFolderCount = restoredPins,
             historyCount = restoredRecords,
-            extensionCount = extMap.size,
+            extensionCount = restoredExtensions,
             secretsIncludedInArchive = payload.includeSecrets,
             secretsRestored = effectiveRestoreSecrets,
             languageChanged = prevLang != restoredLang,
@@ -679,6 +697,27 @@ class UvuBackupManager(
     }
 
     companion object {
+        private val ALLOWED_HWDEC = setOf("auto-copy", "mediacodec", "mediacodec-copy", "no")
+        private val ALLOWED_AUDIO_OUTPUT = setOf("audiotrack", "opensles")
+        private val ALLOWED_SUB_OVERRIDE = setOf("no", "scale", "force")
+        private val ALLOWED_SUB_LANG = setOf("sc", "tc", "ja", "en", "auto")
+        private val ALLOWED_MPV_LOG_LEVELS = setOf("no", "fatal", "error", "warn", "info", "v", "debug", "trace")
+        private val ALLOWED_APP_LOG_LEVELS = setOf("ERROR", "WARN", "INFO", "DEBUG")
+        private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
+        private const val MAX_TRACK_PATTERN_LEN = 256
+
+        private fun sanitizeWhitelisted(value: String, allowed: Set<String>, fallback: String): String =
+            value.trim().takeIf { it in allowed } ?: fallback
+
+        private fun sanitizeFiniteFloat(value: Float, min: Float, max: Float, fallback: Float): Float =
+            if (value.isFinite()) value.coerceIn(min, max) else fallback
+
+        private fun sanitizeTrackPattern(raw: String, fallback: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_TRACK_PATTERN_LEN) return fallback
+            return if (runCatching { Regex(trimmed) }.isSuccess) trimmed else fallback
+        }
+
         fun forContext(context: Context): UvuBackupManager {
             val app = context.applicationContext
             return UvuBackupManager(

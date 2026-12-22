@@ -812,7 +812,8 @@ internal fun PlayerWindowSideEffects(
                         Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                     )
                 }
-            } else if (tvRefreshRateMode == TvRefreshRateMode.OFF) {
+            } else {
+                // 从 SEAMLESS_ONLY 切到 OFF 或 ALWAYS 时复位 Surface 帧率提示，避免旧帧率锁定残留
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     surface.setFrameRate(
                         0f,

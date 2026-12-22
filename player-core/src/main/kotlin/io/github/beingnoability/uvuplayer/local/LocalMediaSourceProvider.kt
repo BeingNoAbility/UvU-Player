@@ -24,7 +24,8 @@ import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
-import io.github.beingnoability.uvuplayer.core.media.MediaPrefixHash
+import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
+import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
@@ -57,21 +58,23 @@ import java.io.FileInputStream
 import java.net.URI
 
 internal object LocalMediaSourceSupport {
-    suspend fun computePrefixMd5AndSize(
+    suspend fun streamMediaWindow(
         context: Context?,
         rawUriOrPath: String,
         hintSize: Long?,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = withContext(Dispatchers.IO) {
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L) return@withContext null
         if (rawUriOrPath.startsWith("/")) {
-            return@withContext hashFile(File(rawUriOrPath), maxBytes)
+            return@withContext streamFile(File(rawUriOrPath), offset, maxBytes, onChunk)
         }
         if (rawUriOrPath.startsWith("file://", ignoreCase = true)) {
             val filePath = runCatching { URI(rawUriOrPath).path }.getOrNull()
                 ?: Uri.parse(rawUriOrPath)?.path
                 ?: rawUriOrPath.removePrefix("file://")
-            return@withContext hashFile(File(filePath), maxBytes)
+            return@withContext streamFile(File(filePath), offset, maxBytes, onChunk)
         }
         val resolver = context?.contentResolver ?: return@withContext null
         val uri = runCatching { Uri.parse(rawUriOrPath) }.getOrNull() ?: return@withContext null
@@ -90,23 +93,31 @@ internal object LocalMediaSourceSupport {
                 }
             }.getOrNull()
 
+        val startOffset = if (offset < 0L) {
+            val sz = totalSize ?: return@withContext null
+            (sz + offset).coerceAtLeast(0L)
+        } else {
+            offset
+        }
         resolver.openInputStream(uri)?.use { input ->
-            val (hashedBytes, digestHex) = StreamingPrefixHasher.hashStreamPrefix(input, maxBytes)
-            if (hashedBytes <= 0L) return@withContext null
-            val resolvedSize = totalSize ?: StreamingPrefixHasher.countRemainingAndTotal(input, hashedBytes)
-            return@withContext MediaPrefixHash(sizeBytes = resolvedSize, prefixMd5Hex = digestHex)
+            val read = StreamingPrefixHasher.streamInputStream(input, startOffset, maxBytes, onChunk)
+            if (read <= 0L) return@withContext null
+            return@withContext MediaWindowReadResult(bytesRead = read, totalSizeBytes = totalSize)
         }
         null
     }
 
-    private suspend fun hashFile(file: File, maxBytes: Long): MediaPrefixHash? {
+    private suspend fun streamFile(
+        file: File,
+        offset: Long,
+        maxBytes: Long,
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? {
         if (!file.isFile || !file.canRead()) return null
-        val totalSize = file.length()
-        if (totalSize <= 0L) return null
-        FileInputStream(file).use { input ->
-            val (hashedBytes, digestHex) = StreamingPrefixHasher.hashStreamPrefix(input, maxBytes)
-            if (hashedBytes <= 0L) return null
-            return MediaPrefixHash(sizeBytes = totalSize, prefixMd5Hex = digestHex)
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val (read, totalSize) = StreamingPrefixHasher.streamRandomAccessFile(raf, offset, maxBytes, onChunk)
+                ?: return null
+            return MediaWindowReadResult(bytesRead = read, totalSizeBytes = totalSize)
         }
     }
 
@@ -390,15 +401,19 @@ class LocalMediaSourceProvider(
         )
     }
 
-    override suspend fun computePrefixMd5AndSize(
+    override suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = LocalMediaSourceSupport.computePrefixMd5AndSize(
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = LocalMediaSourceSupport.streamMediaWindow(
         context = context,
         rawUriOrPath = media.contentUri ?: media.url,
         hintSize = media.fileSizeBytes,
+        offset = offset,
         maxBytes = maxBytes,
+        onChunk = onChunk,
     )
 
     override suspend fun loadSiblingSidecar(
@@ -406,7 +421,7 @@ class LocalMediaSourceProvider(
         media: PlayableMedia,
         suffixes: List<String>,
         maxBytes: Long,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): SidecarFile? = withContext(Dispatchers.IO) {
         if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
         val target = resolveLocalTarget(media.mediaKey, media.contentUri)
             ?: media.url.takeIf { it.isNotBlank() }
@@ -429,7 +444,9 @@ class LocalMediaSourceProvider(
                 val cand = File(parent, "$stem.$suffix")
                 if (cand.isFile && cand.canRead() && cand.length() in 1L..maxBytes) {
                     val bytes = runCatching { cand.readBytes() }.getOrNull()
-                    if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        return@withContext SidecarFile(fileName = cand.name, matchedSuffix = suffix, bytes = bytes)
+                    }
                 }
             }
             return@withContext null
@@ -462,7 +479,9 @@ class LocalMediaSourceProvider(
                     out.toByteArray()
                 }
             }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+            if (bytes != null && bytes.isNotEmpty()) {
+                return@withContext SidecarFile(fileName = matched.name, matchedSuffix = suffix, bytes = bytes)
+            }
         }
         null
     }

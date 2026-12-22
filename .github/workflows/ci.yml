@@ -50,15 +50,19 @@ jobs:
           ./gradlew --no-daemon \
             :player-core-spi:testDebugUnitTest \
             :player-core-ui-kit:testDebugUnitTest \
-            :plugin-anime-core:test \
+            :ext-source-spi:test \
+            :ext-danmaku:testDebugUnitTest \
+            :ext-comment:testDebugUnitTest \
+            :source-dandanplay:test \
+            :source-bangumi:test \
             :player-core:testDebugUnitTest \
-            :plugin-anime:testDebugUnitTest \
             :androidApp:testPureDebugUnitTest \
             :androidApp:testFullDebugUnitTest \
             :player-core-spi:lintDebug \
             :player-core-ui-kit:lintDebug \
+            :ext-danmaku:lintDebug \
+            :ext-comment:lintDebug \
             :player-core:lintDebug \
-            :plugin-anime:lintDebug \
             :androidApp:lintDebug \
             :player-core:verifySqlDelightMigration \
             :player-core:assembleDebugAndroidTest \
@@ -80,8 +84,15 @@ jobs:
       - name: Verify R8 seeds preserve SPI & JNI bridges
         run: |
           SEEDS="androidApp/build/outputs/mapping/fullRelease/seeds.txt"
+          PURE_SEEDS="androidApp/build/outputs/mapping/pureRelease/seeds.txt"
           test -f "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.plugin.AnimePlayerExtension" "$SEEDS"
+          test -f "$PURE_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuPlayerExtension" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.ext.comment.android.CommentPlayerExtension" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.source.dandanplay.DandanplayDanmakuSourceFactory" "$SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.source.bangumi.BangumiCommentSourceFactory" "$SEEDS"
+          ! grep -q "DanmakuPlayerExtension" "$PURE_SEEDS"
+          ! grep -q "CommentPlayerExtension" "$PURE_SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge" "$SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge" "$SEEDS"
           grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge" "$SEEDS"

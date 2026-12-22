@@ -10,7 +10,9 @@ import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
+import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
+import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import java.io.File
 
 /** 候选外挂字幕：展示名、下载到临时文件动作，以及可选的零落盘随机读源（用于 200 MiB `.sup` 与 VobSub `.idx+.sub`）。 */
@@ -19,12 +21,6 @@ data class SiblingSubtitleCandidate(
     val byteSourceFactory: (() -> MediaByteSource)? = null,
     val companionByteSourceFactory: (() -> MediaByteSource)? = null,
     val fetch: suspend (dest: File) -> Boolean,
-)
-
-/** 媒体文件前缀 MD5 与总大小结果（用于弹幕/插件匹配）。 */
-data class MediaPrefixHash(
-    val sizeBytes: Long,
-    val prefixMd5Hex: String,
 )
 
 /** 媒体源播放准备请求（可来自 Intent 参数或最近播放记录）。 */
@@ -204,11 +200,16 @@ interface MediaSourceProvider {
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget
 
-    suspend fun computePrefixMd5AndSize(
+    /**
+     * 有界流式媒体切片读取（offset >= 0 为文件头偏移，offset < 0 为距文件尾倒数；单块 <= 64 KiB，零大数组分配）。
+     */
+    suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
+        offset: Long,
         maxBytes: Long,
-    ): MediaPrefixHash? = null
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): MediaWindowReadResult? = null
 
     /**
      * 按有序后缀列表直连探测并读取同目录同主干名的旁挂文件（如 `$stem.$suffix`），避免远端额外列目录开销。
@@ -219,7 +220,7 @@ interface MediaSourceProvider {
         media: PlayableMedia,
         suffixes: List<String>,
         maxBytes: Long,
-    ): ByteArray? = null
+    ): SidecarFile? = null
 
     suspend fun listSiblingSubtitles(
         context: Context?,
@@ -269,7 +270,7 @@ interface MediaSourceProvider {
     @Composable
     fun BrowserContent(
         itemId: String,
-        initialPath: String? = null,
+        initialPath: String?,
         onPlay: (PlayableMedia) -> Unit,
         onExit: () -> Unit,
     ) {}

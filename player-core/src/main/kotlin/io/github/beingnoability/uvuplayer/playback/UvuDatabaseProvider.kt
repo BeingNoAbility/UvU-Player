@@ -89,6 +89,7 @@ internal class ManagedDatabaseSwitchController {
         verifyFile: (File) -> Unit,
         commitLocation: (String) -> Boolean,
         openDatabase: () -> Pair<SqlDriver, UvuPureDatabase>,
+        checkpointFile: (File) -> Unit = {},
         onSwitched: () -> Unit = {},
     ): Boolean {
         val writeLock = rwLock.writeLock()
@@ -119,6 +120,7 @@ internal class ManagedDatabaseSwitchController {
                         runCatching { activeDriver?.close() }
                         activeDriver = null
                         instance = null
+                        checkpointFile(fromFile)
                     },
                     verify = verifyFile,
                     commitLocation = { commitLocation(targetLocation) },
@@ -209,12 +211,34 @@ object UvuDatabaseProvider {
                 },
                 commitLocation = { loc -> DatabaseLocationStore.set(appContext, loc) },
                 openDatabase = { openDatabaseDriverAndInstance(appContext) },
+                checkpointFile = ::checkpointWalBeforeMigration,
                 onSwitched = {
                     PlaybackRecordRepositoryImpl.notifyDatabaseSwitched()
                     PinnedFolderRepositoryImpl.notifyDatabaseSwitched()
                 },
             )
         }
+
+    /**
+     * 迁移前必须对启用了 WAL 的源库执行 `PRAGMA wal_checkpoint(TRUNCATE)`，确认 `busy == 0`
+     * 且 `-wal` 为空后再拷贝主库，杜绝未合并 WAL 脏页在迁移删旧库后永久丢失。
+     */
+    private fun checkpointWalBeforeMigration(dbFile: File) {
+        val walFile = File(dbFile.parentFile, "${dbFile.name}-wal")
+        if (!walFile.exists() || walFile.length() == 0L) return
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+                check(cursor.moveToFirst()) { "PRAGMA wal_checkpoint(TRUNCATE) returned no row" }
+                val busy = cursor.getInt(0)
+                check(busy == 0) {
+                    "SQLite WAL checkpoint busy=$busy; aborting migration to protect uncommitted pages"
+                }
+            }
+        }
+        check(!walFile.exists() || walFile.length() == 0L) {
+            "SQLite WAL file still non-empty (${walFile.length()} bytes) after TRUNCATE checkpoint"
+        }
+    }
 
     private fun openDatabaseDriverAndInstance(appContext: Context): Pair<SqlDriver, UvuPureDatabase> {
         val location = DatabaseLocationStore.get(appContext)
@@ -251,9 +275,10 @@ internal fun migrateDatabaseFiles(
     val parent = toFile.parentFile ?: return false
     if (!parent.exists() && !parent.mkdirs()) return false
     val partFile = File(parent, "${toFile.name}.part")
-    runCatching { beforeCopy() }
 
     return try {
+        // beforeCopy（含 WAL TRUNCATE checkpoint）若失败必须中止迁移，严禁拷贝未合并主库并删原 -wal
+        beforeCopy()
         partFile.delete()
         fromFile.inputStream().use { input ->
             partFile.outputStream().use { output ->

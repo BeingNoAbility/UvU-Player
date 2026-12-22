@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uvu-player.local/spec/schemas/ext-comment.schema.json",
+  "title": "UvU-Player Generic Comment Extension Host Contract",
+  "description": "Platform-agnostic comment host projection owned by :ext-comment (zero third-party source coupling).",
+  "type": "object",
+  "required": [
+    "extensionId",
+    "schemaVersion",
+    "strategy",
+    "defaults",
+    "bindingIsolation",
+    "domainManualEmptySentinel",
+    "imagePipeline"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "extensionId": { "type": "string", "const": "uvu.ext.comment" },
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "strategy": { "type": "string", "const": "SINGLE_ACTIVE" },
+    "defaults": {
+      "type": "object",
+      "required": ["featureEnabled", "portraitCommentsDefaultExpanded"],
+      "additionalProperties": false,
+      "properties": {
+        "featureEnabled": { "type": "boolean" },
+        "portraitCommentsDefaultExpanded": { "type": "boolean" }
+      }
+    },
+    "bindingIsolation": { "type": "string", "const": "COMPOSITE_SOURCE_MEDIA_KEY" },
+    "domainManualEmptySentinel": { "type": "string", "const": "*" },
+    "imagePipeline": {
+      "type": "object",
+      "required": ["httpsOnly", "ssrfProtection", "streamingChunkBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "httpsOnly": { "type": "boolean", "const": true },
+        "ssrfProtection": { "type": "boolean", "const": true },
+        "streamingChunkBytes": { "type": "integer", "minimum": 4096, "maximum": 65536 }
+      }
+    }
+  }
+}

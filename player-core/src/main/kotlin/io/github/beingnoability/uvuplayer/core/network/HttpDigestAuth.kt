@@ -33,11 +33,19 @@ data class HttpDigestChallenge(
     val stale: Boolean = false,
 )
 
+/** 已协商的同源 HTTP 认证方案（按会话缓存，避免明文 HTTP 首包盲发 Basic 并在协商后免除后续 RTT）。 */
+enum class NegotiatedAuthScheme {
+    NONE,
+    BASIC,
+    DIGEST,
+}
+
 /**
- * 标准 HTTP Digest 认证会话（RFC 7616）：
- * - 支持 `MD5` / `MD5-sess` / `SHA-256` / `SHA-256-sess` 与 `qop=auth`（以及 RFC 2069 无 `qop` 回退）；
+ * 标准 HTTP Digest / Basic 认证会话（RFC 7616 + RFC 7617）：
+ * - 支持 `MD5` / `MD5-sess` / `SHA-256` / `SHA-256-sess` 与 `qop=auth`（以及 RFC 2069 无 `qop` 回退），
+ *   并在 401 返回 `WWW-Authenticate: Basic` 时平滑回退 Basic 认证；
  * - 线程安全缓存服务端 `nonce` 并单调递增 `nc` 计数器，避免后续 PROPFIND / Range 重复 401 往返；
- * - 严格按 [webDavUrlsHaveSameOrigin] 同源校验，绝不将摘要凭据发送给 302 跳转后的第三方 CDN。
+ * - 严格按 [webDavUrlsHaveSameOrigin] 同源校验，绝不将认证凭据发送给 302 跳转后的第三方 CDN。
  */
 class HttpDigestSession(
     private val credentials: HttpDigestCredentials,
@@ -45,9 +53,24 @@ class HttpDigestSession(
 ) {
     private val lock = Any()
     @Volatile private var activeChallenge: HttpDigestChallenge? = null
+    @Volatile private var scheme: NegotiatedAuthScheme = NegotiatedAuthScheme.NONE
     private val nonceCount = AtomicInteger(0)
 
     fun hasChallenge(): Boolean = activeChallenge != null
+
+    fun negotiatedScheme(): NegotiatedAuthScheme = scheme
+
+    fun markBasicNegotiated() {
+        synchronized(lock) {
+            if (scheme == NegotiatedAuthScheme.NONE) {
+                scheme = NegotiatedAuthScheme.BASIC
+            }
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    fun buildBasicAuthorizationHeader(): String =
+        "Basic " + Base64.encode("${credentials.username}:${credentials.password}".encodeToByteArray())
 
     /** 从响应的 `WWW-Authenticate` 头列表解析并更新 Digest 质询；无 Digest 质询返回 null。 */
     fun updateChallenge(wwwAuthenticateHeaders: List<String>): HttpDigestChallenge? {
@@ -58,6 +81,7 @@ class HttpDigestSession(
                 nonceCount.set(0)
             }
             activeChallenge = parsed
+            scheme = NegotiatedAuthScheme.DIGEST
         }
         return parsed
     }
@@ -139,29 +163,41 @@ class HttpDigestSession(
 
     /**
      * 构造严格同源隔离的 OkHttp [Authenticator]：
-     * - 仅在请求与 [initialUrl] 同源时响应 Digest 401；
-     * - 同 nonce 已尝试过且非 `stale=true` 时立刻放弃，避免错误密码触发死循环。
+     * - 仅在请求与 [initialUrl] 同源时响应 Digest / Basic 401；
+     * - 仅计数链中的 `401` 响应（不将 `301/302/307/308` 重定向计入认证重试上限），支持重定向后协商与 `stale=true` 刷新 nonce；
+     * - 同 nonce 已尝试过且非 `stale=true`，或 Basic 已尝试过仍 401 时立刻放弃，避免错误密码触发死循环。
      */
     fun createOkHttpAuthenticator(initialUrl: String): Authenticator = Authenticator { _: Route?, response: Response ->
         val req = response.request
         val reqUrl = req.url.toString()
         if (!webDavUrlsHaveSameOrigin(initialUrl, reqUrl)) return@Authenticator null
-        if (priorResponseCount(response) >= MAX_AUTH_ATTEMPTS) return@Authenticator null
+        if (priorAuthAttemptCount(response) > MAX_AUTH_ATTEMPTS) return@Authenticator null
 
         val wwwAuthHeaders = response.headers("WWW-Authenticate")
-        val challenge = wwwAuthHeaders.firstNotNullOfOrNull(::parseDigestChallenge) ?: return@Authenticator null
-        val prevAuth = req.header("Authorization").orEmpty()
-        if (prevAuth.startsWith("Digest ", ignoreCase = true) && !challenge.stale) {
-            val prevNonce = extractDigestParam(prevAuth, "nonce")
-            if (prevNonce == challenge.nonce) return@Authenticator null
+        // 优先读取实际发往网络的请求头，避免网络拦截器剥离/改写 Authorization 后 BridgeInterceptor 还原旧 userRequest 导致误判
+        val prevAuth = (response.networkResponse?.request ?: req).header("Authorization").orEmpty()
+        val challenge = wwwAuthHeaders.firstNotNullOfOrNull(::parseDigestChallenge)
+        if (challenge != null) {
+            if (prevAuth.startsWith("Digest ", ignoreCase = true) && !challenge.stale) {
+                val prevNonce = extractDigestParam(prevAuth, "nonce")
+                if (prevNonce == challenge.nonce) return@Authenticator null
+            }
+            updateChallenge(wwwAuthHeaders)
+            val requestTarget = buildOkHttpRequestTarget(req)
+            val header = buildAuthorizationHeader(req.method, requestTarget, challenge) ?: return@Authenticator null
+            return@Authenticator req.newBuilder()
+                .header("Authorization", header)
+                .build()
         }
 
-        updateChallenge(wwwAuthHeaders)
-        val requestTarget = buildOkHttpRequestTarget(req)
-        val header = buildAuthorizationHeader(req.method, requestTarget, challenge) ?: return@Authenticator null
-        req.newBuilder()
-            .header("Authorization", header)
-            .build()
+        if (hasBasicChallenge(wwwAuthHeaders)) {
+            if (prevAuth.startsWith("Basic ", ignoreCase = true)) return@Authenticator null
+            markBasicNegotiated()
+            return@Authenticator req.newBuilder()
+                .header("Authorization", buildBasicAuthorizationHeader())
+                .build()
+        }
+        null
     }
 
     companion object {
@@ -182,14 +218,52 @@ class HttpDigestSession(
         private fun escapeQuoted(value: String): String =
             value.replace("\\", "\\\\").replace("\"", "\\\"")
 
-        private fun priorResponseCount(response: Response): Int {
-            var count = 1
+        /** 仅统计 priorResponse 链中的 401 认证响应次数，不把 301/302/307/308 重定向误算进认证重试上限。 */
+        private fun priorAuthAttemptCount(response: Response): Int {
+            var count = if (response.code == 401) 1 else 0
             var cur = response.priorResponse
             while (cur != null) {
-                count++
+                if (cur.code == 401) count++
                 cur = cur.priorResponse
             }
             return count
+        }
+
+        /** 判断 `WWW-Authenticate` 头列表中是否包含 `Basic` 质询（引号外独立 scheme 令牌）。 */
+        fun hasBasicChallenge(wwwAuthenticateHeaders: List<String>): Boolean =
+            wwwAuthenticateHeaders.any(::containsBasicScheme)
+
+        private fun containsBasicScheme(header: String): Boolean {
+            var inQuotes = false
+            var escaped = false
+            var i = 0
+            while (i + 5 <= header.length) {
+                val ch = header[i]
+                if (escaped) {
+                    escaped = false
+                    i++
+                    continue
+                }
+                if (ch == '\\' && inQuotes) {
+                    escaped = true
+                    i++
+                    continue
+                }
+                if (ch == '"') {
+                    inQuotes = !inQuotes
+                    i++
+                    continue
+                }
+                if (!inQuotes &&
+                    header.regionMatches(i, "Basic", 0, 5, ignoreCase = true) &&
+                    (i == 0 || header[i - 1] == ' ' || header[i - 1] == '\t' || header[i - 1] == ',') &&
+                    (i + 5 == header.length || header[i + 5] == ' ' || header[i + 5] == '\t' || header[i + 5] == ',')
+                ) {
+                    return true
+                }
+                i++
+            }
+            return false
         }
 
         internal fun buildOkHttpRequestTarget(request: Request): String {
@@ -344,6 +418,20 @@ class HttpDigestSession(
                 "api-key" in lower ||
                 "apikey" in lower
         }
+
+        /** 判断跨源 302 重定向时允许保留给第三方 CDN 的无凭证常规头。 */
+        fun isCrossOriginSafeCdnHeader(headerName: String): Boolean =
+            headerName.trim().lowercase() in SAFE_CDN_HEADERS
+
+        private val SAFE_CDN_HEADERS = setOf(
+            "user-agent",
+            "referer",
+            "accept",
+            "accept-language",
+            "accept-encoding",
+            "range",
+            "if-range",
+        )
 
         private val EXPLICIT_SENSITIVE_HEADERS = setOf(
             "authorization",

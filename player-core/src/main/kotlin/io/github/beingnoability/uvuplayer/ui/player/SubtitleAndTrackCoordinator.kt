@@ -134,6 +134,9 @@ internal class SubtitleAndTrackCoordinator(
 ) {
     private var autoAudioAppliedEpisodeGen: Long = -1L
     private var autoSubtitleAppliedEpisodeGen: Long = -1L
+    private val episodeTempGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun subTempPrefix(kind: String): String = "sub_g${episodeTempGeneration.get()}_$kind"
 
     fun resetEpisodeTrackSelectionLatch() {
         autoAudioAppliedEpisodeGen = -1L
@@ -352,7 +355,7 @@ internal class SubtitleAndTrackCoordinator(
         if (ext !in SUPPORTED_GENERATED_SUBTITLE_FORMATS) return@withContext null
         val rawBytes = content.toByteArray(Charsets.UTF_8)
         if (rawBytes.isEmpty() || rawBytes.size > 8 * 1024 * 1024) return@withContext null
-        val lease = tempFileSession.newFile("sub_ext", ext)
+        val lease = tempFileSession.newFile(subTempPrefix("ext"), ext)
         var ok = false
         try {
             lease.file.writeBytes(rawBytes)
@@ -367,7 +370,7 @@ internal class SubtitleAndTrackCoordinator(
     }
 
     suspend fun importExternalSubtitle(uri: Uri): Result<File> =
-        importSubtitleWithValidator(uri, prefix = "sub_import") { name ->
+        importSubtitleWithValidator(uri, prefix = subTempPrefix("import")) { name ->
             validateExternalSubtitleFileName(name, appContext)
         }
 
@@ -376,7 +379,7 @@ internal class SubtitleAndTrackCoordinator(
             val displayName = resolveSubtitleDisplayName(uri)
             val ext = validateSecondarySubtitleFileName(displayName, appContext).getOrThrow()
             val maxBytes = maxExternalSubtitleBytesFor(displayName ?: "sec.$ext")
-            val lease = tempFileSession.newFile("sub_sec", ext)
+            val lease = tempFileSession.newFile(subTempPrefix("sec"), ext)
             var ok = false
             try {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -440,7 +443,15 @@ internal class SubtitleAndTrackCoordinator(
 
     suspend fun importExtensionExternalFile(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
         runSuspendCatching {
-            val lease = tempFileSession.newFile("ext_play", "xml")
+            val displayName = resolveSubtitleDisplayName(uri)
+            val safeExt = displayName
+                ?.substringAfterLast('.', "")
+                ?.lowercase()
+                ?.filter(Char::isLetterOrDigit)
+                ?.take(8)
+                ?.takeIf { it.isNotEmpty() && '.' in displayName }
+                ?: "bin"
+            val lease = tempFileSession.newFile("ext_play", safeExt)
             var ok = false
             try {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -484,7 +495,8 @@ internal class SubtitleAndTrackCoordinator(
     }
 
     fun clearEpisodeTempSubtitles() {
-        tempFileSession.clearFilesWithPrefixAsync("sub_")
+        val nextGen = episodeTempGeneration.incrementAndGet()
+        tempFileSession.clearFilesWithPrefixAsync(prefix = "sub_", keepPrefix = "sub_g${nextGen}_")
     }
 
     fun closeTempFileSession() {

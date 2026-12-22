@@ -602,9 +602,15 @@ private fun TvMasterDetailSettings(
                                         }
                                     }
                                     ApplianceSettingsCategory.EXTENSIONS -> {
-                                        extensions.forEach { ext ->
+                                        extensions.forEachIndexed { index, ext ->
                                             item(key = "tv_ext_${ext.id}") {
-                                                ext.SettingsSectionContent(isTv = true, showMessage = showMessage)
+                                                // 仅向首个扩展卡片传递首焦请求器，避免拆为多扩展后多个卡片争抢同一 FocusRequester
+                                                CompositionLocalProvider(
+                                                    LocalTvSettingsFirstFocusRequester provides
+                                                        if (index == 0) rightPaneFirstRequester else null,
+                                                ) {
+                                                    ext.SettingsSectionContent(isTv = true, showMessage = showMessage)
+                                                }
                                             }
                                         }
                                     }

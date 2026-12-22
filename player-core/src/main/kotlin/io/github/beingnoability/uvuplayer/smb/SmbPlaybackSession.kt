@@ -200,18 +200,26 @@ internal class SmbPlaybackSession(
                     if (!canReconnect || handleClosed || handleAborted.get() || sessionAborted.get() || attempt >= maxRetries) {
                         throw (err as? IOException) ?: IOException("SMB read failed: ${err.message}", err)
                     }
-                    // 仅当传输/会话断开类错误且会话仍存活时触发干净重连，绝不因次级读流文件不存在/无权限踢断主视频 Socket
-                    synchronized(handleLock) {
+                    // 仅当传输/会话断开类错误且会话仍存活时触发干净重连，绝不因次级读流文件不存在/无权限踢断主视频 Socket；
+                    // 严格比对 failedEpoch 与当前 sessionEpoch，若其他并发句柄已推进重连则直接复用健康新连接，终结乒乓互杀。
+                    val failedEpoch = synchronized(handleLock) {
+                        val prevEpoch = openedEpoch
                         runCatching { file?.close() }
                         file = null
                         openedEpoch = -1L
+                        prevEpoch
                     }
-                    synchronized(sessionLock) {
-                        if (!sessionAborted.get() && !sessionClosed) {
+                    val didResetConnection = synchronized(sessionLock) {
+                        if (!sessionAborted.get() && !sessionClosed && (failedEpoch < 0L || epoch == failedEpoch)) {
                             resetConnectionLocked(forceOnly = true)
+                            true
+                        } else {
+                            false
                         }
                     }
-                    waitBackoffInterruptible(reconnectBackoffMs[attempt])
+                    if (didResetConnection) {
+                        waitBackoffInterruptible(reconnectBackoffMs[attempt])
+                    }
                 }
             }
             throw (lastError as? IOException) ?: IOException("SMB read failed", lastError)

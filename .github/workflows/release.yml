@@ -72,15 +72,19 @@ jobs:
           ./gradlew --no-daemon \
             :player-core-spi:testDebugUnitTest \
             :player-core-ui-kit:testDebugUnitTest \
-            :plugin-anime-core:test \
+            :ext-source-spi:test \
+            :ext-danmaku:testDebugUnitTest \
+            :ext-comment:testDebugUnitTest \
+            :source-dandanplay:test \
+            :source-bangumi:test \
             :player-core:testDebugUnitTest \
-            :plugin-anime:testDebugUnitTest \
             :androidApp:testPureDebugUnitTest \
             :androidApp:testFullDebugUnitTest \
             :player-core-spi:lintDebug \
             :player-core-ui-kit:lintDebug \
+            :ext-danmaku:lintDebug \
+            :ext-comment:lintDebug \
             :player-core:lintDebug \
-            :plugin-anime:lintDebug \
             :androidApp:lintDebug \
             :player-core:verifySqlDelightMigration
 
@@ -140,7 +144,14 @@ jobs:
               grep -q "$sym" "$SEEDS" || { echo "MISSING R8 SEED: $sym in $SEEDS" >&2; exit 1; }
             done
           done
-          grep -q "io.github.beingnoability.uvuplayer.plugin.AnimePlayerExtension" androidApp/build/outputs/mapping/fullRelease/seeds.txt
+          FULL_SEEDS="androidApp/build/outputs/mapping/fullRelease/seeds.txt"
+          PURE_SEEDS="androidApp/build/outputs/mapping/pureRelease/seeds.txt"
+          grep -q "io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuPlayerExtension" "$FULL_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.ext.comment.android.CommentPlayerExtension" "$FULL_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.source.dandanplay.DandanplayDanmakuSourceFactory" "$FULL_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.source.bangumi.BangumiCommentSourceFactory" "$FULL_SEEDS"
+          ! grep -q "DanmakuPlayerExtension" "$PURE_SEEDS"
+          ! grep -q "CommentPlayerExtension" "$PURE_SEEDS"
 
           rm -rf dist/release-android
           mkdir -p dist/release-android
@@ -214,7 +225,7 @@ jobs:
           - **主副双字幕与全格式字幕渲染**：Media3 双 `ASS_Renderer*` 共享字体库与 `libmpv` 原生副字幕（支持 PGS/VobSub 主轨叠挂外挂文本副轨）；补齐 `sub-pos` 垂直位置、配色预设、半透明底框（`BorderStyle=3`）、MP4 `tx3g`、多语言 VobSub `.idx`、字体热切换、动态 CJK 字体兜底与多编码可信度评分。
           - **手机 / 平板 / Android TV 全端打磨**：平板与折叠屏响应侧栏与多列网格、跨源收藏目录、继续观看搜索、双击连按累加快进、TV 300ms 无 HUD 盲操累加快进（`BACK` 撤销）与进度条章节刻度。
           - **网络与本地存储工业级加固**：WebDAV 302 签名直链过期无感续链、RFC 7616 HTTP Digest 认证与自定义连接头；SMB Guest/匿名访问、断网有界重连与局域网 `_smb._tcp` 零权限发现；Android TV USB OTG 外接存储自动识别。
-          - **纯净 SPI v1 与模块化插件生态**：抽出轻量 `:player-core-spi` 与 `:player-core-ui-kit`，支持 `ServiceLoader` 接入第三方 `PlayerExtension` 与 `MediaSourceProvider`；内置 `:plugin-anime` 拆解为独立可开关的弹幕与 Bangumi 评论组件。
+          - **纯净 SPI v1 与彻底解耦的 9 模块插件生态**：保留零领域依赖的 `:player-core-spi` 与 `:player-core-ui-kit`，将弹幕与评论彻底拆分为独立通用扩展宿主 `:ext-danmaku` / `:ext-comment` 与纯 JVM `ServiceLoader` 默认源 `:source-dandanplay` / `:source-bangumi`，第三方弹幕/评论源仅需依赖 `:ext-source-spi` 即可零耦合接入。
           - **完整中英双语、加密备份与 TV 三合一扫码助手**：原生 `en` / `zh-CN` 应用内实时切换；冻结干净 `uvu_v1.db` 与 PBKDF2-HMAC-SHA256 + AES-256-GCM 口令加密 `.uvubak` 备份/恢复；Android TV 内置临时局域网扫码桥（6 位 PIN + 5 分钟 TTL，手机浏览器一键推送 NAS 配置 / 备份恢复 / 下载脱敏诊断包，0 遥控器输密码）。
 
           ### English Highlights
@@ -222,7 +233,7 @@ jobs:
           - **Dual Subtitles & Full-Format Rendering**: Dual `ASS_Renderer*` (zero duplicate font RAM) & native `libmpv` secondary subtitles (including PGS/VobSub primary + text secondary), `sub-pos`, color presets, translucent background box (`BorderStyle=3`), MP4 `tx3g`, multi-track VobSub `.idx`, live font hot-reload, OEM CJK fallback, and multi-charset scoring.
           - **Phone, Tablet & 10-Foot Android TV UX**: Responsive tablet/foldable rail & multi-column grids, cross-source Pinned Folders, Continue Watching search, accumulating double-tap seek, and TV 300ms debounced blind seek (cancellable via `BACK`) with chapter markers.
           - **WebDAV, SMB & TV USB OTG Hardening**: WebDAV 302 expiring-URL auto-renewal, RFC 7616 Digest auth, and per-connection custom headers; SMB Guest/anonymous access, bounded disconnect recovery, and `_smb._tcp` NSD discovery; automatic TV USB OTG volume discovery.
-          - **SPI v1 & Modular Extensions**: Clean `:player-core-spi` & `:player-core-ui-kit` modules with `ServiceLoader` support for third-party `PlayerExtension` and `MediaSourceProvider` plugins, plus independent Danmaku & Bangumi comment toggles in `:plugin-anime`.
+          - **SPI v1 & Zero-Coupling 9-Module Extension Architecture**: Domain-agnostic `:player-core-spi` & `:player-core-ui-kit` plus independent generic hosts `:ext-danmaku` / `:ext-comment` and pure-JVM `ServiceLoader` default sources `:source-dandanplay` / `:source-bangumi`, allowing any third-party danmaku or comment source to plug in via `:ext-source-spi`.
           - **Bilingual i18n, Encrypted Backup & TV QR Companion**: Instant in-app `English` / `简体中文` switching; frozen `uvu_v1.db`; PBKDF2-HMAC-SHA256 + AES-256-GCM encrypted `.uvubak` backup/restore; and a temporary LAN TV QR Companion (6-digit PIN, 5-min TTL) for pushing NAS configs, restoring backups, and downloading redacted diagnostics directly from a phone browser.
 
           ### 下载选择指南 / Download Guide

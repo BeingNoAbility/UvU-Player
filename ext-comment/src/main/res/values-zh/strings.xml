@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Common -->
+    <string name="cm_done">完成</string>
+    <string name="cm_close">关闭</string>
+    <string name="cm_cancel">取消</string>
+    <string name="cm_save">保存</string>
+    <string name="cm_search">搜索</string>
+    <string name="cm_retry">重试</string>
+    <string name="cm_edit">编辑</string>
+    <string name="cm_expand">展开</string>
+    <string name="cm_collapse">收起</string>
+    <string name="cm_unknown_error">未知错误</string>
+    <string name="cm_secret_show">显示</string>
+    <string name="cm_secret_hide">隐藏</string>
+
+    <!-- Extension metadata & cache bucket -->
+    <string name="cm_ext_display_name">评论</string>
+    <string name="cm_ext_short_name">评论</string>
+    <string name="cm_cache_bucket_title">评论归属与图片缓存</string>
+    <string name="cm_cache_bucket_subtitle">评论作品绑定记录与内存图片缓存</string>
+
+    <!-- Player control actions -->
+    <string name="cm_action_comments">剧集评论</string>
+    <string name="cm_action_comments_short">评论</string>
+
+    <!-- Toasts -->
+    <string name="cm_toast_bound">已绑定 %1$s 评论：%2$s</string>
+    <string name="cm_toast_bind_failed">绑定评论条目失败</string>
+    <string name="cm_toast_cleared">已将本集设为无评论</string>
+    <string name="cm_toast_reset_auto">正在恢复自动评论匹配…</string>
+
+    <!-- Panel header & states -->
+    <string name="cm_panel_title">评论区</string>
+    <string name="cm_count_short">%1$d 条</string>
+    <string name="cm_sort_default">默认</string>
+    <string name="cm_sort_hot">最热</string>
+    <string name="cm_sort_latest">最新</string>
+    <string name="cm_sort_top_rated">高赞</string>
+    <string name="cm_load_index_failed">加载剧集索引失败</string>
+    <string name="cm_load_comments_failed">加载评论失败</string>
+    <string name="cm_likes">赞 %1$d</string>
+    <string name="cm_reply_to">回复 @%1$s</string>
+    <string name="cm_collapse_replies">收起回复</string>
+    <string name="cm_expand_replies">展开其余 %1$d 条回复</string>
+    <string name="cm_avatar_cd">%1$s 的头像</string>
+    <string name="cm_anonymous_user">匿名用户</string>
+    <string name="cm_no_episode_index">%1$s 暂无分集索引</string>
+    <string name="cm_episode_unmapped">未能自动定位当前集，可点击上方选集按钮手动指定。</string>
+    <string name="cm_comments_empty">暂无评论</string>
+    <string name="cm_all_shown">已展示全部 %1$d 条评论</string>
+    <string name="cm_load_more">加载更多</string>
+    <string name="cm_cd_change_subject">切换 %1$s 评论条目</string>
+    <string name="cm_cd_refresh">刷新评论</string>
+    <string name="cm_cd_close_drawer">关闭评论抽屉</string>
+    <string name="cm_cd_collapse">收起评论区</string>
+    <string name="cm_cd_expand">展开评论区</string>
+    <string name="cm_identifying">正在识别作品…</string>
+    <string name="cm_manual_bind">手动绑定</string>
+    <string name="cm_no_subject_linked">尚未识别或绑定 %1$s 条目</string>
+    <string name="cm_cleared_summary">已设为无评论</string>
+    <string name="cm_cleared_body">已手动将本集设为无评论，自动匹配已暂停。</string>
+    <string name="cm_search_and_bind">搜索并绑定条目</string>
+    <string name="cm_pick_episode_title">选择 %1$s 分集</string>
+    <string name="cm_pick_source_title">切换评论源</string>
+    <string name="cm_ep_chip_unmatched">未匹配 · 选集 ▾</string>
+    <string name="cm_ep_chip_normal">第 %1$s 集 ▾</string>
+    <string name="cm_ep_row_normal">第 %1$s 集</string>
+    <string name="cm_episode_number_short">第 %1$s 集</string>
+    <string name="cm_attribution_conflict">%1$s（存在多候选，点编辑可切换）</string>
+    <string name="cm_time_unknown">未知时间</string>
+    <string name="cm_time_just_now">刚刚</string>
+    <string name="cm_time_minutes_ago">%1$d 分钟前</string>
+    <string name="cm_time_hours_ago">%1$d 小时前</string>
+    <string name="cm_time_days_ago">%1$d 天前</string>
+
+    <!-- Subject picker dialog -->
+    <string name="cm_picker_title_with_id">切换 %1$s 评论条目（标题或 ID）</string>
+    <string name="cm_picker_title">切换 %1$s 评论条目</string>
+    <string name="cm_picker_label_with_id">作品名或条目 ID</string>
+    <string name="cm_picker_label">作品名</string>
+    <string name="cm_picker_no_results">未找到匹配的 %1$s 条目</string>
+    <string name="cm_picker_search_failed">查询失败：%1$s</string>
+    <string name="cm_picker_episode_count">共 %1$d 集</string>
+    <string name="cm_clear_action">设为无评论</string>
+    <string name="cm_reset_auto_action">恢复自动匹配</string>
+
+    <!-- Rich text & image preview -->
+    <string name="cm_rt_invalid_image">[无效图片]</string>
+    <string name="cm_rt_blocked_image">[已拦截图片]</string>
+    <string name="cm_rt_image">[图片]</string>
+    <string name="cm_rt_remote_image">[外链图片]</string>
+    <string name="cm_rt_spoiler_show">点击查看剧透</string>
+    <string name="cm_rt_spoiler_show_bracketed">[点击查看剧透]</string>
+    <string name="cm_rt_spoiler_hide">[收起剧透]</string>
+    <string name="cm_rt_emoji_cd">表情 %1$s</string>
+    <string name="cm_rt_image_failed">图片加载失败，点击重试</string>
+    <string name="cm_rt_image_click">点击加载外链图片 · %1$s</string>
+    <string name="cm_rt_image_decode_failed">图片解码失败，点击重试</string>
+    <string name="cm_rt_image_cd">评论配图</string>
+    <string name="cm_preview_title">评论图片预览</string>
+    <string name="cm_preview_cd">评论原图</string>
+    <string name="cm_save_success">已保存：%1$s</string>
+    <string name="cm_save_failed">保存失败：%1$s</string>
+    <string name="cm_saving">保存中…</string>
+    <string name="cm_save_to_gallery">保存到相册</string>
+
+    <!-- Settings -->
+    <string name="cm_settings_summary_disabled">已关闭</string>
+    <string name="cm_settings_summary_tv">已启用 · %1$d 个评论源</string>
+    <string name="cm_settings_summary_expanded">竖屏默认展开 · %1$d 个评论源</string>
+    <string name="cm_settings_summary_collapsed">竖屏默认收起 · %1$d 个评论源</string>
+    <string name="cm_settings_enable_title">启用评论区</string>
+    <string name="cm_settings_enable_subtitle">从已启用评论源加载作品归属与评论</string>
+    <string name="cm_settings_portrait_expanded_title">竖屏起播默认展开评论区</string>
+    <string name="cm_settings_portrait_expanded_subtitle">关闭后竖屏起播默认收起评论并将画面居中</string>
+    <string name="cm_settings_sources_title">评论源管理</string>
+    <string name="cm_settings_sources_summary">播放期单活运行，启用多个评论源时可在评论顶栏一键切换</string>
+    <string name="cm_settings_default_badge">默认</string>
+    <string name="cm_settings_set_default">设为默认</string>
+    <string name="cm_settings_source_saved">已保存 %1$s 设置</string>
+    <string name="cm_settings_proxy_title">评论源可选网络代理</string>
+    <string name="cm_settings_proxy_direct_subtitle">未设置（直连；仅作用于评论源，不影响 SMB/WebDAV）</string>
+    <string name="cm_settings_proxy_direct">直连</string>
+    <string name="cm_settings_proxy_enabled">已启用</string>
+    <string name="cm_settings_proxy_dialog_desc">仅作用于评论源与图片加载，不影响本地 SMB / WebDAV。支持 http://host:port 或 socks5://host:port（不含账号密码）。</string>
+    <string name="cm_settings_proxy_dialog_label">代理地址</string>
+    <string name="cm_settings_proxy_dialog_placeholder">例如：http://127.0.0.1:7890</string>
+    <string name="cm_settings_proxy_invalid">格式无效：仅支持无凭据的 http://host:port 或 socks5://host:port</string>
+    <string name="cm_settings_proxy_cleared">已清除评论代理</string>
+    <string name="cm_settings_proxy_saved">已启用评论代理：%1$s</string>
+</resources>

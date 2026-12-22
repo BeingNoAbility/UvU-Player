@@ -1,0 +1,498 @@
+package io.github.beingnoability.uvuplayer.source.dandanplay
+
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuFolderBinding
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItemCandidate
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuManualMatchMode
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchContext
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchHit
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOutcome
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceCapabilities
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceError
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceFactory
+import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
+import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
+import io.github.beingnoability.uvuplayer.ext.identity.validateSafeRegexPattern
+import io.github.beingnoability.uvuplayer.ext.runtime.PREFIX_MD5_16M_CACHE_KEY
+import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.runtime.computePrefixMd5
+import io.github.beingnoability.uvuplayer.ext.runtime.isLoopbackHostLiteral
+import io.github.beingnoability.uvuplayer.ext.runtime.runSourceCatching
+import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
+import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsPersistence
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
+import io.ktor.http.Url
+
+const val DANDANPLAY_SOURCE_ID: String = "dandanplay"
+const val DANDANPLAY_DEFAULT_TMDB_PATTERN: String = """tmdb(?:id)?[=-](\d+)"""
+
+private const val KEY_GATEWAY_MODE = "gateway_mode"
+private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
+private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed_tls"
+private const val KEY_APP_ID = "app_id"
+private const val KEY_APP_SECRET = "app_secret"
+private const val KEY_MATCH_ORDER = "match_order"
+private const val KEY_TMDB_PATTERN = "tmdb_id_pattern"
+
+private const val MODE_BUILTIN_PROXY = "BUILTIN_PROXY"
+private const val MODE_OFFICIAL_DIRECT = "OFFICIAL_DIRECT"
+private const val MODE_CUSTOM_SERVER = "CUSTOM_SERVER"
+
+private val DEFAULT_MATCH_ORDER = listOf(
+    DandanplayMatchMethod.HASH.name,
+    DandanplayMatchMethod.TMDB_DATABASE.name,
+    DandanplayMatchMethod.BANGUMI_DATABASE.name,
+    DandanplayMatchMethod.TMDB_PATH.name,
+)
+
+class DandanplayDanmakuSourceFactory : DanmakuSourceFactory {
+    override val sourceId: String = DANDANPLAY_SOURCE_ID
+    override val displayName: LocalizedText = LocalizedText(en = "Dandanplay", zh = "弹弹play")
+    override val defaultPriority: Int = 10
+    override val defaultEnabled: Boolean = true
+
+    override fun create(context: SourceRuntimeContext): DanmakuSource = DandanplayDanmakuSource(context)
+}
+
+class DandanplayDanmakuSource(
+    private val runtime: SourceRuntimeContext,
+) : DanmakuSource {
+
+    override val sourceId: String = DANDANPLAY_SOURCE_ID
+    override val displayName: LocalizedText = LocalizedText(en = "Dandanplay", zh = "弹弹play")
+    override val defaultPriority: Int = 10
+
+    override val capabilities: DanmakuSourceCapabilities = DanmakuSourceCapabilities(
+        usesFingerprint = true,
+        sidecarSuffixes = emptyList(),
+        externalIdNamespaces = setOf("tmdb", "bangumi"),
+        manualMatchMode = DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE,
+        supportsFolderPropagation = true,
+        supportsOfficialShift = true,
+    )
+
+    override val settingsSchema: SourceSettingsSchema = SourceSettingsSchema(
+        fields = listOf(
+            SourceSettingField.SingleChoice(
+                key = KEY_GATEWAY_MODE,
+                label = LocalizedText("Server Mode", "服务器模式"),
+                description = LocalizedText(
+                    "Built-in gateway works out of the box without an AppId.",
+                    "内置代理无需填写 AppId 即可开箱使用；也可切换官方直连或自建服务器。",
+                ),
+                options = listOf(
+                    SettingChoiceOption(MODE_BUILTIN_PROXY, LocalizedText("Built-in Gateway", "内置代理（推荐）")),
+                    SettingChoiceOption(MODE_OFFICIAL_DIRECT, LocalizedText("Official Direct (AppId)", "官方直连（自备 AppId）")),
+                    SettingChoiceOption(MODE_CUSTOM_SERVER, LocalizedText("Custom Server", "自定义服务器")),
+                ),
+                defaultValue = MODE_BUILTIN_PROXY,
+            ),
+            SourceSettingField.HttpsEndpoint(
+                key = KEY_CUSTOM_BASE_URL,
+                label = LocalizedText("Custom Server URL", "自定义服务器地址"),
+                description = LocalizedText(
+                    "Used only in Custom Server mode (https:// required except loopback).",
+                    "仅在「自定义服务器」模式下生效（除本机回环外强制 https://）。",
+                ),
+                defaultUrl = "",
+                placeholder = LocalizedText("https://danmaku.example.com", "https://danmaku.example.com"),
+                allowSelfSignedToggleKey = KEY_ALLOW_SELF_SIGNED,
+                allowSelfSignedLabel = LocalizedText(
+                    "Allow self-signed HTTPS certificate for this server",
+                    "允许此自定义服务器使用自签 HTTPS 证书",
+                ),
+                allowSelfSignedDefault = false,
+            ),
+            SourceSettingField.Text(
+                key = KEY_APP_ID,
+                label = LocalizedText("AppId", "AppId"),
+                description = LocalizedText(
+                    "Required for Official Direct or authenticated custom servers.",
+                    "官方直连或需要签名的自定义服务器填写。",
+                ),
+                placeholder = LocalizedText("Optional in Built-in Gateway mode", "内置代理模式下可留空"),
+            ),
+            SourceSettingField.Secret(
+                key = KEY_APP_SECRET,
+                label = LocalizedText("AppSecret", "AppSecret"),
+                description = LocalizedText(
+                    "Stored encrypted in device keystore.",
+                    "使用系统密钥库加密存储。",
+                ),
+                placeholder = LocalizedText("Enter AppSecret", "输入 AppSecret"),
+            ),
+            SourceSettingField.ReorderableSet(
+                key = KEY_MATCH_ORDER,
+                label = LocalizedText("Match Priority Order", "自动匹配优先级"),
+                options = listOf(
+                    SettingChoiceOption(DandanplayMatchMethod.HASH.name, LocalizedText("File 16 MiB MD5 Fingerprint", "文件前 16 MiB 哈希指纹")),
+                    SettingChoiceOption(DandanplayMatchMethod.TMDB_DATABASE.name, LocalizedText("External TMDB ID", "外部 TMDB ID")),
+                    SettingChoiceOption(DandanplayMatchMethod.BANGUMI_DATABASE.name, LocalizedText("External Bangumi ID", "外部 Bangumi ID")),
+                    SettingChoiceOption(DandanplayMatchMethod.TMDB_PATH.name, LocalizedText("Path TMDB Regex", "路径正则提取 TMDB ID")),
+                ),
+                defaultOrder = DEFAULT_MATCH_ORDER,
+            ),
+            SourceSettingField.Text(
+                key = KEY_TMDB_PATTERN,
+                label = LocalizedText("Path TMDB Regex", "路径 TMDB ID 提取正则"),
+                defaultValue = DANDANPLAY_DEFAULT_TMDB_PATTERN,
+                placeholder = LocalizedText(DANDANPLAY_DEFAULT_TMDB_PATTERN, DANDANPLAY_DEFAULT_TMDB_PATTERN),
+            ),
+        ),
+    )
+
+    private data class EffectiveConfig(
+        val mode: String,
+        val customBaseUrl: String,
+        val allowSelfSigned: Boolean,
+        val appId: String,
+        val appSecret: String,
+        val matchOrder: List<DandanplayMatchMethod>,
+        val tmdbPattern: String,
+    )
+
+    @Volatile
+    private var config: EffectiveConfig = EffectiveConfig(
+        mode = MODE_BUILTIN_PROXY,
+        customBaseUrl = "",
+        allowSelfSigned = false,
+        appId = "",
+        appSecret = "",
+        matchOrder = parseDandanplayMatchOrder(DEFAULT_MATCH_ORDER),
+        tmdbPattern = DANDANPLAY_DEFAULT_TMDB_PATTERN,
+    )
+
+    @Volatile
+    private var lastInsecureOrigin: String? = null
+
+    override val isConfigured: Boolean
+        get() = when (config.mode) {
+            MODE_BUILTIN_PROXY -> true
+            MODE_OFFICIAL_DIRECT -> config.appId.isNotBlank() && config.appSecret.isNotBlank()
+            MODE_CUSTOM_SERVER -> validateEndpointUrl(config.customBaseUrl) == null
+            else -> true
+        }
+
+    override suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {
+        val prevInsecure = lastInsecureOrigin
+        applyConfig(values, secrets)
+        if (!prevInsecure.isNullOrBlank() && prevInsecure != lastInsecureOrigin) {
+            runtime.evictInsecureOrigin(prevInsecure)
+        }
+    }
+
+    override fun validateSettings(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ): List<SourceSettingsValidationError> {
+        val errors = mutableListOf<SourceSettingsValidationError>()
+        val mode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { MODE_BUILTIN_PROXY }
+        if (mode == MODE_CUSTOM_SERVER) {
+            val url = values[KEY_CUSTOM_BASE_URL].orEmpty().trim()
+            val err = validateEndpointUrl(url)
+            if (err != null) {
+                errors += SourceSettingsValidationError(KEY_CUSTOM_BASE_URL, err)
+            }
+        }
+        val tmdbPattern = values[KEY_TMDB_PATTERN].orEmpty().ifBlank { DANDANPLAY_DEFAULT_TMDB_PATTERN }
+        if (tmdbPattern.length > DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH || validateSafeRegexPattern(tmdbPattern, DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH) != null) {
+            errors += SourceSettingsValidationError(
+                KEY_TMDB_PATTERN,
+                LocalizedText(
+                    "Invalid regex or exceeds ${DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH} chars.",
+                    "正则表达式无效或超过 ${DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH} 字符上限。",
+                ),
+            )
+        }
+        return errors
+    }
+
+    private fun applyConfig(values: Map<String, String>, secrets: Map<String, String>) {
+        val mode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { MODE_BUILTIN_PROXY }
+        val customUrl = values[KEY_CUSTOM_BASE_URL].orEmpty().trim().trimEnd('/')
+        val allowSelfSigned = values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+        val rawOrder = values[KEY_MATCH_ORDER].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val order = parseDandanplayMatchOrder(rawOrder.ifEmpty { DEFAULT_MATCH_ORDER })
+            .ifEmpty { parseDandanplayMatchOrder(DEFAULT_MATCH_ORDER) }
+        val pattern = values[KEY_TMDB_PATTERN].orEmpty().trim()
+            .takeIf { it.isNotEmpty() && DandanplayMatcher.isValidTmdbMatchPattern(it) }
+            ?: DANDANPLAY_DEFAULT_TMDB_PATTERN
+        config = EffectiveConfig(
+            mode = mode,
+            customBaseUrl = customUrl,
+            allowSelfSigned = allowSelfSigned,
+            appId = values[KEY_APP_ID].orEmpty().trim(),
+            appSecret = secrets[KEY_APP_SECRET].orEmpty().trim(),
+            matchOrder = order,
+            tmdbPattern = pattern,
+        )
+        lastInsecureOrigin = if (mode == MODE_CUSTOM_SERVER && allowSelfSigned && customUrl.isNotBlank()) customUrl else null
+    }
+
+    private fun createApiAndMatcher(): Pair<DandanplayApi, DandanplayMatcher> {
+        val cfg = config
+        val baseUrl: String
+        val proxyApiKey: String?
+        val insecureOrigins: Set<String>
+        when (cfg.mode) {
+            MODE_OFFICIAL_DIRECT -> {
+                baseUrl = DandanplayApi.OFFICIAL_BASE_URL
+                proxyApiKey = null
+                insecureOrigins = emptySet()
+            }
+            MODE_CUSTOM_SERVER -> {
+                baseUrl = cfg.customBaseUrl.ifBlank { DandanplayApi.OFFICIAL_BASE_URL }
+                proxyApiKey = null
+                insecureOrigins = if (cfg.allowSelfSigned && cfg.customBaseUrl.isNotBlank()) setOf(cfg.customBaseUrl) else emptySet()
+            }
+            else -> {
+                baseUrl = DandanplayProxyConfig.proxyUrl()
+                proxyApiKey = DandanplayProxyConfig.apiKey()
+                insecureOrigins = emptySet()
+            }
+        }
+        val http = runtime.httpClient(
+            insecureOriginUrls = insecureOrigins,
+            followRedirects = false,
+            proxyOverride = runtime.sharedProxyUrlFlow.value.takeIf { it.isNotBlank() },
+        )
+        val api = DandanplayApi(
+            httpClient = http,
+            appId = cfg.appId,
+            appSecret = cfg.appSecret,
+            baseUrl = baseUrl,
+            proxyApiKey = proxyApiKey,
+        )
+        val fetcher = DandanplayCommentFetcher(api)
+        return api to DandanplayMatcher(api, fetcher)
+    }
+
+    override suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome {
+        if (!isConfigured) return DanmakuMatchOutcome()
+        val (_, matcher) = createApiAndMatcher()
+        val cfg = config
+        val databaseTmdbId = context.externalIds["tmdb"]?.toLongOrNull()?.takeIf { it > 0L }
+        val databaseBangumiId = context.externalIds["bangumi"]?.toLongOrNull()?.takeIf { it > 0L }
+        val hashProvider: suspend () -> Pair<Long, String>? = {
+            val fp = context.getOrComputeFingerprint(PREFIX_MD5_16M_CACHE_KEY) { streamer ->
+                computePrefixMd5(streamer)
+            }
+            val size = fp?.totalSizeBytes ?: context.fileSizeBytes
+            if (fp != null && size != null && size > 0L && fp.value.isNotBlank()) {
+                size to fp.value
+            } else {
+                null
+            }
+        }
+        val attempt = runSourceCatching {
+            matcher.match(
+                fileName = context.fileName,
+                urlOrPath = context.logicalPath.ifBlank { context.fileName },
+                config = DandanplayMatchConfig(
+                    tmdbIdMatchPattern = cfg.tmdbPattern,
+                    matchOrder = cfg.matchOrder,
+                ),
+                hashProvider = hashProvider,
+                databaseTmdbId = databaseTmdbId,
+                seasonHint = context.seasonHint,
+                episodeHint = context.episodeHint,
+                episodeOrdinalHint = context.episodeOrdinalHint,
+                bangumiEpisodeOffset = context.episodeOffsetHint,
+                databaseBangumiSubjectId = databaseBangumiId,
+                seriesTitleHint = context.seriesTitleHint,
+                signals = context.signals,
+            )
+        }
+        val err = attempt.exceptionOrNull()?.let(::classifyError)
+        val res = attempt.getOrNull() ?: return DanmakuMatchOutcome(hit = null, error = err)
+        return DanmakuMatchOutcome(hit = res.toHit(), error = null)
+    }
+
+    override suspend fun matchFromFolderBinding(
+        binding: DanmakuFolderBinding,
+        context: DanmakuMatchContext,
+    ): DanmakuMatchOutcome {
+        if (!isConfigured || binding.sourceId != sourceId) return DanmakuMatchOutcome()
+        val animeId = binding.seriesId.toLongOrNull()?.takeIf { it > 0L } ?: return DanmakuMatchOutcome()
+        val (api, matcher) = createApiAndMatcher()
+        val bgmRes = runSourceCatching { api.bangumi(animeId).bangumi }
+        val bgm = bgmRes.getOrNull()
+            ?: return DanmakuMatchOutcome(error = bgmRes.exceptionOrNull()?.let(::classifyError))
+        val sig = context.signals
+        val located = matcher.locateEpisode(
+            episodes = bgm.episodes,
+            fileName = context.fileName,
+            episodeHint = context.episodeHint,
+            bangumiEpisodeOffset = binding.episodeOffset.toLong(),
+            allowFileNameFallback = binding.episodeOffset == 0,
+            siblingMinEpisode = sig.siblingMinEpisode,
+            isSpecial = sig.isSpecial,
+            specialIndex = sig.specialIndex,
+            episodeDecimalHint = sig.episodeDecimalHint,
+            strictOffset = binding.episodeOffset != 0,
+        ) ?: return DanmakuMatchOutcome()
+        val originKind = if (binding.manual) MatchOriginKind.MANUAL else MatchOriginKind.FOLDER_CACHE
+        return DanmakuMatchOutcome(
+            hit = DanmakuMatchHit(
+                sourceId = sourceId,
+                itemId = located.episodeId.toString(),
+                seriesId = bgm.animeId.toString(),
+                seriesTitle = bgm.animeTitle,
+                itemTitle = located.episodeTitle,
+                shiftSec = 0,
+                origin = DanmakuMatchOrigin(originKind),
+                publishedHints = buildPublishedHints(bgm.animeTitle, bgm.bangumiUrl),
+            ),
+        )
+    }
+
+    override suspend fun matchFromHints(context: DanmakuMatchContext): DanmakuMatchOutcome {
+        if (!isConfigured) return DanmakuMatchOutcome()
+        val bgmSubjectId = context.externalHints[StandardHintKeys.externalId("bangumi")]
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+        val hintTitle = context.externalHints[StandardHintKeys.SERIES_TITLE]?.takeIf { it.isNotBlank() }
+        if (bgmSubjectId == null && hintTitle == null) return DanmakuMatchOutcome()
+        val (_, matcher) = createApiAndMatcher()
+        val sig = context.signals
+        val attempt = runSourceCatching {
+            val bySubject = bgmSubjectId?.let { subjectId ->
+                matcher.matchByBangumiSubject(
+                    subjectId = subjectId,
+                    fileName = context.fileName,
+                    seriesTitleHint = hintTitle,
+                    season = context.seasonHint,
+                    episodeHint = context.episodeHint,
+                    bangumiEpisodeOffset = context.episodeOffsetHint,
+                    isSpecial = sig.isSpecial,
+                    specialIndex = sig.specialIndex,
+                    episodeDecimalHint = sig.episodeDecimalHint,
+                )
+            }
+            bySubject ?: hintTitle?.let { officialTitle ->
+                matcher.matchByFileName(
+                    fileName = context.fileName,
+                    seasonHint = context.seasonHint,
+                    episodeHint = context.episodeHint,
+                    bangumiEpisodeOffset = context.episodeOffsetHint,
+                    seriesTitleHint = officialTitle,
+                    signals = sig,
+                )
+            }
+        }
+        val err = attempt.exceptionOrNull()?.let(::classifyError)
+        val res = attempt.getOrNull() ?: return DanmakuMatchOutcome(error = err)
+        return DanmakuMatchOutcome(
+            hit = res.toHit().copy(origin = DanmakuMatchOrigin(MatchOriginKind.HINT_RESCUE)),
+        )
+    }
+
+    override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> {
+        val numericId = itemId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
+        val (api, _) = createApiAndMatcher()
+        return runSourceCatching { DandanplayCommentFetcher(api).fetchOrThrow(numericId) }
+    }
+
+    override suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> {
+        val (api, _) = createApiAndMatcher()
+        return runSourceCatching {
+            api.searchAnime(keyword).animes.map { anime ->
+                DanmakuSeriesCandidate(
+                    seriesId = anime.animeId.toString(),
+                    title = anime.animeTitle,
+                    typeLabel = anime.typeDescription?.takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+
+    override suspend fun listSeriesItems(seriesId: String): Result<List<DanmakuItemCandidate>> {
+        val numericId = seriesId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
+        val (api, _) = createApiAndMatcher()
+        return runSourceCatching {
+            val bgm = api.bangumi(numericId).bangumi
+            val seriesTitle = bgm?.animeTitle.orEmpty()
+            bgm?.episodes.orEmpty().map { ep ->
+                DanmakuItemCandidate(
+                    itemId = ep.episodeId.toString(),
+                    seriesId = seriesId,
+                    seriesTitle = seriesTitle,
+                    title = ep.episodeTitle,
+                    episodeNumber = ep.episodeNumber?.takeIf { it.isNotBlank() },
+                )
+            }
+        }
+    }
+
+    override suspend fun resolveAdditionalHints(hit: DanmakuMatchHit): Map<String, String> {
+        val numericId = hit.seriesId?.toLongOrNull()?.takeIf { it > 0L } ?: return emptyMap()
+        val (api, _) = createApiAndMatcher()
+        val bgm = runSourceCatching { api.bangumi(numericId).bangumi }.getOrNull() ?: return emptyMap()
+        return buildPublishedHints(bgm.animeTitle, bgm.bangumiUrl)
+    }
+
+    override fun classifyError(t: Throwable?): DanmakuSourceError? {
+        if (t == null) return null
+        return when (t) {
+            is DandanplayHttpException -> when (t.statusCode) {
+                429 -> DanmakuSourceError.RateLimited(t.retryAfterSeconds)
+                401, 403 -> DanmakuSourceError.AuthFailed("HTTP ${t.statusCode}")
+                else -> DanmakuSourceError.Network("HTTP ${t.statusCode}")
+            }
+            else -> DanmakuSourceError.Network(t.message ?: "Network error")
+        }
+    }
+
+    private fun DandanplayMatchResult.toHit(): DanmakuMatchHit = DanmakuMatchHit(
+        sourceId = sourceId,
+        itemId = episodeId.toString(),
+        seriesId = animeId.takeIf { it > 0L }?.toString(),
+        seriesTitle = animeTitle,
+        itemTitle = episodeTitle,
+        shiftSec = shift,
+        origin = DanmakuMatchOrigin(matchMethod.toOriginKind(), detailLabel = matchMethod.name),
+        ambiguous = ambiguous,
+        publishedHints = buildMap {
+            if (animeTitle.isNotBlank()) put(StandardHintKeys.SERIES_TITLE, animeTitle)
+        },
+    )
+
+    private fun buildPublishedHints(seriesTitle: String?, bangumiUrl: String?): Map<String, String> = buildMap {
+        seriesTitle?.takeIf { it.isNotBlank() }?.let { put(StandardHintKeys.SERIES_TITLE, it) }
+        bangumiUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            put(StandardHintKeys.externalUrl("bangumi"), url)
+            BANGUMI_URL_ID_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { id ->
+                put(StandardHintKeys.externalId("bangumi"), id)
+            }
+        }
+    }
+
+    companion object {
+        private val BANGUMI_URL_ID_REGEX = Regex("""(?i)(?:bgm\.tv|bangumi\.tv|chii\.in)/subject/(\d+)""")
+
+        internal fun validateEndpointUrl(raw: String): LocalizedText? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return LocalizedText("Server URL cannot be empty.", "服务器地址不能为空。")
+            val parsed = runCatching { Url(trimmed) }.getOrNull()
+                ?: return LocalizedText("Invalid URL format.", "地址格式无效。")
+            val scheme = parsed.protocol.name.lowercase()
+            if (scheme != "https" && !(scheme == "http" && isLoopbackHostLiteral(parsed.host))) {
+                return LocalizedText("HTTPS is required (HTTP allowed only for loopback).", "必须使用 https://（仅本机回环允许明文 http://）。")
+            }
+            if (parsed.host.isBlank()) return LocalizedText("Missing host.", "缺少主机名。")
+            if (parsed.user != null || parsed.password != null) {
+                return LocalizedText("Credentials in URL are not allowed.", "地址中不能包含 user:password@。")
+            }
+            return null
+        }
+    }
+}

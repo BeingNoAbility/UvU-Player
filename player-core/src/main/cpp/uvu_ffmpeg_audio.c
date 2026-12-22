@@ -168,6 +168,7 @@ typedef struct {
     int out_encoding;
     int out_sample_rate;
     int out_channels;
+    int out_format_locked;
 
     /* Cached input format for mid-stream SwrContext reconfiguration. */
     int swr_in_rate;
@@ -178,7 +179,6 @@ typedef struct {
     uint8_t *pcm_buf;
     size_t pcm_cap;
     size_t pcm_len;
-    int has_pending_frame;
 } UvuAudioDecoderCtx;
 
 static void destroy_ctx(UvuAudioDecoderCtx *ctx) {
@@ -262,7 +262,10 @@ static int ensure_swr_for_frame(UvuAudioDecoderCtx *ctx, const AVFrame *frame) {
         ctx->swr_has_in_layout = 0;
     }
 
-    int target_channels = in_channels > UVU_MAX_OUT_CHANNELS ? UVU_MAX_OUT_CHANNELS : in_channels;
+    int target_rate = ctx->out_format_locked ? ctx->out_sample_rate : in_rate;
+    int target_channels = ctx->out_format_locked
+        ? ctx->out_channels
+        : (in_channels > UVU_MAX_OUT_CHANNELS ? UVU_MAX_OUT_CHANNELS : in_channels);
     AVChannelLayout out_layout = {0};
     uint64_t android_mask = android_standard_channel_mask(target_channels);
     if (android_mask != 0) {
@@ -278,7 +281,7 @@ static int ensure_swr_for_frame(UvuAudioDecoderCtx *ctx, const AVFrame *frame) {
         &swr,
         &out_layout,
         ctx->out_sample_fmt,
-        in_rate,
+        target_rate,
         &normalized_in,
         in_fmt,
         in_rate,
@@ -302,8 +305,9 @@ static int ensure_swr_for_frame(UvuAudioDecoderCtx *ctx, const AVFrame *frame) {
     ctx->swr_in_fmt = in_fmt;
     ctx->swr_in_layout = normalized_in;
     ctx->swr_has_in_layout = 1;
-    ctx->out_sample_rate = in_rate;
+    ctx->out_sample_rate = target_rate;
     ctx->out_channels = target_channels;
+    ctx->out_format_locked = 1;
     return 0;
 }
 
@@ -419,7 +423,6 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     if (!ctx || !ctx->codec_ctx || !ensure_api()) return;
     g_api.avcodec_flush_buffers(ctx->codec_ctx);
     ctx->pcm_len = 0;
-    ctx->has_pending_frame = 0;
     if (ctx->frame) {
         g_api.av_frame_unref(ctx->frame);
     }
@@ -432,33 +435,21 @@ static int drain_frames_into_pcm(
     int *batch_channels) {
     /* Drain decoded frames while preserving uniform (sample_rate, channel_count) per output buffer. */
     while (1) {
-        if (ctx->has_pending_frame) {
-            ctx->has_pending_frame = 0;
-        } else {
-            g_api.av_frame_unref(ctx->frame);
-            int recv_ret = g_api.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
-            if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
-                return 0;
-            }
-            if (recv_ret < 0) {
-                if (ctx->pcm_len > 0) return 0;
-                return UVU_AUDIO_ERR_RECOVERABLE;
-            }
+        g_api.av_frame_unref(ctx->frame);
+        int recv_ret = g_api.avcodec_receive_frame(ctx->codec_ctx, ctx->frame);
+        if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
+            return 0;
+        }
+        if (recv_ret < 0) {
+            if (ctx->pcm_len > 0) return 0;
+            return UVU_AUDIO_ERR_RECOVERABLE;
         }
 
         if (ctx->frame->nb_samples <= 0) continue;
 
-        int frame_rate = ctx->frame->sample_rate > 0 ? ctx->frame->sample_rate : ctx->codec_ctx->sample_rate;
-        if (frame_rate <= 0) frame_rate = 48000;
-        int frame_ch = ctx->frame->ch_layout.nb_channels;
-        if (frame_ch <= 0) frame_ch = ctx->codec_ctx->ch_layout.nb_channels;
-        if (frame_ch > UVU_MAX_OUT_CHANNELS) frame_ch = UVU_MAX_OUT_CHANNELS;
-        if (ctx->pcm_len > 0 && (*batch_rate != frame_rate || *batch_channels != frame_ch)) {
-            /* Mid-packet format change: keep frame pending for next decode call so PCM stays homogeneous. */
-            ctx->has_pending_frame = 1;
-            return 0;
-        }
-
+        /* ensure_swr_for_frame locks (out_sample_rate, out_channels) on the first real decoded frame
+         * and seamlessly resamples/remixes any mid-stream channel or sample-rate switch into the
+         * locked AudioSink format — avoiding pitch/speed glitches and EAGAIN boundary packet drops. */
         if (ensure_swr_for_frame(ctx, ctx->frame) < 0) {
             return UVU_AUDIO_ERR_FATAL;
         }
@@ -506,10 +497,12 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     int batch_channels = ctx->out_channels;
 
     if (inputSize <= 0) {
-        if (ctx->has_pending_frame) {
-            int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
-            if (drain_err < 0) return drain_err;
+        if (inputSize < 0) {
+            /* 仅在显式 EOS 哨兵时向 FFmpeg 发送 NULL 包启动 EOF 排空（AC-3/EAC-3/TrueHD/DTS/AAC 尾帧）。 */
+            g_api.avcodec_send_packet(ctx->codec_ctx, NULL);
         }
+        int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
+        if (drain_err < 0) return drain_err;
         jint meta[4] = {(jint) ctx->pcm_len, ctx->out_sample_rate, ctx->out_channels, ctx->out_encoding};
         (*env)->SetIntArrayRegion(env, jOutMeta, 0, 4, meta);
         return 0;
@@ -529,7 +522,6 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     memcpy(ctx->pkt->data, in_base + inputOffset, (size_t) inputSize);
 
     int send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
-    int eagain_hit_boundary = 0;
     if (send_ret == AVERROR(EAGAIN)) {
         /* Drain pending frames first, then retry sending the packet so it is never dropped. */
         int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
@@ -537,7 +529,6 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
             g_api.av_packet_unref(ctx->pkt);
             return drain_err;
         }
-        eagain_hit_boundary = ctx->has_pending_frame;
         send_ret = g_api.avcodec_send_packet(ctx->codec_ctx, ctx->pkt);
     }
     g_api.av_packet_unref(ctx->pkt);
@@ -550,13 +541,9 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
         return UVU_AUDIO_ERR_RECOVERABLE;
     }
 
-    /* 若 EAGAIN 预排空阶段因格式变化已产出旧格式 PCM 并停止，留待下次调用输出新格式；
-     * 正常 send_ret == 0 路径则必须排空（含上一次暂存的 pending_frame 与本次新解出的帧）。 */
-    if (!eagain_hit_boundary) {
-        int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
-        if (drain_err < 0) {
-            return drain_err;
-        }
+    int drain_err = drain_frames_into_pcm(ctx, bytes_per_sample, &batch_rate, &batch_channels);
+    if (drain_err < 0) {
+        return drain_err;
     }
 
     jint meta[4] = {

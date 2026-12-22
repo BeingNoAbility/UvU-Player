@@ -77,12 +77,16 @@ class PlaybackTempFileSession internal constructor(
         }
     }
 
-    /** 切集时异步清理上一集产出的临时外挂字幕（跳过仍在途写入的文件）。 */
-    internal fun clearFilesWithPrefixAsync(prefix: String) {
+    /** 切集时异步清理上一集产出的临时外挂字幕（跳过仍在途写入及指定活跃代次前缀的文件，避免快速切集误删新集刚落盘字幕）。 */
+    internal fun clearFilesWithPrefixAsync(prefix: String, keepPrefix: String? = null) {
         if (!sessionDir.exists()) return
         cleanupScope.launch {
             sessionDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.startsWith(prefix) && file.name !in activeWriterFiles) {
+                if (file.isFile &&
+                    file.name.startsWith(prefix) &&
+                    (keepPrefix == null || !file.name.startsWith(keepPrefix)) &&
+                    file.name !in activeWriterFiles
+                ) {
                     runCatching { file.delete() }
                 }
             }

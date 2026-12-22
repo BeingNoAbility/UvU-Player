@@ -251,7 +251,10 @@ class Phase5BackupAndQrBridgeTest {
                 smbRepository = smbRepo2,
                 pinnedFolderRepository = pinRepo2,
                 playbackRecordRepository = recRepo2,
-                importExtensions = { map, _ -> importedExtSecrets = map["anime"]?.secrets.orEmpty() },
+                importExtensions = { map, _ ->
+                    importedExtSecrets = map["anime"]?.secrets.orEmpty()
+                    map.size
+                },
                 onLanguageApplied = { appliedLang = it },
             )
             val summary = manager2.importArchive(fullArchive, "pass123456", restoreSecrets = true)

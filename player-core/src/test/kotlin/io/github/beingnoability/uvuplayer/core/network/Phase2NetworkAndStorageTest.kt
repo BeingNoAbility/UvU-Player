@@ -153,7 +153,8 @@ class Phase2NetworkAndStorageTest {
                 assertEquals(1, firstList.size)
                 assertEquals("ep01.mkv", firstList.single().name)
                 assertEquals(2, receivedAuth.size)
-                assertTrue(receivedAuth[0]!!.startsWith("Basic "))
+                // 明文 http:// 首包不再抢发 Basic 明文凭据，收到 401 WWW-Authenticate: Digest 后再发摘要认证
+                assertEquals(null, receivedAuth[0])
                 assertTrue(receivedAuth[1]!!.startsWith("Digest ") && receivedAuth[1]!!.contains("nc=00000001"))
 
                 // 第二次列目录直接复用 Digest nonce 且 nc=00000002（零 401 RTT）

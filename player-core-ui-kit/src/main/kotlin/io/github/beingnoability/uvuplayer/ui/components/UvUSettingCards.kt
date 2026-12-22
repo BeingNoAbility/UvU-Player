@@ -85,7 +85,7 @@ import io.github.beingnoability.uvuplayer.ui.theme.tvSliderDpadStep
 
 /**
  * TV 双栏设置右栏首控件焦点桥接器：
- * 通过 CompositionLocal 下发，使跨模块扩展设置（`AnimePluginSettingsSection`、
+ * 通过 CompositionLocal 下发，使跨模块扩展设置（如弹幕/评论扩展设置卡片、
  * `WebDavMediaSourceProvider.SettingsSectionContent`）无需修改 SPI 即可无缝接入显式左右焦点桥接。
  */
 val LocalTvSettingsFirstFocusRequester = staticCompositionLocalOf<FocusRequester?> { null }

@@ -62,7 +62,7 @@ internal enum class TopOverlayCloseAction {
 /**
  * 严格按层叠顺序仲裁最顶层待关闭对象：
  * `ExtensionModal → SideDrawer → InfoPanel → HostModal → AutoNextCountdown → PlaybackError`。
- * 当 SideDrawer 内弹出扩展弹窗（如 ManualBangumiSubjectDialog）时，只关闭弹窗而保留原抽屉与滚位。
+ * 当 SideDrawer 内弹出扩展弹窗（如条目选择或手动匹配弹窗）时，只关闭弹窗而保留原抽屉与滚位。
  */
 internal fun resolveTopOverlayCloseAction(state: PlayerOverlayState): TopOverlayCloseAction = when {
     state.hasExtensionModal -> TopOverlayCloseAction.CLOSE_EXTENSION_MODAL

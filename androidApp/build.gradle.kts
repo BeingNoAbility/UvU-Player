@@ -1,5 +1,5 @@
 // androidApp: Android / Android TV 壳工程, 生成 APK
-// 依赖 :player-core；full flavor 通过 ServiceLoader 挂载 :plugin-anime，pure flavor 零插件编译。
+// 依赖 :player-core；full flavor 通过 ServiceLoader 装配 :ext-danmaku / :ext-comment 及纯 JVM 默认源，pure flavor 零插件编译。
 //
 // 注: AGP 9.0+ 内置 Kotlin 支持, 不再需要 org.jetbrains.kotlin.android 插件。
 // 见 https://kotl.in/gradle/agp-built-in-kotlin
@@ -167,7 +167,10 @@ tasks.register("lintDebug") {
 
 dependencies {
     implementation(project(":player-core"))
-    "fullImplementation"(project(":plugin-anime"))
+    "fullImplementation"(project(":ext-danmaku"))
+    "fullImplementation"(project(":ext-comment"))
+    "fullImplementation"(project(":source-dandanplay"))
+    "fullImplementation"(project(":source-bangumi"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     implementation(platform(libs.androidx.compose.bom))

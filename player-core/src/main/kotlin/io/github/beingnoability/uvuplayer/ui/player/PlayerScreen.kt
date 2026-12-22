@@ -795,12 +795,20 @@ fun PlayerScreen(
                 else -> Modifier.fillMaxSize()
             }.then(
                 if (onVideoBoundsChanged != null && !isTv) {
+                    val lastBounds = remember { arrayOfNulls<Rect>(1) }
                     Modifier.onGloballyPositioned { coords ->
                         val b = coords.boundsInWindow()
                         if (b.width > 0f && b.height > 0f) {
-                            onVideoBoundsChanged(
-                                Rect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt()),
+                            val rect = Rect(
+                                b.left.roundToInt(),
+                                b.top.roundToInt(),
+                                b.right.roundToInt(),
+                                b.bottom.roundToInt(),
                             )
+                            if (lastBounds[0] != rect) {
+                                lastBounds[0] = rect
+                                onVideoBoundsChanged(rect)
+                            }
                         }
                     }
                 } else {

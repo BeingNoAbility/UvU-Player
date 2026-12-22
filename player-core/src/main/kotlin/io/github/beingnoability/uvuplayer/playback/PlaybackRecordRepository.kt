@@ -18,6 +18,10 @@ interface PlaybackRecordRepository {
 
     suspend fun upsert(record: PlaybackRecord)
 
+    suspend fun upsertAll(records: List<PlaybackRecord>) {
+        records.forEach { upsert(it) }
+    }
+
     suspend fun finishPlayback(
         mediaKey: String,
         positionMs: Long,

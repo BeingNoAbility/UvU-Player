@@ -1,10 +1,13 @@
 package io.github.beingnoability.uvuplayer.core.security
 
+private val digestAuthorizationPattern = Regex(
+    pattern = "(?i)(authorization\\s*[:=]\\s*digest\\s+)[^\\r\\n]+",
+)
 private val authorizationPattern = Regex(
-    pattern = "(?i)(authorization\\s*[:=]\\s*(?:basic|bearer|digest)\\s+)[^\\s,;\\\"']+",
+    pattern = "(?i)(authorization\\s*[:=]\\s*(?:basic|bearer)\\s+)[^\\s,;\\\"']+",
 )
 private val secretFieldPattern = Regex(
-    pattern = "(?i)((?:\\\"?(?:password|appsecret|proxyapikey|x-emby-token|x-api-key|api[_-]?key|access[_-]?token|token|play[_-]?session[_-]?id|device[_-]?id)\\\"?)" +
+    pattern = "(?i)((?:\\\"?(?:password|passphrase|appsecret|proxyapikey|x-emby-token|x-api-key|x-uvu-pin|x-uvu-passphrase-b64|x-signature|set-cookie|cookie|api[_-]?key|access[_-]?token|token|play[_-]?session[_-]?id|device[_-]?id)\\\"?)" +
         "\\s*[:=]\\s*\\\"?)[^\\s,;&#\\\"']+",
 )
 private val providerKeyPrefixPattern = Regex(
@@ -26,7 +29,21 @@ private val anySchemeUrlPattern = Regex(
     pattern = "(?i)([a-z][a-z0-9+.-]*://)(?:<redacted>@)?([^/\\s\\\"'<>]+)(/[^\\s\\\"'<>]*)?(?:\\?<redacted>)?",
 )
 private val lanIpv4Pattern = Regex(
-    pattern = "\\b(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3})\\b",
+    pattern = "\\b(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})\\b",
+)
+private val publicIpv4Pattern = Regex(
+    pattern = "\\b(?!127\\.0\\.0\\.1\\b)(?!0\\.0\\.0\\.0\\b)(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b",
+)
+private val ipv6Pattern = Regex(
+    pattern = "(?i)(?<![0-9a-f:])(?:" +
+        "(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}" +
+        "|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?" +
+        "|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4}" +
+        ")(?![0-9a-f:])",
+)
+// 排除常见源码/日志扩展名，避免将崩溃堆栈中的 `Media3PlayerEngine.kt:680` 误脱敏为 `<host>:<port>`
+private val hostPortPattern = Regex(
+    pattern = "(?i)\\b(?:[a-z0-9-]+\\.)+(?!(?:kt|java|c|cc|cpp|h|hpp|kts|xml|json|log|txt|so|dex|pro|gradle)\\b)[a-z]{2,24}:\\d{1,5}\\b",
 )
 private val storagePathPattern = Regex(
     pattern = "(?:/storage/|/sdcard/|/mnt/|/data/media/)[^\\s\\\"'<>]+",
@@ -57,6 +74,7 @@ fun redactSensitiveText(text: String): String = text
     .replace(loopbackTokenUrlPattern, "$1<redacted-token>/")
     // 签名字段没有稳定命名空间；日志里保留 origin/path 已足够定位，任意 query/fragment 一律移除。
     .replace(httpUrlPattern) { match -> redactUrlQueryAndFragment(match.value) }
+    .replace(digestAuthorizationPattern, "$1<redacted>")
     .replace(authorizationPattern, "$1<redacted>")
     .replace(secretFieldPattern, "$1<redacted>")
     .replace(providerKeyPrefixPattern, "<redacted-key>")
@@ -64,7 +82,7 @@ fun redactSensitiveText(text: String): String = text
 
 /**
  * 面向公开 Issue / 诊断分享包的强脱敏：
- * 在 [redactSensitiveText] 基础上进一步移除全部主机名/局域网 IP、媒体文件名（仅保留扩展名）及 `/storage/`、`content://` 路径。
+ * 在 [redactSensitiveText] 基础上进一步移除全部主机名/公私网 IPv4/IPv6/DDNS:port、媒体文件名（仅保留扩展名）及 `/storage/`、`content://` 路径。
  */
 fun redactForPublicDiagnostics(text: String): String = redactSensitiveText(text)
     .replace(contentUriPattern, "content://<redacted>")
@@ -78,3 +96,6 @@ fun redactForPublicDiagnostics(text: String): String = redactSensitiveText(text)
         "<storage>$tail"
     }
     .replace(lanIpv4Pattern, "<lan-ip>")
+    .replace(publicIpv4Pattern, "<ip>")
+    .replace(ipv6Pattern, "<ipv6>")
+    .replace(hostPortPattern, "<host>:<port>")

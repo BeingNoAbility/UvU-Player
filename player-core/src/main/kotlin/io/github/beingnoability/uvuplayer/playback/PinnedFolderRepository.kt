@@ -21,7 +21,13 @@ interface PinnedFolderRepository {
     val changeVersion: StateFlow<Long>
     suspend fun listAll(): List<PinnedFolder>
     suspend fun isPinned(providerId: String, sourceId: String, folderPath: String): Boolean
-    suspend fun pin(providerId: String, sourceId: String, folderPath: String, displayName: String)
+    suspend fun pin(
+        providerId: String,
+        sourceId: String,
+        folderPath: String,
+        displayName: String,
+        createdAt: Long = System.currentTimeMillis(),
+    )
     suspend fun unpin(providerId: String, sourceId: String, folderPath: String)
     suspend fun deleteBySource(providerId: String, sourceId: String)
     suspend fun deleteAll()
@@ -60,15 +66,16 @@ class PinnedFolderRepositoryImpl internal constructor(
         sourceId: String,
         folderPath: String,
         displayName: String,
+        createdAt: Long,
     ) {
-        val now = System.currentTimeMillis()
+        val ts = createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
         val trimmedName = displayName.trim().ifBlank { folderPath.trimEnd('/').substringAfterLast('/').ifBlank { "/" } }
         withContext(Dispatchers.IO) {
             databaseAccessor.withDatabase { db ->
                 db.transaction {
                     db.pinned_folderQueries.upsertUpdate(
                         display_name = trimmedName,
-                        created_at = now,
+                        created_at = ts,
                         provider_id = providerId,
                         source_id = sourceId,
                         folder_path = folderPath,
@@ -78,7 +85,7 @@ class PinnedFolderRepositoryImpl internal constructor(
                         source_id = sourceId,
                         folder_path = folderPath,
                         display_name = trimmedName,
-                        created_at = now,
+                        created_at = ts,
                     )
                 }
             }

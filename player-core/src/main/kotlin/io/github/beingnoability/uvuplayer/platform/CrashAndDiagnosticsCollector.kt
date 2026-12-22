@@ -118,9 +118,11 @@ object DiagnosticsBundleBuilder {
                 writeTextEntry(zip, "crash_ring/${file.name}", text)
             }
 
-            // 2. Redacted SAF log files if configured
+            // 2. Redacted SAF log files if configured (await settings load first)
             val logDirUri = runCatching {
-                SettingsRepositoryProvider.get(appContext).state.value.logDirUri
+                val repo = SettingsRepositoryProvider.get(appContext)
+                repo.awaitLoaded()
+                repo.state.value.logDirUri
             }.getOrNull()
             if (!logDirUri.isNullOrBlank()) {
                 collectSafLogs(appContext, logDirUri, zip)
@@ -211,21 +213,64 @@ object DiagnosticsBundleBuilder {
             val cap = minOf(budget, MAX_SINGLE_FILE_BYTES)
             val content = runCatching {
                 context.contentResolver.openInputStream(doc.uri)?.use { input ->
-                    val buf = ByteArray(cap)
-                    val out = ByteArrayOutputStream()
-                    var remaining = cap
-                    while (remaining > 0) {
-                        val n = input.read(buf, 0, remaining)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        remaining -= n
-                    }
-                    redactForPublicDiagnostics(out.toString(Charsets.UTF_8.name()))
+                    val tailBytes = readStreamTailBytes(input, knownLength = doc.length(), maxBytes = cap)
+                    redactForPublicDiagnostics(String(tailBytes, Charsets.UTF_8))
                 }
             }.getOrNull() ?: continue
-            budget -= content.length
+            budget -= content.toByteArray(Charsets.UTF_8).size
             writeTextEntry(zip, "logs/$name", content)
         }
+    }
+
+    /** 读取日志流的尾部最新 [maxBytes] 字节（避免只截到头部最旧日志而丢弃最新崩溃尾部）。 */
+    internal fun readStreamTailBytes(
+        input: java.io.InputStream,
+        knownLength: Long,
+        maxBytes: Int,
+    ): ByteArray {
+        if (maxBytes <= 0) return ByteArray(0)
+        if (knownLength > maxBytes.toLong()) {
+            var toSkip = knownLength - maxBytes.toLong()
+            while (toSkip > 0L) {
+                val skipped = input.skip(toSkip)
+                if (skipped > 0L) {
+                    toSkip -= skipped
+                } else {
+                    val tmp = ByteArray(minOf(8192L, toSkip).toInt())
+                    val n = input.read(tmp)
+                    if (n <= 0) break
+                    toSkip -= n.toLong()
+                }
+            }
+        }
+        val ring = ByteArray(maxBytes)
+        var writePos = 0
+        var totalWritten = 0L
+        val chunk = ByteArray(minOf(16 * 1024, maxBytes))
+        while (true) {
+            val n = input.read(chunk)
+            if (n <= 0) break
+            var srcOff = 0
+            var left = n
+            while (left > 0) {
+                val copyLen = minOf(left, maxBytes - writePos)
+                System.arraycopy(chunk, srcOff, ring, writePos, copyLen)
+                writePos = (writePos + copyLen) % maxBytes
+                srcOff += copyLen
+                left -= copyLen
+                totalWritten += copyLen.toLong()
+            }
+        }
+        if (totalWritten <= maxBytes.toLong()) {
+            return ring.copyOf(totalWritten.toInt())
+        }
+        val ordered = ByteArray(maxBytes)
+        val firstPart = maxBytes - writePos
+        System.arraycopy(ring, writePos, ordered, 0, firstPart)
+        if (writePos > 0) {
+            System.arraycopy(ring, 0, ordered, firstPart, writePos)
+        }
+        return ordered
     }
 
     private fun captureRedactedLogcatTail(): String = runCatching {

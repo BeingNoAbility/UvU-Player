@@ -1,0 +1,282 @@
+package io.github.beingnoability.uvuplayer.ext.danmaku.android
+
+import android.content.Context
+import io.github.beingnoability.uvuplayer.core.platform.Storage
+import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
+import io.github.beingnoability.uvuplayer.core.security.SecretStorage
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItemCandidate
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuManualMatchMode
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchContext
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchHit
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOutcome
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMode
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceCapabilities
+import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
+import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
+import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
+import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
+import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
+import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
+import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
+import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
+import io.github.beingnoability.uvuplayer.extension.MediaFingerprintResult
+import io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext
+import io.github.beingnoability.uvuplayer.extension.MediaWindowStreamer
+import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
+import io.github.beingnoability.uvuplayer.extension.SessionSignalBus
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class DanmakuHostAndThirdPartySourceTest {
+
+    private class FakeStorage : Storage {
+        val map = LinkedHashMap<String, Any?>()
+        override suspend fun readSnapshot(): StorageSnapshot = StorageSnapshot(map.toMap())
+        override suspend fun getString(key: String, default: String?): String? = map[key] as? String ?: default
+        override suspend fun putString(key: String, value: String) { map[key] = value }
+        override suspend fun getBoolean(key: String, default: Boolean): Boolean = map[key] as? Boolean ?: default
+        override suspend fun putBoolean(key: String, value: Boolean) { map[key] = value }
+        override suspend fun getInt(key: String, default: Int): Int = map[key] as? Int ?: default
+        override suspend fun putInt(key: String, value: Int) { map[key] = value }
+        override suspend fun remove(key: String) { map.remove(key) }
+    }
+
+    private class FakeSecretStorage : SecretStorage {
+        val map = LinkedHashMap<String, String>()
+        override suspend fun getString(key: String): String? = map[key]
+        override suspend fun putString(key: String, value: String) { map[key] = value }
+        override suspend fun remove(key: String) { map.remove(key) }
+    }
+
+    private object DummyHttpProvider : ExtensionHttpClientProvider {
+        override fun createStrictClient(followRedirects: Boolean, proxyUrl: String?): HttpClient = error("unused")
+        override fun createOriginScopedTlsClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyUrl: String?): HttpClient = error("unused")
+    }
+
+    private fun fakeContext(): Context = object : android.content.ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+    }
+
+    /** Fake 第三方弹幕源：使用字符串 ID（如 `BV1xx`/`cid:999`）、单步直搜、零 16 MiB MD5 依赖。 */
+    private class FakeThirdPartyDanmakuSource(
+        override val sourceId: String,
+        override val defaultPriority: Int,
+        private val autoMatchItemId: String?,
+        private val itemsById: Map<String, List<DanmakuItem>>,
+        private val failFetchIds: Set<String> = emptySet(),
+    ) : DanmakuSource {
+        var autoMatchCalls = 0
+        override val displayName: LocalizedText = LocalizedText(en = "Fake $sourceId", zh = "仿真源 $sourceId")
+        override val capabilities: DanmakuSourceCapabilities = DanmakuSourceCapabilities(
+            usesFingerprint = false,
+            manualMatchMode = DanmakuManualMatchMode.SINGLE_STEP_ITEM_SEARCH,
+            directIdPlaceholder = LocalizedText("BV/cid", "BV/cid"),
+        )
+
+        override suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome {
+            autoMatchCalls++
+            val id = autoMatchItemId ?: return DanmakuMatchOutcome()
+            return DanmakuMatchOutcome(
+                hit = DanmakuMatchHit(
+                    sourceId = sourceId,
+                    itemId = id,
+                    seriesTitle = "ThirdPartyShow",
+                    itemTitle = id,
+                    origin = DanmakuMatchOrigin(MatchOriginKind.METADATA_SEARCH),
+                    publishedHints = mapOf("series_title" to "ThirdPartyShow"),
+                ),
+            )
+        }
+
+        override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> {
+            if (itemId in failFetchIds) return Result.failure(RuntimeException("simulated network failure"))
+            return Result.success(itemsById[itemId].orEmpty())
+        }
+
+        override suspend fun searchItems(keyword: String): Result<List<DanmakuItemCandidate>> =
+            Result.success(itemsById.keys.map { DanmakuItemCandidate(itemId = it, seriesTitle = keyword, title = it) })
+    }
+
+    @Test
+    fun `bili_xml golden fixture`() {
+        val fixturesDir = listOf(File("spec/fixtures"), File("../spec/fixtures")).first { it.isDirectory }
+        val root = Json.parseToJsonElement(File(fixturesDir, "bili_xml.json").readText(Charsets.UTF_8)).jsonObject
+        for (elem in root["cases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val name = c["name"]!!.jsonPrimitive.content
+            val parsed = BiliXmlParser.parse(c["xml"]!!.jsonPrimitive.content)
+            val expected = c["expected"]!!.jsonArray
+            assertEquals(expected.size, parsed.size, "$name size")
+            expected.forEachIndexed { idx, expElem ->
+                val e = expElem.jsonObject
+                val got = parsed[idx]
+                assertEquals(e["timeSec"]!!.jsonPrimitive.double, got.timeSec, "$name[$idx] timeSec")
+                assertEquals(e["mode"]!!.jsonPrimitive.int, got.mode.code, "$name[$idx] mode")
+                assertEquals(e["color"]!!.jsonPrimitive.int, got.colorRgb, "$name[$idx] color")
+                assertEquals(e["text"]!!.jsonPrimitive.content, got.text, "$name[$idx] text")
+            }
+        }
+    }
+
+    @Test
+    fun `FALLBACK_CHAIN short-circuits by priority, isolates source caches, honors domain MANUAL_EMPTY, and avoids zero-danmaku overwrite on fetch error`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-dm-test").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var fingerprintCalls = 0
+            val signalBus = DefaultSessionSignalBus()
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "smb:s1:/Anime/ThirdPartyShow/01.mkv",
+                    fileName = "01.mkv",
+                    urlOrPath = "smb://host/Anime/ThirdPartyShow/01.mkv",
+                    stableRemoteKey = "smb:s1:/Anime/ThirdPartyShow/01.mkv",
+                    sourceKind = ExtensionSourceKind.SMB,
+                    logicalPath = "Anime/ThirdPartyShow/01.mkv",
+                )
+                override val signalBus: SessionSignalBus = signalBus
+                override suspend fun getOrComputeFingerprint(
+                    cacheKey: String,
+                    compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
+                ): MediaFingerprintResult? {
+                    fingerprintCalls++
+                    return null
+                }
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+
+            val srcA = FakeThirdPartyDanmakuSource(
+                sourceId = "fake_alpha",
+                defaultPriority = 20,
+                autoMatchItemId = "BV1xx_cid999",
+                itemsById = mapOf(
+                    "BV1xx_cid999" to listOf(DanmakuItem(1.0, DanmakuMode.SCROLL, 0xFFFFFF, "from alpha", "fake_alpha")),
+                ),
+                failFetchIds = setOf("BV1_BROKEN"),
+            )
+            val srcB = FakeThirdPartyDanmakuSource(
+                sourceId = "fake_beta",
+                defaultPriority = 30,
+                autoMatchItemId = "beta:42",
+                itemsById = mapOf(
+                    "beta:42" to listOf(DanmakuItem(2.0, DanmakuMode.TOP, 0xFF0000, "from beta", "fake_beta")),
+                ),
+            )
+
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = DummyHttpProvider,
+            )
+            val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val bindingStore = DanmakuBindingStore(InMemorySourceKeyValueStore())
+            val registry = DanmakuSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(srcA, srcB))
+
+            val ctrl = DanmakuSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = bindingStore,
+                sourceRegistry = registry,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                // 1. FALLBACK_CHAIN: srcA (priority 20) wins and short-circuits srcB (priority 30); zero MD5 reads!
+                assertEquals("fake_alpha", ctrl.activeSourceId)
+                assertEquals(1, ctrl.entries.size)
+                assertEquals("from alpha", ctrl.entries.single().text)
+                assertEquals(0, srcB.autoMatchCalls)
+                assertEquals(0, fingerprintCalls)
+                assertEquals("ThirdPartyShow", signalBus.hints.value["series_title"])
+
+                // 2. Manual selection fetch failure MUST NOT overwrite existing good entries or write 0-danmaku binding
+                ctrl.applyManualSelection(srcA, DanmakuItemCandidate(itemId = "BV1_BROKEN", title = "Broken"))
+                assertEquals("from alpha", ctrl.entries.single().text)
+                assertEquals("BV1xx_cid999", bindingStore.loadEpisode("fake_alpha", fakeSession.media.mediaKey)?.itemId)
+
+                // 3. Domain-level MANUAL_EMPTY blocks ALL sources (even srcA and srcB) on rematch!
+                ctrl.applyManualClear()
+                assertTrue(ctrl.isManuallyCleared)
+                assertTrue(ctrl.entries.isEmpty())
+                val prevAlphaCalls = srcA.autoMatchCalls
+                ctrl.runFallbackChainLocked(preferredSourceId = null, allowAutoPrompt = false)
+                assertTrue(ctrl.isManuallyCleared)
+                assertEquals(prevAlphaCalls, srcA.autoMatchCalls)
+                assertEquals(0, srcB.autoMatchCalls)
+
+                // 4. Switching source explicitly to srcB clears MANUAL_EMPTY and loads srcB without cache crosstalk
+                ctrl.runFallbackChainLocked(preferredSourceId = "fake_beta", allowAutoPrompt = false)
+                assertFalse(ctrl.isManuallyCleared)
+                assertEquals("fake_beta", ctrl.activeSourceId)
+                assertEquals("from beta", ctrl.entries.single().text)
+                assertEquals("BV1xx_cid999", bindingStore.loadEpisode("fake_alpha", fakeSession.media.mediaKey)?.itemId)
+                assertEquals("beta:42", bindingStore.loadEpisode("fake_beta", fakeSession.media.mediaKey)?.itemId)
+            } finally {
+                ctrl.release()
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `emits canonical ext-danmaku projection for schema validation`() {
+        val outDir = File("build/spec-parity").apply { mkdirs() }
+        val defaults = DanmakuExtensionSettings()
+        val json = """
+        {
+          "extensionId": "${DanmakuPlayerExtension.EXTENSION_ID}",
+          "schemaVersion": 1,
+          "strategy": "FALLBACK_CHAIN",
+          "defaults": {
+            "featureEnabled": ${defaults.featureEnabled},
+            "defaultShow": ${defaults.defaultShow},
+            "opacity": ${defaults.opacity},
+            "displayArea": ${defaults.displayArea},
+            "speedMultiplier": ${defaults.speedMultiplier},
+            "mergeDuplicates": ${defaults.mergeDuplicates},
+            "engineType": "${defaults.engineType.name}"
+          },
+          "builtInSources": ["$LOCAL_DANMAKU_SOURCE_ID"],
+          "bindingIsolation": "COMPOSITE_SOURCE_MEDIA_KEY",
+          "domainManualEmptySentinel": "$ALL_SOURCES_SENTINEL"
+        }
+        """.trimIndent()
+        File(outDir, "canonical-ext-danmaku-android.json").writeText(json, Charsets.UTF_8)
+        assertTrue(File(outDir, "canonical-ext-danmaku-android.json").isFile)
+    }
+}

@@ -43,16 +43,19 @@ import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
+import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.extension.ExtensionSubtitleText
+import io.github.beingnoability.uvuplayer.extension.MediaFingerprintResult
 import io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext
-import io.github.beingnoability.uvuplayer.extension.MediaPrefixHashResult
+import io.github.beingnoability.uvuplayer.extension.MediaWindowStreamer
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
+import io.github.beingnoability.uvuplayer.extension.SessionSignalBus
 import io.github.beingnoability.uvuplayer.extension.StreamPrefixHashProvider
 import io.github.beingnoability.uvuplayer.extension.sanitizeExtensionHttpHeaders
 import io.github.beingnoability.uvuplayer.platform.AppLogger
@@ -629,7 +632,15 @@ internal class EpisodeLoader(
                 ),
             )
             val playerConfig = buildPlayerConfig(settings, prepared)
-            val fallbackSource = mediaSource.copy(mpvProfile = fallbackProfile)
+            val fallbackSiblings = if (isMkvMediaCandidate(prepared)) {
+                withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { listProviderOrderedChapterSiblings(prepared) }
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+            val fallbackSource = withOrderedChapterSiblings(mediaSource, fallbackSiblings)
+                .copy(mpvProfile = fallbackProfile)
             engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, fallbackProfile)
             engine.load(fallbackSource)
 
@@ -867,9 +878,51 @@ internal class EpisodeLoader(
 
         val extensions = PlayerExtensionHost.extensions.value
         val mediaContext = buildMediaPlaybackContext(prepared, queue)
+        val sessionSignalBus = DefaultSessionSignalBus()
+        val fingerprintCache = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<MediaFingerprintResult?>>()
         val session = object : ExtensionPlayerSession {
             override val context: Context = appContext
             override val media: MediaPlaybackContext = mediaContext
+            override val signalBus: SessionSignalBus = sessionSignalBus
+            override suspend fun getOrComputeFingerprint(
+                cacheKey: String,
+                compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
+            ): MediaFingerprintResult? {
+                val key = cacheKey.trim()
+                if (key.isEmpty()) return compute(mediaContext.streamMediaWindow)
+                while (true) {
+                    val existing = fingerprintCache[key]
+                    if (existing != null) {
+                        val awaited = try {
+                            existing.await()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (awaited != null) return awaited
+                        // Leader failed or returned null; evicted by leader, retry once if still absent
+                        if (fingerprintCache[key] === existing) {
+                            fingerprintCache.remove(key, existing)
+                        }
+                        return null
+                    }
+                    val created = kotlinx.coroutines.CompletableDeferred<MediaFingerprintResult?>()
+                    if (fingerprintCache.putIfAbsent(key, created) != null) continue
+                    try {
+                        val computed = compute(mediaContext.streamMediaWindow)
+                        if (computed == null) {
+                            fingerprintCache.remove(key, created)
+                        }
+                        created.complete(computed)
+                        return computed
+                    } catch (err: Throwable) {
+                        fingerprintCache.remove(key, created)
+                        created.completeExceptionally(err)
+                        throw err
+                    }
+                }
+            }
             override val positionMs: StateFlow<Long> = engine.position
             override val playbackState: StateFlow<PlaybackStatusSnapshot> = playbackSnapshotFlow
             override val mediaInfo: StateFlow<ExtensionMediaInfo?> = mediaInfoFlow
@@ -939,9 +992,8 @@ internal class EpisodeLoader(
             metadataBag = resolvedMetadataBag,
             logicalPath = prepared.logicalPath,
             siblingFileNames = siblingFileNames,
-            computePrefixMd5AndSize = { maxBytes ->
-                val result: MediaPrefixHashResult? = hashProvider.computePrefixMd5AndSize(currentPlayable, maxBytes)
-                result
+            streamMediaWindow = MediaWindowStreamer { offset, maxBytes, onChunk ->
+                hashProvider.streamMediaWindow(currentPlayable, offset, maxBytes, onChunk)
             },
             loadSiblingSidecar = { suffixes, maxBytes ->
                 val provider = MediaSourceRegistry.find(prepared.providerId)
@@ -963,6 +1015,7 @@ internal class EpisodeLoader(
         seekEvents: SharedFlow<Long>,
         isTvDevice: Boolean,
         logger: AppLogger?,
+        skipExtensionAttach: Boolean = false,
         onPrepared: (PreparedEpisodeInfo) -> Unit,
         onError: (String) -> Unit,
         onAttachJobStarted: (Job) -> Unit,
@@ -1017,27 +1070,29 @@ internal class EpisodeLoader(
         if (!isRequestActive()) return null
         progressCoordinator.activateEpisode(episodeSnapshot)
 
-        val attachJob = scope.launch {
-            val created = attachExtensions(
-                prepared = prepared,
-                queue = request.queue,
-                siblingFileNamesFlow = siblingFileNamesFlow,
-                overlayBrightnessFlow = overlayBrightnessFlow,
-                mediaInfoFlow = mediaInfoFlow,
-                isRequestActive = isRequestActive,
-                playbackSnapshotFlow = playbackSnapshotFlow,
-                seekEvents = seekEvents,
-                isTvDevice = isTvDevice,
-                logger = logger,
-                onSeekTo = onSeekTo,
-                onShowToast = onShowToast,
-                onPickLocalFile = onPickLocalFile,
-                onReadActiveOrSiblingTextSubtitle = { maxBytes -> onReadActiveOrSiblingTextSubtitle(prepared, maxBytes) },
-                onAttachGeneratedSubtitle = onAttachGeneratedSubtitle,
-            )
-            if (created != null && isRequestActive()) onControllersAttached(created)
+        if (!skipExtensionAttach) {
+            val attachJob = scope.launch {
+                val created = attachExtensions(
+                    prepared = prepared,
+                    queue = request.queue,
+                    siblingFileNamesFlow = siblingFileNamesFlow,
+                    overlayBrightnessFlow = overlayBrightnessFlow,
+                    mediaInfoFlow = mediaInfoFlow,
+                    isRequestActive = isRequestActive,
+                    playbackSnapshotFlow = playbackSnapshotFlow,
+                    seekEvents = seekEvents,
+                    isTvDevice = isTvDevice,
+                    logger = logger,
+                    onSeekTo = onSeekTo,
+                    onShowToast = onShowToast,
+                    onPickLocalFile = onPickLocalFile,
+                    onReadActiveOrSiblingTextSubtitle = { maxBytes -> onReadActiveOrSiblingTextSubtitle(prepared, maxBytes) },
+                    onAttachGeneratedSubtitle = onAttachGeneratedSubtitle,
+                )
+                if (created != null && isRequestActive()) onControllersAttached(created)
+            }
+            onAttachJobStarted(attachJob)
         }
-        onAttachJobStarted(attachJob)
 
         val started = completeResumeSeekAndStart(
             prepared = prepared,

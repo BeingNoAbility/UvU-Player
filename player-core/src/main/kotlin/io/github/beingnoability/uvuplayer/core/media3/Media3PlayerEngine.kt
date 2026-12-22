@@ -43,6 +43,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import kotlinx.coroutines.CancellationException
 import androidx.media3.common.ParserException
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
@@ -181,6 +182,7 @@ internal class Media3PlayerEngine(
     private val subSwitchSeq = AtomicLong(0L)
     @Volatile private var currentConfig: PlayerConfig = PlayerConfig()
     @Volatile private var audioDelayMs: Long = 0L
+    @Volatile private var playbackRate: Float = 1.0f
     @Volatile private var volumePercent: Int = 100
     @Volatile private var isMuted: Boolean = false
     @Volatile private var hasRenderedFirstFrame: Boolean = false
@@ -669,22 +671,47 @@ internal class Media3PlayerEngine(
                 appLogger?.appEvent("Media3", "DV Profile 7 detected -> transform mode=$dv7Mode", LogLevel.INFO)
             }
 
-            // 若用户切换了 HDMI 音频直通模式，重建 ExoPlayer 使 DefaultAudioSink 立即生效
-            val currentPtMode = passthroughModeProvider()
-            if (player != null && builtPassthroughMode != currentPtMode) {
-                releaseExoPlayerOnlyOnMain()
-            }
+            try {
+                // 若用户切换了 HDMI 音频直通模式，重建 ExoPlayer 使 DefaultAudioSink 立即生效
+                val currentPtMode = passthroughModeProvider()
+                if (player != null && builtPassthroughMode != currentPtMode) {
+                    releaseExoPlayerOnlyOnMain()
+                }
 
-            val exo = player ?: buildExoPlayerLocked()
-            activeDv7TransformMode = dv7Mode
-            val mediaSource = createConfiguredMediaSource(source, gen, dv7Mode) ?: return@launch
+                val exo = player ?: buildExoPlayerLocked()
+                activeDv7TransformMode = dv7Mode
+                val mediaSource = createConfiguredMediaSource(source, gen, dv7Mode)
+                if (mediaSource == null) {
+                    val errMsg = context.localizedStringOrFallback(
+                        R.string.player_err_load_source,
+                        "Failed to create media source",
+                    )
+                    _state.update {
+                        it.copy(status = PlaybackStatus.ERROR, error = errMsg, buffering = false, paused = true)
+                    }
+                    deferred.complete(PlaybackStatus.ERROR)
+                    return@launch
+                }
 
-            exo.setVideoChangeFrameRateStrategy(resolveFrameRateStrategy())
-            exo.playWhenReady = false
-            exo.setMediaSource(mediaSource)
-            exo.prepare()
-            attachedSurface?.let { s ->
-                if (s.isValid) exo.setVideoSurface(s)
+                exo.setVideoChangeFrameRateStrategy(resolveFrameRateStrategy())
+                exo.playWhenReady = false
+                exo.setMediaSource(mediaSource)
+                exo.prepare()
+                attachedSurface?.let { s ->
+                    if (s.isValid) exo.setVideoSurface(s)
+                }
+            } catch (cancelled: CancellationException) {
+                deferred.complete(PlaybackStatus.ERROR)
+                throw cancelled
+            } catch (err: Throwable) {
+                val errMsg = err.message?.takeIf { it.isNotBlank() } ?: context.localizedStringOrFallback(
+                    R.string.player_err_load_source,
+                    "Failed to load media source",
+                )
+                _state.update {
+                    it.copy(status = PlaybackStatus.ERROR, error = errMsg, buffering = false, paused = true)
+                }
+                deferred.complete(PlaybackStatus.ERROR)
             }
         }
     }
@@ -823,6 +850,7 @@ internal class Media3PlayerEngine(
 
     override fun setRate(rate: Float) {
         val clamped = rate.coerceIn(0.25f, 8.0f)
+        playbackRate = clamped
         runOnMain {
             player?.setPlaybackSpeed(clamped)
         }
@@ -1108,6 +1136,9 @@ internal class Media3PlayerEngine(
         exo.setVideoFrameMetadataListener(frameMetadataListener)
         player = exo
         applyEffectiveVolume()
+        if (playbackRate != 1.0f) {
+            exo.setPlaybackSpeed(playbackRate)
+        }
         return exo
     }
 

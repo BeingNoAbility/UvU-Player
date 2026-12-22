@@ -88,7 +88,7 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeCo
     JNIEnv *env, jclass clazz, jbyteArray jNalu, jint offset, jint length) {
     if (!ensure_dovi_api() || !jNalu || offset < 0 || length <= 2) return NULL;
     jsize arr_len = (*env)->GetArrayLength(env, jNalu);
-    if (offset + length > arr_len) return NULL;
+    if ((int64_t) offset + (int64_t) length > (int64_t) arr_len) return NULL;
 
     jbyte *bytes = (*env)->GetByteArrayElements(env, jNalu, NULL);
     if (!bytes) return NULL;

@@ -196,7 +196,7 @@ internal class AndroidSmbClient(
      * 在单次 SMB2 会话内按顺序探测并读取首个存在的旁挂小文件（如 `.danmaku.xml` / `.xml`），
      * 使用独立 16 KiB 暂存缓冲写入 [java.io.ByteArrayOutputStream]，避免多块读覆写与多后缀重复握手/断连。
      */
-    fun readFirstExistingFile(paths: List<String>, maxBytes: Long): ByteArray? {
+    fun readFirstExistingFile(paths: List<String>, maxBytes: Long): Pair<String, ByteArray>? {
         if (paths.isEmpty() || maxBytes <= 0L) return null
         return withShare { share ->
             val buf = ByteArray(16 * 1024)
@@ -231,7 +231,7 @@ internal class AndroidSmbClient(
                         if (out.size() > 0) out.toByteArray() else null
                     }
                 }.getOrNull()
-                if (bytes != null) return@withShare bytes
+                if (bytes != null) return@withShare (path to bytes)
             }
             null
         }

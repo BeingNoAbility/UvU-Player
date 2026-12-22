@@ -444,6 +444,8 @@ fun TvFriendlyOutlinedTextField(
     }
     LaunchedEffect(tvImeEditing) {
         if (tvImeEditing) {
+            // 等待一帧确保 canFocus = tvImeEditing 生效后再请求焦点，避免 TV 首帧竞态丢失编辑焦点
+            withFrameNanos { }
             runCatching { textFieldFocusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -591,6 +593,16 @@ fun TvFriendlyOutlinedTextField(
                         tvImeEditing
                     ) {
                         exitImeToBox()
+                        return@onPreviewKeyEvent true
+                    }
+                    // 多行输入框在 TV IME 关闭后若仍驻留 tvImeEditing，允许上/下方向键在首行/末行边界自动退出编辑态防焦点死锁
+                    if (!hasModifiers && !singleLine && tvImeEditing && event.type == KeyEventType.KeyDown &&
+                        (event.key == Key.DirectionUp || event.key == Key.DirectionDown) &&
+                        value.indexOf('\n') < 0
+                    ) {
+                        val dir = if (event.key == Key.DirectionUp) FocusDirection.Up else FocusDirection.Down
+                        exitImeToBox()
+                        focusManager.moveFocus(dir)
                         return@onPreviewKeyEvent true
                     }
                     when (
