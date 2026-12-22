@@ -55,7 +55,7 @@
     },
     "DanmakuTrackMode": {
       "type": "string",
-      "enum": ["ANDROID_ATLAS", "MPV_SUB_ADD", "MPV_OSD_POS"]
+      "enum": ["ANDROID_ATLAS", "MPV_SUB_ADD", "MPV_SECONDARY_SUB", "MPV_OSD_POS"]
     },
     "PlaybackMetadataBag": {
       "type": "object",
@@ -155,7 +155,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["positionMs", "playbackState", "seekEvents"]
+            "enum": ["positionMs", "playbackState", "seekEvents", "siblingFileNamesFlow", "overlayBrightness"]
           }
         }
       }
@@ -234,11 +234,11 @@
         "enabled": { "type": "boolean", "default": true },
         "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
         "fontSize": { "type": "number", "minimum": 0.0, "description": "0=auto responsive sizing on Android; Desktop mpv uses pixel baseline", "default": 0.0 },
-        "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0, "default": 1.0 },
+        "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0, "default": 0.75 },
         "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
         "maxOnScreen": { "type": "integer", "minimum": 0, "description": "0=unlimited", "default": 0 },
         "strokeWidth": { "type": "number", "minimum": 0.0, "maximum": 6.0, "default": 2.0 },
-        "timeOffsetSec": { "type": "number", "minimum": -5.0, "maximum": 5.0, "default": 0.0 }
+        "timeOffsetSec": { "type": "number", "minimum": -60.0, "maximum": 60.0, "default": 0.0 }
       }
     }
   }

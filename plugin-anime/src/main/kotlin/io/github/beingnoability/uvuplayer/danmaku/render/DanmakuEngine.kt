@@ -12,6 +12,10 @@ interface DanmakuEngine {
     fun setRate(rate: Float) {}
     fun setPaused(paused: Boolean) {}
     fun setFontScalePx(px: Float) {}
+    fun setDisplayMetrics(density: Float, fontScalePx: Float) {
+        setFontScalePx(fontScalePx)
+    }
+    fun setOverlayBrightness(brightness: Float) {}
     fun onSeek(positionMs: Long)
     fun onFrame(positionMs: Long, screenW: Float, screenH: Float, deltaSec: Float): Boolean
     fun frameSchedule(): DanmakuFrameSchedule = DanmakuFrameSchedule.Continuous

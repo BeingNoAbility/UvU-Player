@@ -58,6 +58,10 @@ type MediaIdentitySignals struct {
 	IsHeterogeneousFolder bool              `json:"isHeterogeneousFolder"`
 	NormalizedParentDir   string            `json:"normalizedParentDir"`
 	IsGenericFolder       bool              `json:"isGenericFolder"`
+	PartHint              *int              `json:"partHint,omitempty"`
+	IsSpecial             bool              `json:"isSpecial"`
+	SpecialIndex          *int              `json:"specialIndex,omitempty"`
+	EpisodeDecimalHint    *float64          `json:"episodeDecimalHint,omitempty"`
 }
 
 func FoldCjkVariants(input string) string {
@@ -144,20 +148,21 @@ var (
 	reSigYearAnywhere   = regexp.MustCompile(`(?:^|[\s(\[【.\-_])(19[6-9]\d|20[0-3]\d)(?:$|[\s)\]】.\-_])`)
 	reSigEpBracket      = regexp.MustCompile(`(?i)^(?:EP?|第)?0*(\d{1,3})(?:\s*[-~]\s*\d{1,3})?(?:v\d+)?(?:集|话|話)?$`)
 	reSigTechSplit      = regexp.MustCompile(`[\s_\-&+/,]+`)
-	reSigSeasonSub      = regexp.MustCompile(`(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|Part\s*(\d{1,2})|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)`)
+	reSigSeasonSub      = regexp.MustCompile(`(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)`)
+	reSigPartSub        = regexp.MustCompile(`(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*部分|(上|下)半季|(前|后)半)`)
 	reSigFinalSeason    = regexp.MustCompile(`(?i)\bfinal(?:\s+season)?\b`)
 	reSigMovieKeyword   = regexp.MustCompile(`(?i)(?:剧场版|劇場版|新剧场版|新劇場版|电影版|電影版|\bthe\s+movie\b|\bmovie\b)`)
 	reSigTvKeyword      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z])tv(?:版|$|[^A-Za-z])`)
 	reSigOvaKeyword     = regexp.MustCompile(`(?i)(?:\bova\b|\boad\b)`)
 	reSigSpKeyword      = regexp.MustCompile(`(?i)(?:\bsp\d*\b|\bspecials?\b|特典|番外|特别篇|特別篇)`)
-	reSigExtraFile      = regexp.MustCompile(`(?i)(?:^|[\s.\-_\[【(（])(?:ncop\d*|nced\d*|op\d*|ed\d*|pv\d*|cm\d*|menu\d*|menus|trailer|teaser|preview|creditless|interview|iv\d*|特典|预告|預告|花絮|映像特典|sp\d*|ova\d*|oad\d*)(?:$|[\s.\-_\]】)）])`)
+	reSigExtraFile      = regexp.MustCompile(`(?i)(?:^|[\s.\-_\[【(（])(?:ncop\d*|nced\d*|op\d*|ed\d*|pv\d*|cm\d*|menu\d*|menus|trailer|teaser|preview|creditless|interview|iv\d*|特典|预告|預告|花絮|映像特典|sp\d*|ova\d*|oad\d*|s00e\d+)(?:$|[\s.\-_\]】)）])`)
 	reSigReleaseGroup   = regexp.MustCompile(`(?i)(?:字幕|压制|壓制|搬运|搬運|合集|工作室|学园|學園|sub|subs|raw|raws|team|studio|rip|fansub|house)$`)
 	reSigVersionToken   = regexp.MustCompile(`\s*\d+\.\d+(?:\+\d+\.\d+)?`)
 	reSigGluedAcronym   = regexp.MustCompile(`^([A-Za-z]{2,6})([\p{Han}])`)
 	reSigCutTechTail    = regexp.MustCompile(`(?i)(?:[\s.\-_]+(?:2160p|1440p|1080p|720p|480p|4k|8k|hdr10\+?|hdr|dv|dovi|bdrip|webrip|web-?dl|remux|bluray|blu-?ray|x264|x265|hevc|avc|av1|10bit|hi10p|flac|aac|ddp|truehd|atmos).*$)`)
-	reSigCutEpisodeTail = regexp.MustCompile(`(?i)(?:(?:^|[\s.\-_]+)(?:S\d{1,2}\s*E\d{1,3}|S\d{1,2}\s+\d{1,3}|\bEP?\s*\d{1,3}\b|第\s*\d{1,3}\s*[话話集]).*$)`)
+	reSigCutEpisodeTail = regexp.MustCompile(`(?i)(?:(?:^|[\s.\-_]+)(?:S\d{1,2}\s*E\d{1,3}(?:\.5)?|S\d{1,2}\s+\d{1,3}|\bEP?\s*\d{1,3}(?:\.5)?\b|第\s*\d{1,3}(?:\.5)?\s*[话話集]|(?:SP|OVA|OAD)\s*\d{1,3}\b).*$)`)
 	reSigLeadingEp      = regexp.MustCompile(`^0?\d{1,3}(?:v\d+)?\s+(?:-\s*)?`)
-	reSigTrailingBareEp = regexp.MustCompile(`(?:\s+[-_]\s*\d{1,3}(?:v\d+)?|\s+\d{2,3}(?:v\d+)?)$`)
+	reSigTrailingBareEp = regexp.MustCompile(`(?:\s+[-_]\s*\d{1,3}(?:\.5)?(?:v\d+)?|\s+\d{2,3}(?:\.5)?(?:v\d+)?)$`)
 	reSigTrailingYear   = regexp.MustCompile(`\s*\((?:19[6-9]\d|20[0-3]\d)\)\s*$`)
 	reSigArcStrip       = regexp.MustCompile(`(?i)(?:旧?tv|剧场版|劇場版|新剧场版|ova|oad|sp|specials?|特典|\+)`)
 	reSigMultiSlash     = regexp.MustCompile(`/+`)
@@ -240,6 +245,58 @@ func extractSeasonFromSegment(text string) (*int, bool) {
 		}
 	}
 	return num, isFinal
+}
+
+func ExtractPartHint(text string) *int {
+	folded := FoldCjkVariants(text)
+	m := reSigPartSub.FindStringSubmatch(folded)
+	if len(m) == 0 {
+		return nil
+	}
+	if len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+		switch strings.ToUpper(strings.TrimSpace(m[1])) {
+		case "1", "I":
+			v := 1
+			return &v
+		case "2", "II":
+			v := 2
+			return &v
+		case "3", "III":
+			v := 3
+			return &v
+		case "4", "IV":
+			v := 4
+			return &v
+		default:
+			if n, err := strconv.Atoi(strings.TrimSpace(m[1])); err == nil {
+				return &n
+			}
+		}
+	}
+	if len(m) > 2 && strings.TrimSpace(m[2]) != "" {
+		return parseCjkOrDigitInt(m[2])
+	}
+	if len(m) > 3 && strings.TrimSpace(m[3]) != "" {
+		if m[3] == "上" {
+			v := 1
+			return &v
+		}
+		if m[3] == "下" {
+			v := 2
+			return &v
+		}
+	}
+	if len(m) > 4 && strings.TrimSpace(m[4]) != "" {
+		if m[4] == "前" {
+			v := 1
+			return &v
+		}
+		if m[4] == "后" {
+			v := 2
+			return &v
+		}
+	}
+	return nil
 }
 
 func extractYearFromText(text string) *int {
@@ -325,8 +382,9 @@ func classifyBracket(inner string, isFirst bool, hasOutsideText bool) bracketKin
 		return bkReleaseTag
 	}
 	sNum, isFin := extractSeasonFromSegment(t)
-	if (sNum != nil || isFin) && runeLen(t) <= 14 {
-		rem := strings.TrimSpace(reSigSeasonSub.ReplaceAllString(FoldCjkVariants(t), ""))
+	partNum := ExtractPartHint(t)
+	if (sNum != nil || isFin || partNum != nil) && runeLen(t) <= 18 {
+		rem := strings.TrimSpace(reSigPartSub.ReplaceAllString(reSigSeasonSub.ReplaceAllString(FoldCjkVariants(t), ""), ""))
 		if rem == "" {
 			return bkSeason
 		}
@@ -365,6 +423,7 @@ type parsedFileName struct {
 	title         string
 	extraTitles   []string
 	seasonHint    *int
+	partHint      *int
 	isFinalSeason bool
 	mediaFormHint MediaFormHint
 	yearHint      *int
@@ -393,6 +452,7 @@ func parseFileNameCore(rawFileName string) parsedFileName {
 		return parsedFileName{mediaFormHint: FormUnknown}
 	}
 	seasonHint := ExtractSeason(rawFileName)
+	partHint := ExtractPartHint(stem)
 	isFinal := false
 	formHint := FormUnknown
 	yearHint := extractYearFromText(stem)
@@ -444,6 +504,9 @@ func parseFileNameCore(rawFileName string) parsedFileName {
 			if seasonHint == nil && s != nil {
 				seasonHint = s
 			}
+			if partHint == nil {
+				partHint = ExtractPartHint(inner)
+			}
 			if fin {
 				isFinal = true
 			}
@@ -485,6 +548,9 @@ func parseFileNameCore(rawFileName string) parsedFileName {
 		if seasonHint == nil && s != nil {
 			seasonHint = s
 		}
+		if partHint == nil {
+			partHint = ExtractPartHint(chosenTitle)
+		}
 		if fin {
 			isFinal = true
 		}
@@ -496,6 +562,7 @@ func parseFileNameCore(rawFileName string) parsedFileName {
 		title:         chosenTitle,
 		extraTitles:   extraTitles,
 		seasonHint:    seasonHint,
+		partHint:      partHint,
 		isFinalSeason: isFinal,
 		mediaFormHint: formHint,
 		yearHint:      yearHint,
@@ -518,11 +585,17 @@ func isSeasonOrFormSubfolder(cleanSeg string) bool {
 			return true
 		}
 	}
+	if ExtractPartHint(folded) != nil {
+		if loc := reSigPartSub.FindStringIndex(folded); loc != nil && runeLen(folded[:loc[0]]) <= 2 {
+			return true
+		}
+	}
 	return false
 }
 
 func extractArcSubtitleFromSubfolder(cleanSeg string) *string {
 	rem := reSigSeasonSub.ReplaceAllString(cleanSeg, " ")
+	rem = reSigPartSub.ReplaceAllString(rem, " ")
 	rem = reSigArcStrip.ReplaceAllString(rem, " ")
 	rem = strings.TrimSpace(reWhitespace.ReplaceAllString(rem, " "))
 	rem = strings.Trim(rem, " -_·()（）")
@@ -680,13 +753,26 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 	isGenericFolder := len(parentSegments) == 0 || len(meaningfulParents) == 0 || leafIsGeneric
 
 	parsedFile := parseFileNameCore(effectiveFileName)
-	episodeHint := ExtractEpisode(effectiveFileName)
+	specialInfo := ExtractSpecialInfo(effectiveFileName)
+	episodeDecimalHint := ExtractFractionalEpisode(effectiveFileName)
+	var episodeHint *int
+	if specialInfo == nil && episodeDecimalHint == nil {
+		episodeHint = ExtractEpisode(effectiveFileName)
+	}
 
 	seriesRoot := ""
 	var arcSubtitle *string
 	seasonHint := parsedFile.seasonHint
+	partHint := parsedFile.partHint
 	isFinalSeason := parsedFile.isFinalSeason
 	mediaFormHint := parsedFile.mediaFormHint
+	if specialInfo != nil {
+		if specialInfo.Kind == "OVA" || specialInfo.Kind == "OAD" {
+			mediaFormHint = FormOVA
+		} else {
+			mediaFormHint = FormSP
+		}
+	}
 	yearHint := parsedFile.yearHint
 
 	if len(meaningfulParents) > 0 {
@@ -698,6 +784,9 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 			sNum, isFin := extractSeasonFromSegment(nearest)
 			if seasonHint == nil && sNum != nil {
 				seasonHint = sNum
+			}
+			if partHint == nil {
+				partHint = ExtractPartHint(nearest)
 			}
 			if isFin {
 				isFinalSeason = true
@@ -711,6 +800,13 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 				if yearHint == nil {
 					yearHint = extractYearFromText(gp)
 				}
+				gpSeason, gpFin := extractSeasonFromSegment(gp)
+				if seasonHint == nil && gpSeason != nil {
+					seasonHint = gpSeason
+				}
+				if gpFin {
+					isFinalSeason = true
+				}
 				seriesRoot = cleanOutsideTitleFragment(gp)
 			}
 		} else {
@@ -718,6 +814,9 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 			sNum, isFin := extractSeasonFromSegment(nearest)
 			if seasonHint == nil && sNum != nil {
 				seasonHint = sNum
+			}
+			if partHint == nil {
+				partHint = ExtractPartHint(nearest)
 			}
 			if isFin {
 				isFinalSeason = true
@@ -833,12 +932,18 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 		for _, a := range fileAliases {
 			addQuery(a)
 		}
-	case rootPrimary != "" && (isFinalSeason || (seasonHint != nil && *seasonHint > 1)):
+	case rootPrimary != "" && (isFinalSeason || (seasonHint != nil && *seasonHint > 1) || (partHint != nil && *partHint > 1)):
 		if isFinalSeason {
 			addQuery(rootPrimary + " 最终季")
 		}
+		if seasonHint != nil && *seasonHint > 1 && partHint != nil && *partHint > 1 {
+			addQuery(fmt.Sprintf("%s 第%d季 Part %d", rootPrimary, *seasonHint, *partHint))
+		}
 		if seasonHint != nil && *seasonHint > 1 {
 			addQuery(fmt.Sprintf("%s 第%d季", rootPrimary, *seasonHint))
+		}
+		if partHint != nil && *partHint > 1 && (seasonHint == nil || *seasonHint <= 1) {
+			addQuery(fmt.Sprintf("%s Part %d", rootPrimary, *partHint))
 		}
 		for _, a := range rootAliases {
 			addQuery(a)
@@ -855,6 +960,11 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 		}
 	}
 
+	var specialIdx *int
+	if specialInfo != nil {
+		v := specialInfo.Index
+		specialIdx = &v
+	}
 	return MediaIdentitySignals{
 		FileName:              effectiveFileName,
 		LogicalPath:           cleanPath,
@@ -873,5 +983,9 @@ func ParseMediaIdentitySignals(fileName, logicalPath string, siblingFileNames []
 		IsHeterogeneousFolder: isHeterogeneousFolder,
 		NormalizedParentDir:   normalizedParentDir,
 		IsGenericFolder:       isGenericFolder,
+		PartHint:              partHint,
+		IsSpecial:             specialInfo != nil,
+		SpecialIndex:          specialIdx,
+		EpisodeDecimalHint:    episodeDecimalHint,
 	}
 }

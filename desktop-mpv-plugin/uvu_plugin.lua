@@ -4,6 +4,7 @@
 local mp = require 'mp'
 local utils = require 'mp.utils'
 local options = require 'mp.options'
+local has_mp_input, mp_input = pcall(require, 'mp.input')
 
 local opts = {
     daemon_path = "",
@@ -23,6 +24,7 @@ local cmd_seq = 0
 local hud_bindings_active = false
 local predicted_hud = "none"
 local daemon_started = false
+local mp_input_active = false
 
 local function file_exists(path)
     if not path or path == "" then return false end
@@ -93,6 +95,9 @@ local hud_keys = {
     { "DOWN",      "uvu-hud-down",    "down" },
     { "LEFT",      "uvu-hud-left",    "left" },
     { "RIGHT",     "uvu-hud-right",   "right" },
+    { "PGUP",      "uvu-hud-pgup",    "pgup" },
+    { "PGDWN",     "uvu-hud-pgdwn",   "pgdwn" },
+    { "BS",        "uvu-hud-bs",      "bs" },
     { "ENTER",     "uvu-hud-enter",   "enter" },
     { "KP_ENTER",  "uvu-hud-kpenter", "enter" },
     { "ESC",       "uvu-hud-esc",     "esc" },
@@ -114,15 +119,44 @@ local hud_keys = {
 }
 
 local function set_hud_bindings(enable)
+    if enable and (not daemon_started or mp_input_active) then
+        return
+    end
     if enable == hud_bindings_active then return end
     hud_bindings_active = enable
     if enable then
         for _, item in ipairs(hud_keys) do
             local key, name, cmd = item[1], item[2], item[3]
-            local flags = (cmd == "up" or cmd == "down") and { repeatable = true } or nil
+            local flags = (cmd == "up" or cmd == "down" or cmd == "pgup" or cmd == "pgdwn") and { repeatable = true } or nil
             mp.add_forced_key_binding(key, name, function()
-                if cmd == "esc" and not daemon_started then
+                if not daemon_started then
                     set_hud_bindings(false)
+                    return
+                end
+                if cmd == "prompt" and predicted_hud == "manual_match" and
+                   has_mp_input and mp_input and mp_input.get and
+                   (os.getenv("UVU_PROMPT_CMD") or "") == "" then
+                    mp_input_active = true
+                    set_hud_bindings(false)
+                    local default_kw = mp.get_property("user-data/uvu-search-kw") or ""
+                    mp_input.get({
+                        prompt = "UvU 搜番关键词: ",
+                        default_text = default_kw,
+                        submit = function(text)
+                            if mp_input.terminate then
+                                mp_input.terminate()
+                            end
+                            if text and text:match("%S") then
+                                send_cmd("prompt", text)
+                            end
+                        end,
+                        closed = function()
+                            mp_input_active = false
+                            if predicted_hud ~= "none" and daemon_started then
+                                set_hud_bindings(true)
+                            end
+                        end,
+                    })
                     return
                 end
                 send_cmd(cmd, "")
@@ -165,7 +199,34 @@ local function cycle_sub_skip_danmaku(dir)
     end
 end
 
+-- Mirror j/J skipping logic for secondary subtitle cycling (Alt+j / Alt+J) so injected UvU danmaku track stays invisible.
+local function cycle_secondary_sub_skip_danmaku(dir)
+    local dm_sid = tonumber(mp.get_property_native("user-data/uvu-danmaku-sid")) or 0
+    local tracks = mp.get_property_native("track-list") or {}
+    local sub_count = 0
+    for _, t in ipairs(tracks) do
+        if t.type == "sub" and t.id ~= dm_sid then
+            sub_count = sub_count + 1
+        end
+    end
+    if dm_sid > 0 and sub_count == 0 then
+        mp.osd_message("无可选副字幕轨道（按 D 开关弹幕）", 1.5)
+        return
+    end
+    local was_on_dm = dm_sid > 0 and mp.get_property_number("secondary-sid") == dm_sid
+    mp.commandv("cycle", "secondary-sid", dir)
+    if dm_sid <= 0 or sub_count == 0 then return end
+    local cur_sec = mp.get_property_number("secondary-sid")
+    if cur_sec == dm_sid or (was_on_dm and cur_sec == nil) then
+        mp.commandv("cycle", "secondary-sid", dir)
+    end
+end
+
 mp.add_key_binding(opts.key_comments, "uvu-toggle-comments", function()
+    if not daemon_started then
+        mp.osd_message("UvU 插件未运行", 1.5)
+        return
+    end
     if predicted_hud == "comments" then
         predicted_hud = "none"
         set_hud_bindings(false)
@@ -177,6 +238,10 @@ mp.add_key_binding(opts.key_comments, "uvu-toggle-comments", function()
 end)
 
 mp.add_key_binding(opts.key_manual, "uvu-toggle-manual", function()
+    if not daemon_started then
+        mp.osd_message("UvU 插件未运行", 1.5)
+        return
+    end
     if predicted_hud == "manual_match" then
         predicted_hud = "none"
         set_hud_bindings(false)
@@ -205,6 +270,14 @@ end)
 
 mp.add_key_binding("J", "uvu-cycle-sub-prev", function()
     cycle_sub_skip_danmaku("down")
+end)
+
+mp.add_key_binding("Alt+j", "uvu-cycle-secondary-sub-next", function()
+    cycle_secondary_sub_skip_danmaku("up")
+end)
+
+mp.add_key_binding("Alt+J", "uvu-cycle-secondary-sub-prev", function()
+    cycle_secondary_sub_skip_danmaku("down")
 end)
 
 local function start_daemon()

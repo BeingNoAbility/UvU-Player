@@ -42,6 +42,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class SmbMediaSourceProvider internal constructor(
     private val repositoryProvider: (Context) -> SmbConnectionRepository = SmbConnectionRepositoryProvider::get,
@@ -152,22 +153,85 @@ class SmbMediaSourceProvider internal constructor(
         val conn = repo.loadAll().firstOrNull { it.id == locator.connectionId } ?: return@withContext null
         if (conn.credentialUnavailable) return@withContext null
         AndroidSmbClient(conn).use { client ->
-            client.openRead(locator.path).use { source ->
-                if (source.size <= 0L) return@withContext null
-                val limit = minOf(maxBytes, source.size)
-                val acc = Crypto.md5Accumulator()
-                val buf = ByteArray(STREAM_BUFFER_BYTES)
-                var offset = 0L
-                while (offset < limit) {
-                    currentCoroutineContext().ensureActive()
-                    val want = minOf(buf.size.toLong(), limit - offset).toInt()
-                    val n = source.read(offset, buf, want)
-                    if (n <= 0) break
-                    acc.update(buf, 0, n)
-                    offset += n
-                }
-                if (offset <= 0L) null else MediaPrefixHash(sizeBytes = source.size, prefixMd5Hex = acc.hexDigest())
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) client.abort()
             }
+            try {
+                client.openRead(locator.path).use { source ->
+                    if (source.size <= 0L) return@withContext null
+                    val limit = minOf(maxBytes, source.size)
+                    val acc = Crypto.md5Accumulator()
+                    val buf = ByteArray(STREAM_BUFFER_BYTES)
+                    var offset = 0L
+                    while (offset < limit) {
+                        currentCoroutineContext().ensureActive()
+                        val want = minOf(buf.size.toLong(), limit - offset).toInt()
+                        val n = source.read(offset, buf, want)
+                        if (n <= 0) break
+                        acc.update(buf, 0, n)
+                        offset += n
+                    }
+                    if (offset <= 0L) null else MediaPrefixHash(sizeBytes = source.size, prefixMd5Hex = acc.hexDigest())
+                }
+            } finally {
+                cancelHandle?.dispose()
+            }
+        }
+    }
+
+    override suspend fun loadSiblingSidecar(
+        context: Context?,
+        media: PlayableMedia,
+        suffixes: List<String>,
+        maxBytes: Long,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
+        val locator = SmbPlaybackLocator.parse(media.url) ?: parseLocatorFromMediaKey(media.mediaKey) ?: return@withContext null
+        val repo = testRepository ?: context?.let { repositoryProvider(it.applicationContext) } ?: return@withContext null
+        val conn = runSuspendCatching { repo.loadAll() }.getOrDefault(emptyList())
+            .firstOrNull { it.id == locator.connectionId } ?: return@withContext null
+        if (conn.credentialUnavailable) return@withContext null
+        val normalizedPath = locator.path.replace('\\', '/').trimStart('/')
+        val lastSlash = normalizedPath.lastIndexOf('/')
+        val lastDot = normalizedPath.lastIndexOf('.')
+        val stemPath = if (lastDot > lastSlash) normalizedPath.substring(0, lastDot) else normalizedPath
+        if (stemPath.isBlank()) return@withContext null
+
+        withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
+            runSuspendCatching {
+                AndroidSmbClient(conn).use { client ->
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) client.abort()
+                    }
+                    try {
+                        for (rawSuffix in suffixes) {
+                            currentCoroutineContext().ensureActive()
+                            val suffix = rawSuffix.trim().trimStart('.')
+                            if (suffix.isEmpty()) continue
+                            val candidatePath = "$stemPath.$suffix"
+                            val bytes = runSuspendCatching {
+                                client.openRead(candidatePath).use { source ->
+                                    if (source.size !in 1L..maxBytes) return@use null
+                                    val sizeInt = source.size.toInt()
+                                    val out = ByteArray(sizeInt)
+                                    var offset = 0
+                                    while (offset < sizeInt) {
+                                        currentCoroutineContext().ensureActive()
+                                        val n = source.read(offset.toLong(), out, sizeInt - offset)
+                                        if (n <= 0) break
+                                        offset += n
+                                    }
+                                    if (offset > 0) out.copyOf(offset) else null
+                                }
+                            }.getOrNull()
+                            if (bytes != null) return@use bytes
+                        }
+                        null
+                    } finally {
+                        cancelHandle?.dispose()
+                    }
+                }
+            }.getOrNull()
         }
     }
 
@@ -445,6 +509,7 @@ class SmbMediaSourceProvider internal constructor(
     companion object {
         const val CHOICE_ADD_SMB = "add_smb"
         private const val STREAM_BUFFER_BYTES = 16 * 1024
+        private const val SIDECAR_PROBE_TIMEOUT_MS = 2_000L
 
         internal fun parseLocatorFromMediaKey(mediaKey: String?): SmbPlaybackLocator? {
             if (mediaKey.isNullOrBlank()) return null

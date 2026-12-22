@@ -43,30 +43,48 @@ object BangumiGatewayConfig {
     fun userAgent(): String = decodeGatewayUserAgent()
 }
 
-/** 网关 HTTP 错误（携带状态码），继承 [BangumiApiException]。 */
-class BangumiGatewayHttpException(val statusCode: Int) :
-    BangumiApiException("Bangumi gateway HTTP $statusCode")
+/** 网关 HTTP 错误（携带状态码与可选 Retry-After），继承 [BangumiApiException]。 */
+class BangumiGatewayHttpException(
+    val statusCode: Int,
+    val retryAfterSeconds: Long? = null,
+) : BangumiApiException("Bangumi gateway HTTP $statusCode")
 
 /**
- * 网关 JSON 请求进程级节流门：使用单调时钟 275ms 节流间隔，命中 429 时依据 Retry-After 设置共享退避窗口。
+ * 网关 JSON 请求进程级节流门与双独立熔断器：
+ * 1) 严格区分 `pacingDeadline`（275ms 正常节流，仅短时 `delay`）与 `rateLimitDeadline`（HTTP 429 立即快速失败抛 `BangumiRateLimitException`，绝不挂起 30–60s）；
+ * 2) `gatewayCircuitOpenUntil`：内置网关连续 2 次 5xx/超时/网络失败或 429(`retryAfter >= 15s`) 时开启 5 分钟回落至 OFFICIAL；
+ * 3) `officialBridgeCooldownUntil`：网关下直连官方桥接（`/v0/subjects/{id}/subjects` 与 `type=6` 真人剧）一旦失败立即冷却 5 分钟，后续 0ms 跳过。
  */
 object BangumiGatewayRequestGate {
     private val mutex = Mutex()
-    private var nextRequestAt = 0L
+    private var pacingDeadline = 0L
+    private var rateLimitDeadline = 0L
+    private var consecutiveGatewayFailures = 0
+    private var gatewayCircuitOpenUntil = 0L
+    private var officialBridgeCooldownUntil = 0L
+
     private val monotonicOrigin = TimeSource.Monotonic.markNow()
     private var clock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }
     private var sleeper: suspend (Long) -> Unit = { delay(it) }
 
     suspend fun awaitRequestSlot() {
         while (true) {
+            var rateLimitRemainingSec: Long? = null
             val waitMillis = mutex.withLock {
                 val now = clock()
-                val remaining = (nextRequestAt - now).coerceAtLeast(0L)
-                if (remaining == 0L) {
-                    nextRequestAt = now + REQUEST_INTERVAL_MS
+                val rlRem = rateLimitDeadline - now
+                if (rlRem > 0L) {
+                    rateLimitRemainingSec = ((rlRem + 999L) / 1_000L).coerceAtLeast(1L)
+                    0L
+                } else {
+                    val remaining = (pacingDeadline - now).coerceAtLeast(0L)
+                    if (remaining == 0L) {
+                        pacingDeadline = now + REQUEST_INTERVAL_MS
+                    }
+                    remaining
                 }
-                remaining
             }
+            rateLimitRemainingSec?.let { throw BangumiRateLimitException(it) }
             if (waitMillis == 0L) return
             sleeper(waitMillis)
         }
@@ -76,10 +94,43 @@ object BangumiGatewayRequestGate {
         val seconds = (retryAfterSeconds ?: DEFAULT_RETRY_AFTER_SECONDS)
             .coerceIn(1L, MAX_RETRY_AFTER_SECONDS)
         mutex.withLock {
-            val deadline = clock() + seconds * 1_000L
-            nextRequestAt = maxOf(nextRequestAt, deadline)
+            val now = clock()
+            val deadline = now + seconds * 1_000L
+            rateLimitDeadline = maxOf(rateLimitDeadline, deadline)
+            if (seconds >= SEVERE_RATE_LIMIT_OPEN_CIRCUIT_SEC) {
+                gatewayCircuitOpenUntil = maxOf(gatewayCircuitOpenUntil, now + CIRCUIT_OPEN_MS)
+            }
         }
     }
+
+    suspend fun recordGatewaySuccess() {
+        mutex.withLock {
+            consecutiveGatewayFailures = 0
+        }
+    }
+
+    suspend fun recordGatewayFailure(): Boolean = mutex.withLock {
+        val now = clock()
+        consecutiveGatewayFailures++
+        if (consecutiveGatewayFailures >= GATEWAY_CIRCUIT_FAILURE_THRESHOLD) {
+            gatewayCircuitOpenUntil = maxOf(gatewayCircuitOpenUntil, now + CIRCUIT_OPEN_MS)
+            consecutiveGatewayFailures = 0
+            true
+        } else {
+            false
+        }
+    }
+
+    fun isGatewayCircuitOpen(): Boolean = clock() < gatewayCircuitOpenUntil
+
+    suspend fun recordOfficialBridgeFailure() {
+        mutex.withLock {
+            val now = clock()
+            officialBridgeCooldownUntil = maxOf(officialBridgeCooldownUntil, now + CIRCUIT_OPEN_MS)
+        }
+    }
+
+    fun isOfficialBridgeOnCooldown(): Boolean = clock() < officialBridgeCooldownUntil
 
     internal fun resetForTest(
         newClock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds },
@@ -87,12 +138,19 @@ object BangumiGatewayRequestGate {
     ) {
         clock = newClock
         sleeper = newSleeper ?: { delay(it) }
-        nextRequestAt = 0L
+        pacingDeadline = 0L
+        rateLimitDeadline = 0L
+        consecutiveGatewayFailures = 0
+        gatewayCircuitOpenUntil = 0L
+        officialBridgeCooldownUntil = 0L
     }
 
     private const val REQUEST_INTERVAL_MS = 275L
     private const val DEFAULT_RETRY_AFTER_SECONDS = 30L
     private const val MAX_RETRY_AFTER_SECONDS = 60L
+    private const val SEVERE_RATE_LIMIT_OPEN_CIRCUIT_SEC = 15L
+    private const val GATEWAY_CIRCUIT_FAILURE_THRESHOLD = 2
+    const val CIRCUIT_OPEN_MS = 5L * 60L * 1_000L
 }
 
 /** GATEWAY 预设传输端点：中性短路由 + X-API-Key 鉴权头 + 共享节流门。 */
@@ -145,24 +203,6 @@ class BangumiGatewayEndpoint(
     suspend fun episodeComments(episodeId: Long, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
         execute("/ec/$episodeId", maxBytes = maxBytes)
 
-    suspend fun seasonComments(subjectId: Long, limit: Int, offset: Int, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/c/$subjectId", parameters = pageParameters(limit, offset), maxBytes = maxBytes)
-
-    suspend fun subjectTopics(subjectId: Long, limit: Int, offset: Int, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/t/$subjectId", parameters = pageParameters(limit, offset), maxBytes = maxBytes)
-
-    suspend fun topicDetail(topicId: Long, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/d/$topicId", maxBytes = maxBytes)
-
-    suspend fun subjectReviews(subjectId: Long, limit: Int, offset: Int, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/rv/$subjectId", parameters = pageParameters(limit, offset), maxBytes = maxBytes)
-
-    suspend fun reviewDetail(blogId: Long, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/rd/$blogId", maxBytes = maxBytes)
-
-    suspend fun reviewComments(blogId: Long, maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES): String =
-        execute("/rdc/$blogId", maxBytes = maxBytes)
-
     private fun pageParameters(limit: Int, offset: Int): Map<String, String> = mapOf(
         "limit" to limit.coerceIn(1, MAX_PAGE_LIMIT).toString(),
         "offset" to offset.coerceAtLeast(0).toString(),
@@ -176,26 +216,44 @@ class BangumiGatewayEndpoint(
         maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES,
     ): String {
         BangumiGatewayRequestGate.awaitRequestSlot()
-        return httpClient.prepareRequest(base + path) {
-            this.method = method
-            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-            header(HttpHeaders.UserAgent, USER_AGENT)
-            header("X-API-Key", apiKey)
-            parameters.forEach { (name, value) -> parameter(name, value) }
-            body?.let {
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                setBody(it)
-            }
-        }.execute { response ->
-            if (!response.status.isSuccess()) {
-                val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                response.bodyAsChannel().cancel(null)
-                if (response.status.value == HTTP_TOO_MANY_REQUESTS) {
-                    BangumiGatewayRequestGate.recordRateLimit(retryAfter)
+        try {
+            val payload = httpClient.prepareRequest(base + path) {
+                this.method = method
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                header(HttpHeaders.UserAgent, USER_AGENT)
+                header("X-API-Key", apiKey)
+                parameters.forEach { (name, value) -> parameter(name, value) }
+                body?.let {
+                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    setBody(it)
                 }
-                throw BangumiGatewayHttpException(response.status.value)
+            }.execute { response ->
+                if (!response.status.isSuccess()) {
+                    val status = response.status.value
+                    val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                    response.bodyAsChannel().cancel(null)
+                    if (status == HTTP_TOO_MANY_REQUESTS) {
+                        BangumiGatewayRequestGate.recordRateLimit(retryAfter)
+                        throw BangumiGatewayHttpException(status, retryAfter)
+                    }
+                    if (status >= 500) {
+                        BangumiGatewayRequestGate.recordGatewayFailure()
+                    }
+                    throw BangumiGatewayHttpException(status, retryAfter)
+                }
+                readLimitedJson(response.bodyAsChannel(), maxBytes)
             }
-            readLimitedJson(response.bodyAsChannel(), maxBytes)
+            BangumiGatewayRequestGate.recordGatewaySuccess()
+            return payload
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (httpErr: BangumiGatewayHttpException) {
+            throw httpErr
+        } catch (rateErr: BangumiRateLimitException) {
+            throw rateErr
+        } catch (ioErr: Throwable) {
+            BangumiGatewayRequestGate.recordGatewayFailure()
+            throw ioErr
         }
     }
 

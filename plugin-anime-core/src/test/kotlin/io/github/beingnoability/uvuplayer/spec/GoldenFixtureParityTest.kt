@@ -8,6 +8,11 @@ import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeRef
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiRichText
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiRichTextNode
 import io.github.beingnoability.uvuplayer.danmaku.dandanplaySignature
+import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
+import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
+import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuSource
+import io.github.beingnoability.uvuplayer.danmaku.render.DanmakuPreprocessOptions
+import io.github.beingnoability.uvuplayer.danmaku.render.DanmakuPreprocessor
 import io.github.beingnoability.uvuplayer.danmaku.render.FixedLaneAllocator
 import io.github.beingnoability.uvuplayer.danmaku.render.ScrollLaneAllocator
 import io.github.beingnoability.uvuplayer.danmaku.source.BiliXmlSource
@@ -73,6 +78,14 @@ class GoldenFixtureParityTest {
             assertEquals(c.intOrNull("season"), EpisodeNumberExtractor.extractSeason(input), "$name season")
             assertEquals(c.strOrNull("sxxExx"), EpisodeNumberExtractor.formatSxxExx(input), "$name sxxExx")
             assertEquals(c["cleanKeyword"]!!.jsonPrimitive.content, DanmakuMatcher.cleanSearchKeyword(input), "$name cleanKeyword")
+            if ("isSpecial" in c) {
+                val sp = EpisodeNumberExtractor.extractSpecialInfo(input)
+                assertEquals(c["isSpecial"]!!.jsonPrimitive.boolean, sp != null, "$name isSpecial")
+                assertEquals(c.intOrNull("specialIndex"), sp?.index, "$name specialIndex")
+            }
+            if ("episodeDecimal" in c) {
+                assertEquals(c.doubleOrNull("episodeDecimal"), EpisodeNumberExtractor.extractFractionalEpisode(input), "$name episodeDecimal")
+            }
         }
     }
 
@@ -102,6 +115,18 @@ class GoldenFixtureParityTest {
             assertEquals(expected["firstQuery"]!!.jsonPrimitive.content, sig.queryCandidates.firstOrNull(), "$name firstQuery")
             expected.strOrNull("queryContains")?.let { needle ->
                 assertEquals(true, needle in sig.queryCandidates, "$name queryContains=$needle got=${sig.queryCandidates}")
+            }
+            if ("partHint" in expected) {
+                assertEquals(expected.intOrNull("partHint"), sig.partHint, "$name partHint")
+            }
+            if ("isSpecial" in expected) {
+                assertEquals(expected["isSpecial"]!!.jsonPrimitive.boolean, sig.isSpecial, "$name isSpecial")
+            }
+            if ("specialIndex" in expected) {
+                assertEquals(expected.intOrNull("specialIndex"), sig.specialIndex, "$name specialIndex")
+            }
+            if ("episodeDecimalHint" in expected) {
+                assertEquals(expected.doubleOrNull("episodeDecimalHint"), sig.episodeDecimalHint, "$name episodeDecimalHint")
             }
         }
     }
@@ -170,6 +195,9 @@ class GoldenFixtureParityTest {
                 allowReverseOffset = c["allowReverseOffset"]!!.jsonPrimitive.boolean,
                 allowFileNameFallback = c["allowFileNameFallback"]!!.jsonPrimitive.boolean,
                 siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
+                isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false,
+                specialIndex = c.intOrNull("specialIndex"),
+                episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
             )
             assertEquals(c.longOrNull("expectedEpisodeId"), found?.episodeId, c["name"]!!.jsonPrimitive.content)
         }
@@ -254,11 +282,17 @@ class GoldenFixtureParityTest {
                 )
             }
             val allowSortFallback = (c["allowCumulativeSortFallback"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
+            val allowZero = (c["allowZero"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
+            val isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
             val (epRef, conflict) = StandaloneBangumiAttributionResolver.resolveEpisodeFromList(
                 episodes = episodes,
                 episodeNumber = c.intOrNull("episodeHint"),
                 allowCumulativeSortFallback = allowSortFallback,
                 siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
+                allowZero = allowZero,
+                isSpecial = isSpecial,
+                specialIndex = c.intOrNull("specialIndex"),
+                episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
             )
             assertEquals(c.longOrNull("expectedEpisodeId"), epRef?.id, c["name"]!!.jsonPrimitive.content)
             assertEquals(c["expectedConflict"]!!.jsonPrimitive.boolean, conflict, c["name"]!!.jsonPrimitive.content)
@@ -368,6 +402,45 @@ class GoldenFixtureParityTest {
                         ),
                     )
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `danmaku_preprocess golden fixture`() {
+        val root = loadFixture("danmaku_preprocess.json")
+        for (elem in root["cases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val name = c["name"]!!.jsonPrimitive.content
+            val optsObj = c["options"]!!.jsonObject
+            val opts = DanmakuPreprocessOptions(
+                hideScroll = optsObj["hideScroll"]!!.jsonPrimitive.boolean,
+                hideTop = optsObj["hideTop"]!!.jsonPrimitive.boolean,
+                hideBottom = optsObj["hideBottom"]!!.jsonPrimitive.boolean,
+                hideColored = optsObj["hideColored"]!!.jsonPrimitive.boolean,
+                mergeDuplicates = optsObj["mergeDuplicates"]!!.jsonPrimitive.boolean,
+                blockedKeywords = optsObj["blockedKeywords"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            val entries = c["entries"]!!.jsonArray.map { item ->
+                val obj = item.jsonObject
+                DanmakuEntry(
+                    timeSec = obj["timeSec"]!!.jsonPrimitive.double,
+                    mode = DanmakuMode.fromCode(obj["mode"]!!.jsonPrimitive.int),
+                    color = obj["color"]!!.jsonPrimitive.int,
+                    text = obj["text"]!!.jsonPrimitive.content,
+                    source = DanmakuSource.DANDANPLAY,
+                )
+            }
+            val got = DanmakuPreprocessor.preprocess(entries, opts)
+            val expected = c["expected"]!!.jsonArray
+            assertEquals(expected.size, got.size, "$name size got=${got.map { it.text }}")
+            expected.forEachIndexed { idx, expElem ->
+                val e = expElem.jsonObject
+                val g = got[idx]
+                assertEquals(e["timeSec"]!!.jsonPrimitive.double, g.timeSec, "$name[$idx] timeSec")
+                assertEquals(e["mode"]!!.jsonPrimitive.int, g.mode.code, "$name[$idx] mode")
+                assertEquals(e["color"]!!.jsonPrimitive.int, g.color, "$name[$idx] color")
+                assertEquals(e["text"]!!.jsonPrimitive.content, g.text, "$name[$idx] text")
             }
         }
     }

@@ -216,6 +216,72 @@
       "season": null,
       "sxxExx": null,
       "cleanKeyword": "03 游郭篇"
+    },
+    {
+      "name": "special_s00e02_isolated_from_main_episode",
+      "input": "[Group] Frieren S00E02 [1080p].mkv",
+      "episode": null,
+      "season": null,
+      "sxxExx": "S00E02",
+      "cleanKeyword": "Frieren",
+      "isSpecial": true,
+      "specialIndex": 2,
+      "episodeDecimal": null
+    },
+    {
+      "name": "special_ova02_isolated_from_main_episode",
+      "input": "[Group] 某番剧 OVA02 [BDRip].mkv",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "某番剧 OVA02",
+      "isSpecial": true,
+      "specialIndex": 2,
+      "episodeDecimal": null
+    },
+    {
+      "name": "fractional_half_episode_12_5",
+      "input": "[Group] 某番剧 - 12.5 [WebRip 1080p].mkv",
+      "episode": null,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "某番剧",
+      "isSpecial": false,
+      "specialIndex": null,
+      "episodeDecimal": 12.5
+    },
+    {
+      "name": "explicit_episode_zero_s01e00",
+      "input": "[Group] 某番剧 S01E00.mkv",
+      "episode": 0,
+      "season": 1,
+      "sxxExx": "S01E00",
+      "cleanKeyword": "某番剧",
+      "isSpecial": false,
+      "specialIndex": null,
+      "episodeDecimal": null
+    },
+    {
+      "name": "explicit_episode_zero_cjk",
+      "input": "某番剧 第0话.mkv",
+      "episode": 0,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "某番剧",
+      "isSpecial": false,
+      "specialIndex": null,
+      "episodeDecimal": null
+    },
+    {
+      "name": "decimal_title_2_5_not_misread_as_fractional_ep",
+      "input": "2.5次元的诱惑 第03话.mkv",
+      "episode": 3,
+      "season": null,
+      "sxxExx": null,
+      "cleanKeyword": "2.5次元的诱惑",
+      "isSpecial": false,
+      "specialIndex": null,
+      "episodeDecimal": null
     }
   ]
 }

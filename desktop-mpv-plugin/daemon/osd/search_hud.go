@@ -29,11 +29,34 @@ func RenderManualSearchHUD(st ManualSearchState) HUDRender {
 		dmCol, modeLabel, bgmCol, altLabel,
 	))
 
-	subHead := fmt.Sprintf("当前关键词: 「%s」", st.Keyword)
-	if st.PickingEpisodes && st.PickedAnime != nil {
-		subHead = fmt.Sprintf("选择分集: 《%s》 (按 ← 返回番剧列表)", st.PickedAnime.Title)
+	totalItems := len(st.AllCandidates)
+	if st.PickingEpisodes {
+		totalItems = len(st.AllEpisodes)
 	}
-	b.WriteString(fmt.Sprintf(`{\an7\pos(256,184)\fnSans\fs22\b0\bord1\1c&HCAC4BC&}%s`+"\n", danmaku.EscapeASSText(truncateDisplay(subHead, 64))))
+	if totalItems < len(st.Candidates) {
+		totalItems = len(st.Candidates)
+	}
+	totalPages := 1
+	if totalItems > 0 {
+		totalPages = (totalItems + ManualCandidatesPerPage - 1) / ManualCandidatesPerPage
+	}
+	curPage := st.Page + 1
+	if curPage < 1 {
+		curPage = 1
+	}
+	if curPage > totalPages {
+		curPage = totalPages
+	}
+	pageTag := ""
+	if totalItems > 0 {
+		pageTag = fmt.Sprintf("  ·  第 %d/%d 页（共 %d 项）", curPage, totalPages, totalItems)
+	}
+
+	subHead := fmt.Sprintf("当前关键词: 「%s」%s", st.Keyword, pageTag)
+	if st.PickingEpisodes && st.PickedAnime != nil {
+		subHead = fmt.Sprintf("选择分集: 《%s》%s (BS/Esc 返回番剧)", st.PickedAnime.Title, pageTag)
+	}
+	b.WriteString(fmt.Sprintf(`{\an7\pos(256,184)\fnSans\fs22\b0\bord1\1c&HCAC4BC&}%s`+"\n", danmaku.EscapeASSText(truncateDisplay(subHead, 68))))
 	visibleLines = append(visibleLines, subHead)
 
 	y := 252.0
@@ -75,7 +98,7 @@ func RenderManualSearchHUD(st ManualSearchState) HUDRender {
 	}
 
 	b.WriteString(`{\an7\pos(220,886)\p1\bord0\shad0\1c&H241E1A&\1a&H12&}m 0 0 l 1480 0 l 1480 74 l 0 74{\p0}` + "\n")
-	footer := "1-8 / ↑↓+Enter 选择  |  K: 自定义关键词弹窗  |  Tab/←→: 切换目标/返回  |  M/Esc: 关闭"
+	footer := "1-8 / ↑↓+Enter 选择  |  ←→/PgUpDn 翻页  |  K: 输入关键词  |  Tab: 切换源  |  BS/Esc: 返回/关闭"
 	b.WriteString(fmt.Sprintf(`{\an7\pos(256,910)\fnSans\fs20\b0\bord1\1c&HC0C4CA&}%s`, danmaku.EscapeASSText(footer)))
 
 	return HUDRender{Data: b.String(), VisibleLines: visibleLines}

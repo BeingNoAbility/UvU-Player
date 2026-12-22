@@ -37,10 +37,33 @@ suspend fun <T> runPluginCatching(block: suspend () -> T): Result<T> = try {
     Result.failure(error)
 }
 
+interface PluginKeyValueBatch {
+    fun putString(key: String, value: String)
+    fun remove(key: String)
+}
+
 interface PluginKeyValueStorage {
     suspend fun getString(key: String, default: String? = null): String?
     suspend fun putString(key: String, value: String)
     suspend fun remove(key: String)
+
+    /** 原子批量写入：支持底层存储将多键变更合并为单次落盘。 */
+    suspend fun edit(block: PluginKeyValueBatch.() -> Unit) {
+        val ops = mutableListOf<Pair<String, String?>>()
+        val batch = object : PluginKeyValueBatch {
+            override fun putString(key: String, value: String) {
+                ops += key to value
+            }
+
+            override fun remove(key: String) {
+                ops += key to null
+            }
+        }
+        block(batch)
+        for ((k, v) in ops) {
+            if (v == null) remove(k) else putString(k, v)
+        }
+    }
 }
 
 class InMemoryPluginKeyValueStorage : PluginKeyValueStorage {
@@ -57,5 +80,20 @@ class InMemoryPluginKeyValueStorage : PluginKeyValueStorage {
 
     override suspend fun remove(key: String) {
         mutex.withLock { map.remove(key) }
+    }
+
+    override suspend fun edit(block: PluginKeyValueBatch.() -> Unit) {
+        mutex.withLock {
+            val batch = object : PluginKeyValueBatch {
+                override fun putString(key: String, value: String) {
+                    map[key] = value
+                }
+
+                override fun remove(key: String) {
+                    map.remove(key)
+                }
+            }
+            block(batch)
+        }
     }
 }

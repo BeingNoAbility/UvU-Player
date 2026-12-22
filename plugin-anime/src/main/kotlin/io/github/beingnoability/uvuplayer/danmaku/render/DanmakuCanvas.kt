@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 @Composable
 fun DanmakuCanvas(
@@ -32,24 +34,51 @@ fun DanmakuCanvas(
     seekPositionMs: Long,
     seekGeneration: Long,
     modifier: Modifier = Modifier,
+    playbackRate: Float = 1.0f,
+    overlayBrightness: Float = 1.0f,
 ) {
-    val density = LocalDensity.current
-    val fontScalePx = density.density * density.fontScale
+    val localDensity = LocalDensity.current
+    val densityValue = localDensity.density
+    val fontScalePx = localDensity.density * localDensity.fontScale
     val tick = remember { mutableLongStateOf(0L) }
     val applied = remember(engine) { AppliedDanmakuInputs() }
     val idleGate = remember(engine) { DanmakuIdleGate() }
     val wakeGeneration = remember { MutableStateFlow(0L) }
     val preparedState = remember { mutableStateOf(PreparedDanmakuInput.Empty) }
+    val preprocessKey = remember(
+        config.hideScroll,
+        config.hideTop,
+        config.hideBottom,
+        config.hideColored,
+        config.mergeDuplicates,
+        config.blockedKeywords,
+    ) {
+        DanmakuPreprocessKey(
+            hideScroll = config.hideScroll,
+            hideTop = config.hideTop,
+            hideBottom = config.hideBottom,
+            hideColored = config.hideColored,
+            mergeDuplicates = config.mergeDuplicates,
+            blockedKeywords = config.blockedKeywords,
+        )
+    }
 
-    LaunchedEffect(ReferentialKey(entries)) {
-        val prepared = withContext(Dispatchers.Default) { prepareDanmakuEntries(entries) }
-        preparedState.value = PreparedDanmakuInput(entries, prepared)
+    LaunchedEffect(ReferentialKey(entries), preprocessKey) {
+        val options = preprocessKey.toOptions()
+        val prepared = withContext(Dispatchers.Default) {
+            DanmakuPreprocessor.preprocess(entries, options)
+        }
+        preparedState.value = PreparedDanmakuInput(entries, preprocessKey, prepared)
         wakeGeneration.update { it + 1 }
     }
     val preparedInput = preparedState.value
-    val preparedEntries = if (preparedInput.source === entries) preparedInput.entries else emptyList()
+    val preparedEntries = if (preparedInput.source === entries && preparedInput.key == preprocessKey) {
+        preparedInput.entries
+    } else {
+        emptyList()
+    }
 
-    LaunchedEffect(entries, seekGeneration, config) {
+    LaunchedEffect(entries, seekGeneration, config, overlayBrightness) {
         wakeGeneration.update { it + 1 }
     }
 
@@ -82,7 +111,14 @@ fun DanmakuCanvas(
     }
 
     val alpha = config.opacity.coerceIn(0f, 1f)
-    val canvasModifier = if (alpha < 1f) modifier.graphicsLayer { this.alpha = alpha } else modifier
+    // Atlas 引擎在 API 26+ 全程通过 0-saveLayer 顶点色/LightingColorFilter + drawPaint.alpha 合成；
+    // 仅非默认 ComposeDanmakuEngine 直绘在半透明时保留 graphicsLayer 避免内描边透色。
+    val canvasModifier = if (engine is ComposeDanmakuEngine && alpha < 1f) {
+        modifier.graphicsLayer { this.alpha = alpha }
+    } else {
+        modifier
+    }
+
     Canvas(canvasModifier) {
         val frameNanos = tick.longValue
         if (frameNanos <= 0L) return@Canvas
@@ -95,26 +131,40 @@ fun DanmakuCanvas(
             engine.setConfig(config)
             applied.config = config
         }
-        if (applied.fontScalePx != fontScalePx) {
-            engine.setFontScalePx(fontScalePx)
+        if (applied.density != densityValue || applied.fontScalePx != fontScalePx) {
+            engine.setDisplayMetrics(densityValue, fontScalePx)
+            applied.density = densityValue
             applied.fontScalePx = fontScalePx
+        }
+        if (applied.overlayBrightness != overlayBrightness) {
+            engine.setOverlayBrightness(overlayBrightness)
+            applied.overlayBrightness = overlayBrightness
         }
         if (applied.frozen != frozen) {
             engine.setPaused(frozen)
             applied.frozen = frozen
             applied.frameClock.reset()
+            applied.smoothClock.onPausedChanged(frozen)
         }
-        var sampledPositionMs = positionFlow.value
-        if (sampledPositionMs == 0L && frozen && applied.seekGeneration == Long.MIN_VALUE) {
+        val rawReportedMs = positionFlow.value
+        if (rawReportedMs == 0L && frozen && applied.seekGeneration == Long.MIN_VALUE) {
             return@Canvas
         }
-        if (applied.seekGeneration != seekGeneration) {
+        val sampledPositionMs = if (applied.seekGeneration != seekGeneration) {
             val isFirstInit = applied.seekGeneration == Long.MIN_VALUE
-            val seekTarget = if (isFirstInit) sampledPositionMs else seekPositionMs
+            val seekTarget = if (isFirstInit) rawReportedMs else seekPositionMs
             engine.onSeek(seekTarget)
             applied.seekGeneration = seekGeneration
-            sampledPositionMs = seekTarget
             applied.frameClock.reset()
+            applied.smoothClock.onSeek(seekTarget, frameNanos, expectPositionConvergence = !isFirstInit)
+            seekTarget
+        } else {
+            applied.smoothClock.sample(
+                reportedPosMs = rawReportedMs,
+                frameNanos = frameNanos,
+                playbackRate = playbackRate,
+                frozen = frozen,
+            )
         }
 
         val deltaSec = applied.frameClock.deltaSeconds(frameNanos)
@@ -131,6 +181,24 @@ fun DanmakuCanvas(
             wakeGeneration.update { it + 1 }
         }
     }
+}
+
+private data class DanmakuPreprocessKey(
+    val hideScroll: Boolean,
+    val hideTop: Boolean,
+    val hideBottom: Boolean,
+    val hideColored: Boolean,
+    val mergeDuplicates: Boolean,
+    val blockedKeywords: List<String>,
+) {
+    fun toOptions(): DanmakuPreprocessOptions = DanmakuPreprocessOptions(
+        hideScroll = hideScroll,
+        hideTop = hideTop,
+        hideBottom = hideBottom,
+        hideColored = hideColored,
+        mergeDuplicates = mergeDuplicates,
+        blockedKeywords = blockedKeywords,
+    )
 }
 
 private class DanmakuIdleGate {
@@ -172,20 +240,140 @@ private class ReferentialKey(private val value: Any) {
 
 private class PreparedDanmakuInput(
     val source: List<DanmakuEntry>,
+    val key: DanmakuPreprocessKey?,
     val entries: List<DanmakuEntry>,
 ) {
     companion object {
-        val Empty = PreparedDanmakuInput(emptyList(), emptyList())
+        val Empty = PreparedDanmakuInput(emptyList(), null, emptyList())
     }
 }
 
 private class AppliedDanmakuInputs {
     var entries: List<DanmakuEntry>? = null
     var config: DanmakuConfig? = null
+    var density = Float.NaN
     var fontScalePx = Float.NaN
+    var overlayBrightness = Float.NaN
     var frozen: Boolean? = null
     var seekGeneration = Long.MIN_VALUE
     val frameClock = DanmakuFrameClock()
+    val smoothClock = DanmakuSmoothClock()
+}
+
+/**
+ * 确定性弹幕平滑时钟锚点，严格满足三不变量：
+ * 1. 前向推演上限 <= 250ms（播放卡顿/心跳停更绝不漂移过头）；
+ * 2. < 120ms 心跳抖动平滑追随绝不回弹（消除倒退抖动）；
+ * 3. seekGeneration 变更后保持 seekTarget 直至 positionFlow 收敛，杜绝二次误清屏。
+ */
+internal class DanmakuSmoothClock {
+    private var lastReportedPosMs: Long = Long.MIN_VALUE
+    private var reportedAtNanos: Long = 0L
+    private var smoothPosMs: Double = Double.NaN
+    private var lastFrameNanos: Long = 0L
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekSetNanos: Long = 0L
+
+    fun onPausedChanged(frozen: Boolean) {
+        lastFrameNanos = 0L
+        if (frozen && !smoothPosMs.isNaN()) {
+            reportedAtNanos = 0L
+        }
+    }
+
+    fun onSeek(targetMs: Long, frameNanos: Long, expectPositionConvergence: Boolean = true) {
+        val safeTarget = targetMs.coerceAtLeast(0L)
+        pendingSeekTargetMs = if (expectPositionConvergence) safeTarget else null
+        pendingSeekSetNanos = frameNanos
+        smoothPosMs = safeTarget.toDouble()
+        lastReportedPosMs = safeTarget
+        reportedAtNanos = frameNanos
+        lastFrameNanos = frameNanos
+    }
+
+    fun sample(
+        reportedPosMs: Long,
+        frameNanos: Long,
+        playbackRate: Float,
+        frozen: Boolean,
+    ): Long {
+        val rate = playbackRate.coerceAtLeast(0.1f).toDouble()
+        val seekTarget = pendingSeekTargetMs
+        if (seekTarget != null) {
+            val converged = abs(reportedPosMs - seekTarget) <= SEEK_CONVERGENCE_WINDOW_MS
+            val timedOut = frameNanos > pendingSeekSetNanos &&
+                (frameNanos - pendingSeekSetNanos) >= SEEK_HOLD_TIMEOUT_NANOS
+            if (!converged && !timedOut) {
+                if (!frozen && lastFrameNanos > 0L && frameNanos > lastFrameNanos) {
+                    val dtMs = ((frameNanos - lastFrameNanos).coerceAtMost(MAX_FRAME_STEP_NANOS)) / 1_000_000.0
+                    val maxSeekExtrap = seekTarget.toDouble() + MAX_FORWARD_EXTRAP_MS * rate
+                    smoothPosMs = (smoothPosMs + dtMs * rate).coerceAtMost(maxSeekExtrap)
+                } else if (frozen) {
+                    smoothPosMs = seekTarget.toDouble()
+                }
+                lastFrameNanos = frameNanos
+                return smoothPosMs.roundToLong().coerceAtLeast(0L)
+            }
+            pendingSeekTargetMs = null
+            lastReportedPosMs = reportedPosMs
+            reportedAtNanos = frameNanos
+        }
+
+        if (lastReportedPosMs != reportedPosMs || reportedAtNanos == 0L) {
+            lastReportedPosMs = reportedPosMs
+            reportedAtNanos = frameNanos
+        }
+
+        val maxAllowedMs = reportedPosMs.toDouble() + MAX_FORWARD_EXTRAP_MS * rate
+        val extrapolatedTargetMs = if (frozen) {
+            reportedPosMs.toDouble()
+        } else {
+            val sinceReportMs = ((frameNanos - reportedAtNanos).coerceAtLeast(0L) / 1_000_000.0)
+            reportedPosMs.toDouble() + sinceReportMs.coerceAtMost(MAX_FORWARD_EXTRAP_MS) * rate
+        }
+
+        if (smoothPosMs.isNaN() || frozen) {
+            smoothPosMs = extrapolatedTargetMs
+        } else {
+            val frameDtMs = if (lastFrameNanos > 0L) {
+                ((frameNanos - lastFrameNanos).coerceIn(0L, MAX_FRAME_STEP_NANOS)) / 1_000_000.0
+            } else {
+                0.0
+            }
+            val predicted = smoothPosMs + frameDtMs * rate
+            val err = extrapolatedTargetMs - predicted
+            val next = when {
+                abs(err) >= HARD_SNAP_THRESHOLD_MS -> extrapolatedTargetMs
+                abs(err) < JITTER_SLEW_THRESHOLD_MS -> {
+                    if (err >= 0.0) {
+                        predicted + err * 0.25
+                    } else {
+                        // < 120ms 滞后抖动时仅放缓追随，绝不向后回弹
+                        maxOf(smoothPosMs, predicted + err * 0.15)
+                    }
+                }
+                else -> {
+                    if (err >= 0.0) {
+                        predicted + err * 0.40
+                    } else {
+                        maxOf(smoothPosMs, predicted + err * 0.25)
+                    }
+                }
+            }
+            smoothPosMs = next.coerceAtMost(maxAllowedMs)
+        }
+        lastFrameNanos = frameNanos
+        return smoothPosMs.roundToLong().coerceAtLeast(0L)
+    }
+
+    companion object {
+        const val MAX_FORWARD_EXTRAP_MS = 250.0
+        const val JITTER_SLEW_THRESHOLD_MS = 120.0
+        const val HARD_SNAP_THRESHOLD_MS = 1_000.0
+        const val SEEK_CONVERGENCE_WINDOW_MS = 450L
+        const val SEEK_HOLD_TIMEOUT_NANOS = 1_200_000_000L
+        private const val MAX_FRAME_STEP_NANOS = 100_000_000L
+    }
 }
 
 internal class DanmakuFrameClock {

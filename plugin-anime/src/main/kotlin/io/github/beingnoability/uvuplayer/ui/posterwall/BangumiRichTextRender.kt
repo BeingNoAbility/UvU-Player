@@ -38,14 +38,18 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -260,6 +264,16 @@ internal fun truncatedRichTextNodes(
     return result
 }
 
+internal fun parseSafeExternalHttpUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.host.isNullOrBlank()) return null
+    return trimmed
+}
+
 internal fun buildRichTextAnnotatedString(
     nodes: List<BangumiRichTextNode>,
     revealSpoiler: Boolean,
@@ -267,6 +281,10 @@ internal fun buildRichTextAnnotatedString(
     onSurfaceVariant: Color,
     surfaceVariant: Color,
     allowedImageHosts: Set<String> = OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts,
+    primaryColor: Color = Color(0xFF42A5F5),
+    isTv: Boolean = false,
+    onOpenUrl: ((String) -> Unit)? = null,
+    onToggleSpoiler: (() -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var emojiCursor = 0
 
@@ -293,15 +311,58 @@ internal fun buildRichTextAnnotatedString(
                         }
                     },
                 )
-                is BangumiRichTextNode.Link -> withStyle(
-                    SpanStyle(color = Color(0xFF42A5F5), textDecoration = TextDecoration.Underline),
-                ) {
-                    appendNodes(node.children)
+                is BangumiRichTextNode.Link -> {
+                    val linkStyle = SpanStyle(color = Color(0xFF42A5F5), textDecoration = TextDecoration.Underline)
+                    val safeUrl = if (!isTv && onOpenUrl != null) parseSafeExternalHttpUrl(node.url) else null
+                    if (safeUrl != null && onOpenUrl != null) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "url",
+                                styles = TextLinkStyles(style = linkStyle),
+                                linkInteractionListener = { onOpenUrl(safeUrl) },
+                            ),
+                        ) {
+                            appendNodes(node.children)
+                        }
+                    } else {
+                        withStyle(linkStyle) {
+                            appendNodes(node.children)
+                        }
+                    }
                 }
                 is BangumiRichTextNode.Styled -> {
                     if (node.style == BangumiTextStyle.SPOILER && !revealSpoiler) {
-                        append("[点击显示剧透]")
+                        val pillStyle = SpanStyle(
+                            color = primaryColor,
+                            background = surfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (!isTv && onToggleSpoiler != null) {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "spoiler",
+                                    styles = TextLinkStyles(style = pillStyle),
+                                    linkInteractionListener = { onToggleSpoiler() },
+                                ),
+                            ) {
+                                append(" 点击显示剧透 ")
+                            }
+                        } else {
+                            withStyle(pillStyle) {
+                                append("[点击显示剧透]")
+                            }
+                        }
                         emojiCursor += countValidEmojis(node.children)
+                    } else if (node.style == BangumiTextStyle.SPOILER && !isTv && onToggleSpoiler != null) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "spoiler",
+                                styles = TextLinkStyles(style = SpanStyle(background = surfaceVariant)),
+                                linkInteractionListener = { onToggleSpoiler() },
+                            ),
+                        ) {
+                            appendNodes(node.children)
+                        }
                     } else {
                         val style = when (node.style) {
                             BangumiTextStyle.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
@@ -358,6 +419,8 @@ internal fun BangumiRichTextText(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val uriHandler = LocalUriHandler.current
     val segmented = remember(renderNodes, emojiBaseUrl) { splitRichTextSegmentsWithSlots(renderNodes, emojiBaseUrl) }
     val emojiSizeSp = if (isTv) 26.sp else 22.sp
     val inlineContentMap = remember(segmented, isTv) {
@@ -377,7 +440,7 @@ internal fun BangumiRichTextText(
         segmented.forEach { entry ->
             when (val segment = entry.segment) {
                 is RichTextSegment.TextPart -> {
-                    val text = remember(segment, entry.emojiSlots, revealSpoiler, onSurfaceVariant, surfaceVariant) {
+                    val text = remember(segment, entry.emojiSlots, revealSpoiler, onSurfaceVariant, surfaceVariant, primaryColor, isTv) {
                         buildRichTextAnnotatedString(
                             nodes = segment.nodes,
                             revealSpoiler = revealSpoiler,
@@ -385,6 +448,10 @@ internal fun BangumiRichTextText(
                             onSurfaceVariant = onSurfaceVariant,
                             surfaceVariant = surfaceVariant,
                             allowedImageHosts = allowedImageHosts,
+                            primaryColor = primaryColor,
+                            isTv = isTv,
+                            onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                            onToggleSpoiler = { revealSpoiler = !revealSpoiler },
                         )
                     }
                     val textStyle = when {
@@ -397,13 +464,19 @@ internal fun BangumiRichTextText(
                         text = text,
                         style = textStyle,
                         color = onSurface,
-                        modifier = if (renderHasSpoiler) {
+                        // 手机端通过 LinkAnnotation 统一分流 [url] 与 [mask] 零冲突；TV 保持整段切剧透不跳外链
+                        modifier = if (isTv && renderHasSpoiler) {
                             Modifier.tvFocusHighlight().clickable { revealSpoiler = !revealSpoiler }
                         } else Modifier,
                         inlineContent = inlineContentMap,
                     )
                 }
-                is RichTextSegment.ImagePart -> BangumiContentImageBlock(segment.url, allowedImageHosts, allowCustomImageTls)
+                is RichTextSegment.ImagePart -> BangumiContentImageBlock(
+                    url = segment.url,
+                    allowedHosts = allowedImageHosts,
+                    allowCustomImageTls = allowCustomImageTls,
+                    isTv = isTv,
+                )
             }
         }
         if (collapsible) {
@@ -463,7 +536,8 @@ private fun BangumiEmojiImage(
             "($code)",
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
-            modifier = Modifier.size(boxSize).clickable(onClick = ::load),
+            // 仅手机端允许点击失败内嵌表情重试，杜绝 TV 端产生微型 26dp 焦点陷阱
+            modifier = Modifier.size(boxSize).then(if (!isTv) Modifier.clickable(onClick = ::load) else Modifier),
         )
     } else {
         Text("($code)", style = MaterialTheme.typography.bodySmall, maxLines = 1)
@@ -482,6 +556,7 @@ internal fun BangumiContentImageBlock(
     url: String,
     allowedHosts: Set<String>,
     allowCustomImageTls: Boolean = false,
+    isTv: Boolean = false,
 ) {
     val policy = remember(url, allowedHosts) { bangumiContentImageUrlPolicy(url, allowedHosts) }
     var state by remember(url, allowedHosts, allowCustomImageTls) { mutableStateOf<BangumiImageUiState>(BangumiImageUiState.Idle) }
@@ -537,6 +612,7 @@ internal fun BangumiContentImageBlock(
                 bytes = loaded.bytes,
                 fileStem = bangumiContentImageFileStem(url),
                 previewAspectRatio = previewAspectRatio,
+                isTv = isTv,
                 onDismiss = { previewVisible = false },
             )
         }
@@ -559,6 +635,7 @@ private fun BangumiImagePreviewDialog(
     bytes: ByteArray,
     fileStem: String,
     previewAspectRatio: Float? = null,
+    isTv: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -602,29 +679,31 @@ private fun BangumiImagePreviewDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = !saving,
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runSuspendCatching {
-                                    val (ext, mimeType) = detectImageFormat(bytes)
-                                    publishAndroidImage(context, "$fileStem.$ext", mimeType) {
-                                        bytes.inputStream()
+                if (!isTv) {
+                    TextButton(
+                        enabled = !saving,
+                        onClick = {
+                            saving = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runSuspendCatching {
+                                        val (ext, mimeType) = detectImageFormat(bytes)
+                                        publishAndroidImage(context, "$fileStem.$ext", mimeType) {
+                                            bytes.inputStream()
+                                        }
                                     }
                                 }
+                                saveStatus = result.fold(
+                                    onSuccess = { "已保存：$it" },
+                                    onFailure = { "保存失败：${it.message ?: "未知错误"}" },
+                                )
+                                saving = false
                             }
-                            saveStatus = result.fold(
-                                onSuccess = { "已保存：$it" },
-                                onFailure = { "保存失败：${it.message ?: "未知错误"}" },
-                            )
-                            saving = false
-                        }
-                    },
-                    modifier = Modifier.tvFocusHighlight(),
-                ) {
-                    Text(if (saving) "保存中…" else "保存到相册")
+                        },
+                        modifier = Modifier.tvFocusHighlight(),
+                    ) {
+                        Text(if (saving) "保存中…" else "保存到相册")
+                    }
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
                     Text("关闭")

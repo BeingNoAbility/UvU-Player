@@ -47,9 +47,14 @@ sealed interface BangumiEpisodeMapping {
 private fun Double?.toExactPositiveLong(): Long? =
     this?.takeIf { it.isFinite() && it > 0.0 && it < Long.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toLong()
 
+private fun Double?.matchesExactDouble(target: Double): Boolean =
+    this != null && this.isFinite() && kotlin.math.abs(this - target) < 1e-6
+
 /**
  * 集号坐标映射：
- * - 默認 `allowCumulativeSortFallback = false` 严格仅匹配 `ep`（保持原有海报墙/契约测试兼容）；
+ * - 默认 `allowCumulativeSortFallback = false` 严格仅匹配 `ep`（保持原有海报墙/契约测试兼容）；
+ * - 特殊集（`isSpecial = true`）严格仅在 `type == 1`（SP）中按 `specialIndex` 匹配，绝不静默回落第 1 话；
+ * - `.5` 半集与显式 `0` 话（`allowZero = true`）优先在正片 `type == 0` 匹配，未命中再查 `type == 1`；
  * - 启用三段映射（`allowCumulativeSortFallback = true`）时依次尝试：
  *   1. 精确 `ep` 匹配；
  *   2. 精确累计 `sort` 匹配（如游郭篇 34、芙莉莲 S2 29）；
@@ -61,7 +66,44 @@ fun mapBangumiEpisode(
     bangumiOffset: Long = 0L,
     allowCumulativeSortFallback: Boolean = false,
     siblingMinEpisode: Int? = null,
+    allowZero: Boolean = false,
+    isSpecial: Boolean = false,
+    specialIndex: Int? = null,
+    episodeDecimalHint: Double? = null,
 ): BangumiEpisodeMapping {
+    if (isSpecial) {
+        val idx = specialIndex?.takeIf { it > 0 }?.toLong() ?: return BangumiEpisodeMapping.NotFound
+        val spEpisodes = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_SP_EPISODE_TYPE }
+        val byEp = spEpisodes.filter { it.episodeNumber.toExactPositiveLong() == idx }
+        val matches = byEp.ifEmpty { spEpisodes.filter { it.sort.toExactPositiveLong() == idx } }
+        return when (matches.size) {
+            0 -> BangumiEpisodeMapping.NotFound
+            1 -> BangumiEpisodeMapping.Mapped(matches.single())
+            else -> BangumiEpisodeMapping.Conflict
+        }
+    }
+    if (episodeDecimalHint != null && episodeDecimalHint.isFinite() && episodeDecimalHint > 0.0) {
+        val regular = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_REGULAR_EPISODE_TYPE }
+        val sp = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_SP_EPISODE_TYPE }
+        val matches = regular.filter { it.episodeNumber.matchesExactDouble(episodeDecimalHint) || it.sort.matchesExactDouble(episodeDecimalHint) }
+            .ifEmpty { sp.filter { it.episodeNumber.matchesExactDouble(episodeDecimalHint) || it.sort.matchesExactDouble(episodeDecimalHint) } }
+        return when (matches.size) {
+            0 -> BangumiEpisodeMapping.NotFound
+            1 -> BangumiEpisodeMapping.Mapped(matches.single())
+            else -> BangumiEpisodeMapping.Conflict
+        }
+    }
+    if (localEpisodeNumber == 0L && allowZero) {
+        val regular = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_REGULAR_EPISODE_TYPE }
+        val sp = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_SP_EPISODE_TYPE }
+        val matches = regular.filter { it.episodeNumber.matchesExactDouble(0.0) || it.sort.matchesExactDouble(0.0) }
+            .ifEmpty { sp.filter { it.episodeNumber.matchesExactDouble(0.0) || it.sort.matchesExactDouble(0.0) } }
+        return when (matches.size) {
+            0 -> BangumiEpisodeMapping.NotFound
+            1 -> BangumiEpisodeMapping.Mapped(matches.single())
+            else -> BangumiEpisodeMapping.Conflict
+        }
+    }
     if (localEpisodeNumber <= 0) return BangumiEpisodeMapping.InvalidLocalEpisode
     val regularEpisodes = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_REGULAR_EPISODE_TYPE }
 
@@ -103,3 +145,4 @@ fun mapBangumiEpisode(
 }
 
 private const val BANGUMI_REGULAR_EPISODE_TYPE = 0
+private const val BANGUMI_SP_EPISODE_TYPE = 1

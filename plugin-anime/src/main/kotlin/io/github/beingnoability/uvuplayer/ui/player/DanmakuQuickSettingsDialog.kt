@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,16 +21,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,36 +46,52 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuConfig
+import io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatchMethod
+import io.github.beingnoability.uvuplayer.plugin.DanmakuMatchStatus
 import io.github.beingnoability.uvuplayer.ui.components.UvUDeferredSliderRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
+import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerWidthDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
-import kotlin.math.roundToInt
+import kotlin.math.abs
+
+private data class AreaPreset(val label: String, val value: Float)
+
+private val DANMAKU_AREA_PRESETS = listOf(
+    AreaPreset("1/4", 0.25f),
+    AreaPreset("半屏", 0.50f),
+    AreaPreset("防挡字幕", 0.75f),
+    AreaPreset("全屏", 1.0f),
+)
 
 /**
- * 精简版播放器内弹幕快捷设置：
- * - 移除渲染内核切换与两段技术白皮书（保留在系统设置 → 弹幕与评论 → 高级选项）；
- * - 横屏全屏与 Android TV 统一呈现为右侧半透明暗色抽屉（配 `pointerInput` 防焦点逃逸遮罩）；
- * - 手机竖屏保留居中暗色隔离弹窗。
+ * 紧凑版播放器内弹幕快捷设置：
+ * - 手机竖屏采用零压暗透明暗幕 `ModalBottomSheet`（高度封顶 <= 56% 且不遮挡顶部 16:9 画面，实时预览弹幕变化）；
+ * - 横屏与 Android TV 采用右侧半透明暗色抽屉（TV 抽屉垂直焦点行严控 <= 10 个焦停）；
+ * - 低频项（合并重复、粗体、屏蔽词、描边、同屏上限、匹配气泡提醒）统一收口至「设置 → 弹幕与评论」。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DanmakuQuickSettingsDialog(
     config: DanmakuConfig,
-    showMatchToast: Boolean,
+    matchStatus: DanmakuMatchStatus,
+    officialShiftSec: Int,
     apiReady: Boolean,
     recognizeAnime: Boolean,
     loadedCount: Int,
     attributionLabel: String?,
     onConfigChange: (DanmakuConfig) -> Unit,
-    onShowMatchToastChange: (Boolean) -> Unit,
     onOpenManualMatch: () -> Unit,
     onImportLocalXml: () -> Unit,
     onChangeBangumiSubject: () -> Unit,
@@ -78,8 +99,10 @@ internal fun DanmakuQuickSettingsDialog(
     modifier: Modifier = Modifier,
     isTv: Boolean = false,
 ) {
+    val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val useRightDrawer = isTv || isLandscape
+    val showImportXml = remember(context, isTv) { !isTv || hasOpenDocumentHandler(context) }
     val firstFocusRequester = remember { FocusRequester() }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
@@ -91,6 +114,13 @@ internal fun DanmakuQuickSettingsDialog(
         }
     }
 
+    val statusText = remember(matchStatus, loadedCount) {
+        formatMatchStatusSubtitle(matchStatus, loadedCount)
+    }
+    val statusIsError = matchStatus is DanmakuMatchStatus.NetworkError ||
+        matchStatus is DanmakuMatchStatus.RateLimited ||
+        matchStatus is DanmakuMatchStatus.AuthError
+
     val panelContent: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(modifier = contentModifier) {
             Row(
@@ -99,22 +129,28 @@ internal fun DanmakuQuickSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("弹幕与匹配", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        if (loadedCount > 0) "已载入 $loadedCount 条弹幕" else "当前未载入弹幕",
+                        "弹幕设置",
+                        style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
                     Text("完成")
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
             LazyColumn(
-                modifier = Modifier.weight(1f).focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f, fill = useRightDrawer).focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "switch-enabled") {
                     UvUSwitchRow(
@@ -122,7 +158,7 @@ internal fun DanmakuQuickSettingsDialog(
                         checked = config.enabled,
                         onCheckedChange = { onConfigChange(config.copy(enabled = it)) },
                         horizontalPadding = 0.dp,
-                        verticalPadding = 4.dp,
+                        verticalPadding = 2.dp,
                         modifier = Modifier.focusRequester(firstFocusRequester),
                     )
                 }
@@ -136,13 +172,15 @@ internal fun DanmakuQuickSettingsDialog(
                             enabled = apiReady && recognizeAnime,
                             modifier = Modifier.weight(1f).tvFocusHighlight(),
                         ) {
-                            Text("手动匹配")
+                            Text("手动匹配", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(
-                            onClick = onImportLocalXml,
-                            modifier = Modifier.weight(1f).tvFocusHighlight(),
-                        ) {
-                            Text("导入 XML")
+                        if (showImportXml) {
+                            OutlinedButton(
+                                onClick = onImportLocalXml,
+                                modifier = Modifier.weight(1f).tvFocusHighlight(),
+                            ) {
+                                Text("导入 XML", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -152,11 +190,15 @@ internal fun DanmakuQuickSettingsDialog(
                             onClick = onChangeBangumiSubject,
                             modifier = Modifier.fillMaxWidth().tvFocusHighlight(),
                         ) {
-                            Text(attributionLabel?.let { "切换 Bangumi 条目（$it）" } ?: "手动绑定 Bangumi 条目")
+                            Text(
+                                text = attributionLabel?.let { "切换 Bangumi（$it）" } ?: "手动绑定 Bangumi 条目",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
-                item(key = "div-1") { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+                item(key = "div-1") { HorizontalDivider(Modifier.padding(vertical = 2.dp)) }
 
                 item(key = "slider-opacity") {
                     UvUDeferredSliderRow(
@@ -170,7 +212,7 @@ internal fun DanmakuQuickSettingsDialog(
                 item(key = "slider-fontsize") {
                     UvUDeferredSliderRow(
                         title = "字号",
-                        valueLabel = { if (it <= 0f) "默认" else "%.0f".format(it) },
+                        valueLabel = { if (it <= 0f) "自动" else "%.0f".format(it) },
                         value = config.fontSize.coerceIn(0f, 48f),
                         valueRange = 0f..48f,
                         onCommitValue = { onConfigChange(config.copy(fontSize = it)) },
@@ -185,88 +227,112 @@ internal fun DanmakuQuickSettingsDialog(
                         onCommitValue = { onConfigChange(config.copy(speedMultiplier = it)) },
                     )
                 }
-                item(key = "slider-area") {
-                    UvUDeferredSliderRow(
-                        title = "显示区域",
-                        valueLabel = { "%.0f%%".format(it * 100) },
-                        value = config.displayArea,
-                        valueRange = 0.3f..1f,
-                        onCommitValue = { onConfigChange(config.copy(displayArea = it)) },
-                    )
-                }
-                item(key = "slider-max") {
-                    UvUDeferredSliderRow(
-                        title = "同屏上限",
-                        valueLabel = { val v = it.roundToInt(); if (v <= 0) "自动" else v.toString() },
-                        value = config.maxOnScreen.toFloat().coerceIn(0f, 300f),
-                        valueRange = 0f..300f,
-                        onCommitValue = { onConfigChange(config.copy(maxOnScreen = it.roundToInt())) },
-                    )
-                }
-                item(key = "slider-stroke") {
-                    UvUDeferredSliderRow(
-                        title = "描边粗细",
-                        valueLabel = { if (it <= 0f) "无描边" else "%.1fpx".format(it) },
-                        value = config.strokeWidth.coerceIn(0f, 6f),
-                        valueRange = 0f..6f,
-                        onCommitValue = { onConfigChange(config.copy(strokeWidth = it)) },
-                    )
-                }
-                item(key = "slider-offset") {
-                    val off = config.timeOffsetSec
-                    UvUDeferredSliderRow(
-                        title = "时间偏移",
-                        valueLabel = {
-                            when {
-                                it > 0.05f -> "推迟 %.1f秒".format(it)
-                                it < -0.05f -> "提前 %.1f秒".format(-it)
-                                else -> "同步"
+
+                // 4 档显示区域快捷筹码（替换连续区域滑块）
+                item(key = "chips-area") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("显示区域", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val selectedPreset = DANMAKU_AREA_PRESETS.minByOrNull { abs(it.value - config.displayArea) }
+                            DANMAKU_AREA_PRESETS.forEach { preset ->
+                                val selected = preset == selectedPreset
+                                CompactChoiceChipButton(
+                                    label = preset.label,
+                                    selected = selected,
+                                    onClick = { onConfigChange(config.copy(displayArea = preset.value)) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                        },
-                        value = off.toFloat().coerceIn(-5f, 5f),
-                        valueRange = -5f..5f,
-                        onCommitValue = { onConfigChange(config.copy(timeOffsetSec = it.toDouble())) },
-                    )
+                        }
+                    }
                 }
 
-                item(key = "div-2") { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
-                item(key = "switch-hide-scroll") {
-                    UvUSwitchRow(
-                        title = "屏蔽滚动弹幕",
-                        checked = config.hideScroll,
-                        onCheckedChange = { onConfigChange(config.copy(hideScroll = it)) },
-                        horizontalPadding = 0.dp,
-                        verticalPadding = 4.dp,
-                    )
+                // 5 键单行时间偏移步进条（替换 -60..+60 连续滑块）
+                item(key = "stepper-offset") {
+                    val off = config.timeOffsetSec.coerceIn(-60.0, 60.0)
+                    val offsetText = when {
+                        abs(off) < 0.05 -> "同步"
+                        off > 0 -> "+%.1fs".format(off)
+                        else -> "%.1fs".format(off)
+                    }
+                    fun nudge(delta: Double) {
+                        val next = (off + delta).coerceIn(-60.0, 60.0)
+                        onConfigChange(config.copy(timeOffsetSec = next))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("本集时间偏移", style = MaterialTheme.typography.bodyMedium)
+                            if (officialShiftSec != 0) {
+                                val sign = if (officialShiftSec > 0) "+" else ""
+                                Text(
+                                    text = "官方偏移 ${sign}${officialShiftSec}s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            CompactStepperButton("-2s", onClick = { nudge(-2.0) }, modifier = Modifier.weight(1f))
+                            CompactStepperButton("-0.5", onClick = { nudge(-0.5) }, modifier = Modifier.weight(1f))
+                            CompactChoiceChipButton(
+                                label = offsetText,
+                                selected = abs(off) >= 0.05,
+                                onClick = { onConfigChange(config.copy(timeOffsetSec = 0.0)) },
+                                modifier = Modifier.weight(1.25f),
+                            )
+                            CompactStepperButton("+0.5", onClick = { nudge(0.5) }, modifier = Modifier.weight(1f))
+                            CompactStepperButton("+2s", onClick = { nudge(2.0) }, modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
-                item(key = "switch-hide-top") {
-                    UvUSwitchRow(
-                        title = "屏蔽顶部弹幕",
-                        checked = config.hideTop,
-                        onCheckedChange = { onConfigChange(config.copy(hideTop = it)) },
-                        horizontalPadding = 0.dp,
-                        verticalPadding = 4.dp,
-                    )
+
+                // 单行 4-chip 屏蔽类型组（省 180dp 纵向高度）
+                item(key = "chips-filter") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("屏蔽弹幕类型（高亮表示已屏蔽）", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CompactFilterToggleChip(
+                                label = "滚动",
+                                blocked = config.hideScroll,
+                                onClick = { onConfigChange(config.copy(hideScroll = !config.hideScroll)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactFilterToggleChip(
+                                label = "顶部",
+                                blocked = config.hideTop,
+                                onClick = { onConfigChange(config.copy(hideTop = !config.hideTop)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactFilterToggleChip(
+                                label = "底部",
+                                blocked = config.hideBottom,
+                                onClick = { onConfigChange(config.copy(hideBottom = !config.hideBottom)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactFilterToggleChip(
+                                label = "彩色",
+                                blocked = config.hideColored,
+                                onClick = { onConfigChange(config.copy(hideColored = !config.hideColored)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
-                item(key = "switch-hide-bottom") {
-                    UvUSwitchRow(
-                        title = "屏蔽底部弹幕",
-                        checked = config.hideBottom,
-                        onCheckedChange = { onConfigChange(config.copy(hideBottom = it)) },
-                        horizontalPadding = 0.dp,
-                        verticalPadding = 4.dp,
-                    )
-                }
-                item(key = "switch-match-toast") {
-                    UvUSwitchRow(
-                        title = "匹配方式气泡提醒",
-                        checked = showMatchToast,
-                        onCheckedChange = onShowMatchToastChange,
-                        horizontalPadding = 0.dp,
-                        verticalPadding = 4.dp,
-                    )
-                }
-                item(key = "bottom-pad") { Spacer(Modifier.padding(bottom = 8.dp)) }
+
+                item(key = "bottom-pad") { Spacer(Modifier.padding(bottom = 6.dp)) }
             }
         }
     }
@@ -274,11 +340,10 @@ internal fun DanmakuQuickSettingsDialog(
     if (useRightDrawer) {
         val overlay = UvUDesignTokens.overlay
         Box(modifier = Modifier.fillMaxSize()) {
-            // 非聚焦全屏点击遮罩：使用 pointerInput 杜绝 TV 焦点逃逸
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(overlay.scrim.copy(alpha = 0.45f))
+                    .background(overlay.scrim.copy(alpha = 0.42f))
                     .pointerInput(Unit) {
                         detectTapGestures { latestOnDismiss() }
                     },
@@ -288,7 +353,7 @@ internal fun DanmakuQuickSettingsDialog(
                     .align(Alignment.CenterEnd)
                     .then(modifier)
                     .fillMaxHeight()
-                    .width(if (isTv) 420.dp else 340.dp)
+                    .width(if (isTv) 420.dp else 348.dp)
                     .pointerInput(Unit) {
                         detectTapGestures { /* 拦截抽屉内部空白点击 */ }
                     }
@@ -305,29 +370,152 @@ internal fun DanmakuQuickSettingsDialog(
                                 .union(WindowInsets.navigationBars)
                                 .union(WindowInsets.displayCutout),
                         )
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                 )
             }
         }
     } else {
+        // 手机竖屏：透明暗幕 ModalBottomSheet，高度严格控制在顶部 16:9 视频画面下方，支持实时无遮挡预览
         val windowHeightDp = rememberWindowContainerHeightDp()
-        val dialogMaxHeight = (windowHeightDp * 0.84f).coerceIn(260.dp, 540.dp)
-        Dialog(
+        val windowWidthDp = rememberWindowContainerWidthDp()
+        val maxSheetHeight = minOf(
+            windowHeightDp * 0.56f,
+            (windowHeightDp - windowWidthDp * 9f / 16f - 56.dp).coerceAtLeast(260.dp),
+        )
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
+            sheetState = sheetState,
+            scrimColor = Color.Transparent,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            dragHandle = null,
         ) {
-            Surface(
-                modifier = Modifier
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-                    .widthIn(max = 520.dp)
+            panelContent(
+                Modifier
                     .fillMaxWidth()
-                    .heightIn(max = dialogMaxHeight),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-            ) {
-                panelContent(Modifier.fillMaxWidth().padding(18.dp))
-            }
+                    .heightIn(max = maxSheetHeight)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
         }
     }
+}
+
+@Composable
+private fun CompactChoiceChipButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        colors = if (selected) {
+            ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        } else {
+            ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = modifier.tvFocusHighlight(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CompactStepperButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        modifier = modifier.tvFocusHighlight(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun CompactFilterToggleChip(
+    label: String,
+    blocked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        colors = if (blocked) {
+            ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        } else {
+            ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = modifier.tvFocusHighlight(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            textDecoration = if (blocked) TextDecoration.LineThrough else TextDecoration.None,
+            fontWeight = if (blocked) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+internal fun formatMatchStatusSubtitle(status: DanmakuMatchStatus, loadedCount: Int): String = when (status) {
+    is DanmakuMatchStatus.Matched -> {
+        val methodLabel = when (status.method) {
+            DanmakuMatchMethod.HASH -> "哈希"
+            DanmakuMatchMethod.MANUAL -> "手动"
+            DanmakuMatchMethod.BILI_XML -> "本地 XML"
+            DanmakuMatchMethod.BANGUMI_DATABASE -> "Bangumi 联动"
+            DanmakuMatchMethod.DANDANPLAY_DATABASE -> "目录/缓存"
+            DanmakuMatchMethod.FILENAME_SEARCH -> "片名搜索"
+            DanmakuMatchMethod.TMDB_DATABASE, DanmakuMatchMethod.TMDB_PATH, DanmakuMatchMethod.TMDB_QUICK -> "TMDB"
+            DanmakuMatchMethod.NONE -> "已匹配"
+        }
+        val epPart = status.episodeTitle.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+        "《${status.animeTitle}》$epPart · $methodLabel · ${status.count} 条"
+    }
+    is DanmakuMatchStatus.NoMatch -> "未自动匹配到弹幕 · 可点下方手动匹配"
+    is DanmakuMatchStatus.NetworkError -> "弹幕网络异常 · 请检查网络或插件代理"
+    is DanmakuMatchStatus.RateLimited -> {
+        val wait = status.retryAfterSec?.let { "请 ${it}s 后重试" } ?: "请稍后重试"
+        "弹幕接口限流 · $wait"
+    }
+    is DanmakuMatchStatus.AuthError -> "弹弹play 凭证或网关鉴权失败"
+    DanmakuMatchStatus.Matching -> "正在匹配弹幕…"
+    DanmakuMatchStatus.Idle -> if (loadedCount > 0) "已载入 $loadedCount 条弹幕" else "当前未载入弹幕"
 }

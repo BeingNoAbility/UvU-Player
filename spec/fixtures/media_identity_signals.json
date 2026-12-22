@@ -258,6 +258,82 @@
         "firstQuery": "铃芽之旅",
         "queryContains": "Suzume no Tojimari"
       }
+    },
+    {
+      "name": "part2_decoupled_from_season_hint",
+      "fileName": "[Group] 间谍过家家 S01E13.mkv",
+      "logicalPath": "动画/间谍过家家/Season 1 Part 2/[Group] 间谍过家家 S01E13.mkv",
+      "siblingFileNames": ["[Group] 间谍过家家 S01E13.mkv", "[Group] 间谍过家家 S01E14.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "间谍过家家",
+        "arcSubtitle": null,
+        "seasonHint": 1,
+        "partHint": 2,
+        "isFinalSeason": false,
+        "episodeHint": 13,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 13,
+        "siblingMaxEpisode": 14,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "间谍过家家 Part 2",
+        "queryContains": "间谍过家家",
+        "isSpecial": false,
+        "specialIndex": null,
+        "episodeDecimalHint": null
+      }
+    },
+    {
+      "name": "special_s00e02_signals_isolation",
+      "fileName": "[Group] 葬送的芙莉莲 S00E02.mkv",
+      "logicalPath": "动画/葬送的芙莉莲/[Group] 葬送的芙莉莲 S00E02.mkv",
+      "siblingFileNames": ["[Group] 葬送的芙莉莲 S01E01.mkv", "[Group] 葬送的芙莉莲 S00E02.mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "SP",
+        "seriesRoot": "葬送的芙莉莲",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "partHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 1,
+        "siblingMinEpisode": 1,
+        "siblingMaxEpisode": 1,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "葬送的芙莉莲",
+        "isSpecial": true,
+        "specialIndex": 2,
+        "episodeDecimalHint": null
+      }
+    },
+    {
+      "name": "half_episode_12_5_signals_isolation",
+      "fileName": "[Group] 某番剧 - 12.5 [1080p].mkv",
+      "logicalPath": "动画/某番剧/[Group] 某番剧 - 12.5 [1080p].mkv",
+      "siblingFileNames": ["[Group] 某番剧 - 12 [1080p].mkv", "[Group] 某番剧 - 12.5 [1080p].mkv"],
+      "expected": {
+        "categoryHint": "ANIME",
+        "mediaFormHint": "UNKNOWN",
+        "seriesRoot": "某番剧",
+        "arcSubtitle": null,
+        "seasonHint": null,
+        "partHint": null,
+        "isFinalSeason": false,
+        "episodeHint": null,
+        "regularSiblingCount": 2,
+        "siblingMinEpisode": 12,
+        "siblingMaxEpisode": 12,
+        "isHeterogeneousFolder": false,
+        "isGenericFolder": false,
+        "firstQuery": "某番剧",
+        "isSpecial": false,
+        "specialIndex": null,
+        "episodeDecimalHint": 12.5
+      }
     }
   ]
 }

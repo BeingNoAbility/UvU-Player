@@ -120,35 +120,59 @@ data class AnimePluginSettings(
     val danmakuAutoManualMatch: Boolean = true,
     val danmakuOpacity: Float = 1.0f,
     val danmakuFontSize: Float = 0f,
-    val danmakuDisplayArea: Float = 1.0f,
+    val danmakuDisplayArea: Float = 0.75f,
     val danmakuSpeedMultiplier: Float = 1.0f,
     val danmakuMaxOnScreen: Int = 0,
     val danmakuStrokeWidth: Float = 2.0f,
-    val danmakuTimeOffsetSec: Double = 0.0,
+    val danmakuHideScroll: Boolean = false,
+    val danmakuHideTop: Boolean = false,
+    val danmakuHideBottom: Boolean = false,
+    val danmakuHideColored: Boolean = false,
+    val danmakuMergeDuplicates: Boolean = true,
+    /** 三态粗体设置：null 表示跟随平台默认（TV 默认开、手机默认关），仅用户手动切换后写入显式布尔值。 */
+    val danmakuBold: Boolean? = null,
+    val danmakuBlockedKeywords: List<String> = emptyList(),
 ) {
-    fun toDanmakuConfig(): DanmakuConfig = DanmakuConfig(
+    fun toDanmakuConfig(isTv: Boolean = false): DanmakuConfig = DanmakuConfig(
         enabled = danmakuEnabled,
         opacity = danmakuOpacity,
         fontSize = danmakuFontSize,
         displayArea = danmakuDisplayArea,
         speedMultiplier = danmakuSpeedMultiplier,
         strokeWidth = danmakuStrokeWidth,
-        timeOffsetSec = danmakuTimeOffsetSec,
+        hideScroll = danmakuHideScroll,
+        hideTop = danmakuHideTop,
+        hideBottom = danmakuHideBottom,
+        hideColored = danmakuHideColored,
+        mergeDuplicates = danmakuMergeDuplicates,
+        bold = danmakuBold ?: isTv,
+        blockedKeywords = danmakuBlockedKeywords,
+        timeOffsetSec = 0.0,
         engineType = danmakuEngine.toSupportedDanmakuEngineType(),
         maxOnScreen = danmakuMaxOnScreen,
     )
 
-    fun withDanmakuConfig(config: DanmakuConfig): AnimePluginSettings = copy(
-        danmakuEnabled = config.enabled,
-        danmakuOpacity = config.opacity,
-        danmakuFontSize = config.fontSize,
-        danmakuDisplayArea = config.displayArea,
-        danmakuSpeedMultiplier = config.speedMultiplier,
-        danmakuStrokeWidth = config.strokeWidth,
-        danmakuTimeOffsetSec = config.timeOffsetSec,
-        danmakuEngine = config.engineType.name,
-        danmakuMaxOnScreen = config.maxOnScreen,
-    )
+    fun withDanmakuConfig(config: DanmakuConfig, isTv: Boolean = false): AnimePluginSettings {
+        val effectiveBold = danmakuBold ?: isTv
+        val nextBold = if (config.bold == effectiveBold) danmakuBold else config.bold
+        return copy(
+            danmakuEnabled = config.enabled,
+            danmakuOpacity = config.opacity,
+            danmakuFontSize = config.fontSize,
+            danmakuDisplayArea = config.displayArea,
+            danmakuSpeedMultiplier = config.speedMultiplier,
+            danmakuStrokeWidth = config.strokeWidth,
+            danmakuHideScroll = config.hideScroll,
+            danmakuHideTop = config.hideTop,
+            danmakuHideBottom = config.hideBottom,
+            danmakuHideColored = config.hideColored,
+            danmakuMergeDuplicates = config.mergeDuplicates,
+            danmakuBold = nextBold,
+            danmakuBlockedKeywords = normalizeDanmakuBlockedKeywords(config.blockedKeywords),
+            danmakuEngine = config.engineType.name,
+            danmakuMaxOnScreen = config.maxOnScreen,
+        )
+    }
 
     fun matchOrder(): List<DanmakuMatchMethod> = parseDanmakuMatchOrder(danmakuMatchPriority)
 
@@ -188,7 +212,7 @@ data class AnimePluginSettings(
                 put("enabled", danmakuEnabled)
                 put("opacity", danmakuOpacity.toDouble())
                 put("speedMultiplier", danmakuSpeedMultiplier.toDouble())
-                put("timeOffsetSec", danmakuTimeOffsetSec.coerceIn(-5.0, 5.0))
+                put("timeOffsetSec", 0.0)
             }
         }
         return CANONICAL_PRETTY_JSON.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), obj)
@@ -208,6 +232,19 @@ internal fun parseStoredDanmakuMatchPriority(stored: String?): List<String> {
         .map(String::trim)
         .filter { it in KNOWN_DANMAKU_MATCH_METHODS }
         .distinct()
+}
+
+internal fun normalizeDanmakuBlockedKeywords(keywords: List<String>): List<String> =
+    keywords.asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(100)
+        .toList()
+
+internal fun parseDanmakuBlockedKeywords(stored: String?): List<String> {
+    if (stored.isNullOrBlank()) return emptyList()
+    return normalizeDanmakuBlockedKeywords(stored.split('\n', ',', '，'))
 }
 
 internal class AnimePluginSettingsStore(
@@ -250,7 +287,8 @@ internal class AnimePluginSettingsStore(
                     updated.normalizedDandanplayBaseUrl() != AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL,
                 networkProxyUrl = updated.normalizedNetworkProxyUrl(),
                 danmakuMaxOnScreen = if (updated.danmakuMaxOnScreen == 150) 0 else updated.danmakuMaxOnScreen,
-                danmakuTimeOffsetSec = updated.danmakuTimeOffsetSec.coerceIn(-5.0, 5.0),
+                danmakuDisplayArea = updated.danmakuDisplayArea.coerceIn(0.25f, 1.0f),
+                danmakuBlockedKeywords = normalizeDanmakuBlockedKeywords(updated.danmakuBlockedKeywords),
             )
             persist(old, normalized)
             mutableState.value = normalized
@@ -321,6 +359,15 @@ internal class AnimePluginSettingsStore(
         val maxOnScreen = (readString("danmakuMaxOnScreen")
             ?: storage.getString("danmakuMaxOnScreen", "0"))?.toIntOrNull() ?: 0
 
+        val storedBold = if (snapshot != null) {
+            snapshot.getString("danmakuBold", null)
+        } else {
+            storage.getString("danmakuBold", null)
+        }?.toBooleanStrictOrNull()
+        val storedKeywords = readString("danmakuBlockedKeywords")
+            ?: storage.getString("danmakuBlockedKeywords", "")
+            ?: ""
+
         return AnimePluginSettings(
             recognizeAnime = recognizeAnime,
             portraitCommentsDefaultExpanded = portraitCommentsDefaultExpanded,
@@ -346,15 +393,25 @@ internal class AnimePluginSettingsStore(
                 ?: storage.getString("danmakuOpacity", "1.0"))?.toFloatOrNull() ?: 1.0f,
             danmakuFontSize = (readString("danmakuFontSize")
                 ?: storage.getString("danmakuFontSize", "0"))?.toFloatOrNull() ?: 0f,
-            danmakuDisplayArea = (readString("danmakuDisplayArea")
-                ?: storage.getString("danmakuDisplayArea", "1.0"))?.toFloatOrNull() ?: 1.0f,
+            danmakuDisplayArea = ((readString("danmakuDisplayArea")
+                ?: storage.getString("danmakuDisplayArea", "0.75"))?.toFloatOrNull() ?: 0.75f).coerceIn(0.25f, 1.0f),
             danmakuSpeedMultiplier = (readString("danmakuSpeedMultiplier")
                 ?: storage.getString("danmakuSpeedMultiplier", "1.0"))?.toFloatOrNull() ?: 1.0f,
             danmakuMaxOnScreen = if (maxOnScreen == 150) 0 else maxOnScreen,
             danmakuStrokeWidth = (readString("danmakuStrokeWidth")
                 ?: storage.getString("danmakuStrokeWidth", "2.0"))?.toFloatOrNull() ?: 2.0f,
-            danmakuTimeOffsetSec = ((readString("danmakuTimeOffsetSec")
-                ?: storage.getString("danmakuTimeOffsetSec", "0.0"))?.toDoubleOrNull() ?: 0.0).coerceIn(-5.0, 5.0),
+            danmakuHideScroll = snapshot?.getBoolean("danmakuHideScroll", false)
+                ?: storage.getBoolean("danmakuHideScroll", false),
+            danmakuHideTop = snapshot?.getBoolean("danmakuHideTop", false)
+                ?: storage.getBoolean("danmakuHideTop", false),
+            danmakuHideBottom = snapshot?.getBoolean("danmakuHideBottom", false)
+                ?: storage.getBoolean("danmakuHideBottom", false),
+            danmakuHideColored = snapshot?.getBoolean("danmakuHideColored", false)
+                ?: storage.getBoolean("danmakuHideColored", false),
+            danmakuMergeDuplicates = snapshot?.getBoolean("danmakuMergeDuplicates", true)
+                ?: storage.getBoolean("danmakuMergeDuplicates", true),
+            danmakuBold = storedBold,
+            danmakuBlockedKeywords = parseDanmakuBlockedKeywords(storedKeywords),
         )
     }
 
@@ -393,7 +450,17 @@ internal class AnimePluginSettingsStore(
             putString("danmakuSpeedMultiplier", s.danmakuSpeedMultiplier.toString())
             putString("danmakuMaxOnScreen", s.danmakuMaxOnScreen.toString())
             putString("danmakuStrokeWidth", s.danmakuStrokeWidth.toString())
-            putString("danmakuTimeOffsetSec", s.danmakuTimeOffsetSec.toString())
+            putBoolean("danmakuHideScroll", s.danmakuHideScroll)
+            putBoolean("danmakuHideTop", s.danmakuHideTop)
+            putBoolean("danmakuHideBottom", s.danmakuHideBottom)
+            putBoolean("danmakuHideColored", s.danmakuHideColored)
+            putBoolean("danmakuMergeDuplicates", s.danmakuMergeDuplicates)
+            if (s.danmakuBold == null) {
+                remove("danmakuBold")
+            } else {
+                putString("danmakuBold", s.danmakuBold.toString())
+            }
+            putString("danmakuBlockedKeywords", s.danmakuBlockedKeywords.joinToString("\n"))
         }
     }
 

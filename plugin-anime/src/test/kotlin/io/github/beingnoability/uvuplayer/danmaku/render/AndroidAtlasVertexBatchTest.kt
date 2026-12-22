@@ -75,4 +75,93 @@ class AndroidAtlasVertexBatchTest {
         assertEquals(1, hookCalls)
         engine.dispose()
     }
+
+    @Test
+    fun `HDR 亮度与透明度合成零 saveLayer 且无 alpha 平方衰减`() {
+        val full = computeCompositeColorParams(rgb = 0xFFFFFF, overlayBrightness = 1.0f, opacity = 0.5f)
+        assertEquals(0xFFFFFF, full.dimmedRgb)
+        assertEquals(0xFFFFFFFF.toInt(), full.opaqueVertexColor)
+        assertEquals(128, full.paintAlpha)
+
+        val hdrDim = computeCompositeColorParams(rgb = 0xFF8040, overlayBrightness = 0.5f, opacity = 0.6f)
+        // RGB 等比压暗 50%，顶点色 Alpha 恒 0xFF，opacity 仅写入 paintAlpha 一次
+        assertEquals(0x804020, hdrDim.dimmedRgb)
+        assertEquals(0xFF804020.toInt(), hdrDim.opaqueVertexColor)
+        assertEquals(153, hdrDim.paintAlpha)
+    }
+
+    @Test
+    fun `宽弹幕切片保证每片不超上限且内侧带 1px 防缝重叠`() {
+        val single = planAtlasTileSlices(totalWidth = 800, pageSize = 1024)
+        assertEquals(1, single.size)
+        assertEquals(0, single[0].leftOverlap)
+        assertEquals(800, single[0].drawWidth)
+        assertEquals(800, single[0].allocWidth)
+
+        val tiled = planAtlasTileSlices(totalWidth = 2500, pageSize = 1024)
+        assertEquals(3, tiled.size)
+        assertEquals(2500, tiled.sumOf { it.drawWidth })
+        // 首片右侧 +1px 重叠、中间片两侧各 +1px、末片左侧 +1px
+        assertEquals(0, tiled[0].leftOverlap)
+        assertEquals(tiled[0].drawWidth + 1, tiled[0].allocWidth)
+        assertEquals(1, tiled[1].leftOverlap)
+        assertEquals(tiled[1].drawWidth + 2, tiled[1].allocWidth)
+        assertEquals(1, tiled[2].leftOverlap)
+        assertEquals(tiled[2].drawWidth + 1, tiled[2].allocWidth)
+        assertTrue(tiled.all { it.allocWidth <= 1024 - 2 })
+    }
+
+    @Test
+    fun `设备图集内存预算封顶 32MiB 手机与 16MiB TV`() {
+        val phone = createDanmakuEngine(
+            type = io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEngineType.ATLAS,
+            isTv = false,
+            isConstrainedMemory = false,
+        ) as AndroidAtlasDanmakuEngine
+        val tv = createDanmakuEngine(
+            type = io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEngineType.ATLAS,
+            isTv = true,
+            isConstrainedMemory = true,
+        ) as AndroidAtlasDanmakuEngine
+        try {
+            assertEquals(2048, phone.configuredPageSize)
+            assertEquals(2, phone.configuredMaxPages)
+            assertEquals(1024, tv.configuredPageSize)
+            assertEquals(4, tv.configuredMaxPages)
+        } finally {
+            phone.dispose()
+            tv.dispose()
+        }
+    }
+
+    @Test
+    fun `DanmakuSmoothClock 满足前向推演上限与抖动不回弹和 Seek 保持三不变量`() {
+        val clock = DanmakuSmoothClock()
+        val ms = 1_000_000L
+
+        // 1) 前向推演上限 <= 250ms
+        assertEquals(10_000L, clock.sample(reportedPosMs = 10_000L, frameNanos = 100L * ms, playbackRate = 1.0f, frozen = false))
+        var latest = 10_000L
+        for (step in 1..40) {
+            latest = clock.sample(
+                reportedPosMs = 10_000L,
+                frameNanos = (100L + step * 16L) * ms,
+                playbackRate = 1.0f,
+                frozen = false,
+            )
+        }
+        assertTrue(latest <= 10_250L, "extrapolation must not exceed 250ms cap, got=$latest")
+
+        // 2) < 120ms 心跳滞后抖动绝不向后回弹
+        val beforeJitter = clock.sample(reportedPosMs = 10_300L, frameNanos = 800L * ms, playbackRate = 1.0f, frozen = false)
+        val afterJitter = clock.sample(reportedPosMs = 10_240L, frameNanos = 816L * ms, playbackRate = 1.0f, frozen = false)
+        assertTrue(afterJitter >= beforeJitter, "jitter <120ms must not snap backward: $beforeJitter -> $afterJitter")
+
+        // 3) seekGeneration 变更后保持 seekTarget 直至 positionFlow 收敛
+        clock.onSeek(targetMs = 60_000L, frameNanos = 1_000L * ms, expectPositionConvergence = true)
+        val staleFrame = clock.sample(reportedPosMs = 10_300L, frameNanos = 1_016L * ms, playbackRate = 1.0f, frozen = false)
+        assertTrue(staleFrame >= 60_000L, "stale pre-seek position must not drag smoothClock back: $staleFrame")
+        val converged = clock.sample(reportedPosMs = 60_050L, frameNanos = 1_048L * ms, playbackRate = 1.0f, frozen = false)
+        assertTrue(converged in 60_000L..60_200L, "converged post-seek position unexpected: $converged")
+    }
 }

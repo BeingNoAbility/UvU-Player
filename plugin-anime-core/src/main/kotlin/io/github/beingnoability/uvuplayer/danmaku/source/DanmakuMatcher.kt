@@ -6,6 +6,8 @@ import io.github.beingnoability.uvuplayer.domain.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.domain.MediaIdentitySignals
 import io.github.beingnoability.uvuplayer.plugin.internal.PluginSafeRegex
 import io.github.beingnoability.uvuplayer.plugin.internal.runPluginCatching
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class DanmakuMatchConfig(
     val tmdbIdMatchPattern: String,
@@ -59,6 +61,7 @@ class DanmakuMatcher(
             preferHash = preferHash,
             databaseBangumiSubjectId = databaseBangumiSubjectId,
             seriesTitleHint = seriesTitleHint,
+            signals = signals,
         )?.let { return it }
 
         if (preferHash) return null
@@ -86,11 +89,18 @@ class DanmakuMatcher(
         preferHash: Boolean = false,
         databaseBangumiSubjectId: Long? = null,
         seriesTitleHint: String? = null,
+        signals: MediaIdentitySignals? = null,
     ): DanmakuMatchResult? {
-        val season = seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
+        val season = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
+        val effEp = episodeHint ?: signals?.episodeHint
+        val isSpecial = signals?.isSpecial == true
+        val specialIndex = signals?.specialIndex
+        val epDecimal = signals?.episodeDecimalHint
         if (preferHash) {
             return hashProvider?.let { provider ->
-                provider()?.let { (size, hash) -> sourceProvider.match(fileName, hash, size) }
+                provider()?.let { (size, hash) ->
+                    sourceProvider.match(fileName, hash, size, signals, season, effEp)
+                }
             }
         }
         for (method in config.matchOrder) {
@@ -102,9 +112,12 @@ class DanmakuMatcher(
                             fileName = fileName,
                             seriesTitleHint = seriesTitleHint,
                             season = season,
-                            episodeHint = episodeHint,
+                            episodeHint = effEp,
                             episodeOrdinalHint = episodeOrdinalHint,
                             bangumiEpisodeOffset = bangumiEpisodeOffset,
+                            isSpecial = isSpecial,
+                            specialIndex = specialIndex,
+                            episodeDecimalHint = epDecimal,
                         )?.let { return it }
                     }
                 }
@@ -114,10 +127,13 @@ class DanmakuMatcher(
                             tmdbId = tmdbId,
                             fileName = fileName,
                             season = season,
-                            episodeHint = episodeHint,
+                            episodeHint = effEp,
                             episodeOrdinalHint = episodeOrdinalHint,
                             bangumiEpisodeOffset = bangumiEpisodeOffset,
                             matchMethod = DanmakuMatchMethod.TMDB_DATABASE,
+                            isSpecial = isSpecial,
+                            specialIndex = specialIndex,
+                            episodeDecimalHint = epDecimal,
                         )?.let { return it }
                     }
                     if (DanmakuMatchMethod.BANGUMI_DATABASE !in config.matchOrder) {
@@ -127,9 +143,12 @@ class DanmakuMatcher(
                                 fileName = fileName,
                                 seriesTitleHint = seriesTitleHint,
                                 season = season,
-                                episodeHint = episodeHint,
+                                episodeHint = effEp,
                                 episodeOrdinalHint = episodeOrdinalHint,
                                 bangumiEpisodeOffset = bangumiEpisodeOffset,
+                                isSpecial = isSpecial,
+                                specialIndex = specialIndex,
+                                episodeDecimalHint = epDecimal,
                             )?.let { return it }
                         }
                     }
@@ -142,17 +161,20 @@ class DanmakuMatcher(
                             tmdbId = pathTmdbId,
                             fileName = fileName,
                             season = season,
-                            episodeHint = episodeHint,
+                            episodeHint = effEp,
                             episodeOrdinalHint = episodeOrdinalHint,
                             bangumiEpisodeOffset = bangumiEpisodeOffset,
                             matchMethod = DanmakuMatchMethod.TMDB_PATH,
+                            isSpecial = isSpecial,
+                            specialIndex = specialIndex,
+                            episodeDecimalHint = epDecimal,
                         )?.let { return it }
                     }
                 }
                 DanmakuMatchMethod.HASH -> {
                     if (hashProvider != null) {
                         hashProvider()?.let { (size, hash) ->
-                            sourceProvider.match(fileName, hash, size)?.let { return it }
+                            sourceProvider.match(fileName, hash, size, signals, season, effEp)?.let { return it }
                         }
                     }
                 }
@@ -170,6 +192,9 @@ class DanmakuMatcher(
         episodeOrdinalHint: Int? = null,
         bangumiEpisodeOffset: Long = 0L,
         matchMethod: DanmakuMatchMethod = DanmakuMatchMethod.TMDB_QUICK,
+        isSpecial: Boolean = false,
+        specialIndex: Int? = null,
+        episodeDecimalHint: Double? = null,
     ): DanmakuMatchResult? = runPluginCatching {
         val search = api.searchEpisodesByTmdb(tmdbId)
         val anime = selectAnimeForSeason(search.animes, season)
@@ -182,6 +207,9 @@ class DanmakuMatcher(
                 episodeOrdinalHint = episodeOrdinalHint,
                 bangumiEpisodeOffset = bangumiEpisodeOffset,
                 allowFileNameFallback = !hasSeriesOffset,
+                isSpecial = isSpecial,
+                specialIndex = specialIndex,
+                episodeDecimalHint = episodeDecimalHint,
             )?.let { ep -> it to ep }
         } ?: locateEpisodeInSeriesCoveringCandidate(
             animes = search.animes,
@@ -195,6 +223,9 @@ class DanmakuMatcher(
                 episodeHint = episodeHint,
                 bangumiEpisodeOffset = bangumiEpisodeOffset,
                 allowReverseOffset = true,
+                isSpecial = isSpecial,
+                specialIndex = specialIndex,
+                episodeDecimalHint = episodeDecimalHint,
             )?.let { ep -> candidate to ep }
         }
         val target = located ?: return@runPluginCatching null
@@ -278,6 +309,9 @@ class DanmakuMatcher(
         episodeHint: Int? = null,
         episodeOrdinalHint: Int? = null,
         bangumiEpisodeOffset: Long = 0L,
+        isSpecial: Boolean = false,
+        specialIndex: Int? = null,
+        episodeDecimalHint: Double? = null,
     ): DanmakuMatchResult? = runPluginCatching {
         if (subjectId <= 0L) return@runPluginCatching null
         val titleKeywords = seriesTitleHint?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -302,6 +336,9 @@ class DanmakuMatcher(
             episodeOrdinalHint = episodeOrdinalHint,
             bangumiEpisodeOffset = bangumiEpisodeOffset,
             matchMethod = DanmakuMatchMethod.BANGUMI_DATABASE,
+            isSpecial = isSpecial,
+            specialIndex = specialIndex,
+            episodeDecimalHint = episodeDecimalHint,
         )
     }.getOrNull()
 
@@ -312,6 +349,10 @@ class DanmakuMatcher(
         episodeOrdinalHint: Int? = null,
         bangumiEpisodeOffset: Long = 0L,
         matchMethod: DanmakuMatchMethod = DanmakuMatchMethod.DANDANPLAY_DATABASE,
+        siblingMinEpisode: Int? = null,
+        isSpecial: Boolean = false,
+        specialIndex: Int? = null,
+        episodeDecimalHint: Double? = null,
     ): DanmakuMatchResult? = runPluginCatching {
         if (animeId <= 0L) return@runPluginCatching null
         val bangumi = api.bangumi(animeId).bangumi ?: return@runPluginCatching null
@@ -323,6 +364,10 @@ class DanmakuMatcher(
             episodeOrdinalHint = episodeOrdinalHint,
             bangumiEpisodeOffset = bangumiEpisodeOffset,
             allowFileNameFallback = bangumiEpisodeOffset == 0L,
+            siblingMinEpisode = siblingMinEpisode,
+            isSpecial = isSpecial,
+            specialIndex = specialIndex,
+            episodeDecimalHint = episodeDecimalHint,
         ) ?: return@runPluginCatching null
         DanmakuMatchResult(
             episodeId = episode.episodeId,
@@ -355,14 +400,20 @@ class DanmakuMatcher(
         val effectiveSeason = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
         val effectiveEpisode = episodeHint ?: signals?.episodeHint
         val siblingMinEp = signals?.siblingMinEpisode
+        val isSpecial = signals?.isSpecial == true
+        val specialIndex = signals?.specialIndex
+        val epDecimal = signals?.episodeDecimalHint
         for (keyword in keywords) {
             val search = api.searchAnime(keyword)
-            val anime = selectAnimeForFileNameSearch(
+            val selection = selectAnimeForFileNameSearchDetailed(
                 animes = search.animes,
                 seasonHint = effectiveSeason,
                 arcSubtitle = signals?.arcSubtitle,
                 mediaFormHint = signals?.mediaFormHint ?: MediaFormHint.UNKNOWN,
+                queryTitle = keyword,
+                partHint = signals?.partHint,
             ) ?: continue
+            val anime = selection.anime
             val ep = locateEpisode(
                 animeId = anime.animeId,
                 fileName = fileName,
@@ -370,6 +421,9 @@ class DanmakuMatcher(
                 episodeOrdinalHint = episodeOrdinalHint,
                 bangumiEpisodeOffset = bangumiEpisodeOffset,
                 siblingMinEpisode = siblingMinEp,
+                isSpecial = isSpecial,
+                specialIndex = specialIndex,
+                episodeDecimalHint = epDecimal,
             ) ?: continue
             return@runPluginCatching DanmakuMatchResult(
                 episodeId = ep.episodeId,
@@ -378,6 +432,7 @@ class DanmakuMatcher(
                 episodeTitle = ep.episodeTitle,
                 shift = 0,
                 matchMethod = DanmakuMatchMethod.FILENAME_SEARCH,
+                ambiguous = selection.ambiguous,
             )
         }
         null
@@ -392,6 +447,9 @@ class DanmakuMatcher(
         allowReverseOffset: Boolean = false,
         allowFileNameFallback: Boolean = true,
         siblingMinEpisode: Int? = null,
+        isSpecial: Boolean = false,
+        specialIndex: Int? = null,
+        episodeDecimalHint: Double? = null,
     ): DandanplayEpisode? {
         val bangumi = api.bangumi(animeId)
         val episodes = bangumi.bangumi?.episodes ?: return null
@@ -404,10 +462,13 @@ class DanmakuMatcher(
             allowReverseOffset = allowReverseOffset,
             allowFileNameFallback = allowFileNameFallback,
             siblingMinEpisode = siblingMinEpisode,
+            isSpecial = isSpecial,
+            specialIndex = specialIndex,
+            episodeDecimalHint = episodeDecimalHint,
         )
     }
 
-    internal fun locateEpisode(
+    fun locateEpisode(
         episodes: List<DandanplayEpisode>,
         fileName: String,
         episodeHint: Int? = null,
@@ -416,15 +477,41 @@ class DanmakuMatcher(
         allowReverseOffset: Boolean = false,
         allowFileNameFallback: Boolean = true,
         siblingMinEpisode: Int? = null,
+        isSpecial: Boolean = false,
+        specialIndex: Int? = null,
+        episodeDecimalHint: Double? = null,
     ): DandanplayEpisode? {
-        if (episodeHint != null) {
-            episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == episodeHint }?.let { return it }
+        val fileSpecial = if (isSpecial) null else EpisodeNumberExtractor.extractSpecialInfo(fileName)
+        val effectiveSpecial = isSpecial || (episodeHint == null && episodeDecimalHint == null && fileSpecial != null)
+        val effectiveSpecialIdx = specialIndex ?: fileSpecial?.index
+        if (effectiveSpecial) {
+            val idx = effectiveSpecialIdx?.takeIf { it > 0 } ?: return null
+            return locateSpecialEpisode(episodes, idx)
         }
+
+        val effectiveDecimal = episodeDecimalHint
+            ?: if (episodeHint == null) EpisodeNumberExtractor.extractFractionalEpisode(fileName) else null
+        if (effectiveDecimal != null) {
+            return episodes.firstOrNull { ep ->
+                ep.episodeNumber?.trim()?.toDoubleOrNull()?.let { abs(it - effectiveDecimal) < 1e-6 } == true
+            }
+        }
+
+        if (episodeHint == 0) {
+            return episodes.firstOrNull { ep ->
+                ep.episodeNumber?.trim()?.toIntOrNull() == 0
+            }
+        }
+
+        // 显式偏移（含目录绑定偏移）必须先于未偏移 episodeHint 评估，避免局部集号短路命中错集
         val offset = bangumiEpisodeOffset.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
         if (offset != null && offset != 0 && episodeHint != null) {
             (episodeHint - offset).takeIf { it > 0 }?.let { seriesNumber ->
                 episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == seriesNumber }?.let { return it }
             }
+        }
+        if (episodeHint != null) {
+            episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == episodeHint }?.let { return it }
         }
         if (episodeOrdinalHint != null) {
             locateEpisodeByOrdinal(episodes, episodeOrdinalHint)?.let { return it }
@@ -444,6 +531,9 @@ class DanmakuMatcher(
         if (allowFileNameFallback) {
             val epNum = EpisodeNumberExtractor.extractEpisode(fileName)
             if (epNum != null) {
+                if (epNum == 0) {
+                    return episodes.firstOrNull { it.episodeNumber?.trim()?.toIntOrNull() == 0 }
+                }
                 episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == epNum }?.let { return it }
                 if (siblingMinEpisode != null && siblingMinEpisode > 1) {
                     val relative = epNum - siblingMinEpisode + 1
@@ -460,6 +550,14 @@ class DanmakuMatcher(
             }
         }
         return null
+    }
+
+    private fun locateSpecialEpisode(episodes: List<DandanplayEpisode>, index: Int): DandanplayEpisode? {
+        val pattern = Regex("(?i)^(?:S|SP|OVA|OAD)0*$index$")
+        return episodes.firstOrNull { ep ->
+            val raw = ep.episodeNumber?.trim().orEmpty()
+            raw.isNotEmpty() && pattern.matches(raw)
+        }
     }
 
     private fun locateEpisodeByOrdinal(episodes: List<DandanplayEpisode>, ordinal: Int): DandanplayEpisode? {
@@ -488,36 +586,193 @@ class DanmakuMatcher(
         private const val TMDB_INPUT_MAX_LENGTH = 256
         private const val MAX_BANGUMI_SEARCH_KEYWORDS = 3
 
+        data class AnimeSearchSelection(
+            val anime: DandanplayAnimeSummary,
+            val ambiguous: Boolean,
+        )
+
         fun selectAnimeForFileNameSearch(
             animes: List<DandanplayAnimeSummary>,
             seasonHint: Int?,
             arcSubtitle: String? = null,
             mediaFormHint: MediaFormHint = MediaFormHint.UNKNOWN,
-        ): DandanplayAnimeSummary? {
+            queryTitle: String? = null,
+            partHint: Int? = null,
+        ): DandanplayAnimeSummary? = selectAnimeForFileNameSearchDetailed(
+            animes = animes,
+            seasonHint = seasonHint,
+            arcSubtitle = arcSubtitle,
+            mediaFormHint = mediaFormHint,
+            queryTitle = queryTitle,
+            partHint = partHint,
+        )?.anime
+
+        fun selectAnimeForFileNameSearchDetailed(
+            animes: List<DandanplayAnimeSummary>,
+            seasonHint: Int?,
+            arcSubtitle: String? = null,
+            mediaFormHint: MediaFormHint = MediaFormHint.UNKNOWN,
+            queryTitle: String? = null,
+            partHint: Int? = null,
+        ): AnimeSearchSelection? {
             val valid = animes.filter { it.animeId > 0L }
             if (valid.isEmpty()) return null
+            if (valid.size == 1) return AnimeSearchSelection(valid.single(), ambiguous = false)
+
             val normArc = arcSubtitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
             if (normArc != null) {
                 val arcMatches = valid.filter { MediaIdentityParser.normalizeForMatch(it.animeTitle).contains(normArc) }
-                if (arcMatches.size == 1) return arcMatches.single()
+                if (arcMatches.size == 1) return AnimeSearchSelection(arcMatches.single(), ambiguous = false)
             }
             if (mediaFormHint == MediaFormHint.MOVIE) {
-                val movieMatches = valid.filter {
-                    val t = MediaIdentityParser.foldCjkVariants(it.animeTitle).lowercase()
-                    it.type?.equals("movie", ignoreCase = true) == true ||
-                        t.contains("剧场版") || t.contains("movie")
-                }
-                if (movieMatches.size == 1) return movieMatches.single()
+                val movieMatches = valid.filter { isMovieAnimeTitle(it.animeTitle, it.type) }
+                if (movieMatches.size == 1) return AnimeSearchSelection(movieMatches.single(), ambiguous = false)
             }
             val converted = valid.map {
                 DandanplayAnime(animeId = it.animeId, animeTitle = it.animeTitle, type = it.type)
             }
             val selected = selectAnimeForSeason(converted, seasonHint)
-            return if (selected != null) {
-                valid.firstOrNull { it.animeId == selected.animeId } ?: valid.first()
-            } else {
-                valid.first()
+            if (selected != null) {
+                val hit = valid.firstOrNull { it.animeId == selected.animeId }
+                if (hit != null) return AnimeSearchSelection(hit, ambiguous = false)
             }
+
+            // 以归一化标题相似度 + 形态 + 季/Part 评分替代无脑 valid.first()
+            val normQuery = queryTitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
+            val scored = valid.map { cand ->
+                cand to scoreDandanAnime(
+                    title = cand.animeTitle,
+                    type = cand.type,
+                    normQuery = normQuery,
+                    seasonHint = seasonHint,
+                    partHint = partHint,
+                    normArc = normArc,
+                    mediaFormHint = mediaFormHint,
+                )
+            }.sortedByDescending { it.second }
+            val top = scored[0]
+            val second = scored[1]
+            val ambiguous = (top.second - second.second) < 25
+            return AnimeSearchSelection(top.first, ambiguous = ambiguous)
+        }
+
+        /** 对 `/api/v2/match` 在 `!isMatched && matches.isNotEmpty()` 返回的候选做严格高置信消歧，歧义时返回 null。 */
+        fun disambiguateDandanMatches(
+            matches: List<DandanplayMatch>,
+            fileName: String,
+            signals: MediaIdentitySignals? = null,
+            seasonHint: Int? = null,
+            episodeHint: Int? = null,
+        ): DandanplayMatch? {
+            val valid = matches.filter { it.episodeId > 0L && it.animeId > 0L }
+            if (valid.isEmpty()) return null
+            val refTitle = signals?.seriesRoot?.takeIf { it.isNotBlank() }
+                ?: signals?.queryCandidates?.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: cleanSearchKeyword(fileName)
+            val normRef = MediaIdentityParser.normalizeForMatch(refTitle)
+            if (normRef.isEmpty()) return null
+            val effSeason = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
+            val effEp = episodeHint ?: signals?.episodeHint
+            val normArc = signals?.arcSubtitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
+            val mediaForm = signals?.mediaFormHint ?: MediaFormHint.UNKNOWN
+            val isSpecial = signals?.isSpecial == true
+            val specialIndex = signals?.specialIndex
+            val epDecimal = signals?.episodeDecimalHint
+
+            val scored = valid.map { cand ->
+                var s = scoreDandanAnime(
+                    title = cand.animeTitle,
+                    type = cand.type,
+                    normQuery = normRef,
+                    seasonHint = effSeason,
+                    partHint = signals?.partHint,
+                    normArc = normArc,
+                    mediaFormHint = mediaForm,
+                )
+                when {
+                    isSpecial && specialIndex != null -> {
+                        val epSpecial = EpisodeNumberExtractor.extractSpecialInfo(cand.episodeTitle)
+                        if (epSpecial?.index == specialIndex) s += 55 else s -= 40
+                    }
+                    epDecimal != null -> {
+                        val candDec = EpisodeNumberExtractor.extractFractionalEpisode(cand.episodeTitle)
+                        if (candDec != null && abs(candDec - epDecimal) < 1e-6) s += 55 else s -= 40
+                    }
+                    effEp != null -> {
+                        val candEp = EpisodeNumberExtractor.extractEpisode(cand.episodeTitle)
+                        if (candEp == effEp) s += 55
+                        else if (candEp != null && candEp != effEp) s -= 45
+                    }
+                }
+                cand to s
+            }.sortedByDescending { it.second }
+
+            val top = scored[0]
+            if (top.second < 100) return null
+            if (scored.size >= 2 && (top.second - scored[1].second) < 40) return null
+            return top.first
+        }
+
+        private fun isMovieAnimeTitle(title: String, type: String?): Boolean {
+            val t = MediaIdentityParser.foldCjkVariants(title).lowercase()
+            return type?.equals("movie", ignoreCase = true) == true ||
+                t.contains("剧场版") || t.contains("movie")
+        }
+
+        private fun scoreDandanAnime(
+            title: String,
+            type: String?,
+            normQuery: String?,
+            seasonHint: Int?,
+            partHint: Int?,
+            normArc: String?,
+            mediaFormHint: MediaFormHint,
+        ): Int {
+            var score = 0
+            val normTitle = MediaIdentityParser.normalizeForMatch(title)
+            if (normQuery != null && normTitle.isNotEmpty()) {
+                score += when {
+                    normTitle == normQuery -> 100
+                    normTitle.contains(normQuery) -> 55
+                    normQuery.contains(normTitle) && normTitle.length >= 2 -> 35
+                    else -> {
+                        val setA = normQuery.toSet()
+                        val setB = normTitle.toSet()
+                        val common = setA.count { it in setB }
+                        ((common.toDouble() / minOf(setA.size, setB.size).coerceAtLeast(1)) * 35.0).roundToInt()
+                    }
+                }
+            }
+            if (normArc != null && normTitle.contains(normArc)) {
+                score += 65
+            }
+            val candSeason = extractExplicitSeason(title)
+            if (seasonHint != null) {
+                when {
+                    candSeason == seasonHint -> score += 80
+                    seasonHint == 1 && candSeason == null -> score += 30
+                    candSeason != null && candSeason != seasonHint -> score -= 45
+                }
+            } else if (candSeason == null) {
+                score += 15
+            }
+            if (partHint != null) {
+                val candPart = MediaIdentityParser.extractPartHint(title)
+                if (candPart == partHint) score += 45
+                else if (candPart != null && candPart != partHint) score -= 30
+            }
+            val isMovie = isMovieAnimeTitle(title, type)
+            val isTv = type?.equals("tvseries", ignoreCase = true) == true || type?.equals("web", ignoreCase = true) == true
+            when (mediaFormHint) {
+                MediaFormHint.MOVIE -> {
+                    if (isMovie) score += 50 else if (isTv) score -= 25
+                }
+                else -> {
+                    if (isTv) score += 20
+                    if (isMovie) score -= 30
+                }
+            }
+            return score
         }
 
         fun selectAnimeForSeason(
@@ -555,6 +810,7 @@ class DanmakuMatcher(
                 Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b"),
                 Regex("(?i)(?:^|[\\s._-])s(\\d{1,2})(?:$|[\\s._-])"),
                 Regex("第\\s*(\\d{1,2})\\s*[季期]"),
+                Regex("(?:^|[\\s\\u4E00-\\u9FFF\\u3040-\\u30FF._-])(\\d{1,2})\\s*期"),
             )
             patterns.asSequence()
                 .mapNotNull { pattern -> pattern.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull() }
@@ -565,11 +821,34 @@ class DanmakuMatcher(
                 ?.groupValues
                 ?.getOrNull(1)
             chinese?.let(::parseChineseSeason)?.let { return it }
-            return Regex("(?i)\\bs\\s*(\\d{1,2})\\b").find(title)
+            Regex("(?i)\\bs\\s*(\\d{1,2})\\b").find(title)
                 ?.groupValues
                 ?.getOrNull(1)
                 ?.toIntOrNull()
                 ?.takeIf { it > 0 }
+                ?.let { return it }
+            // Unicode 罗马数字 Ⅱ/Ⅲ/Ⅳ（常见于《无职转生Ⅱ》等官名）
+            for (ch in title) {
+                when (ch) {
+                    '\u2161' -> return 2
+                    '\u2162' -> return 3
+                    '\u2163' -> return 4
+                }
+            }
+            // 严格大写 + 分隔边界的 ASCII 罗马数字 II/III/IV（严禁 (?i)，且排除 Part II / Cour II）
+            val romanMatch = Regex("(?:^|[\\s._\\-:：/])(II|III|IV)(?:$|[\\s._\\-:：/\\[【(（])").find(title)
+            if (romanMatch != null) {
+                val before = title.substring(0, romanMatch.range.first)
+                if (!Regex("(?i)(?:part|cour)\\s*$").containsMatchIn(before)) {
+                    return when (romanMatch.groupValues[1]) {
+                        "II" -> 2
+                        "III" -> 3
+                        "IV" -> 4
+                        else -> null
+                    }
+                }
+            }
+            return null
         }
 
         private fun parseChineseSeason(value: String): Int? {

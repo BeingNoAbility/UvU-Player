@@ -9,6 +9,8 @@ import (
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
 )
 
+const MaxOSDLinesPerFrame = 200
+
 type OSDFrame struct {
 	Data         string
 	ResX         int
@@ -17,7 +19,7 @@ type OSDFrame struct {
 }
 
 // RenderOSDFrame renders real-time frame-interpolated `\pos(x,y)` ASS events for `osd-overlay("ass-events")`
-// Mode B. Used whenever a primary subtitle track exists or sub-visibility hides sub-add.
+// Mode B. Used on mpv 0.37, when user occupies secondary-sid, or when subtitle visibility hides sub tracks.
 // If canvasW/canvasH <= 0 (e.g. mpv --vo=null headless runs), falls back cleanly to 1920x1080.
 func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config.Config, canvasW, canvasH int) OSDFrame {
 	if canvasW <= 0 || canvasH <= 0 {
@@ -54,7 +56,6 @@ func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config
 	for i := endIdx - 1; i >= 0; i-- {
 		dm := prepared[i]
 		if dm.Entry.TimeSec < startThreshold {
-			// Still keep scanning only up to modest lookback because entries are sorted by TimeSec
 			break
 		}
 		elapsed := effectiveTime - dm.Entry.TimeSec
@@ -86,11 +87,11 @@ func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config
 		}
 
 		line := fmt.Sprintf(
-			`{\an%d\pos(%.1f,%.1f)\fnSans\fs%.0f\b%d\bord%.1f\shad0.8\1c&H%s&\1a&H%02X&\3c&H000000&\3a&H%02X&}%s`,
-			align, x, dm.Y, dm.FontSize, boldVal, outline, dm.ASSColorBGR, alphaHex, alphaHex, dm.EscapedText,
+			`{\an%d\pos(%.1f,%.1f)\fn%s\fs%.0f\b%d\bord%.1f\shad0.8\1c&H%s&\1a&H%02X&\3c&H000000&\3a&H%02X&}%s`,
+			align, x, dm.Y, DefaultASSFontName, dm.FontSize, boldVal, outline, dm.ASSColorBGR, alphaHex, alphaHex, dm.EscapedText,
 		)
 		lines = append(lines, line)
-		if len(lines) >= 120 {
+		if len(lines) >= MaxOSDLinesPerFrame {
 			break
 		}
 	}

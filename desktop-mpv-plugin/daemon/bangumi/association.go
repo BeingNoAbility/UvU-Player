@@ -2,6 +2,7 @@ package bangumi
 
 import (
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ type RelatedSubject struct {
 	Name     string `json:"name"`
 	NameCN   string `json:"name_cn"`
 	Relation string `json:"relation"`
+	Date     string `json:"date,omitempty"`
 }
 
 func (r RelatedSubject) DisplayTitle() string {
@@ -270,6 +272,16 @@ func scoreCandidate(
 			score -= 45
 		}
 	}
+	if signals != nil && signals.PartHint != nil {
+		candPart := extractCandidatePart(c)
+		if candPart != nil && *candPart == *signals.PartHint {
+			score += 65
+		} else if *signals.PartHint == 1 && candPart == nil {
+			score += 20
+		} else if candPart != nil && *candPart != *signals.PartHint {
+			score -= 40
+		}
+	}
 
 	platform := ""
 	if c.Platform != nil {
@@ -355,6 +367,61 @@ func explicitSeasonForCandidate(c Candidate) *int {
 	}
 	if c.OriginalTitle != nil {
 		return match.ExtractExplicitSeason(*c.OriginalTitle)
+	}
+	return nil
+}
+
+var (
+	reCandPart      = regexp.MustCompile(`(?i)(?:\b(?:part|cour)\s*[.\-_]?\s*(0?[1-9]|II|III|IV)\b|第\s*([1-4一二三四])\s*(?:部分|クール))`)
+	reCandPart2Text = regexp.MustCompile(`(?i)(下半|後編|后篇|第2クール|2nd\s+cour)`)
+	reCandPart1Text = regexp.MustCompile(`(?i)(上半|前編|前篇|第1クール|1st\s+cour)`)
+)
+
+func extractCandidatePart(c Candidate) *int {
+	parseRaw := func(raw string) *int {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return nil
+		}
+		if m := reCandPart.FindStringSubmatch(s); len(m) >= 3 {
+			tok := strings.ToUpper(m[1])
+			if tok == "" {
+				tok = strings.ToUpper(m[2])
+			}
+			var v int
+			switch tok {
+			case "I", "1", "01", "一":
+				v = 1
+			case "II", "2", "02", "二":
+				v = 2
+			case "III", "3", "03", "三":
+				v = 3
+			case "IV", "4", "04", "四":
+				v = 4
+			default:
+				if n, err := strconv.Atoi(tok); err == nil && n >= 1 && n <= 9 {
+					v = n
+				}
+			}
+			if v > 0 {
+				return &v
+			}
+		}
+		if reCandPart2Text.MatchString(s) {
+			v := 2
+			return &v
+		}
+		if reCandPart1Text.MatchString(s) {
+			v := 1
+			return &v
+		}
+		return nil
+	}
+	if p := parseRaw(c.Title); p != nil {
+		return p
+	}
+	if c.OriginalTitle != nil {
+		return parseRaw(*c.OriginalTitle)
 	}
 	return nil
 }

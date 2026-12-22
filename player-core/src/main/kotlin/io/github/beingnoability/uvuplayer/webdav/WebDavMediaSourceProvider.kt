@@ -257,6 +257,89 @@ class WebDavMediaSourceProvider(
         }
     }
 
+    override suspend fun loadSiblingSidecar(
+        context: Context?,
+        media: PlayableMedia,
+        suffixes: List<String>,
+        maxBytes: Long,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
+        val repo = context?.let { repositoryProvider(it.applicationContext) }
+        val connId = parseWebDavRecordConnectionId(media.mediaKey.orEmpty())
+        val matchedConn = if (connId != null && repo != null) {
+            runSuspendCatching { repo.loadAll() }.getOrDefault(emptyList())
+                .firstOrNull { it.id == connId }
+        } else {
+            null
+        }
+        val baseMediaUrl = media.url.substringBefore('?').substringBefore('#')
+        val lastSlash = baseMediaUrl.lastIndexOf('/')
+        val lastDot = baseMediaUrl.lastIndexOf('.')
+        if (lastSlash < 0 || lastDot <= lastSlash) return@withContext null
+        val stemUrl = baseMediaUrl.substring(0, lastDot)
+        val headers = if (media.headers.isNotEmpty()) {
+            media.headers
+        } else if (connId != null && repo != null) {
+            repo.playbackHeaders(connId, baseMediaUrl)
+        } else {
+            emptyMap()
+        }
+        val allowInsecureTls = matchedConn?.allowInsecureTls == true &&
+            baseMediaUrl.startsWith("https://", ignoreCase = true) &&
+            webDavUrlsHaveSameOrigin(matchedConn.baseUrl, baseMediaUrl)
+
+        val baseClient = PlaybackOkHttpFactory.createPlaybackClient(
+            initialUrl = baseMediaUrl,
+            redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
+            allowInsecureTls = allowInsecureTls,
+            baseClient = okHttpClientProvider(baseMediaUrl, allowInsecureTls),
+        ).newBuilder()
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        for (rawSuffix in suffixes) {
+            val suffix = rawSuffix.trim().trimStart('.')
+            if (suffix.isEmpty()) continue
+            val candidateUrl = "$stemUrl.$suffix"
+            val reqBuilder = Request.Builder().url(candidateUrl).get()
+            for ((k, v) in headers) {
+                reqBuilder.header(k, v)
+            }
+            val call = baseClient.newCall(reqBuilder.build())
+            try {
+                call.execute().use { resp ->
+                    if (resp.code !in 200..299) return@use
+                    val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                    if (contentLength != null && contentLength > maxBytes) return@use
+                    val body = resp.body
+                    val bytes = readBoundedBytes(body.byteStream(), maxBytes)
+                    if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+                }
+            } catch (cancelled: CancellationException) {
+                call.cancel()
+                throw cancelled
+            } catch (_: Throwable) {
+                call.cancel()
+            }
+        }
+        null
+    }
+
+    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     override suspend fun listSiblingSubtitles(
         context: Context?,
         mediaKey: String?,

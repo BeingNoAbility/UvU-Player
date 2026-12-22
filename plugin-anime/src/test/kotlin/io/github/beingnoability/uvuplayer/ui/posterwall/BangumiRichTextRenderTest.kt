@@ -283,4 +283,43 @@ class BangumiRichTextRenderTest {
         assertEquals(280.dp, resolvePreviewBoxHeightDp(windowHeightDp = 800.dp, intrinsicRatio = null))
         assertEquals(280.dp, resolvePreviewBoxHeightDp(windowHeightDp = 800.dp, intrinsicRatio = Float.NaN))
     }
+
+    @Test
+    fun `外部链接安全解析仅放行带主机的HTTP和HTTPS且LinkAnnotation区分手机与TV`() {
+        assertEquals("https://bgm.tv/subject/400602", parseSafeExternalHttpUrl("  https://bgm.tv/subject/400602 "))
+        assertEquals("http://example.com/a?x=1", parseSafeExternalHttpUrl("http://example.com/a?x=1"))
+        assertEquals(null, parseSafeExternalHttpUrl("javascript:alert(1)"))
+        assertEquals(null, parseSafeExternalHttpUrl("file:///etc/passwd"))
+        assertEquals(null, parseSafeExternalHttpUrl("https://"))
+        assertEquals(null, parseSafeExternalHttpUrl(""))
+
+        val nodes = listOf(
+            BangumiRichTextNode.Link("https://bgm.tv/subject/1", listOf(text("条目"))),
+            text(" "),
+            spoiler(text("剧透内容")),
+        )
+        val mobile = buildRichTextAnnotatedString(
+            nodes = nodes,
+            revealSpoiler = false,
+            emojiSlots = emptyList(),
+            onSurfaceVariant = Color.Gray,
+            surfaceVariant = Color.DarkGray,
+            isTv = false,
+            onOpenUrl = {},
+            onToggleSpoiler = {},
+        )
+        assertEquals(2, mobile.getLinkAnnotations(0, mobile.length).size)
+
+        val tv = buildRichTextAnnotatedString(
+            nodes = nodes,
+            revealSpoiler = false,
+            emojiSlots = emptyList(),
+            onSurfaceVariant = Color.Gray,
+            surfaceVariant = Color.DarkGray,
+            isTv = true,
+            onOpenUrl = {},
+            onToggleSpoiler = {},
+        )
+        assertEquals(0, tv.getLinkAnnotations(0, tv.length).size)
+    }
 }

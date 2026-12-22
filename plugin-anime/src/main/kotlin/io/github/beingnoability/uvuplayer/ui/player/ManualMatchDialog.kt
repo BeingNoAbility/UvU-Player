@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,9 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +43,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -65,6 +70,7 @@ data class ManualMatchSelection(
     val animeId: Long,
     val animeTitle: String,
     val episodeTitle: String,
+    val episodeNumber: String? = null,
 )
 
 @Composable
@@ -73,23 +79,50 @@ fun ManualMatchDialog(
     initialKeyword: String,
     onConfirm: (ManualMatchSelection) -> Unit,
     onDismiss: () -> Unit,
+    queryCandidates: List<String> = emptyList(),
+    episodeHint: Int? = null,
+    isTv: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
+    val chips = remember(queryCandidates, initialKeyword) {
+        buildList {
+            if (initialKeyword.isNotBlank()) add(initialKeyword.trim())
+            queryCandidates.forEach { q ->
+                val t = q.trim()
+                if (t.isNotEmpty() && none { it.equals(t, ignoreCase = true) }) add(t)
+            }
+        }.take(4)
+    }
     var step by remember { mutableIntStateOf(1) }
     var keyword by remember { mutableStateOf(initialKeyword) }
     var searchResults by remember { mutableStateOf<List<DandanplayAnimeSummary>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var selectedAnime by remember { mutableStateOf<DandanplayAnimeSummary?>(null) }
     var episodes by remember { mutableStateOf<List<DandanplayEpisode>>(emptyList()) }
-    var selectedEpisode by remember { mutableStateOf<DandanplayEpisode?>(null) }
     var loadingEps by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val step1FocusRequester = remember { FocusRequester() }
-    val step2FocusRequester = remember { FocusRequester() }
 
-    fun doSearch() {
-        val kw = keyword.trim()
+    val step1FieldRequester = remember { FocusRequester() }
+    val firstChipRequester = remember { FocusRequester() }
+    val firstResultRequester = remember { FocusRequester() }
+    val preselectedEpRequester = remember { FocusRequester() }
+    val step2BackRequester = remember { FocusRequester() }
+    val episodeListState = rememberLazyListState()
+
+    val preselectedEpisodeIndex = remember(episodes, episodeHint) {
+        if (episodes.isEmpty()) -1
+        else if (episodeHint != null) {
+            episodes.indexOfFirst { it.episodeNumber?.trim()?.toIntOrNull() == episodeHint }
+                .takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+    }
+
+    fun doSearch(overrideKeyword: String? = null) {
+        val kw = (overrideKeyword ?: keyword).trim()
         if (kw.isBlank()) return
+        if (overrideKeyword != null) keyword = kw
         scope.launch {
             searching = true
             error = null
@@ -116,7 +149,6 @@ fun ManualMatchDialog(
             result.onSuccess { eps ->
                 episodes = eps
                 selectedAnime = anime
-                selectedEpisode = null
                 step = 2
                 if (eps.isEmpty()) error = "该剧集列表为空"
             }.onFailure {
@@ -126,39 +158,59 @@ fun ManualMatchDialog(
         }
     }
 
-    fun confirm() {
+    fun confirmEpisode(ep: DandanplayEpisode) {
         val anime = selectedAnime ?: return
-        val ep = selectedEpisode ?: episodes.firstOrNull() ?: return
-        onConfirm(ManualMatchSelection(ep.episodeId, anime.animeId, anime.animeTitle, ep.episodeTitle))
+        onConfirm(
+            ManualMatchSelection(
+                episodeId = ep.episodeId,
+                animeId = anime.animeId,
+                animeTitle = anime.animeTitle,
+                episodeTitle = ep.episodeTitle,
+                episodeNumber = ep.episodeNumber,
+            ),
+        )
     }
 
     fun backToSearch() {
         step = 1
         selectedAnime = null
         episodes = emptyList()
-        selectedEpisode = null
         error = null
     }
 
     LaunchedEffect(Unit) {
         if (initialKeyword.isNotBlank()) doSearch()
     }
-    LaunchedEffect(step, loadingEps) {
-        if (step == 1) {
+
+    // TV 端有自动检索结果时首焦直接落到 results[0]，无需从键盘输入栏一路下按
+    LaunchedEffect(step, searching, searchResults, loadingEps, preselectedEpisodeIndex, isTv) {
+        if (step == 1 && !searching) {
             withFrameNanos { }
             withFrameNanos { }
-            runCatching { step1FocusRequester.requestFocus() }
-        } else if (!loadingEps) {
-            withFrameNanos { }
-            withFrameNanos { }
-            runCatching { step2FocusRequester.requestFocus() }
+            if (isTv && searchResults.isNotEmpty()) {
+                runCatching { firstResultRequester.requestFocus() }
+            } else if (isTv && chips.isNotEmpty()) {
+                runCatching { firstChipRequester.requestFocus() }
+            } else {
+                runCatching { step1FieldRequester.requestFocus() }
+            }
+        } else if (step == 2 && !loadingEps) {
+            if (preselectedEpisodeIndex >= 0) {
+                episodeListState.scrollToItem((preselectedEpisodeIndex - 1).coerceAtLeast(0))
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { preselectedEpRequester.requestFocus() }
+            } else {
+                withFrameNanos { }
+                runCatching { step2BackRequester.requestFocus() }
+            }
         }
     }
 
     AppBackHandler(enabled = step == 2) { backToSearch() }
 
     val windowHeightDp = rememberWindowContainerHeightDp()
-    val dialogMaxHeight = (windowHeightDp * 0.86f).coerceIn(240.dp, 520.dp)
+    val dialogMaxHeight = (windowHeightDp * 0.86f).coerceIn(240.dp, 540.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
@@ -166,7 +218,7 @@ fun ManualMatchDialog(
         Surface(
             modifier = Modifier
                 .padding(horizontal = 24.dp)
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = dialogMaxHeight),
             shape = RoundedCornerShape(16.dp),
@@ -175,13 +227,18 @@ fun ManualMatchDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp).focusGroup()) {
                 Text(
-                    if (step == 1) "手动匹配弹幕" else "选择剧集",
+                    if (step == 1) "手动匹配弹幕" else "点按剧集直接匹配",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
-                Spacer(Modifier.size(12.dp))
+                Spacer(Modifier.size(10.dp))
 
                 if (step == 1) {
+                    val downTarget = when {
+                        chips.isNotEmpty() -> firstChipRequester
+                        searchResults.isNotEmpty() -> firstResultRequester
+                        else -> null
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvFriendlyOutlinedTextField(
                             value = keyword,
@@ -190,7 +247,13 @@ fun ManualMatchDialog(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                            modifier = Modifier.weight(1f).focusRequester(step1FocusRequester),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(step1FieldRequester)
+                                .then(
+                                    if (downTarget != null) Modifier.focusProperties { down = downTarget }
+                                    else Modifier,
+                                ),
                         )
                         Spacer(Modifier.size(8.dp))
                         Button(
@@ -201,8 +264,33 @@ fun ManualMatchDialog(
                             Text("搜索")
                         }
                     }
-                    error?.let {
+                    if (chips.isNotEmpty()) {
                         Spacer(Modifier.size(8.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                        ) {
+                            itemsIndexed(chips, key = { _, q -> q }) { idx, candQuery ->
+                                FilterChip(
+                                    selected = keyword.trim().equals(candQuery, ignoreCase = true),
+                                    onClick = { doSearch(candQuery) },
+                                    label = {
+                                        Text(
+                                            text = candQuery,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 160.dp),
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .then(if (idx == 0) Modifier.focusRequester(firstChipRequester) else Modifier)
+                                        .tvFocusHighlight(),
+                                )
+                            }
+                        }
+                    }
+                    error?.let {
+                        Spacer(Modifier.size(6.dp))
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.size(8.dp))
@@ -217,10 +305,11 @@ fun ManualMatchDialog(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(searchResults, key = { it.animeId }) { anime ->
+                            itemsIndexed(searchResults, key = { _, a -> a.animeId }) { idx, anime ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(if (idx == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
                                         .tvFocusHighlight()
                                         .clickable { selectAnime(anime) }
                                         .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -277,24 +366,48 @@ fun ManualMatchDialog(
                         ) { CircularProgressIndicator(modifier = Modifier.size(28.dp)) }
                     } else {
                         LazyColumn(
+                            state = episodeListState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            items(episodes, key = { it.episodeId }) { ep ->
+                            itemsIndexed(episodes, key = { _, ep -> ep.episodeId }) { idx, ep ->
+                                val isSuggested = idx == preselectedEpisodeIndex && episodeHint != null
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(
+                                            if (isSuggested) Modifier.background(
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                                RoundedCornerShape(10.dp),
+                                            ) else Modifier,
+                                        )
+                                        .then(if (idx == preselectedEpisodeIndex) Modifier.focusRequester(preselectedEpRequester) else Modifier)
                                         .tvFocusHighlight()
-                                        .clickable { selectedEpisode = ep }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .clickable { confirmEpisode(ep) }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    RadioButton(
-                                        selected = selectedEpisode?.episodeId == ep.episodeId,
-                                        onClick = null,
+                                    Text(
+                                        text = episodeLabel(ep),
+                                        modifier = Modifier.weight(1f),
+                                        fontWeight = if (isSuggested) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    Spacer(Modifier.size(8.dp))
-                                    Text(episodeLabel(ep))
+                                    if (isSuggested) {
+                                        Text(
+                                            text = "当前匹配",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
@@ -303,20 +416,14 @@ fun ManualMatchDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            TextButton(onClick = { backToSearch() }, modifier = Modifier.tvFocusHighlight()) {
+                            TextButton(
+                                onClick = { backToSearch() },
+                                modifier = Modifier.focusRequester(step2BackRequester).tvFocusHighlight(),
+                            ) {
                                 Text("返回搜索")
                             }
-                            Button(
-                                onClick = { confirm() },
-                                modifier = Modifier.focusRequester(step2FocusRequester).tvFocusHighlight(),
-                            ) {
-                                Text(
-                                    when {
-                                        selectedEpisode != null -> "确认匹配"
-                                        episodes.isNotEmpty() -> "使用第一集"
-                                        else -> "确认"
-                                    },
-                                )
+                            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                                Text("取消")
                             }
                         }
                     }
@@ -333,17 +440,31 @@ fun ManualBangumiSubjectDialog(
     initialCandidates: List<BangumiCandidate> = emptyList(),
     onConfirm: (BangumiCandidate) -> Unit,
     onDismiss: () -> Unit,
+    queryCandidates: List<String> = emptyList(),
+    isTv: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
+    val chips = remember(queryCandidates, initialKeyword) {
+        buildList {
+            if (initialKeyword.isNotBlank()) add(initialKeyword.trim())
+            queryCandidates.forEach { q ->
+                val t = q.trim()
+                if (t.isNotEmpty() && none { it.equals(t, ignoreCase = true) }) add(t)
+            }
+        }.take(4)
+    }
     var query by remember { mutableStateOf(initialKeyword) }
     var results by remember { mutableStateOf(initialCandidates) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val searchFieldFocusRequester = remember { FocusRequester() }
+    val firstChipRequester = remember { FocusRequester() }
+    val firstResultRequester = remember { FocusRequester() }
 
-    fun doSearch() {
-        val trimmed = query.trim()
+    fun doSearch(overrideQuery: String? = null) {
+        val trimmed = (overrideQuery ?: query).trim()
         if (trimmed.isEmpty()) return
+        if (overrideQuery != null) query = trimmed
         scope.launch {
             loading = true
             error = null
@@ -369,13 +490,24 @@ fun ManualBangumiSubjectDialog(
 
     LaunchedEffect(Unit) {
         if (results.isEmpty() && initialKeyword.isNotBlank()) doSearch()
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { searchFieldFocusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(loading, results, isTv) {
+        if (!loading) {
+            withFrameNanos { }
+            withFrameNanos { }
+            if (isTv && results.isNotEmpty()) {
+                runCatching { firstResultRequester.requestFocus() }
+            } else if (isTv && chips.isNotEmpty()) {
+                runCatching { firstChipRequester.requestFocus() }
+            } else {
+                runCatching { searchFieldFocusRequester.requestFocus() }
+            }
+        }
     }
 
     val windowHeightDp = rememberWindowContainerHeightDp()
-    val dialogMaxHeight = (windowHeightDp * 0.86f).coerceIn(240.dp, 520.dp)
+    val dialogMaxHeight = (windowHeightDp * 0.86f).coerceIn(240.dp, 540.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
@@ -383,7 +515,7 @@ fun ManualBangumiSubjectDialog(
         Surface(
             modifier = Modifier
                 .padding(horizontal = 24.dp)
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = dialogMaxHeight),
             shape = RoundedCornerShape(16.dp),
@@ -393,6 +525,11 @@ fun ManualBangumiSubjectDialog(
             Column(modifier = Modifier.padding(16.dp).focusGroup()) {
                 Text("更换 Bangumi 条目（支持名称或数字 ID）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.size(10.dp))
+                val downTarget = when {
+                    chips.isNotEmpty() -> firstChipRequester
+                    results.isNotEmpty() -> firstResultRequester
+                    else -> null
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TvFriendlyOutlinedTextField(
                         value = query,
@@ -401,11 +538,42 @@ fun ManualBangumiSubjectDialog(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                        modifier = Modifier.weight(1f).focusRequester(searchFieldFocusRequester),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFieldFocusRequester)
+                            .then(
+                                if (downTarget != null) Modifier.focusProperties { down = downTarget }
+                                else Modifier,
+                            ),
                     )
                     Spacer(Modifier.size(8.dp))
                     Button(onClick = { doSearch() }, enabled = !loading, modifier = Modifier.tvFocusHighlight()) {
                         Text("搜索")
+                    }
+                }
+                if (chips.isNotEmpty()) {
+                    Spacer(Modifier.size(8.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
+                    ) {
+                        itemsIndexed(chips, key = { _, q -> q }) { idx, candQuery ->
+                            FilterChip(
+                                selected = query.trim().equals(candQuery, ignoreCase = true),
+                                onClick = { doSearch(candQuery) },
+                                label = {
+                                    Text(
+                                        text = candQuery,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 160.dp),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .then(if (idx == 0) Modifier.focusRequester(firstChipRequester) else Modifier)
+                                    .tvFocusHighlight(),
+                            )
+                        }
                     }
                 }
                 error?.let {
@@ -419,10 +587,11 @@ fun ManualBangumiSubjectDialog(
                     }
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        items(results, key = { it.subjectId }) { candidate ->
+                        itemsIndexed(results, key = { _, c -> c.subjectId }) { idx, candidate ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (idx == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
                                     .tvFocusHighlight()
                                     .clickable { onConfirm(candidate) }
                                     .padding(horizontal = 8.dp, vertical = 10.dp),

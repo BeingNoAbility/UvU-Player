@@ -78,12 +78,23 @@ class BangumiCommentProvider(
                 ) {
                     throw BangumiCommentContractException("Bangumi 单集评论或回复 mainID 不一致")
                 }
+                val usedOfficialFallback = api.lastEpisodeCommentsUsedOfficialFallback
+                val effectiveAvatarHosts = if (usedOfficialFallback) {
+                    allowedAvatarHosts + OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts
+                } else {
+                    allowedAvatarHosts
+                }
+                val effectiveImageBaseUrl = if (usedOfficialFallback) {
+                    OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl
+                } else {
+                    imageBaseUrl
+                }
                 response.mapNotNull { dto ->
                     if (dto.id <= 0) null else {
-                        val threadAuthor = mapReplyAuthor(dto.user, dto.creatorID)
+                        val threadAuthor = mapReplyAuthor(dto.user, dto.creatorID, effectiveAvatarHosts)
                         val replyDtos = dto.replies.filter { it.id > 0 }.distinctBy { it.id }
                         val replyAuthors = replyDtos.associate { reply ->
-                            reply.id to mapReplyAuthor(reply.user, reply.creatorID)
+                            reply.id to mapReplyAuthor(reply.user, reply.creatorID, effectiveAvatarHosts)
                         }
                         val authorsByCommentId = buildMap {
                             put(dto.id, threadAuthor.displayName)
@@ -95,7 +106,7 @@ class BangumiCommentProvider(
                                 id = reply.id,
                                 author = author,
                                 createdAtSeconds = reply.createdAt,
-                                content = BangumiBbCodeParser.parse(reply.content, imageBaseUrl),
+                                content = BangumiBbCodeParser.parse(reply.content, effectiveImageBaseUrl),
                                 relatedCommentId = reply.relatedID,
                                 replyToAuthorName = authorsByCommentId[reply.relatedID]
                                     ?.takeIf { reply.relatedID != dto.id },
@@ -105,7 +116,7 @@ class BangumiCommentProvider(
                             id = dto.id,
                             author = threadAuthor,
                             createdAtSeconds = dto.createdAt,
-                            content = BangumiBbCodeParser.parse(dto.content, imageBaseUrl),
+                            content = BangumiBbCodeParser.parse(dto.content, effectiveImageBaseUrl),
                             replies = replies,
                             reactionCount = dto.reactions.sumOf { it.users.size.toLong() }
                                 .coerceAtMost(Int.MAX_VALUE.toLong())
@@ -126,8 +137,12 @@ class BangumiCommentProvider(
         if (!isEnabled()) throw BangumiCommentsDisabledException()
     }
 
-    private fun mapReplyAuthor(user: BangumiUserDto?, creatorId: Long): BangumiCommentAuthor =
-        (user ?: BangumiUserDto(id = creatorId)).toAuthor(creatorId, allowedAvatarHosts)
+    private fun mapReplyAuthor(
+        user: BangumiUserDto?,
+        creatorId: Long,
+        hosts: Set<String> = allowedAvatarHosts,
+    ): BangumiCommentAuthor =
+        (user ?: BangumiUserDto(id = creatorId)).toAuthor(creatorId, hosts)
 
     private companion object {
         const val MAX_EPISODE_PAGE_SIZE = 200

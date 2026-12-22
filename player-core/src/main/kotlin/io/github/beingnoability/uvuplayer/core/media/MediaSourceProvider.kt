@@ -153,6 +153,17 @@ interface MediaSourceProvider {
         maxBytes: Long,
     ): MediaPrefixHash? = null
 
+    /**
+     * 按有序后缀列表直连探测并读取同目录同主干名的旁挂文件（如 `$stem.$suffix`），避免远端额外列目录开销。
+     * 不存在或超过 [maxBytes] 时返回 null。
+     */
+    suspend fun loadSiblingSidecar(
+        context: Context?,
+        media: PlayableMedia,
+        suffixes: List<String>,
+        maxBytes: Long,
+    ): ByteArray? = null
+
     suspend fun listSiblingSubtitles(
         context: Context?,
         mediaKey: String?,

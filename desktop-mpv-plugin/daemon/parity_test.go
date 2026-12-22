@@ -83,15 +83,28 @@ func strPtrVal(p *string) any {
 	return *p
 }
 
+func assertFloat64PtrEq(t *testing.T, label string, want, got *float64) {
+	t.Helper()
+	if want == nil && got == nil {
+		return
+	}
+	if want == nil || got == nil || *want != *got {
+		t.Fatalf("%s mismatch: want=%v got=%v", label, want, got)
+	}
+}
+
 func TestParityEpisodeExtract(t *testing.T) {
 	var fx struct {
 		Cases []struct {
-			Name         string  `json:"name"`
-			Input        string  `json:"input"`
-			Episode      *int    `json:"episode"`
-			Season       *int    `json:"season"`
-			SxxExx       *string `json:"sxxExx"`
-			CleanKeyword string  `json:"cleanKeyword"`
+			Name           string   `json:"name"`
+			Input          string   `json:"input"`
+			Episode        *int     `json:"episode"`
+			Season         *int     `json:"season"`
+			SxxExx         *string  `json:"sxxExx"`
+			CleanKeyword   string   `json:"cleanKeyword"`
+			IsSpecial      *bool    `json:"isSpecial"`
+			SpecialIndex   *int     `json:"specialIndex"`
+			EpisodeDecimal *float64 `json:"episodeDecimal"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(loadFixture(t, "episode_extract.json"), &fx); err != nil {
@@ -103,6 +116,19 @@ func TestParityEpisodeExtract(t *testing.T) {
 		assertStrPtrEq(t, c.Name+" sxxExx", c.SxxExx, extract.FormatSxxExx(c.Input))
 		if got := extract.CleanSearchKeyword(c.Input); got != c.CleanKeyword {
 			t.Fatalf("%s cleanKeyword mismatch: want=%q got=%q", c.Name, c.CleanKeyword, got)
+		}
+		if c.IsSpecial != nil {
+			sp := extract.ExtractSpecialInfo(c.Input)
+			if (sp != nil) != *c.IsSpecial {
+				t.Fatalf("%s isSpecial mismatch: want=%v got=%v", c.Name, *c.IsSpecial, sp != nil)
+			}
+			var gotIdx *int
+			if sp != nil {
+				v := sp.Index
+				gotIdx = &v
+			}
+			assertIntPtrEq(t, c.Name+" specialIndex", c.SpecialIndex, gotIdx)
+			assertFloat64PtrEq(t, c.Name+" episodeDecimal", c.EpisodeDecimal, extract.ExtractFractionalEpisode(c.Input))
 		}
 	}
 }
@@ -127,8 +153,12 @@ func TestParityMediaIdentitySignals(t *testing.T) {
 				SiblingMaxEpisode     *int    `json:"siblingMaxEpisode"`
 				IsHeterogeneousFolder bool    `json:"isHeterogeneousFolder"`
 				IsGenericFolder       bool    `json:"isGenericFolder"`
-				FirstQuery            string  `json:"firstQuery"`
-				QueryContains         *string `json:"queryContains"`
+				FirstQuery            string   `json:"firstQuery"`
+				QueryContains         *string  `json:"queryContains"`
+				PartHint              *int     `json:"partHint"`
+				IsSpecial             *bool    `json:"isSpecial"`
+				SpecialIndex          *int     `json:"specialIndex"`
+				EpisodeDecimalHint    *float64 `json:"episodeDecimalHint"`
 			} `json:"expected"`
 		} `json:"cases"`
 	}
@@ -181,6 +211,16 @@ func TestParityMediaIdentitySignals(t *testing.T) {
 			if !found {
 				t.Fatalf("%s queryContains=%q missing in %v", c.Name, *c.Expected.QueryContains, sig.QueryCandidates)
 			}
+		}
+		if c.Expected.PartHint != nil {
+			assertIntPtrEq(t, c.Name+" partHint", c.Expected.PartHint, sig.PartHint)
+		}
+		if c.Expected.IsSpecial != nil {
+			if sig.IsSpecial != *c.Expected.IsSpecial {
+				t.Fatalf("%s isSpecial: want=%v got=%v", c.Name, *c.Expected.IsSpecial, sig.IsSpecial)
+			}
+			assertIntPtrEq(t, c.Name+" specialIndex", c.Expected.SpecialIndex, sig.SpecialIndex)
+			assertFloat64PtrEq(t, c.Name+" episodeDecimalHint", c.Expected.EpisodeDecimalHint, sig.EpisodeDecimalHint)
 		}
 	}
 }
@@ -252,9 +292,12 @@ func TestParityDanmakuMatchRules(t *testing.T) {
 			EpisodeOrdinalHint    *int   `json:"episodeOrdinalHint"`
 			BangumiEpisodeOffset  int64  `json:"bangumiEpisodeOffset"`
 			AllowReverseOffset    bool   `json:"allowReverseOffset"`
-			AllowFileNameFallback bool   `json:"allowFileNameFallback"`
-			SiblingMinEpisode     *int   `json:"siblingMinEpisode"`
-			ExpectedEpisodeID     *int64 `json:"expectedEpisodeId"`
+			AllowFileNameFallback bool     `json:"allowFileNameFallback"`
+			SiblingMinEpisode     *int     `json:"siblingMinEpisode"`
+			IsSpecial             bool     `json:"isSpecial"`
+			SpecialIndex          *int     `json:"specialIndex"`
+			EpisodeDecimalHint    *float64 `json:"episodeDecimalHint"`
+			ExpectedEpisodeID     *int64   `json:"expectedEpisodeId"`
 		} `json:"locateEpisodeCases"`
 		SelectAnimeForFileNameSearchCases []struct {
 			Name       string `json:"name"`
@@ -291,7 +334,7 @@ func TestParityDanmakuMatchRules(t *testing.T) {
 			eps = append(eps, match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: ep.EpisodeNumber, EpisodeTitle: ep.EpisodeTitle})
 		}
 		var gotID *int64
-		if found := match.LocateEpisodeWithSibling(eps, c.FileName, c.EpisodeHint, c.EpisodeOrdinalHint, c.BangumiEpisodeOffset, c.AllowReverseOffset, c.AllowFileNameFallback, c.SiblingMinEpisode); found != nil {
+		if found := match.LocateEpisodeWithHints(eps, c.FileName, c.EpisodeHint, c.EpisodeOrdinalHint, c.BangumiEpisodeOffset, c.AllowReverseOffset, c.AllowFileNameFallback, c.SiblingMinEpisode, c.IsSpecial, c.SpecialIndex, c.EpisodeDecimalHint); found != nil {
 			v := found.EpisodeID
 			gotID = &v
 		}
@@ -338,10 +381,14 @@ func TestParityBangumiAttribution(t *testing.T) {
 			ExpectedConflict  bool   `json:"expectedConflict"`
 		} `json:"standaloneAttributionCases"`
 		ResolveEpisodeCases []struct {
-			Name                        string `json:"name"`
-			EpisodeHint                 *int   `json:"episodeHint"`
-			AllowCumulativeSortFallback bool   `json:"allowCumulativeSortFallback"`
-			SiblingMinEpisode           *int   `json:"siblingMinEpisode"`
+			Name                        string   `json:"name"`
+			EpisodeHint                 *int     `json:"episodeHint"`
+			AllowCumulativeSortFallback bool     `json:"allowCumulativeSortFallback"`
+			SiblingMinEpisode           *int     `json:"siblingMinEpisode"`
+			AllowZero                   bool     `json:"allowZero"`
+			IsSpecial                   bool     `json:"isSpecial"`
+			SpecialIndex                *int     `json:"specialIndex"`
+			EpisodeDecimalHint          *float64 `json:"episodeDecimalHint"`
 			Episodes                    []struct {
 				ID     int64    `json:"id"`
 				Type   int      `json:"type"`
@@ -420,7 +467,7 @@ func TestParityBangumiAttribution(t *testing.T) {
 				NameCN: ep.NameCN,
 			}
 		}
-		gotID, _, _, gotConflict := bangumi.ResolveEpisodeFromListWithOptions(eps, c.EpisodeHint, c.AllowCumulativeSortFallback, c.SiblingMinEpisode)
+		gotID, _, _, gotConflict := bangumi.ResolveEpisodeFromListFull(eps, c.EpisodeHint, c.AllowCumulativeSortFallback, c.SiblingMinEpisode, c.AllowZero, c.IsSpecial, c.SpecialIndex, c.EpisodeDecimalHint)
 		assertInt64PtrEq(t, c.Name+" episodeId", c.ExpectedEpisodeID, gotID)
 		if gotConflict != c.ExpectedConflict {
 			t.Fatalf("%s conflict: want=%v got=%v", c.Name, c.ExpectedConflict, gotConflict)
@@ -580,6 +627,65 @@ func TestParityDanmakuLayout(t *testing.T) {
 				if got := alloc.Allocate(st.TimeSec, st.DurationSec); got != st.ExpectedLane {
 					t.Fatalf("%s step %d allocate: want=%d got=%d", c.Name, idx, st.ExpectedLane, got)
 				}
+			}
+		}
+	}
+}
+
+func TestParityDanmakuPreprocess(t *testing.T) {
+	var fx struct {
+		Cases []struct {
+			Name    string `json:"name"`
+			Options struct {
+				HideScroll      bool     `json:"hideScroll"`
+				HideTop         bool     `json:"hideTop"`
+				HideBottom      bool     `json:"hideBottom"`
+				HideColored     bool     `json:"hideColored"`
+				MergeDuplicates bool     `json:"mergeDuplicates"`
+				BlockedKeywords []string `json:"blockedKeywords"`
+			} `json:"options"`
+			Entries []struct {
+				TimeSec float64 `json:"timeSec"`
+				Mode    int     `json:"mode"`
+				Color   int     `json:"color"`
+				Text    string  `json:"text"`
+			} `json:"entries"`
+			Expected []struct {
+				TimeSec float64 `json:"timeSec"`
+				Mode    int     `json:"mode"`
+				Color   int     `json:"color"`
+				Text    string  `json:"text"`
+			} `json:"expected"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(loadFixture(t, "danmaku_preprocess.json"), &fx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fx.Cases {
+		entries := make([]dandan.CommentEntry, len(c.Entries))
+		for i, e := range c.Entries {
+			entries[i] = dandan.CommentEntry{
+				TimeSec: e.TimeSec,
+				Mode:    dandan.Mode(e.Mode),
+				Color:   e.Color,
+				Text:    e.Text,
+			}
+		}
+		got := danmaku.PreprocessEntries(entries, danmaku.PreprocessOptions{
+			HideScroll:      c.Options.HideScroll,
+			HideTop:         c.Options.HideTop,
+			HideBottom:      c.Options.HideBottom,
+			HideColored:     c.Options.HideColored,
+			MergeDuplicates: c.Options.MergeDuplicates,
+			BlockedKeywords: c.Options.BlockedKeywords,
+		})
+		if len(got) != len(c.Expected) {
+			t.Fatalf("%s size: want=%d got=%d (%+v)", c.Name, len(c.Expected), len(got), got)
+		}
+		for i, want := range c.Expected {
+			g := got[i]
+			if g.TimeSec != want.TimeSec || int(g.Mode) != want.Mode || g.Color != want.Color || g.Text != want.Text {
+				t.Fatalf("%s[%d]: want=%+v got=%+v", c.Name, i, want, g)
 			}
 		}
 	}

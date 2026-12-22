@@ -562,3 +562,144 @@ func TestReloadCommentsHUDPreservesRealCategorySignals(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayCircuitBreaker429FastFailAndNoApiKeyLeakToOfficial(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	bangumi.ResetSharedGatewayGateForTest(func() time.Time { return now })
+	defer bangumi.ResetSharedGatewayGateForTest(nil)
+
+	gate := bangumi.SharedGatewayGate()
+	// 429 fast-fail: AwaitSlot must return ErrRateLimited immediately without blocking 10s
+	gate.RecordRateLimit("10")
+	start := time.Now()
+	err := gate.AwaitSlot(context.Background())
+	if err == nil || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("expected immediate 429 fast-fail, err=%v elapsed=%v", err, time.Since(start))
+	}
+	if gate.IsGatewayCircuitOpen() {
+		t.Fatal("10s 429 should not open 5-min circuit breaker")
+	}
+
+	// Severe 429 (>=15s) opens circuit for 5 min
+	gate.RecordRateLimit("20")
+	if !gate.IsGatewayCircuitOpen() {
+		t.Fatal("expected severe 429 (>=15s) to open gateway circuit")
+	}
+
+	// Verify GATEWAY fallback sends ZERO X-API-Key to OFFICIAL server
+	var gotOfficialApiKey string
+	var officialHits int
+	officialSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		officialHits++
+		gotOfficialApiKey = r.Header.Get("X-API-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":400602,"type":2,"name":"Frieren","name_cn":"葬送的芙莉莲"}`))
+	}))
+	defer officialSrv.Close()
+
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gateway down", http.StatusBadGateway)
+	}))
+	defer gwSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.BangumiSourcePreset = "GATEWAY"
+	cfg.DanmakuAllowInsecureHTTP = true
+	cat := bangumi.NewHTTPCatalog(cfg)
+	cat.SetGatewayBaseURLForTest(gwSrv.URL, "secret-gw-key")
+	cat.SetOfficialFallbackURLForTest(officialSrv.URL)
+
+	cand, gerr := cat.GetSubject(context.Background(), 400602)
+	if gerr != nil || cand == nil || cand.SubjectID != 400602 {
+		t.Fatalf("expected fallback to OFFICIAL when gateway circuit open, cand=%+v err=%v", cand, gerr)
+	}
+	if officialHits != 1 || gotOfficialApiKey != "" {
+		t.Fatalf("OFFICIAL fallback must receive zero X-API-Key (hits=%d key=%q)", officialHits, gotOfficialApiKey)
+	}
+}
+
+func TestCommentMemoryCacheDetachedLeaderSurvivesFirstCallerCancel(t *testing.T) {
+	cache := bangumi.NewCommentMemoryCache[int64, string](5*time.Minute, 16)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var loadCount int
+	var mu sync.Mutex
+
+	loader := func(ctx context.Context) (string, error) {
+		mu.Lock()
+		loadCount++
+		mu.Unlock()
+		close(started)
+		select {
+		case <-release:
+			return "loaded-ok", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := cache.GetOrLoad(ctx1, 42, loader)
+		err1Ch <- err
+	}()
+
+	<-started
+	res2Ch := make(chan string, 1)
+	err2Ch := make(chan error, 1)
+	go func() {
+		v, err := cache.GetOrLoad(context.Background(), 42, loader)
+		res2Ch <- v
+		err2Ch <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	// Cancel caller 1 while caller 2 is waiting on the same key
+	cancel1()
+	if err := <-err1Ch; err == nil {
+		t.Fatal("expected caller 1 to receive cancellation error")
+	}
+
+	close(release)
+	if err := <-err2Ch; err != nil {
+		t.Fatalf("caller 2 failed after caller 1 cancelled: %v", err)
+	}
+	if got := <-res2Ch; got != "loaded-ok" {
+		t.Fatalf("expected loaded-ok, got %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if loadCount != 1 {
+		t.Fatalf("expected singleflight loadCount=1, got %d", loadCount)
+	}
+}
+
+func TestLocalCacheAutoTTLAndManualPreservation(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	c := bangumi.NewLocalCache(t.TempDir())
+	c.SetNowFunc(func() time.Time { return now })
+
+	c.SaveAttributionWithTTL("auto", 101, "自动番", 2, false, bangumi.ShortAutoCacheTTL)
+	c.SaveAttribution("manual", 202, "手动番", true)
+	c.SaveFolderDanmaku("folder:1", bangumi.FolderDanmakuBinding{
+		AnimeID:       50,
+		AnimeTitle:    "某番",
+		EpisodeOffset: 1,
+		Manual:        true,
+	}, 0)
+
+	if _, ok := c.LoadAttribution("auto"); !ok {
+		t.Fatal("expected auto entry hit before TTL")
+	}
+	now = now.Add(bangumi.ShortAutoCacheTTL + time.Minute)
+	if _, ok := c.LoadAttribution("auto"); ok {
+		t.Fatal("expected auto entry to expire after 24h TTL")
+	}
+	if _, ok := c.LoadAttribution("manual"); !ok {
+		t.Fatal("expected manual attribution to never expire")
+	}
+	if fb, ok := c.LoadFolderDanmaku("folder:1"); !ok || fb.EpisodeOffset != 1 {
+		t.Fatalf("expected manual folder danmaku binding preserved, got %+v ok=%v", fb, ok)
+	}
+}

@@ -84,9 +84,12 @@ class AnimePluginMatchCacheAndSettingsTest {
             putString("dandanplayAppId", "demo-app-id")
             putString("danmakuEngine", "COMPOSE")
             putString("danmakuStrokeWidth", "3.5")
-            putString("danmakuTimeOffsetSec", "-1.5")
             putString("bangumiSourcePreset", "CUSTOM")
             putString("danmakuMatchPriority", "HASH")
+            putBoolean("danmakuHideTop", true)
+            putBoolean("danmakuHideColored", true)
+            putBoolean("danmakuMergeDuplicates", false)
+            putString("danmakuBlockedKeywords", "剧透\n弹幕护体")
         }
         val fakeSecrets = InMemorySecretStorage().apply {
             putString("dandanplayAppSecret", "demo-secret")
@@ -99,13 +102,40 @@ class AnimePluginMatchCacheAndSettingsTest {
         assertEquals("demo-secret", loaded.dandanplayAppSecret)
         assertEquals(DanmakuEngineType.COMPOSE, loaded.toDanmakuConfig().engineType)
         assertEquals(3.5f, loaded.danmakuStrokeWidth)
-        assertEquals(-1.5, loaded.danmakuTimeOffsetSec)
+        assertEquals(0.75f, loaded.danmakuDisplayArea)
+        assertTrue(loaded.danmakuHideTop)
+        assertTrue(loaded.danmakuHideColored)
+        assertFalse(loaded.danmakuMergeDuplicates)
+        assertEquals(listOf("剧透", "弹幕护体"), loaded.danmakuBlockedKeywords)
+        // 三态 danmakuBold=null：手机默认 false，TV 默认 true
+        assertNull(loaded.danmakuBold)
+        assertFalse(loaded.toDanmakuConfig(isTv = false).bold)
+        assertTrue(loaded.toDanmakuConfig(isTv = true).bold)
         assertEquals(BangumiSourcePreset.OFFICIAL, loaded.bangumiDataSource.normalizedForUse().preset)
         assertEquals(listOf(DanmakuMatchMethod.HASH.name), loaded.danmakuMatchPriority)
 
-        store.update { it.copy(danmakuStrokeWidth = 1.0f, danmakuTimeOffsetSec = 2.0) }
+        // 手机端改其他弹幕参数（如透明度）不应把 danmakuBold=null 误锁死为 false
+        val phoneCfg = loaded.toDanmakuConfig(isTv = false).copy(opacity = 0.6f, hideScroll = true, timeOffsetSec = 3.5)
+        store.update { it.withDanmakuConfig(phoneCfg, isTv = false) }
+        assertNull(store.state.value.danmakuBold)
+        assertTrue(store.state.value.danmakuHideScroll)
+        // 偏移是单集会话态，不污染全局设置，且 TV 仍保持默认粗体 true
+        assertEquals(0.0, store.state.value.toDanmakuConfig(isTv = false).timeOffsetSec)
+        assertTrue(store.state.value.toDanmakuConfig(isTv = true).bold)
+
+        // 显式在 TV 关闭粗体后持久化为 false
+        val tvUnboldCfg = store.state.value.toDanmakuConfig(isTv = true).copy(bold = false)
+        store.update { it.withDanmakuConfig(tvUnboldCfg, isTv = true) }
+        assertEquals(false, store.state.value.danmakuBold)
+        val reloadedStore = AnimePluginSettingsStore(fakeStorage, fakeSecrets, this).ensureLoaded()
+        assertEquals(false, reloadedStore.danmakuBold)
+        assertTrue(reloadedStore.danmakuHideScroll)
+        assertTrue(reloadedStore.danmakuHideTop)
+        assertTrue(reloadedStore.danmakuHideColored)
+        assertFalse(reloadedStore.danmakuMergeDuplicates)
+
+        store.update { it.copy(danmakuStrokeWidth = 1.0f) }
         assertEquals("1.0", fakeStorage.getString("danmakuStrokeWidth"))
-        assertEquals("2.0", fakeStorage.getString("danmakuTimeOffsetSec"))
         assertTrue(fakeSecrets.getString("dandanplayAppSecret") == "demo-secret")
         assertEquals(AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL, loaded.dandanplayBaseUrl)
 
@@ -114,6 +144,53 @@ class AnimePluginMatchCacheAndSettingsTest {
 
         store.update { it.copy(dandanplayBaseUrl = "http://insecure.invalid") }
         assertEquals(AnimePluginSettings.DEFAULT_DANDANPLAY_BASE_URL, store.state.value.dandanplayBaseUrl)
+    }
+
+    @Test
+    fun `目录弹幕绑定与自动缓存 TTL 生效且单集删史不误杀共享或手动目录绑定`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-folder-dm-").toFile()
+        try {
+            var nowMs = 1_700_000_000_000L
+            val kv = FilePluginKeyValueStorage(dir.resolve("cache.json"))
+            val matchRepo = ManualMatchCacheRepository(kv, nowMillis = { nowMs })
+            val index = AnimePluginMediaKeyIndex(kv)
+            val folderKey = "folder:test-series"
+
+            // 保存自动缓存（14 天 TTL）与手动目录绑定（永久）
+            matchRepo.save(
+                "ep1-key",
+                ManualMatchCacheEntry(1001L, 50L, "某番", "第1话", nowMs, DanmakuMatchMethod.HASH.name),
+            )
+            matchRepo.saveFolder(
+                folderKey,
+                io.github.beingnoability.uvuplayer.danmaku.source.FolderDanmakuBinding(
+                    animeId = 50L,
+                    animeTitle = "某番",
+                    episodeOffset = 1,
+                    updatedAtMs = nowMs,
+                    manual = true,
+                ),
+            )
+            index.link("media-ep1", matchCacheKey = "ep1-key", folderCacheKey = folderKey)
+            index.link("media-ep2", matchCacheKey = "ep2-key", folderCacheKey = folderKey)
+
+            // 删除 ep1 时 ep2 仍共享目录 -> unsharedFolderCacheKeys 必须为空
+            val plan1 = index.consumeForRemovalPlan("media-ep1")
+            assertTrue(plan1.unsharedFolderCacheKeys.isEmpty())
+
+            // 删除 ep2 后目录无共享，但 manual==true 的目录绑定绝不被 clearFolderIfAuto 误杀
+            val plan2 = index.consumeForRemovalPlan("media-ep2")
+            assertEquals(setOf(folderKey), plan2.unsharedFolderCacheKeys)
+            matchRepo.clearFolderIfAuto(folderKey)
+            assertNotNull(matchRepo.loadFolder(folderKey), "manual folder binding must survive single-episode removal")
+
+            // 15 天后自动缓存过期，手动目录绑定仍不过期
+            nowMs += 15L * 24L * 60L * 60L * 1_000L
+            assertNull(matchRepo.load("ep1-key"), "auto match cache must expire after 14d TTL")
+            assertNotNull(matchRepo.loadFolder(folderKey), "manual folder binding must never expire")
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

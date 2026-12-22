@@ -8,7 +8,13 @@
     { "title": "Kaguya-sama S04", "expectedSeason": 4 },
     { "title": "第十二期", "expectedSeason": 12 },
     { "title": "転生史S2", "expectedSeason": 2 },
-    { "title": "Steins;Gate 第2期", "expectedSeason": 2 }
+    { "title": "Steins;Gate 第2期", "expectedSeason": 2 },
+    { "title": "辉夜大小姐 2期", "expectedSeason": 2 },
+    { "title": "Overlord III", "expectedSeason": 3 },
+    { "title": "进击的巨人 Ⅱ", "expectedSeason": 2 },
+    { "title": "Kawaii dake ja Nai", "expectedSeason": null },
+    { "title": "Live or Dive", "expectedSeason": null },
+    { "title": "Spy x Family Part II", "expectedSeason": null }
   ],
   "selectAnimeForSeasonCases": [
     {
@@ -148,6 +154,67 @@
       "allowFileNameFallback": true,
       "siblingMinEpisode": 27,
       "expectedEpisodeId": 8008
+    },
+    {
+      "name": "positive_offset_applied_before_raw_episode_hint",
+      "episodes": [
+        { "episodeId": 9101, "episodeNumber": "1", "episodeTitle": "第1话" },
+        { "episodeId": 9102, "episodeNumber": "2", "episodeTitle": "第2话" },
+        { "episodeId": 9103, "episodeNumber": "3", "episodeTitle": "第3话" }
+      ],
+      "fileName": "03.mkv",
+      "episodeHint": 3,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 1,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "expectedEpisodeId": 9102
+    },
+    {
+      "name": "special_episode_routes_only_to_special_number_never_single",
+      "episodes": [
+        { "episodeId": 9201, "episodeNumber": "1", "episodeTitle": "第1话" },
+        { "episodeId": 9292, "episodeNumber": "S2", "episodeTitle": "特别篇2" }
+      ],
+      "fileName": "Frieren S00E02.mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "isSpecial": true,
+      "specialIndex": 2,
+      "expectedEpisodeId": 9292
+    },
+    {
+      "name": "special_episode_missing_returns_null_not_single_regular",
+      "episodes": [
+        { "episodeId": 9301, "episodeNumber": "1", "episodeTitle": "正片第1话" }
+      ],
+      "fileName": "Frieren S00E02.mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "isSpecial": true,
+      "specialIndex": 2,
+      "expectedEpisodeId": null
+    },
+    {
+      "name": "half_episode_12_5_exact_match",
+      "episodes": [
+        { "episodeId": 9412, "episodeNumber": "12", "episodeTitle": "第12话" },
+        { "episodeId": 9415, "episodeNumber": "12.5", "episodeTitle": "总集篇" }
+      ],
+      "fileName": "Anime - 12.5.mkv",
+      "episodeHint": null,
+      "episodeOrdinalHint": null,
+      "bangumiEpisodeOffset": 0,
+      "allowReverseOffset": false,
+      "allowFileNameFallback": true,
+      "episodeDecimalHint": 12.5,
+      "expectedEpisodeId": 9415
     }
   ],
   "selectAnimeForFileNameSearchCases": [

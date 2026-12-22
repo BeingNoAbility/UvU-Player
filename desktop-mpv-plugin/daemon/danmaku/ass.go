@@ -3,7 +3,6 @@ package danmaku
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -12,8 +11,10 @@ import (
 )
 
 const (
-	CanonicalPlayResX = 1920
-	CanonicalPlayResY = 1080
+	CanonicalPlayResX  = 1920
+	CanonicalPlayResY  = 1080
+	DefaultASSFontName = "sans-serif"
+	assWordJoiner      = "\u2060"
 )
 
 type PreparedDanmaku struct {
@@ -67,11 +68,18 @@ func OpacityToASSAlpha(opacity float64) int {
 	return int(math.Round((1.0 - opacity) * 255.0))
 }
 
+// EscapeASSText escapes libass control sequences without corrupting kaomoji like `\_(ツ)_/`
+// or injecting CJK-tofu characters: U+2060 (WORD JOINER) is inserted ONLY after `\` when followed
+// by `N`, `n`, `h`, `{`, `}` or end-of-string.
 func EscapeASSText(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
 	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); {
+		r, size := utf8.DecodeRuneInString(trimmed[i:])
 		switch r {
 		case '\r', '\n':
 			b.WriteByte(' ')
@@ -80,7 +88,16 @@ func EscapeASSText(s string) string {
 		case '}':
 			b.WriteString(`\}`)
 		case '\\':
-			b.WriteString(`\N`)
+			b.WriteByte('\\')
+			nextIdx := i + size
+			if nextIdx >= len(trimmed) {
+				b.WriteString(assWordJoiner)
+			} else {
+				nextRune, _ := utf8.DecodeRuneInString(trimmed[nextIdx:])
+				if nextRune == 'N' || nextRune == 'n' || nextRune == 'h' || nextRune == '{' || nextRune == '}' {
+					b.WriteString(assWordJoiner)
+				}
+			}
 		default:
 			b.WriteRune(r)
 		}
@@ -89,18 +106,18 @@ func EscapeASSText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// PrepareLayout precomputes deterministic collision-free lanes inside the top 78% safe region
-// so primary bottom subtitles remain completely unobstructed.
+// PrepareLayout runs shared preprocessing (filters + anchored 5s duplicate merge) and
+// precomputes deterministic collision-free & overtake-free lanes inside the top 78% safe region
+// so primary bottom subtitles remain unobstructed.
 func PrepareLayout(entries []dandan.CommentEntry, cfg config.Config, canvasW, canvasH int) []PreparedDanmaku {
 	if canvasW <= 0 || canvasH <= 0 {
 		canvasW = CanonicalPlayResX
 		canvasH = CanonicalPlayResY
 	}
-	sorted := make([]dandan.CommentEntry, len(entries))
-	copy(sorted, entries)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].TimeSec < sorted[j].TimeSec
-	})
+	sorted := PreprocessEntries(entries, PreprocessOptionsFromConfig(cfg))
+	if len(sorted) == 0 {
+		return nil
+	}
 
 	scale := float64(canvasH) / float64(CanonicalPlayResY)
 	fontSize := math.Max(16.0, cfg.DanmakuFontSize*scale)
@@ -136,20 +153,11 @@ func PrepareLayout(entries []dandan.CommentEntry, cfg config.Config, canvasW, ca
 		if clean == "" {
 			continue
 		}
-		if e.Mode == dandan.ModeScroll && !cfg.DanmakuShowScroll {
-			continue
-		}
-		if e.Mode == dandan.ModeTop && !cfg.DanmakuShowTop {
-			continue
-		}
-		if e.Mode == dandan.ModeBottom && !cfg.DanmakuShowBottom {
-			continue
-		}
 		t := e.TimeSec
 		if t < 0 {
 			t = 0
 		}
-		dmWidth := EstimateTextWidth(clean, fontSize)
+		dmWidth := EstimateTextWidth(e.Text, fontSize)
 		var lane int
 		var y float64
 		var dur float64
@@ -176,7 +184,7 @@ func PrepareLayout(entries []dandan.CommentEntry, cfg config.Config, canvasW, ca
 		default:
 			dur = scrollDuration
 			speed = (float64(canvasW) + dmWidth) / dur
-			lane = scrollAlloc.Allocate(t, float32(dmWidth+36.0*scale), float32(speed))
+			lane = scrollAlloc.AllocateWithCanvas(t, float32(dmWidth+36.0*scale), float32(speed), float64(canvasW))
 			if lane < 0 {
 				continue
 			}
@@ -211,7 +219,7 @@ func formatASSTime(sec float64) string {
 	return fmt.Sprintf("%d:%02d:%02d.%02d", h, m, s, cs)
 }
 
-// BuildASSFile builds a standalone .ass document for Mode A (`sub-add`) when sid == no.
+// BuildASSFile builds a standalone .ass document for Mode A (`sub-add`) and Mode S (`secondary-sub`).
 func BuildASSFile(entries []dandan.CommentEntry, cfg config.Config) string {
 	prepared := PrepareLayout(entries, cfg, CanonicalPlayResX, CanonicalPlayResY)
 	alphaHex := fmt.Sprintf("%02X", OpacityToASSAlpha(cfg.DanmakuOpacity))
@@ -235,8 +243,8 @@ func BuildASSFile(entries []dandan.CommentEntry, cfg config.Config) string {
 	b.WriteString("[V4+ Styles]\n")
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
 	b.WriteString(fmt.Sprintf(
-		"Style: UvUDanmaku,sans-serif,%.0f,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H00000000,%d,0,0,0,100,100,0,0,1,%.1f,0.8,7,0,0,0,1\n\n",
-		cfg.DanmakuFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
+		"Style: UvUDanmaku,%s,%.0f,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H00000000,%d,0,0,0,100,100,0,0,1,%.1f,0.8,7,0,0,0,1\n\n",
+		DefaultASSFontName, cfg.DanmakuFontSize, alphaHex, alphaHex, alphaHex, boldFlag, outline,
 	))
 	b.WriteString("[Events]\n")
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")

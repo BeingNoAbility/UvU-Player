@@ -23,22 +23,109 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+/**
+ * 纯函数 HDR 亮度 RGB 系数压暗（仅按比例缩放 RGB、绝不写入 Alpha，彻底消除 API 26–28 / 29+ 下的 α² 与全屏 saveLayer）。
+ */
+internal fun applyHdrBrightnessToRgb(rgb: Int, brightness: Float): Int {
+    val b = brightness.coerceIn(0.4f, 1.0f)
+    val clean = rgb and 0x00FFFFFF
+    if (b >= 0.995f) return clean
+    val r = (((clean shr 16) and 0xFF) * b).roundToInt().coerceIn(0, 255)
+    val g = (((clean shr 8) and 0xFF) * b).roundToInt().coerceIn(0, 255)
+    val bl = ((clean and 0xFF) * b).roundToInt().coerceIn(0, 255)
+    return (r shl 16) or (g shl 8) or bl
+}
+
+/**
+ * 统一计算 API 26+ 0-saveLayer 合成参数：
+ * - 顶点色 / LightingColorFilter 仅承载 HDR 压暗后的 RGB（Alpha 恒 0xFF）；
+ * - opacity 唯一写入 drawPaint.alpha（0..255），确保 API 26–28 与 API 29+ 数学完全一致且零 α²。
+ */
+internal data class CompositeColorParams(
+    val dimmedRgb: Int,
+    val opaqueVertexColor: Int,
+    val paintAlpha: Int,
+)
+
+internal fun computeCompositeColorParams(
+    rgb: Int,
+    overlayBrightness: Float,
+    opacity: Float,
+): CompositeColorParams {
+    val dimmedRgb = applyHdrBrightnessToRgb(rgb, overlayBrightness)
+    val paintAlpha = (opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+    return CompositeColorParams(
+        dimmedRgb = dimmedRgb,
+        opaqueVertexColor = (-0x1000000) or dimmedRgb,
+        paintAlpha = paintAlpha,
+    )
+}
+
+/**
+ * 宽弹幕画布裁剪平移切片计划（纯函数，可用于 JVM 单测校验边界与 1px 内侧防缝重叠）。
+ */
+internal data class AtlasTileSliceSpec(
+    val tileIndex: Int,
+    val sliceStartX: Int,
+    val drawWidth: Int,
+    val leftOverlap: Int,
+    val allocWidth: Int,
+)
+
+internal fun planAtlasTileSlices(totalWidth: Int, pageSize: Int): List<AtlasTileSliceSpec> {
+    val maxTileWidth = (pageSize - AndroidAtlasDanmakuEngine.ATLAS_TILE_MARGIN).coerceAtLeast(32)
+    if (totalWidth <= maxTileWidth) {
+        return listOf(
+            AtlasTileSliceSpec(
+                tileIndex = 0,
+                sliceStartX = 0,
+                drawWidth = totalWidth,
+                leftOverlap = 0,
+                allocWidth = totalWidth,
+            ),
+        )
+    }
+    val sliceCount = ceil(totalWidth.toDouble() / maxTileWidth.toDouble()).toInt()
+    val result = ArrayList<AtlasTileSliceSpec>(sliceCount)
+    for (k in 0 until sliceCount) {
+        val start = k * maxTileWidth
+        val end = minOf(totalWidth, start + maxTileWidth)
+        val drawW = end - start
+        val leftOverlap = if (k > 0) 1 else 0
+        val rightOverlap = if (k < sliceCount - 1) 1 else 0
+        result.add(
+            AtlasTileSliceSpec(
+                tileIndex = k,
+                sliceStartX = start,
+                drawWidth = drawW,
+                leftOverlap = leftOverlap,
+                allocWidth = drawW + leftOverlap + rightOverlap,
+            ),
+        )
+    }
+    return result
+}
 
 /**
  * Android Atlas 批渲染弹幕内核。
- * 在 2.7GB 内存的 Android TV 上支持通过 maxPages=4（16MiB 像素预算）限制内存，
- * 手机端保留 maxPages=8（32MiB 像素预算）。
+ * - 32 位 / TV / 受限内存设备：1024×4（16 MiB 像素预算）；
+ * - 64 位非受限内存手机：2048×2（32 MiB 封顶，杜绝 128 MiB 回归，超宽弹幕采用整串画布裁剪平移切片）。
  */
 internal class AndroidAtlasDanmakuEngine(
     private val pageSize: Int = DEFAULT_PAGE_SIZE,
     private val maxPages: Int = DEFAULT_MAX_PAGES,
     private val cacheMax: Int = DEFAULT_CACHE_MAX,
-) : BaseDanmakuEngine() {
+    isTv: Boolean = false,
+) : BaseDanmakuEngine(isTv = isTv) {
 
     private data class CacheKey(
         val text: String,
         val fontBits: Int,
         val strokeBits: Int,
+        val bold: Boolean,
+        val tileIndex: Int = 0,
     )
 
     private data class TextMetrics(
@@ -54,6 +141,18 @@ internal class AndroidAtlasDanmakuEngine(
         val width: Int,
         val height: Int,
         var activeUsers: Int = 0,
+    )
+
+    private data class AtlasTile(
+        val region: AtlasRegion,
+        val offsetX: Int,
+        val drawWidth: Int,
+        val uvLeftOffset: Int,
+    )
+
+    private data class TiledAtlasPayload(
+        val tiles: List<AtlasTile>,
+        val metrics: TextMetrics,
     )
 
     private data class DirectTextPayload(val metrics: TextMetrics)
@@ -83,6 +182,8 @@ internal class AndroidAtlasDanmakuEngine(
 
     internal val cachedRegionCount: Int get() = cache.size
     internal val atlasPageCount: Int get() = pages.size
+    internal val configuredPageSize: Int get() = pageSize
+    internal val configuredMaxPages: Int get() = maxPages
     internal val residentKeyTotal: Int get() = pages.sumOf { it.residentKeys.size }
     internal val atlasPixelBytes: Long get() = pages.size.toLong() * pageSize * pageSize * BYTES_PER_PIXEL
     internal val vertexCapacity: Int get() = vertexBatch.capacity
@@ -113,7 +214,7 @@ internal class AndroidAtlasDanmakuEngine(
 
     override fun onEntriesReplaced() = releaseAtlas()
 
-    // TV 密度归一化或字号倍率变化时释放旧字形页，避免 4 页 16MiB 池残留旧尺寸废字形
+    // 密度、字号、描边或粗体变化时释放旧字形页，避免图集池残留废字形
     override fun onFontScaleChanged() = releaseAtlas()
 
     override fun onDispose() {
@@ -133,8 +234,11 @@ internal class AndroidAtlasDanmakuEngine(
     }
 
     override fun onActiveRemoved(item: ActiveDanmaku) {
-        (item.payload as? AtlasRegion)?.let { region ->
-            region.activeUsers = (region.activeUsers - 1).coerceAtLeast(0)
+        when (val payload = item.payload) {
+            is AtlasRegion -> payload.activeUsers = (payload.activeUsers - 1).coerceAtLeast(0)
+            is TiledAtlasPayload -> payload.tiles.forEach { tile ->
+                tile.region.activeUsers = (tile.region.activeUsers - 1).coerceAtLeast(0)
+            }
         }
     }
 
@@ -152,8 +256,9 @@ internal class AndroidAtlasDanmakuEngine(
 
     override fun shouldDeferActivation(entry: DanmakuEntry): Boolean {
         if (rasterMissesThisFrame < MAX_RASTER_MISSES_PER_FRAME) return false
-        val fontPx = effectiveFontSp() * fontScalePx
-        val key = CacheKey(entry.text, fontPx.toRawBits(), config.strokeWidth.toRawBits())
+        val fontPx = effectiveFontSp(lastScreenW, lastScreenH) * fontScalePx
+        val strokePx = effectiveStrokePx(fontPx)
+        val key = CacheKey(entry.text, fontPx.toRawBits(), strokePx.toRawBits(), config.bold, tileIndex = 0)
         return !cache.containsKey(key)
     }
 
@@ -161,10 +266,21 @@ internal class AndroidAtlasDanmakuEngine(
 
     override fun activate(e: DanmakuEntry, posSec: Double, screenW: Float, baseSpeed: Float): Boolean {
         if (e.text.isEmpty()) return false
-        val fontPx = effectiveFontSp() * fontScalePx
-        val key = CacheKey(e.text, fontPx.toRawBits(), config.strokeWidth.toRawBits())
-        val cached = cache[key]
-        val metrics = cached?.let { TextMetrics(it.width, it.height, 0) } ?: measure(key)
+        val fontPx = effectiveFontSp(screenW, lastScreenH) * fontScalePx
+        val strokePx = effectiveStrokePx(fontPx)
+        val fontBits = fontPx.toRawBits()
+        val strokeBits = strokePx.toRawBits()
+        val bold = config.bold
+        val baseKey = CacheKey(e.text, fontBits, strokeBits, bold, tileIndex = 0)
+        val cachedSingle = cache[baseKey]
+        val maxTileWidth = (pageSize - ATLAS_TILE_MARGIN).coerceAtLeast(32)
+        val metrics = if (cachedSingle != null && cachedSingle.width <= maxTileWidth &&
+            !cache.containsKey(baseKey.copy(tileIndex = 1))
+        ) {
+            TextMetrics(cachedSingle.width, cachedSingle.height, ceil(strokePx).toInt() + 1)
+        } else {
+            measure(baseKey)
+        }
         if (metrics.width <= 0 || metrics.height <= 0) return false
         val width = metrics.width.toFloat()
         val lane = when (e.mode) {
@@ -175,19 +291,29 @@ internal class AndroidAtlasDanmakuEngine(
         }
         if (lane < 0) return false
 
-        val region = cached ?: run {
-            rasterMissesThisFrame++
-            ensureRegion(key, metrics)
-        }
-        val payload: Any = region?.also { it.activeUsers++ } ?: DirectTextPayload(metrics).also {
-            atlasInsertionFailureCount++
+        val payload: Any = if (metrics.height + ATLAS_GUTTER * 2 > pageSize) {
+            DirectTextPayload(metrics).also { atlasInsertionFailureCount++ }
+        } else if (metrics.width <= maxTileWidth) {
+            val region = cachedSingle ?: run {
+                rasterMissesThisFrame++
+                ensureRegion(baseKey, metrics, sliceStartX = 0, leftOverlap = 0)
+            }
+            region?.also { it.activeUsers++ } ?: DirectTextPayload(metrics).also {
+                atlasInsertionFailureCount++
+            }
+        } else {
+            acquireTiledPayload(e.text, fontBits, strokeBits, bold, metrics)
+                ?: DirectTextPayload(metrics).also { atlasInsertionFailureCount++ }
         }
 
         when (e.mode) {
-            DanmakuMode.SCROLL -> scrollAllocator.occupy(lane, e.timeSec, width)
+            DanmakuMode.SCROLL -> scrollAllocator.occupy(lane, e.timeSec, width + scrollGapPx(fontPx))
             DanmakuMode.TOP -> topAllocator.occupy(lane, e.timeSec, FIXED_DURATION)
             DanmakuMode.BOTTOM -> bottomAllocator.occupy(lane, e.timeSec, FIXED_DURATION)
-            else -> return false
+            else -> {
+                releasePayloadUsers(payload)
+                return false
+            }
         }
 
         val x = if (e.mode == DanmakuMode.TOP || e.mode == DanmakuMode.BOTTOM) {
@@ -199,64 +325,166 @@ internal class AndroidAtlasDanmakuEngine(
         return true
     }
 
-    override fun draw(scope: DrawScope) {
-        lastDrawBatchCount = 0
-        lastDrawQuadCount = 0
-        if (active.isEmpty()) return
-        val screenHeight = scope.size.height
-        scope.drawIntoCanvas { composeCanvas ->
-            val nativeCanvas = composeCanvas.nativeCanvas
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && nativeCanvas.isHardwareAccelerated) {
-                drawVertexBatches(nativeCanvas, screenHeight)
-            } else {
-                drawBitmapFallback(nativeCanvas, screenHeight)
+    private fun releasePayloadUsers(payload: Any) {
+        when (payload) {
+            is AtlasRegion -> payload.activeUsers = (payload.activeUsers - 1).coerceAtLeast(0)
+            is TiledAtlasPayload -> payload.tiles.forEach {
+                it.region.activeUsers = (it.region.activeUsers - 1).coerceAtLeast(0)
             }
         }
     }
 
-    private fun drawVertexBatches(canvas: AndroidCanvas, screenHeight: Float) {
+    /**
+     * 超长弹幕整串画布裁剪平移切片分配：
+     * - 绝不切碎 UTF-16 代理对或字形连字；
+     * - 每片分配成功即立刻递增 `activeUsers++` 防止后续分片误驱逐同条前置分片；
+     * - 任一分片分配失败时全量回滚 `0..k-1` 的 `activeUsers--`，杜绝永久槽位泄漏。
+     */
+    private fun acquireTiledPayload(
+        text: String,
+        fontBits: Int,
+        strokeBits: Int,
+        bold: Boolean,
+        metrics: TextMetrics,
+    ): TiledAtlasPayload? {
+        val specs = planAtlasTileSlices(metrics.width, pageSize)
+        if (specs.size > MAX_TILES_PER_DANMAKU) return null
+        val acquired = ArrayList<AtlasTile>(specs.size)
+        for (spec in specs) {
+            val tileKey = CacheKey(text, fontBits, strokeBits, bold, tileIndex = spec.tileIndex)
+            val region = cache[tileKey] ?: run {
+                rasterMissesThisFrame++
+                ensureRegion(
+                    key = tileKey,
+                    metrics = TextMetrics(spec.allocWidth, metrics.height, metrics.padding),
+                    sliceStartX = spec.sliceStartX,
+                    leftOverlap = spec.leftOverlap,
+                )
+            }
+            if (region == null) {
+                for (prev in acquired) {
+                    prev.region.activeUsers = (prev.region.activeUsers - 1).coerceAtLeast(0)
+                }
+                return null
+            }
+            region.activeUsers++
+            acquired.add(
+                AtlasTile(
+                    region = region,
+                    offsetX = spec.sliceStartX,
+                    drawWidth = spec.drawWidth,
+                    uvLeftOffset = spec.leftOverlap,
+                ),
+            )
+        }
+        return TiledAtlasPayload(acquired, metrics)
+    }
+
+    override fun draw(scope: DrawScope) {
+        lastDrawBatchCount = 0
+        lastDrawQuadCount = 0
+        if (active.isEmpty()) return
+        val paintAlpha = (config.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        if (paintAlpha == 0) return
+        drawPaint.alpha = paintAlpha
+        val screenHeight = scope.size.height
+        val brightness = overlayBrightness
+        scope.drawIntoCanvas { composeCanvas ->
+            val nativeCanvas = composeCanvas.nativeCanvas
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && nativeCanvas.isHardwareAccelerated) {
+                drawVertexBatches(nativeCanvas, screenHeight, brightness, paintAlpha)
+            } else {
+                drawBitmapFallback(nativeCanvas, screenHeight, brightness, paintAlpha)
+            }
+        }
+    }
+
+    private fun drawVertexBatches(
+        canvas: AndroidCanvas,
+        screenHeight: Float,
+        brightness: Float,
+        paintAlpha: Int,
+    ) {
         drawPaint.colorFilter = null
+        drawPaint.alpha = paintAlpha
         vertexBatch.reset()
         var currentPage: AtlasPage? = null
+        val fontPx = effectiveFontSp(lastScreenW, screenHeight) * fontScalePx
+        val closedFallbackPadding = ceil(effectiveStrokePx(fontPx)).toInt() + 1
+
         for (index in active.indices) {
             val item = active[index]
-            val direct = item.payload as? DirectTextPayload
-            if (direct != null) {
-                flushVertexBatch(canvas, currentPage)
-                vertexBatch.reset()
-                currentPage = null
-                val y = laneY(item.entry.mode, item.lane, screenHeight) +
-                    (laneHeight - direct.metrics.height) / 2f
-                drawDirectText(canvas, item, direct.metrics, y)
-                continue
+            val dimmedRgb = applyHdrBrightnessToRgb(item.entry.color, brightness)
+            when (val payload = item.payload) {
+                is DirectTextPayload -> {
+                    flushVertexBatch(canvas, currentPage)
+                    vertexBatch.reset()
+                    currentPage = null
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                        (laneHeight - payload.metrics.height) / 2f
+                    drawDirectText(canvas, item, payload.metrics, y, dimmedRgb, paintAlpha)
+                }
+                is AtlasRegion -> {
+                    if (payload.page.isClosed) {
+                        flushVertexBatch(canvas, currentPage)
+                        vertexBatch.reset()
+                        currentPage = null
+                        val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - payload.height) / 2f
+                        drawDirectText(canvas, item, TextMetrics(payload.width, payload.height, closedFallbackPadding), y, dimmedRgb, paintAlpha)
+                        continue
+                    }
+                    if (currentPage !== payload.page || vertexBatch.quadCount >= MAX_BATCH_QUADS) {
+                        flushVertexBatch(canvas, currentPage)
+                        vertexBatch.reset()
+                        currentPage = payload.page
+                    }
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - payload.height) / 2f
+                    if (!vertexBatch.add(
+                            x = item.x,
+                            y = y,
+                            srcLeft = payload.left,
+                            srcTop = payload.top,
+                            width = payload.width,
+                            height = payload.height,
+                            color = dimmedRgb,
+                        )
+                    ) break
+                    lastDrawQuadCount++
+                }
+                is TiledAtlasPayload -> {
+                    val anyClosed = payload.tiles.any { it.region.page.isClosed }
+                    if (anyClosed) {
+                        flushVertexBatch(canvas, currentPage)
+                        vertexBatch.reset()
+                        currentPage = null
+                        val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                            (laneHeight - payload.metrics.height) / 2f
+                        drawDirectText(canvas, item, payload.metrics, y, dimmedRgb, paintAlpha)
+                        continue
+                    }
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                        (laneHeight - payload.metrics.height) / 2f
+                    for (tile in payload.tiles) {
+                        val region = tile.region
+                        if (currentPage !== region.page || vertexBatch.quadCount >= MAX_BATCH_QUADS) {
+                            flushVertexBatch(canvas, currentPage)
+                            vertexBatch.reset()
+                            currentPage = region.page
+                        }
+                        if (!vertexBatch.add(
+                                x = item.x + tile.offsetX,
+                                y = y,
+                                srcLeft = region.left + tile.uvLeftOffset,
+                                srcTop = region.top,
+                                width = tile.drawWidth,
+                                height = region.height,
+                                color = dimmedRgb,
+                            )
+                        ) break
+                        lastDrawQuadCount++
+                    }
+                }
             }
-            val region = item.payload as? AtlasRegion ?: continue
-            if (region.page.isClosed) {
-                flushVertexBatch(canvas, currentPage)
-                vertexBatch.reset()
-                currentPage = null
-                val padding = ceil(config.strokeWidth.coerceAtLeast(0f)).toInt() + 1
-                val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - region.height) / 2f
-                drawDirectText(canvas, item, TextMetrics(region.width, region.height, padding), y)
-                continue
-            }
-            if (currentPage !== region.page || vertexBatch.quadCount >= MAX_BATCH_QUADS) {
-                flushVertexBatch(canvas, currentPage)
-                vertexBatch.reset()
-                currentPage = region.page
-            }
-            val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - region.height) / 2f
-            if (!vertexBatch.add(
-                    x = item.x,
-                    y = y,
-                    srcLeft = region.left,
-                    srcTop = region.top,
-                    width = region.width,
-                    height = region.height,
-                    color = item.entry.color,
-                )
-            ) break
-            lastDrawQuadCount++
         }
         flushVertexBatch(canvas, currentPage)
     }
@@ -267,70 +495,113 @@ internal class AndroidAtlasDanmakuEngine(
         lastDrawBatchCount++
     }
 
-    private fun drawBitmapFallback(canvas: AndroidCanvas, screenHeight: Float) {
+    private fun drawBitmapFallback(
+        canvas: AndroidCanvas,
+        screenHeight: Float,
+        brightness: Float,
+        paintAlpha: Int,
+    ) {
         drawPaint.shader = null
+        drawPaint.alpha = paintAlpha
+        val fontPx = effectiveFontSp(lastScreenW, screenHeight) * fontScalePx
+        val closedFallbackPadding = ceil(effectiveStrokePx(fontPx)).toInt() + 1
+
         for (index in active.indices) {
             val item = active[index]
-            val direct = item.payload as? DirectTextPayload
-            if (direct != null) {
-                val y = laneY(item.entry.mode, item.lane, screenHeight) +
-                    (laneHeight - direct.metrics.height) / 2f
-                drawDirectText(canvas, item, direct.metrics, y)
-                continue
+            val dimmedRgb = applyHdrBrightnessToRgb(item.entry.color, brightness)
+            when (val payload = item.payload) {
+                is DirectTextPayload -> {
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                        (laneHeight - payload.metrics.height) / 2f
+                    drawDirectText(canvas, item, payload.metrics, y, dimmedRgb, paintAlpha)
+                }
+                is AtlasRegion -> {
+                    if (payload.page.isClosed) {
+                        val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - payload.height) / 2f
+                        drawDirectText(canvas, item, TextMetrics(payload.width, payload.height, closedFallbackPadding), y, dimmedRgb, paintAlpha)
+                        continue
+                    }
+                    bindFallbackColorFilter(dimmedRgb)
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - payload.height) / 2f
+                    srcRect.set(payload.left, payload.top, payload.left + payload.width, payload.top + payload.height)
+                    dstRect.set(item.x, y, item.x + payload.width, y + payload.height)
+                    canvas.drawBitmap(payload.page.bitmap, srcRect, dstRect, drawPaint)
+                    lastDrawBatchCount++
+                    lastDrawQuadCount++
+                }
+                is TiledAtlasPayload -> {
+                    val anyClosed = payload.tiles.any { it.region.page.isClosed }
+                    if (anyClosed) {
+                        val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                            (laneHeight - payload.metrics.height) / 2f
+                        drawDirectText(canvas, item, payload.metrics, y, dimmedRgb, paintAlpha)
+                        continue
+                    }
+                    bindFallbackColorFilter(dimmedRgb)
+                    val y = laneY(item.entry.mode, item.lane, screenHeight) +
+                        (laneHeight - payload.metrics.height) / 2f
+                    for (tile in payload.tiles) {
+                        val region = tile.region
+                        val srcL = region.left + tile.uvLeftOffset
+                        srcRect.set(srcL, region.top, srcL + tile.drawWidth, region.top + region.height)
+                        val dstL = item.x + tile.offsetX
+                        dstRect.set(dstL, y, dstL + tile.drawWidth, y + region.height)
+                        canvas.drawBitmap(region.page.bitmap, srcRect, dstRect, drawPaint)
+                        lastDrawBatchCount++
+                        lastDrawQuadCount++
+                    }
+                }
             }
-            val region = item.payload as? AtlasRegion ?: continue
-            if (region.page.isClosed) {
-                val padding = ceil(config.strokeWidth.coerceAtLeast(0f)).toInt() + 1
-                val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - region.height) / 2f
-                drawDirectText(canvas, item, TextMetrics(region.width, region.height, padding), y)
-                continue
-            }
-            val colorFilter = fallbackColorFilters.getOrPut(item.entry.color) {
-                LightingColorFilter(item.entry.color, 0)
-            }
-            if (drawPaint.colorFilter !== colorFilter) drawPaint.colorFilter = colorFilter
-            val y = laneY(item.entry.mode, item.lane, screenHeight) + (laneHeight - region.height) / 2f
-            srcRect.set(region.left, region.top, region.left + region.width, region.top + region.height)
-            dstRect.set(item.x, y, item.x + region.width, y + region.height)
-            canvas.drawBitmap(region.page.bitmap, srcRect, dstRect, drawPaint)
-            lastDrawBatchCount++
-            lastDrawQuadCount++
         }
     }
 
-    private fun drawDirectText(canvas: AndroidCanvas, item: ActiveDanmaku, metrics: TextMetrics, y: Float) {
-        val fontPx = effectiveFontSp() * fontScalePx
-        val strokePx = config.strokeWidth.coerceAtLeast(0f)
+    private fun bindFallbackColorFilter(dimmedRgb: Int) {
+        val colorFilter = fallbackColorFilters.getOrPut(dimmedRgb) {
+            LightingColorFilter(dimmedRgb, 0)
+        }
+        if (drawPaint.colorFilter !== colorFilter) drawPaint.colorFilter = colorFilter
+    }
+
+    private fun drawDirectText(
+        canvas: AndroidCanvas,
+        item: ActiveDanmaku,
+        metrics: TextMetrics,
+        y: Float,
+        dimmedRgb: Int,
+        paintAlpha: Int,
+    ) {
+        val fontPx = effectiveFontSp(lastScreenW, lastScreenH) * fontScalePx
+        val strokePx = effectiveStrokePx(fontPx)
         directTextPaint.textSize = fontPx
+        directTextPaint.typeface = if (config.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         val ascent = -ceil(directTextPaint.ascent().toDouble()).toInt()
         val baseline = y + metrics.padding + ascent
         val textX = item.x + metrics.padding
         if (strokePx > 0f) {
             directTextPaint.style = Paint.Style.STROKE
             directTextPaint.strokeWidth = strokePx
-            directTextPaint.color = android.graphics.Color.BLACK
+            directTextPaint.color = (paintAlpha shl 24)
             canvas.drawText(item.entry.text, textX, baseline, directTextPaint)
         }
         directTextPaint.style = Paint.Style.FILL
-        directTextPaint.color = rgbToAndroid(item.entry.color)
+        directTextPaint.color = (paintAlpha shl 24) or (dimmedRgb and 0x00FFFFFF)
         canvas.drawText(item.entry.text, textX, baseline, directTextPaint)
         directTextFallbackCount++
         lastDrawBatchCount++
         lastDrawQuadCount++
     }
 
-    private fun rgbToAndroid(rgb: Int): Int = android.graphics.Color.rgb(
-        (rgb shr 16) and 0xFF,
-        (rgb shr 8) and 0xFF,
-        rgb and 0xFF,
-    )
-
-    private fun ensureRegion(key: CacheKey, metrics: TextMetrics): AtlasRegion? {
+    private fun ensureRegion(
+        key: CacheKey,
+        metrics: TextMetrics,
+        sliceStartX: Int,
+        leftOverlap: Int,
+    ): AtlasRegion? {
         if (metrics.width + ATLAS_GUTTER * 2 > pageSize || metrics.height + ATLAS_GUTTER * 2 > pageSize) {
             return null
         }
 
-        if (cache.size < cacheMax) insertDirect(key, metrics)?.let { return it }
+        if (cache.size < cacheMax) insertDirect(key, metrics, sliceStartX, leftOverlap)?.let { return it }
 
         var removed = 0
         var scanned = 0
@@ -345,14 +616,19 @@ internal class AndroidAtlasDanmakuEngine(
             iterator.remove()
             removed++
             evictionCount++
-            if (cache.size < cacheMax) insertDirect(key, metrics)?.let { return it }
+            if (cache.size < cacheMax) insertDirect(key, metrics, sliceStartX, leftOverlap)?.let { return it }
         }
         return null
     }
 
-    private fun insertDirect(key: CacheKey, metrics: TextMetrics): AtlasRegion? {
+    private fun insertDirect(
+        key: CacheKey,
+        metrics: TextMetrics,
+        sliceStartX: Int,
+        leftOverlap: Int,
+    ): AtlasRegion? {
         pages.forEach { page ->
-            page.add(key, metrics)?.let { region ->
+            page.add(key, metrics, sliceStartX, leftOverlap)?.let { region ->
                 cache[key] = region
                 page.residentKeys.add(key)
                 rasterCount++
@@ -360,8 +636,9 @@ internal class AndroidAtlasDanmakuEngine(
             }
         }
         if (pages.size >= maxPages) return null
-        val page = AtlasPage(pages.size, pageSize).also(pages::add)
-        val region = page.add(key, metrics) ?: return null
+        val page = AtlasPage.tryCreate(pages.size, pageSize) ?: return null
+        pages.add(page)
+        val region = page.add(key, metrics, sliceStartX, leftOverlap) ?: return null
         cache[key] = region
         page.residentKeys.add(key)
         rasterCount++
@@ -373,6 +650,7 @@ internal class AndroidAtlasDanmakuEngine(
         val strokePx = Float.fromBits(key.strokeBits).coerceAtLeast(0f)
         val padding = ceil(strokePx).toInt() + 1
         measurePaint.textSize = fontPx
+        measurePaint.typeface = if (key.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         val ascent = -ceil(measurePaint.ascent().toDouble()).toInt()
         val descent = ceil(measurePaint.descent().toDouble()).toInt()
         val width = (ceil(measurePaint.measureText(key.text).toDouble()).toInt() + padding * 2).coerceAtLeast(1)
@@ -392,11 +670,11 @@ internal class AndroidAtlasDanmakuEngine(
         atlasInsertionFailureCount = 0
     }
 
-    private class AtlasPage(
+    private class AtlasPage private constructor(
         val index: Int,
         private val size: Int,
+        val bitmap: Bitmap,
     ) {
-        val bitmap: Bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { it.eraseColor(0) }
         private val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         private val canvas = AndroidCanvas(bitmap)
         private val holes = IntArray(MAX_HOLES_PER_PAGE * HOLE_COMPONENTS)
@@ -418,14 +696,19 @@ internal class AndroidAtlasDanmakuEngine(
         }
         private val eraserPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
 
-        fun add(key: CacheKey, metrics: TextMetrics): AtlasRegion? {
+        fun add(
+            key: CacheKey,
+            metrics: TextMetrics,
+            sliceStartX: Int,
+            leftOverlap: Int,
+        ): AtlasRegion? {
             check(!closed) { "atlas page 已关闭" }
             val packedWidth = metrics.width + ATLAS_GUTTER
             val packedHeight = metrics.height + ATLAS_GUTTER
             if (packedWidth + ATLAS_GUTTER > size || packedHeight + ATLAS_GUTTER > size) return null
             if (allocateHole(packedWidth, packedHeight)) {
                 val region = AtlasRegion(this, allocatedHoleLeft, allocatedHoleTop, metrics.width, metrics.height)
-                drawText(key, metrics, region)
+                drawText(key, metrics, region, sliceStartX, leftOverlap)
                 return region
             }
             if (cursorX + packedWidth > size) {
@@ -435,7 +718,7 @@ internal class AndroidAtlasDanmakuEngine(
             }
             if (cursorY + packedHeight > size) return null
             val region = AtlasRegion(this, cursorX, cursorY, metrics.width, metrics.height)
-            drawText(key, metrics, region)
+            drawText(key, metrics, region, sliceStartX, leftOverlap)
             cursorX += packedWidth
             rowHeight = maxOf(rowHeight, packedHeight)
             return region
@@ -548,13 +831,30 @@ internal class AndroidAtlasDanmakuEngine(
             drawAndroidAtlasVertices(target, shader, batch, paint)
         }
 
-        private fun drawText(key: CacheKey, metrics: TextMetrics, region: AtlasRegion) {
+        private fun drawText(
+            key: CacheKey,
+            metrics: TextMetrics,
+            region: AtlasRegion,
+            sliceStartX: Int,
+            leftOverlap: Int,
+        ) {
             val fontPx = Float.fromBits(key.fontBits)
             val strokePx = Float.fromBits(key.strokeBits).coerceAtLeast(0f)
             textPaint.textSize = fontPx
+            textPaint.typeface = if (key.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             val ascent = -ceil(textPaint.ascent().toDouble()).toInt()
             val baseline = (region.top + metrics.padding + ascent).toFloat()
-            val textX = (region.left + metrics.padding).toFloat()
+            val textX = (region.left + leftOverlap + metrics.padding - sliceStartX).toFloat()
+            val needsClip = sliceStartX > 0 || leftOverlap > 0 || key.tileIndex > 0
+            if (needsClip) {
+                canvas.save()
+                canvas.clipRect(
+                    region.left,
+                    region.top,
+                    region.left + region.width,
+                    region.top + region.height,
+                )
+            }
             if (strokePx > 0f) {
                 textPaint.style = Paint.Style.STROKE
                 textPaint.strokeWidth = strokePx
@@ -564,12 +864,29 @@ internal class AndroidAtlasDanmakuEngine(
             textPaint.style = Paint.Style.FILL
             textPaint.color = android.graphics.Color.WHITE
             canvas.drawText(key.text, textX, baseline, textPaint)
+            if (needsClip) {
+                canvas.restore()
+            }
         }
 
         fun close() {
             if (closed) return
             closed = true
             if (!bitmap.isRecycled) bitmap.recycle()
+        }
+
+        companion object {
+            fun tryCreate(index: Int, size: Int): AtlasPage? = try {
+                val bmp: Bitmap? = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                if (bmp == null) {
+                    null
+                } else {
+                    bmp.eraseColor(0)
+                    AtlasPage(index, size, bmp)
+                }
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
@@ -589,6 +906,8 @@ internal class AndroidAtlasDanmakuEngine(
         private const val HOLE_COMPONENTS = 4
         private const val MAX_BATCH_QUADS = BaseDanmakuEngine.MAX_ON_SCREEN_HARD_LIMIT
         private const val ATLAS_GUTTER = 1
+        const val ATLAS_TILE_MARGIN = 8
+        private const val MAX_TILES_PER_DANMAKU = 16
         private const val BYTES_PER_PIXEL = 4L
 
         private val instancesLock = Any()

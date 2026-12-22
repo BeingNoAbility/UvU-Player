@@ -129,7 +129,15 @@ class PlayerSessionViewModel(
     val pickLocalFileRequests: SharedFlow<PickLocalFileRequest> = _pickLocalFileRequests.asSharedFlow()
 
     private val playbackSnapshotFlow = MutableStateFlow(PlaybackStatusSnapshot())
+    private val _overlayBrightness = MutableStateFlow(1.0f)
     private val zoomThrottle = VideoZoomThrottleState()
+
+    fun updateEffectiveOverlayBrightness(value: Float) {
+        val clamped = value.coerceIn(0.4f, 1.0f)
+        if (_overlayBrightness.value != clamped) {
+            _overlayBrightness.value = clamped
+        }
+    }
 
     internal val audioFocusController = AudioFocusController(
         context = appContext,
@@ -270,12 +278,16 @@ class PlayerSessionViewModel(
             val hadNonZeroZoom = zoomThrottle.currentZoom != 0f
             zoomThrottle.reset()
             _uiState.update { PlayerSessionUiState.forNewEpisode(request, requestId, latestSettings, it.toastMessage) }
+            // 每集独立创建兄弟文件名流，杜绝跨集复用导致旧集补建队列串入新集
+            val episodeSiblingNamesFlow = MutableStateFlow(EpisodeLoader.extractExtensionSiblingNames(request.queue))
 
             val startedEpisode = episodeLoader.executeEpisodePipeline(
                 scope = viewModelScope,
                 request = request,
                 settings = latestSettings,
                 hadNonZeroZoom = hadNonZeroZoom,
+                siblingFileNamesFlow = episodeSiblingNamesFlow.asStateFlow(),
+                overlayBrightnessFlow = _overlayBrightness.asStateFlow(),
                 isRequestActive = { activeLoadRequestId == requestId },
                 playbackSnapshotFlow = playbackSnapshotFlow.asStateFlow(),
                 seekEvents = _seekEvents.asSharedFlow(),
@@ -309,7 +321,7 @@ class PlayerSessionViewModel(
                 explicitResumeMs = explicitResumeMs,
             )
             if (startedEpisode != null && activeLoadRequestId == requestId) {
-                startPostResumeTasks(requestId, startedEpisode.first, startedEpisode.second)
+                startPostResumeTasks(requestId, startedEpisode.first, startedEpisode.second, episodeSiblingNamesFlow)
             }
         }
     }
@@ -878,7 +890,12 @@ class PlayerSessionViewModel(
         )
     }
 
-    private fun startPostResumeTasks(requestId: Long, episode: ActiveEpisodeSnapshot, prepared: PreparedEpisodeInfo) {
+    private fun startPostResumeTasks(
+        requestId: Long,
+        episode: ActiveEpisodeSnapshot,
+        prepared: PreparedEpisodeInfo,
+        episodeSiblingNamesFlow: MutableStateFlow<List<String>>,
+    ) {
         periodicSaveJob?.cancel()
         periodicSaveJob = progressCoordinator.launchPeriodicPersistence(
             viewModelScope, episode, { activeLoadRequestId == requestId }, engine, appLogger,
@@ -926,6 +943,7 @@ class PlayerSessionViewModel(
                             currentRequest = state.currentRequest?.copy(queue = rebuilt),
                         )
                     }
+                    episodeSiblingNamesFlow.value = EpisodeLoader.extractExtensionSiblingNames(rebuilt)
                     onQueueSelectionCommitted?.invoke(rebuilt.currentIndex, rebuilt)
                 }
             }

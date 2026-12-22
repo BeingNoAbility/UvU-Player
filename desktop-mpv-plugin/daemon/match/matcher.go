@@ -1,6 +1,8 @@
 package match
 
 import (
+	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -21,17 +23,34 @@ type Episode struct {
 	EpisodeTitle  string
 }
 
+type DandanMatchCandidate struct {
+	EpisodeID    int64
+	AnimeID      int64
+	AnimeTitle   string
+	EpisodeTitle string
+	Type         string
+	Shift        int
+}
+
+type AnimeSearchSelection struct {
+	Anime     Anime
+	Ambiguous bool
+}
+
 var (
 	reSeasonNamed     = regexp.MustCompile(`(?i)\bseason\s*[-_. ]*(\d{1,2})\b`)
 	reSeasonOrdinal   = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b`)
 	reSeasonDelimS    = regexp.MustCompile(`(?i)(?:^|[\s._-])s(\d{1,2})(?:$|[\s._-])`)
 	reSeasonCjkDigit  = regexp.MustCompile(`第\s*(\d{1,2})\s*[季期]`)
+	reSeasonBareQi    = regexp.MustCompile(`(?:^|[\s\p{Han}\p{Hiragana}\p{Katakana}._-])(\d{1,2})\s*期`)
 	reSeasonCjkWord   = regexp.MustCompile(`第\s*([一二三四五六七八九十两]{1,3})\s*[季期]`)
 	reSeasonWordS     = regexp.MustCompile(`(?i)\bs\s*(\d{1,2})\b`)
+	reSeasonRoman     = regexp.MustCompile(`(?:^|[\s._\-:：/])(II|III|IV)(?:$|[\s._\-:：/\[【(（])`)
+	rePartBeforeRoman = regexp.MustCompile(`(?i)(?:part|cour)\s*$`)
 )
 
 func ExtractExplicitSeason(title string) *int {
-	for _, re := range []*regexp.Regexp{reSeasonNamed, reSeasonOrdinal, reSeasonDelimS, reSeasonCjkDigit} {
+	for _, re := range []*regexp.Regexp{reSeasonNamed, reSeasonOrdinal, reSeasonDelimS, reSeasonCjkDigit, reSeasonBareQi} {
 		if m := re.FindStringSubmatch(title); len(m) >= 2 {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 				return &n
@@ -46,6 +65,35 @@ func ExtractExplicitSeason(title string) *int {
 	if m := reSeasonWordS.FindStringSubmatch(title); len(m) >= 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 			return &n
+		}
+	}
+	for _, r := range title {
+		switch r {
+		case '\u2161':
+			v := 2
+			return &v
+		case '\u2162':
+			v := 3
+			return &v
+		case '\u2163':
+			v := 4
+			return &v
+		}
+	}
+	if loc := reSeasonRoman.FindStringSubmatchIndex(title); loc != nil {
+		before := title[:loc[0]]
+		if !rePartBeforeRoman.MatchString(before) {
+			switch title[loc[2]:loc[3]] {
+			case "II":
+				v := 2
+				return &v
+			case "III":
+				v := 3
+				return &v
+			case "IV":
+				v := 4
+				return &v
+			}
 		}
 	}
 	return nil
@@ -115,6 +163,94 @@ func parseChineseSeason(value string) *int {
 	return nil
 }
 
+func isMovieAnimeTitle(title, typ string) bool {
+	t := strings.ToLower(extract.FoldCjkVariants(title))
+	return strings.EqualFold(typ, "movie") || strings.Contains(t, "剧场版") || strings.Contains(t, "movie")
+}
+
+func scoreDandanAnime(
+	title, typ, normQuery string,
+	seasonHint, partHint *int,
+	normArc string,
+	mediaFormHint extract.MediaFormHint,
+) int {
+	score := 0
+	normTitle := extract.NormalizeForMatch(title)
+	if normQuery != "" && normTitle != "" {
+		switch {
+		case normTitle == normQuery:
+			score += 100
+		case strings.Contains(normTitle, normQuery):
+			score += 55
+		case len([]rune(normTitle)) >= 2 && strings.Contains(normQuery, normTitle):
+			score += 35
+		default:
+			setA := make(map[rune]struct{})
+			for _, r := range normQuery {
+				setA[r] = struct{}{}
+			}
+			setB := make(map[rune]struct{})
+			for _, r := range normTitle {
+				setB[r] = struct{}{}
+			}
+			common := 0
+			for r := range setA {
+				if _, ok := setB[r]; ok {
+					common++
+				}
+			}
+			denom := len(setA)
+			if len(setB) < denom {
+				denom = len(setB)
+			}
+			if denom < 1 {
+				denom = 1
+			}
+			score += int(math.Round((float64(common) / float64(denom)) * 35.0))
+		}
+	}
+	if normArc != "" && strings.Contains(normTitle, normArc) {
+		score += 65
+	}
+	candSeason := ExtractExplicitSeason(title)
+	if seasonHint != nil {
+		if candSeason != nil && *candSeason == *seasonHint {
+			score += 80
+		} else if *seasonHint == 1 && candSeason == nil {
+			score += 30
+		} else if candSeason != nil && *candSeason != *seasonHint {
+			score -= 45
+		}
+	} else if candSeason == nil {
+		score += 15
+	}
+	if partHint != nil {
+		candPart := extract.ExtractPartHint(title)
+		if candPart != nil && *candPart == *partHint {
+			score += 45
+		} else if candPart != nil && *candPart != *partHint {
+			score -= 30
+		}
+	}
+	isMovie := isMovieAnimeTitle(title, typ)
+	isTv := strings.EqualFold(typ, "tvseries") || strings.EqualFold(typ, "web")
+	if mediaFormHint == extract.FormMovie {
+		if isMovie {
+			score += 50
+		} else if isTv {
+			score -= 25
+		}
+	} else {
+		if isTv {
+			score += 20
+		}
+		if isMovie {
+			score -= 30
+		}
+	}
+	return score
+}
+
 // SelectAnimeForFileNameSearch mirrors Kotlin DanmakuMatcher.selectAnimeForFileNameSearch.
 func SelectAnimeForFileNameSearch(animes []Anime, season *int) *Anime {
 	return SelectAnimeForFileNameSearchWithHints(animes, season, nil, extract.FormUnknown)
@@ -126,6 +262,22 @@ func SelectAnimeForFileNameSearchWithHints(
 	arcSubtitle *string,
 	mediaFormHint extract.MediaFormHint,
 ) *Anime {
+	sel := SelectAnimeForFileNameSearchDetailed(animes, season, arcSubtitle, mediaFormHint, "", nil)
+	if sel == nil {
+		return nil
+	}
+	a := sel.Anime
+	return &a
+}
+
+func SelectAnimeForFileNameSearchDetailed(
+	animes []Anime,
+	season *int,
+	arcSubtitle *string,
+	mediaFormHint extract.MediaFormHint,
+	queryTitle string,
+	partHint *int,
+) *AnimeSearchSelection {
 	valid := make([]Anime, 0, len(animes))
 	for _, a := range animes {
 		if a.AnimeID > 0 {
@@ -135,8 +287,12 @@ func SelectAnimeForFileNameSearchWithHints(
 	if len(valid) == 0 {
 		return nil
 	}
+	if len(valid) == 1 {
+		return &AnimeSearchSelection{Anime: valid[0], Ambiguous: false}
+	}
+	normArc := ""
 	if arcSubtitle != nil {
-		normArc := extract.NormalizeForMatch(*arcSubtitle)
+		normArc = extract.NormalizeForMatch(*arcSubtitle)
 		if normArc != "" {
 			var arcMatches []Anime
 			for _, a := range valid {
@@ -145,27 +301,140 @@ func SelectAnimeForFileNameSearchWithHints(
 				}
 			}
 			if len(arcMatches) == 1 {
-				return &arcMatches[0]
+				return &AnimeSearchSelection{Anime: arcMatches[0], Ambiguous: false}
 			}
 		}
 	}
 	if mediaFormHint == extract.FormMovie {
 		var movieMatches []Anime
 		for _, a := range valid {
-			t := strings.ToLower(extract.FoldCjkVariants(a.AnimeTitle))
-			if strings.EqualFold(a.Type, "movie") || strings.Contains(t, "剧场版") || strings.Contains(t, "movie") {
+			if isMovieAnimeTitle(a.AnimeTitle, a.Type) {
 				movieMatches = append(movieMatches, a)
 			}
 		}
 		if len(movieMatches) == 1 {
-			return &movieMatches[0]
+			return &AnimeSearchSelection{Anime: movieMatches[0], Ambiguous: false}
 		}
 	}
 	if selected := SelectAnimeForSeason(valid, season); selected != nil {
-		return selected
+		return &AnimeSearchSelection{Anime: *selected, Ambiguous: false}
 	}
-	first := valid[0]
-	return &first
+
+	normQuery := extract.NormalizeForMatch(queryTitle)
+	type scoredAnime struct {
+		anime Anime
+		score int
+	}
+	scored := make([]scoredAnime, len(valid))
+	for i, cand := range valid {
+		scored[i] = scoredAnime{
+			anime: cand,
+			score: scoreDandanAnime(cand.AnimeTitle, cand.Type, normQuery, season, partHint, normArc, mediaFormHint),
+		}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		return scored[i].score > scored[j].score
+	})
+	ambiguous := (scored[0].score - scored[1].score) < 25
+	return &AnimeSearchSelection{Anime: scored[0].anime, Ambiguous: ambiguous}
+}
+
+// DisambiguateDandanMatches mirrors Kotlin DanmakuMatcher.disambiguateDandanMatches.
+func DisambiguateDandanMatches(
+	matches []DandanMatchCandidate,
+	fileName string,
+	signals *extract.MediaIdentitySignals,
+	seasonHint, episodeHint *int,
+) *DandanMatchCandidate {
+	var valid []DandanMatchCandidate
+	for _, m := range matches {
+		if m.EpisodeID > 0 && m.AnimeID > 0 {
+			valid = append(valid, m)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	refTitle := ""
+	if signals != nil && strings.TrimSpace(signals.SeriesRoot) != "" {
+		refTitle = signals.SeriesRoot
+	} else if signals != nil && len(signals.QueryCandidates) > 0 && strings.TrimSpace(signals.QueryCandidates[0]) != "" {
+		refTitle = signals.QueryCandidates[0]
+	} else {
+		refTitle = extract.CleanSearchKeyword(fileName)
+	}
+	normRef := extract.NormalizeForMatch(refTitle)
+	if normRef == "" {
+		return nil
+	}
+	effSeason := seasonHint
+	if effSeason == nil && signals != nil {
+		effSeason = signals.SeasonHint
+	}
+	if effSeason == nil {
+		effSeason = extract.ExtractSeason(fileName)
+	}
+	effEp := episodeHint
+	if effEp == nil && signals != nil {
+		effEp = signals.EpisodeHint
+	}
+	normArc := ""
+	mediaForm := extract.FormUnknown
+	var partHint *int
+	var isSpecial bool
+	var specialIdx *int
+	var epDec *float64
+	if signals != nil {
+		if signals.ArcSubtitle != nil {
+			normArc = extract.NormalizeForMatch(*signals.ArcSubtitle)
+		}
+		mediaForm = signals.MediaFormHint
+		partHint = signals.PartHint
+		isSpecial = signals.IsSpecial
+		specialIdx = signals.SpecialIndex
+		epDec = signals.EpisodeDecimalHint
+	}
+
+	type scoredMatch struct {
+		cand  DandanMatchCandidate
+		score int
+	}
+	scored := make([]scoredMatch, len(valid))
+	for i, cand := range valid {
+		s := scoreDandanAnime(cand.AnimeTitle, cand.Type, normRef, effSeason, partHint, normArc, mediaForm)
+		switch {
+		case isSpecial && specialIdx != nil:
+			if sp := extract.ExtractSpecialInfo(cand.EpisodeTitle); sp != nil && sp.Index == *specialIdx {
+				s += 55
+			} else {
+				s -= 40
+			}
+		case epDec != nil:
+			if cd := extract.ExtractFractionalEpisode(cand.EpisodeTitle); cd != nil && math.Abs(*cd-*epDec) < 1e-6 {
+				s += 55
+			} else {
+				s -= 40
+			}
+		case effEp != nil:
+			if ce := extract.ExtractEpisode(cand.EpisodeTitle); ce != nil && *ce == *effEp {
+				s += 55
+			} else if ce != nil && *ce != *effEp {
+				s -= 45
+			}
+		}
+		scored[i] = scoredMatch{cand: cand, score: s}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		return scored[i].score > scored[j].score
+	})
+	if scored[0].score < 100 {
+		return nil
+	}
+	if len(scored) >= 2 && (scored[0].score-scored[1].score) < 40 {
+		return nil
+	}
+	res := scored[0].cand
+	return &res
 }
 
 // SelectAnimeForSeason mirrors Kotlin DanmakuMatcher.selectAnimeForSeason.
@@ -250,6 +519,32 @@ func findByNumber(episodes []Episode, num int) *Episode {
 	return nil
 }
 
+func findSpecialEpisode(episodes []Episode, idx int) *Episode {
+	pat := regexp.MustCompile(fmt.Sprintf(`(?i)^(?:S|SP|OVA|OAD)0*%d$`, idx))
+	for i := range episodes {
+		if episodes[i].EpisodeNumber == nil {
+			continue
+		}
+		raw := strings.TrimSpace(*episodes[i].EpisodeNumber)
+		if raw != "" && pat.MatchString(raw) {
+			return &episodes[i]
+		}
+	}
+	return nil
+}
+
+func findDecimalEpisode(episodes []Episode, target float64) *Episode {
+	for i := range episodes {
+		if episodes[i].EpisodeNumber == nil {
+			continue
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(*episodes[i].EpisodeNumber), 64); err == nil && math.Abs(v-target) < 1e-6 {
+			return &episodes[i]
+		}
+	}
+	return nil
+}
+
 func locateEpisodeByOrdinal(episodes []Episode, ordinal int) *Episode {
 	if ordinal <= 0 {
 		return nil
@@ -289,7 +584,7 @@ func LocateEpisode(
 	allowReverseOffset bool,
 	allowFileNameFallback bool,
 ) *Episode {
-	return LocateEpisodeWithSibling(episodes, fileName, episodeHint, episodeOrdinalHint, bangumiEpisodeOffset, allowReverseOffset, allowFileNameFallback, nil)
+	return LocateEpisodeWithHints(episodes, fileName, episodeHint, episodeOrdinalHint, bangumiEpisodeOffset, allowReverseOffset, allowFileNameFallback, nil, false, nil, nil)
 }
 
 func LocateEpisodeWithSibling(
@@ -302,11 +597,51 @@ func LocateEpisodeWithSibling(
 	allowFileNameFallback bool,
 	siblingMinEpisode *int,
 ) *Episode {
-	if episodeHint != nil {
-		if ep := findByNumber(episodes, *episodeHint); ep != nil {
-			return ep
-		}
+	return LocateEpisodeWithHints(episodes, fileName, episodeHint, episodeOrdinalHint, bangumiEpisodeOffset, allowReverseOffset, allowFileNameFallback, siblingMinEpisode, false, nil, nil)
+}
+
+func LocateEpisodeWithHints(
+	episodes []Episode,
+	fileName string,
+	episodeHint *int,
+	episodeOrdinalHint *int,
+	bangumiEpisodeOffset int64,
+	allowReverseOffset bool,
+	allowFileNameFallback bool,
+	siblingMinEpisode *int,
+	isSpecial bool,
+	specialIndex *int,
+	episodeDecimalHint *float64,
+) *Episode {
+	var fileSpecial *extract.SpecialEpisodeInfo
+	if !isSpecial {
+		fileSpecial = extract.ExtractSpecialInfo(fileName)
 	}
+	effSpecial := isSpecial || (episodeHint == nil && episodeDecimalHint == nil && fileSpecial != nil)
+	effSpecialIdx := specialIndex
+	if effSpecialIdx == nil && fileSpecial != nil {
+		idx := fileSpecial.Index
+		effSpecialIdx = &idx
+	}
+	if effSpecial {
+		if effSpecialIdx == nil || *effSpecialIdx <= 0 {
+			return nil
+		}
+		return findSpecialEpisode(episodes, *effSpecialIdx)
+	}
+
+	effDecimal := episodeDecimalHint
+	if effDecimal == nil && episodeHint == nil {
+		effDecimal = extract.ExtractFractionalEpisode(fileName)
+	}
+	if effDecimal != nil {
+		return findDecimalEpisode(episodes, *effDecimal)
+	}
+
+	if episodeHint != nil && *episodeHint == 0 {
+		return findByNumber(episodes, 0)
+	}
+
 	offset := int(bangumiEpisodeOffset)
 	if int64(offset) == bangumiEpisodeOffset && offset != 0 && episodeHint != nil {
 		seriesNumber := *episodeHint - offset
@@ -314,6 +649,11 @@ func LocateEpisodeWithSibling(
 			if ep := findByNumber(episodes, seriesNumber); ep != nil {
 				return ep
 			}
+		}
+	}
+	if episodeHint != nil {
+		if ep := findByNumber(episodes, *episodeHint); ep != nil {
+			return ep
 		}
 	}
 	if episodeOrdinalHint != nil {
@@ -342,6 +682,9 @@ func LocateEpisodeWithSibling(
 	}
 	epNum := extract.ExtractEpisode(fileName)
 	if epNum != nil {
+		if *epNum == 0 {
+			return findByNumber(episodes, 0)
+		}
 		if ep := findByNumber(episodes, *epNum); ep != nil {
 			return ep
 		}

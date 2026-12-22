@@ -67,9 +67,12 @@ type ManualSearchState struct {
 	Keyword         string
 	Loading         bool
 	ErrorText       string
-	Candidates      []SearchCandidate // max 8 visible per page
-	AllCandidates   []SearchCandidate
+	Candidates      []SearchCandidate // current page slice (max 8 visible per page)
+	AllCandidates   []SearchCandidate // full Step-1 anime/subject list
+	AllEpisodes     []SearchCandidate // full Step-2 episode list
 	Page            int
+	SavedAnimePage  int
+	SavedAnimeIdx   int
 	SelectedIdx     int
 	PickingEpisodes bool
 	PickedAnime     *SearchCandidate

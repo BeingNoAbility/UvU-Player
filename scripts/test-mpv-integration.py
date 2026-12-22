@@ -76,12 +76,13 @@ class MockHandler(BaseHTTPRequestHandler):
                 comments.append({"cid": int(t * 10), "p": f"{t},1,16777215", "m": f"测试弹幕 t={t}"})
             self._send_json(200, {"count": len(comments), "comments": comments})
         elif self.path.startswith("/api/v2/search/anime"):
-            self._send_json(200, {
-                "animes": [
-                    {"animeId": 100, "animeTitle": "葬送的芙莉莲", "type": "tvseries"},
-                    {"animeId": 101, "animeTitle": "葬送的芙莉莲 第二季", "type": "tvseries"},
-                ],
-            })
+            animes = [
+                {"animeId": 100, "animeTitle": "葬送的芙莉莲", "type": "tvseries"},
+                {"animeId": 101, "animeTitle": "葬送的芙莉莲 第二季", "type": "tvseries"},
+            ]
+            for i in range(3, 13):
+                animes.append({"animeId": 100 + i, "animeTitle": f"分页测试番剧 {i}", "type": "tvseries"})
+            self._send_json(200, {"animes": animes})
         elif self.path.startswith("/api/v2/bangumi/100"):
             self._send_json(200, {
                 "bangumi": {
@@ -191,6 +192,7 @@ def synthesize_videos(td):
     with_srt = os.path.join(td, "[Test] 葬送的芙莉莲 S01E05_srt.mkv")
     ass_sub = os.path.join(td, "sub.ass")
     with_ass = os.path.join(td, "[Test] 葬送的芙莉莲 S01E05_ass.mkv")
+    with_two_subs = os.path.join(td, "[Test] 葬送的芙莉莲 S01E05_dual.mkv")
 
     with open(srt_sub, "w", encoding="utf-8") as fh:
         fh.write("1\n00:00:00,000 --> 00:00:05,000\nPrimary SRT line\n")
@@ -205,7 +207,8 @@ def synthesize_videos(td):
     subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:d=6:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", plain], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["ffmpeg", "-y", "-i", plain, "-i", srt_sub, "-c:v", "copy", "-c:s", "srt", "-disposition:s:0", "default", with_srt], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["ffmpeg", "-y", "-i", plain, "-i", ass_sub, "-c:v", "copy", "-c:s", "ass", "-disposition:s:0", "default", with_ass], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return plain, with_srt, with_ass
+    subprocess.run(["ffmpeg", "-y", "-i", plain, "-i", ass_sub, "-i", srt_sub, "-map", "0:v", "-map", "1:s", "-map", "2:s", "-c:v", "copy", "-c:s:0", "ass", "-c:s:1", "srt", "-disposition:s:0", "default", with_two_subs], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return plain, with_srt, with_ass, with_two_subs
 
 
 def is_pid_alive(pid):
@@ -217,7 +220,7 @@ def is_pid_alive(pid):
 
 
 def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
-    plain, with_srt, with_ass = videos
+    plain, with_srt, with_ass, with_two_subs = videos
     ver_out = subprocess.check_output([mpv_bin, "--version"], text=True).splitlines()[0]
     print(f"Running integration suite on {mpv_bin} ({ver_out})...")
 
@@ -269,22 +272,64 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         ipc.cmd("keypress", "Alt+[")
         ipc.wait_debug(lambda d: abs(d.get("offsetSec", 0.0)) < 1e-6, "offset_minus restore 0.0s")
 
-        # Switch to embedded SRT video -> MUST switch to osd-pos WITHOUT touching primary sid=1
+        supports_secondary = bool(d1.get("secondarySubSupported"))
+        expected_with_sub_mode = "secondary-sub" if supports_secondary else "osd-pos"
+
+        # Switch to embedded SRT video -> secondary-sub on mpv >= 0.39 or osd-pos on mpv 0.37, NEVER touching primary sid=1
         ipc.cmd("loadfile", with_srt, "replace")
-        d2 = ipc.wait_debug(lambda d: d.get("path") == with_srt and d.get("renderMode") == "osd-pos" and d.get("primarySid") == "1", "with_srt osd-pos")
+        d2 = ipc.wait_debug(
+            lambda d: d.get("path") == with_srt and d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1",
+            f"with_srt {expected_with_sub_mode}",
+        )
         assert d2["osdWidth"] == 1920 and d2["osdHeight"] == 1080, f"expected 1920x1080 fallback: {d2}"
         assert ipc.get_prop("sid") == 1, f"primary SRT sid must stay 1, got {ipc.get_prop('sid')}"
+        if supports_secondary:
+            assert d2["danmakuSid"] > 1, f"expected secondary danmakuSid > 1, got {d2}"
+            assert ipc.get_prop("secondary-sid") == d2["danmakuSid"], f"secondary-sid mismatch: {ipc.get_prop('secondary-sid')} vs {d2}"
+            assert ipc.get_prop("secondary-sub-ass-override") in (False, "no"), f"expected secondary-sub-ass-override=no/False, got {ipc.get_prop('secondary-sub-ass-override')!r}"
 
-        # Switch to embedded ASS video -> MUST keep sid=1 and render via osd-pos
-        ipc.cmd("loadfile", with_ass, "replace")
-        ipc.wait_debug(lambda d: d.get("path") == with_ass and d.get("renderMode") == "osd-pos" and d.get("primarySid") == "1" and d.get("visibleDanmakuCount", 0) >= 1, "with_ass osd-pos")
+            # Pressing 'v' (sub-visibility=False) MUST cleanly exit secondary-sub, restore override, and fall back to osd-pos
+            ipc.cmd("set_property", "sub-visibility", False)
+            ipc.wait_debug(lambda d: d.get("renderMode") == "osd-pos" and d.get("danmakuSid") == 0, "sub-visibility=false -> osd-pos fallback")
+            assert ipc.get_prop("secondary-sub-ass-override") == "strip", f"expected restored override=strip, got {ipc.get_prop('secondary-sub-ass-override')}"
+            ipc.cmd("set_property", "sub-visibility", True)
+            ipc.wait_debug(lambda d: d.get("renderMode") == "secondary-sub" and d.get("danmakuSid", 0) > 1, "sub-visibility=true -> restore secondary-sub")
+
+        # Switch to dual-sub MKV: verify primary ASS stays sid=1, and user preemption of secondary-sid yields cleanly to osd-pos!
+        ipc.cmd("loadfile", with_two_subs, "replace")
+        d3 = ipc.wait_debug(
+            lambda d: d.get("path") == with_two_subs and d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1",
+            f"with_two_subs {expected_with_sub_mode}",
+        )
         assert ipc.get_prop("sid") == 1, "primary ASS sid must stay 1"
+        if supports_secondary:
+            # User selects track 2 as secondary subtitle -> daemon MUST yield to osd-pos & restore override without touching user's secondary-sid=2
+            ipc.cmd("set_property", "secondary-sid", 2)
+            ipc.wait_debug(
+                lambda d: d.get("renderMode") == "osd-pos" and d.get("danmakuSid") == 0 and d.get("visibleDanmakuCount", 0) >= 1,
+                "user secondary-sid preemption -> osd-pos",
+            )
+            assert ipc.get_prop("sid") == 1, "primary ASS sid must stay 1 after preemption"
+            assert ipc.get_prop("secondary-sid") == 2, f"user secondary-sid=2 must be preserved, got {ipc.get_prop('secondary-sid')}"
+            assert ipc.get_prop("secondary-sub-ass-override") == "strip", f"override must be restored on preemption, got {ipc.get_prop('secondary-sub-ass-override')}"
+            # Clearing user secondary-sid returns cleanly to secondary-sub
+            ipc.cmd("set_property", "secondary-sid", "no")
+            ipc.wait_debug(lambda d: d.get("renderMode") == "secondary-sub" and d.get("danmakuSid", 0) > 2, "clearing secondary-sid restores secondary-sub")
+        else:
+            ipc.wait_debug(lambda d: d.get("visibleDanmakuCount", 0) >= 1, "mpv 0.37 osd-pos visible danmaku")
 
-        # Runtime sid toggle check: disabling primary sub -> sub-add; re-enabling -> osd-pos
+        # Runtime sid toggle check: disabling primary sub -> sub-add; re-enabling -> expected_with_sub_mode
+        ipc.cmd("loadfile", with_ass, "replace")
+        ipc.wait_debug(lambda d: d.get("path") == with_ass and d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1", f"with_ass {expected_with_sub_mode}")
         ipc.cmd("set_property", "sid", "no")
         ipc.wait_debug(lambda d: d.get("renderMode") == "sub-add" and d.get("primarySid") == "no" and d.get("danmakuSid", 0) > 0, "sid=no switches to sub-add")
+        if supports_secondary:
+            assert ipc.get_prop("secondary-sub-ass-override") == "strip", "leaving secondary-sub for sub-add must restore override"
         ipc.cmd("set_property", "sid", 1)
-        ipc.wait_debug(lambda d: d.get("renderMode") == "osd-pos" and d.get("primarySid") == "1" and d.get("danmakuSid") == 0, "sid=1 restores osd-pos cleanly")
+        ipc.wait_debug(
+            lambda d: d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1",
+            f"sid=1 restores {expected_with_sub_mode} cleanly",
+        )
 
         # Pause + Seek freeze test
         ipc.cmd("set_property", "pause", True)
@@ -307,10 +352,14 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         ipc.cmd("keypress", "RIGHT")
         ipc.wait_debug(lambda d: d.get("hudTab") == "reviews" and d.get("hudTotalItems") == 1, "reviews tab")
 
-        # Manual match HUD + custom prompt k via real keypresses
+        # Manual match HUD + full pagination (PGDWN/PGUP across 12 candidates) + custom prompt k via real keypresses
         ipc.cmd("keypress", "M")
-        dm = ipc.wait_debug(lambda d: d.get("hudMode") == "manual_match" and d.get("candidateCount", 0) >= 1, "manual match hud")
-        assert dm["candidateCount"] <= 8
+        dm = ipc.wait_debug(lambda d: d.get("hudMode") == "manual_match" and d.get("hudTotalItems") == 12 and d.get("candidateCount") == 8 and d.get("hudPage") == 0, "manual match hud page 1/2")
+        assert dm["candidateCount"] == 8
+        ipc.cmd("keypress", "PGDWN")
+        ipc.wait_debug(lambda d: d.get("hudMode") == "manual_match" and d.get("hudPage") == 1 and d.get("candidateCount") == 4, "keypress PGDWN page 2/2")
+        ipc.cmd("keypress", "PGUP")
+        ipc.wait_debug(lambda d: d.get("hudMode") == "manual_match" and d.get("hudPage") == 0 and d.get("candidateCount") == 8, "keypress PGUP back to page 1/2")
 
         ipc.cmd("keypress", "k")
         ipc.wait_debug(lambda d: d.get("hudMode") == "manual_match" and not d.get("customPromptActive") and d.get("candidateCount", 0) >= 1, "custom prompt K refreshed")
@@ -387,6 +436,42 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         p3.kill()
         out, _ = p3.communicate()
         print("mpv3 stdout/stderr:\n", out)
+        raise
+
+    # 4) Missing daemon anti-hijack check: pressing M/C when daemon is not running MUST NOT hijack arrow keys!
+    sock4 = os.path.join(td, f"mpv4_{os.path.basename(mpv_bin)}_{os.getpid()}.sock")
+    env_no_daemon = env_base.copy()
+    env_no_daemon.pop("UVU_MPV_DAEMON", None)
+    p4 = subprocess.Popen(
+        [mpv_bin, "--no-config", "--vo=null", "--ao=null", "--pause=yes", "--keep-open=yes",
+         f"--input-ipc-server={sock4}", f"--script={lua_script}", plain],
+        env=env_no_daemon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        ipc4 = IpcClient(sock4)
+        time.sleep(0.4)
+        ipc4.cmd("keypress", "M")
+        time.sleep(0.15)
+        t_before = ipc4.get_prop("time-pos") or 0.0
+        ipc4.cmd("keypress", "RIGHT")
+        deadline = time.time() + 3.0
+        t_after = t_before
+        while time.time() < deadline:
+            t_after = ipc4.get_prop("time-pos") or 0.0
+            if t_after > t_before + 1.0:
+                break
+            time.sleep(0.1)
+        assert t_after > t_before + 1.0, (
+            f"RIGHT arrow key was hijacked even though daemon was not started! before={t_before}, after={t_after}"
+        )
+        ipc4.cmd("quit")
+        ipc4.close()
+        p4.wait(timeout=5)
+        print("  PASS !daemon_started guard prevents forced arrow-key hijacking")
+    except Exception:
+        p4.kill()
+        out, _ = p4.communicate()
+        print("mpv4 stdout/stderr:\n", out)
         raise
 
 

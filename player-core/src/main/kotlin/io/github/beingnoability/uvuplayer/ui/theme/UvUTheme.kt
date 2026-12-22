@@ -165,6 +165,14 @@ fun rememberWindowContainerHeightDp(): Dp {
     return with(density) { containerHeightPx.toDp() }
 }
 
+/** 使用窗口容器实际宽度计算弹窗/底栏高度约束。 */
+@Composable
+fun rememberWindowContainerWidthDp(): Dp {
+    val containerWidthPx = LocalWindowInfo.current.containerSize.width
+    val density = LocalDensity.current
+    return with(density) { containerWidthPx.toDp() }
+}
+
 @Composable
 private fun SetupPlatformChrome(darkTheme: Boolean) {
     val view = LocalView.current

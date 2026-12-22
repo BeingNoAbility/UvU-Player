@@ -40,7 +40,7 @@ class Phase5MatchingAndGatewayTest {
     }
 
     @Test
-    fun `BangumiGatewayRequestGate enforces 275ms spacing and Retry-After 429 backoff`() = runBlocking {
+    fun `BangumiGatewayRequestGate enforces 275ms spacing, 429 fast-fail, and dual 5-min circuit breakers`() = runBlocking {
         var nowMs = 1_000L
         val sleeps = mutableListOf<Long>()
         BangumiGatewayRequestGate.resetForTest(
@@ -54,17 +54,60 @@ class Phase5MatchingAndGatewayTest {
             BangumiGatewayRequestGate.awaitRequestSlot()
             assertEquals(emptyList(), sleeps)
 
-            // Immediate second call sleeps 275ms
+            // Immediate second call sleeps 275ms (pacingDeadline)
             BangumiGatewayRequestGate.awaitRequestSlot()
             assertEquals(listOf(275L), sleeps)
 
-            // 429 with Retry-After=5 sets 5000ms backoff window
+            // 429 with Retry-After=5 sets rateLimitDeadline -> fast-fail immediately without sleeping!
             BangumiGatewayRequestGate.recordRateLimit(5L)
-            BangumiGatewayRequestGate.awaitRequestSlot()
-            assertEquals(listOf(275L, 5_000L), sleeps)
+            var thrown: BangumiRateLimitException? = null
+            try {
+                BangumiGatewayRequestGate.awaitRequestSlot()
+            } catch (e: BangumiRateLimitException) {
+                thrown = e
+            }
+            assertTrue(thrown != null && thrown.retryAfterSeconds == 5L, "429 must fast-fail without sleeping")
+            assertEquals(listOf(275L), sleeps)
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "5s 429 alone must not trip 5-min circuit")
+
+            // Severe 429 (>=15s) opens gatewayCircuitOpenUntil for 5 minutes
+            BangumiGatewayRequestGate.recordRateLimit(20L)
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // Advance 5 minutes -> gateway circuit closes cleanly
+            nowMs += BangumiGatewayRequestGate.CIRCUIT_OPEN_MS + 1L
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // 2 consecutive 5xx/failures trip gateway circuit breaker
+            assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+            assertTrue(BangumiGatewayRequestGate.recordGatewayFailure())
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // Independent officialBridgeCooldownUntil opens on bridge failure and expires after 5 min
+            assertFalse(BangumiGatewayRequestGate.isOfficialBridgeOnCooldown())
+            BangumiGatewayRequestGate.recordOfficialBridgeFailure()
+            assertTrue(BangumiGatewayRequestGate.isOfficialBridgeOnCooldown())
+            nowMs += BangumiGatewayRequestGate.CIRCUIT_OPEN_MS + 1L
+            assertFalse(BangumiGatewayRequestGate.isOfficialBridgeOnCooldown())
         } finally {
             BangumiGatewayRequestGate.resetForTest()
         }
+    }
+
+    @Test
+    fun `BangumiAttributionCacheRepository expires auto entries after TTL while preserving manual overrides`() = runBlocking {
+        var nowMs = 1_700_000_000_000L
+        val repo = BangumiAttributionCacheRepository(nowMillis = { nowMs })
+        repo.save("auto-short", 101L, "新番A", manual = false, subjectType = 2, ttlMillis = BangumiAttributionCacheRepository.SHORT_AUTO_TTL_MS)
+        repo.save("manual-keep", 202L, "手动番", manual = true, subjectType = 2)
+
+        assertEquals(101L, repo.load("auto-short")?.subjectId)
+        assertEquals(202L, repo.load("manual-keep")?.subjectId)
+
+        nowMs += BangumiAttributionCacheRepository.SHORT_AUTO_TTL_MS + 1_000L
+        assertNull(repo.load("auto-short"), "24h auto-cache entry must expire")
+        assertEquals(202L, repo.load("manual-keep")?.subjectId, "manual entry must never expire")
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.posterwall
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -7,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,19 +18,24 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,38 +52,67 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiCommentAuthor
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiCommentProviderContract
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeCommentThread
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeMapping
 import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeRef
+import io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools
 import io.github.beingnoability.uvuplayer.bangumi.comment.mapBangumiEpisode
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import io.github.beingnoability.uvuplayer.ui.theme.UvUPlayerOverlayTheme
+import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.util.formatLogDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+enum class CommentSortMode(val label: String) {
+    DEFAULT("默认"),
+    HOT("最热"),
+    LATEST("最新"),
+}
+
+internal fun sortEpisodeComments(
+    comments: List<BangumiEpisodeCommentThread>,
+    mode: CommentSortMode,
+): List<BangumiEpisodeCommentThread> = when (mode) {
+    CommentSortMode.DEFAULT -> comments
+    CommentSortMode.HOT -> comments.sortedWith(
+        compareByDescending<BangumiEpisodeCommentThread> { it.reactionCount }
+            .thenByDescending { it.replies.size }
+            .thenByDescending { it.createdAtSeconds },
+    )
+    CommentSortMode.LATEST -> comments.sortedByDescending { it.createdAtSeconds }
+}
 
 data class LocalCommentEpisode(
     val id: Long,
@@ -106,10 +142,14 @@ class BangumiCommentUiState internal constructor(
         private set
     var episodeComments by mutableStateOf<List<BangumiEpisodeCommentThread>>(emptyList())
         private set
+    var sortMode by mutableStateOf(CommentSortMode.DEFAULT)
+        private set
     var episodeVisibleCount by mutableIntStateOf(0)
         private set
+    val sortedEpisodeComments: List<BangumiEpisodeCommentThread>
+        get() = sortEpisodeComments(episodeComments, sortMode)
     val visibleEpisodeComments: List<BangumiEpisodeCommentThread>
-        get() = episodeComments.take(episodeVisibleCount)
+        get() = sortedEpisodeComments.take(episodeVisibleCount)
     val episodeHasMore: Boolean
         get() = episodeVisibleCount < episodeComments.size
     var episodeLoading by mutableStateOf(false)
@@ -169,6 +209,12 @@ class BangumiCommentUiState internal constructor(
         episodeLoading = false
     }
 
+    fun updateSortMode(mode: CommentSortMode) {
+        if (sortMode == mode) return
+        sortMode = mode
+        episodeVisibleCount = episodeComments.size.coerceAtMost(EPISODE_COMMENT_BATCH_SIZE)
+    }
+
     fun selectEpisode(localId: Long) {
         cancelActiveLoad()
         selectedLocalEpisodeId = localId
@@ -178,6 +224,39 @@ class BangumiCommentUiState internal constructor(
         episodeError = null
         activeKey?.let { selectedEpisodes[it] = localId }
         loadEpisodeComments()
+    }
+
+    /** 面板内手动选集纠偏：直接绑定远端 Bangumi 分集 ID 并加载该集评论（同步配置键防旋转/`applySettings()` 重置）。 */
+    fun selectRemoteEpisode(ref: BangumiEpisodeRef) {
+        cancelActiveLoad()
+        val sortNum = ref.sort.toLong().coerceAtLeast(1L)
+        val updated = LocalCommentEpisode(
+            id = sortNum,
+            number = sortNum,
+            title = null,
+            remoteEpisodeId = ref.id,
+        )
+        localEpisodes = listOf(updated)
+        activeKey = sortNum
+        selectedLocalEpisodeId = sortNum
+        selectedEpisodes[sortNum] = sortNum
+        configuration = CommentConfiguration(
+            key = sortNum,
+            subject = subjectId,
+            episodes = localEpisodes,
+            preferredEpisodeId = sortNum,
+            bangumiEpisodeOffset = bangumiEpisodeOffset,
+        )
+        episodeComments = emptyList()
+        loadedEpisodeCommentId = null
+        episodeVisibleCount = 0
+        episodeError = null
+        loadEpisodeComments()
+    }
+
+    fun currentMappedEpisode(): BangumiEpisodeRef? {
+        val local = localEpisodes.firstOrNull { it.id == selectedLocalEpisodeId } ?: return null
+        return (mappingFor(local) as? BangumiEpisodeMapping.Mapped)?.episode
     }
 
     fun refresh() {
@@ -322,6 +401,8 @@ private fun BangumiEpisodeCommentRow(
     allowedImageHosts: Set<String>,
     allowCustomImageTls: Boolean,
     isTv: Boolean,
+    itemFocusRequester: FocusRequester? = null,
+    onItemFocused: (() -> Unit)? = null,
 ) {
     var repliesExpanded by remember(thread.id) { mutableStateOf(false) }
     val visibleReplies = if (repliesExpanded) thread.replies else thread.replies.take(COLLAPSED_REPLY_COUNT)
@@ -337,6 +418,8 @@ private fun BangumiEpisodeCommentRow(
         isTv = isTv,
         hasInteractiveChildren = hasInteractiveChildren,
         allowCustomImageTls = allowCustomImageTls,
+        itemFocusRequester = itemFocusRequester,
+        onItemFocused = onItemFocused,
     ) {
         BangumiRichTextText(
             thread.content,
@@ -415,6 +498,8 @@ internal fun CommentRowShell(
     isTv: Boolean = false,
     hasInteractiveChildren: Boolean = false,
     allowCustomImageTls: Boolean = false,
+    itemFocusRequester: FocusRequester? = null,
+    onItemFocused: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val primaryText = MaterialTheme.colorScheme.onSurface
@@ -422,10 +507,15 @@ internal fun CommentRowShell(
     Row(
         Modifier
             .fillMaxWidth()
-            // 外层容器使用 focusGroup + tvFocusHighlight 显示整条评论焦点框；
-            // 仅在无展开/剧透/图片等可交互子按钮的纯文本评论上保留可聚焦目标，
-            // 避免带交互按钮的评论多出一层无效作者栏焦点停顿，同时确保 TV 端仍能顺畅 D-Pad 浏览纯文本评论。
-            .then(if (isTv) Modifier.focusGroup().tvFocusHighlight() else Modifier)
+            .then(
+                if (isTv) {
+                    Modifier
+                        .focusGroup()
+                        .then(if (itemFocusRequester != null) Modifier.focusRequester(itemFocusRequester) else Modifier)
+                        .then(if (onItemFocused != null) Modifier.onFocusChanged { if (it.hasFocus) onItemFocused() } else Modifier)
+                        .tvFocusHighlight()
+                } else Modifier,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -506,6 +596,8 @@ private fun LazyListScope.bangumiEpisodeCommentItems(
     allowedImageHosts: Set<String>,
     allowCustomImageTls: Boolean,
     isTv: Boolean,
+    requesterForIndex: ((Int) -> FocusRequester)? = null,
+    onItemFocused: ((Int) -> Unit)? = null,
 ) {
     when {
         state.episodeIndexLoading -> item(key = "bangumi-episode-index-loading") { CommentLoadingRow() }
@@ -518,14 +610,26 @@ private fun LazyListScope.bangumiEpisodeCommentItems(
         state.episodeError != null ->
             item(key = "bangumi-episode-error") { CommentErrorRow(state.episodeError!!, state::refresh) }
         state.episodeComments.isEmpty() ->
-            item(key = "bangumi-episode-empty") { CommentEmptyRow("这一集暂时没有评论") }
+            item(key = "bangumi-episode-empty") {
+                val mapped = state.currentMappedEpisode()
+                CommentEmptyRow(if (mapped == null && state.episodeRefs.isNotEmpty()) "未能自动定位该集，请点上方「选集」手动指定分集" else "这一集暂时没有评论")
+            }
         else -> {
-            items(
-                state.visibleEpisodeComments,
-                key = { "episode-comment-${it.id}" },
-                contentType = { "bangumi-episode-comment" },
-            ) { thread ->
-                BangumiEpisodeCommentRow(thread, emojiBaseUrl, allowedImageHosts, allowCustomImageTls, isTv = isTv)
+            val visible = state.visibleEpisodeComments
+            itemsIndexed(
+                visible,
+                key = { _, it -> "episode-comment-${it.id}" },
+                contentType = { _, _ -> "bangumi-episode-comment" },
+            ) { idx, thread ->
+                BangumiEpisodeCommentRow(
+                    thread = thread,
+                    emojiBaseUrl = emojiBaseUrl,
+                    allowedImageHosts = allowedImageHosts,
+                    allowCustomImageTls = allowCustomImageTls,
+                    isTv = isTv,
+                    itemFocusRequester = requesterForIndex?.invoke(idx),
+                    onItemFocused = onItemFocused?.let { cb -> { cb(idx) } },
+                )
             }
             item(key = "bangumi-episode-more") {
                 if (!state.episodeHasMore) {
@@ -557,18 +661,56 @@ fun BangumiEpisodeCommentPanel(
     isTv: Boolean = false,
     collapsible: Boolean = !isDrawer,
     onChangeBangumiSubject: (() -> Unit)? = null,
+    onSelectRemoteEpisode: ((BangumiEpisodeRef) -> Unit)? = null,
     onCloseDrawer: (() -> Unit)? = null,
 ) {
     val effectiveExpanded = expanded || isDrawer || !collapsible
+    val scope = rememberCoroutineScope()
     BangumiCommentAutoLoadEffect(state, listState, enabled = configured && effectiveExpanded)
     var pullRefreshRequested by remember { mutableStateOf(false) }
+    var showEpisodePicker by remember { mutableStateOf(false) }
     val pullRefreshLoading = state.episodeIndexLoading || state.episodeLoading
     LaunchedEffect(pullRefreshRequested, pullRefreshLoading) {
         if (pullRefreshRequested && !pullRefreshLoading) pullRefreshRequested = false
     }
+
+    // TV 抽屉首焦温和移交 + CH±/PgUp/PgDn 焦点同步翻页
+    val itemFocusRequesters = remember(state.subjectId, state.selectedLocalEpisodeId) { mutableMapOf<Int, FocusRequester>() }
+    var pendingTvFocusIndex by remember { mutableStateOf<Int?>(null) }
+    var tvInitialFocusDone by remember(state.subjectId, state.selectedLocalEpisodeId) { mutableStateOf(false) }
+    var userFocusedItemInList by remember(state.subjectId, state.selectedLocalEpisodeId) { mutableStateOf(false) }
+    var userInteractedToolbar by remember(state.subjectId, state.selectedLocalEpisodeId) { mutableStateOf(false) }
+
+    val selectableEpisodes = remember(state.episodeRefs) {
+        state.episodeRefs.filter { it.type == 0 || it.type == 1 }
+    }
+    val mappedEpisode = state.currentMappedEpisode()
+
+    LaunchedEffect(isTv, isDrawer, state.episodeLoading, state.visibleEpisodeComments.size) {
+        if (isTv && isDrawer && !tvInitialFocusDone && !state.episodeLoading && state.visibleEpisodeComments.isNotEmpty()) {
+            tvInitialFocusDone = true
+            withFrameNanos { }
+            withFrameNanos { }
+            // 仅在用户尚未主动将焦点移至列表或操作栏时温和落焦至首条评论
+            if (!userFocusedItemInList && !userInteractedToolbar) {
+                runCatching { itemFocusRequesters[0]?.requestFocus() }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingTvFocusIndex) {
+        val target = pendingTvFocusIndex ?: return@LaunchedEffect
+        val maxIdx = (state.visibleEpisodeComments.size - 1).coerceAtLeast(0)
+        val clamped = target.coerceIn(0, maxIdx)
+        listState.scrollToItem(clamped)
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { itemFocusRequesters[clamped]?.requestFocus() }
+        pendingTvFocusIndex = null
+    }
+
     val isCollapsedDock = !isDrawer && collapsible && !effectiveExpanded
     val renderPanelBody: @Composable () -> Unit = {
-        // 统一消费 MaterialTheme 语义色：折叠态走暗色影院底栏，展开态竖屏跟随宿主主题，全屏/TV 抽屉继承暗色
         val bgColor = when {
             isDrawer -> Color.Transparent
             isCollapsedDock -> UvUDesignTokens.overlay.panelSurface
@@ -600,7 +742,7 @@ fun BangumiEpisodeCommentPanel(
                         .focusGroup()
                         .padding(
                             horizontal = 16.dp,
-                            vertical = if (isCollapsedDock) 10.dp else 12.dp,
+                            vertical = if (isCollapsedDock) 10.dp else 10.dp,
                         ),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -630,13 +772,23 @@ fun BangumiEpisodeCommentPanel(
                     }
                     if (effectiveExpanded) {
                         onChangeBangumiSubject?.let { onChange ->
-                            IconButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
+                            IconButton(
+                                onClick = {
+                                    userInteractedToolbar = true
+                                    onChange()
+                                },
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
                                 Icon(Icons.Filled.Edit, contentDescription = "更换 Bangumi 条目", tint = fgColor)
                             }
                         }
                         IconButton(
-                            onClick = { if (state.subjectId != null) state.refresh() },
-                            enabled = state.subjectId != null && !pullRefreshLoading,
+                            onClick = {
+                                userInteractedToolbar = true
+                                if (state.subjectId != null && !pullRefreshLoading) state.refresh()
+                            },
+                            // TV 端保持 enabled=true 防止刷新开始瞬间焦点被迫逃逸出抽屉
+                            enabled = isTv || (state.subjectId != null && !pullRefreshLoading),
                             modifier = Modifier.tvFocusHighlight(),
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = "刷新评论", tint = fgColor)
@@ -647,7 +799,6 @@ fun BangumiEpisodeCommentPanel(
                             Icon(Icons.Filled.Close, contentDescription = "关闭评论抽屉", tint = fgColor)
                         }
                     } else if (!isDrawer && collapsible) {
-                        // 底部停靠栏方向：展开态显示向下收起箭头，折叠态显示向上展开箭头
                         Icon(
                             imageVector = if (expanded) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
                             contentDescription = if (expanded) "收起本集评论" else "展开本集评论",
@@ -655,6 +806,88 @@ fun BangumiEpisodeCommentPanel(
                         )
                     }
                 }
+
+                // 常驻选集纠偏与评论排序条（全量排序后再分页）
+                if (effectiveExpanded && configured && state.subjectId != null &&
+                    (selectableEpisodes.isNotEmpty() || state.episodeComments.isNotEmpty())
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (selectableEpisodes.isNotEmpty()) {
+                            val epChipLabel = formatEpisodePickerChipLabel(mappedEpisode)
+                            FilledTonalButton(
+                                onClick = {
+                                    userInteractedToolbar = true
+                                    showEpisodePicker = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (mappedEpisode == null) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    contentColor = if (mappedEpisode == null) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                ),
+                                modifier = Modifier.tvFocusHighlight(),
+                            ) {
+                                Text(
+                                    text = epChipLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (state.episodeComments.isNotEmpty()) {
+                            CommentSortMode.entries.forEach { mode ->
+                                val selected = state.sortMode == mode
+                                FilledTonalButton(
+                                    onClick = {
+                                        userInteractedToolbar = true
+                                        state.updateSortMode(mode)
+                                        scope.launch { listState.scrollToItem(0) }
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    colors = if (selected) {
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    } else {
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(),
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (effectiveExpanded) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (!configured) {
@@ -679,7 +912,34 @@ fun BangumiEpisodeCommentPanel(
                         }
                     } else {
                         val commentList: @Composable (Modifier) -> Unit = { listModifier ->
-                            LazyColumn(state = listState, modifier = listModifier) {
+                            val pagedModifier = if (isTv) {
+                                listModifier.onPreviewKeyEvent { keyEvent ->
+                                    val native = keyEvent.nativeKeyEvent
+                                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    val count = state.visibleEpisodeComments.size
+                                    if (count <= 0) return@onPreviewKeyEvent false
+                                    val step = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(3)
+                                    when (native.keyCode) {
+                                        KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
+                                            val target = (listState.firstVisibleItemIndex - step).coerceAtLeast(0)
+                                            pendingTvFocusIndex = target
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                                            if (state.episodeHasMore && listState.firstVisibleItemIndex + step >= count - 2) {
+                                                state.showMoreEpisodeComments()
+                                            }
+                                            val maxIdx = (state.visibleEpisodeComments.size - 1).coerceAtLeast(0)
+                                            val target = (listState.firstVisibleItemIndex + step).coerceAtMost(maxIdx)
+                                            pendingTvFocusIndex = target
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                            } else listModifier
+
+                            LazyColumn(state = listState, modifier = pagedModifier) {
                                 if (state.subjectId == null) {
                                     item(key = "episode-comments-no-link") {
                                         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -702,12 +962,16 @@ fun BangumiEpisodeCommentPanel(
                                         allowedImageHosts = allowedImageHosts,
                                         allowCustomImageTls = allowCustomImageTls,
                                         isTv = isTv,
+                                        requesterForIndex = if (isTv) {
+                                            { idx -> itemFocusRequesters.getOrPut(idx) { FocusRequester() } }
+                                        } else null,
+                                        onItemFocused = if (isTv) {
+                                            { userFocusedItemInList = true }
+                                        } else null,
                                     )
                                 }
                             }
                         }
-                        // Android TV 无触摸下拉刷新（且顶栏已有刷新按钮），未关联条目亦无需下拉刷新；
-                        // 跳过 PullToRefreshBox 彻底避免 Material3 Indicator 刷新圆标遮挡抽屉首项按钮。
                         if (isTv || state.subjectId == null) {
                             commentList(Modifier.fillMaxWidth().weight(1f))
                         } else {
@@ -737,6 +1001,127 @@ fun BangumiEpisodeCommentPanel(
     } else {
         renderPanelBody()
     }
+
+    if (showEpisodePicker && selectableEpisodes.isNotEmpty()) {
+        BangumiEpisodePickerDialog(
+            episodes = selectableEpisodes,
+            currentEpisodeId = mappedEpisode?.id,
+            onSelect = { ep ->
+                showEpisodePicker = false
+                state.selectRemoteEpisode(ep)
+                onSelectRemoteEpisode?.invoke(ep)
+                scope.launch { listState.scrollToItem(0) }
+            },
+            onDismiss = { showEpisodePicker = false },
+        )
+    }
+}
+
+@Composable
+private fun BangumiEpisodePickerDialog(
+    episodes: List<BangumiEpisodeRef>,
+    currentEpisodeId: Long?,
+    onSelect: (BangumiEpisodeRef) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val windowHeightDp = rememberWindowContainerHeightDp()
+    val maxHeight = (windowHeightDp * 0.80f).coerceIn(240.dp, 500.dp)
+    val initialFocusRequester = remember { FocusRequester() }
+    val selectedIdx = remember(episodes, currentEpisodeId) {
+        episodes.indexOfFirst { it.id == currentEpisodeId }.takeIf { it >= 0 } ?: 0
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { initialFocusRequester.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .heightIn(min = 220.dp, max = maxHeight),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+        ) {
+            Column(Modifier.padding(16.dp).focusGroup()) {
+                Text("选择 Bangumi 分集评论", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.size(8.dp))
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(episodes, key = { _, ep -> ep.id }) { idx, ep ->
+                        val isCurrent = ep.id == currentEpisodeId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isCurrent) Modifier.background(
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                        RoundedCornerShape(8.dp),
+                                    ) else Modifier,
+                                )
+                                .then(if (idx == selectedIdx) Modifier.focusRequester(initialFocusRequester) else Modifier)
+                                .tvFocusHighlight()
+                                .clickable { onSelect(ep) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (ep.type == 1) {
+                                Text(
+                                    text = "[SP]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = formatEpisodeRowLabel(ep),
+                                modifier = Modifier.weight(1f),
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (ep.commentCount > 0) {
+                                Text(
+                                    text = "${ep.commentCount} 条",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) { Text("关闭") }
+                }
+            }
+        }
+    }
+}
+
+private fun formatEpisodeSortNumber(sort: Double): String {
+    val intVal = sort.toInt()
+    return if (abs(sort - intVal) < 1e-6) intVal.toString() else sort.toString()
+}
+
+private fun formatEpisodePickerChipLabel(ep: BangumiEpisodeRef?): String {
+    if (ep == null) return "未匹配集数 · 选集 ▾"
+    val num = formatEpisodeSortNumber(ep.sort)
+    return if (ep.type == 1) "[SP] $num ▾" else "第 $num 话 ▾"
+}
+
+private fun formatEpisodeRowLabel(ep: BangumiEpisodeRef): String {
+    val num = formatEpisodeSortNumber(ep.sort)
+    val prefix = if (ep.type == 1) "SP $num" else "第 $num 话"
+    return if (ep.title.isNotBlank()) "$prefix  ${ep.title}" else prefix
 }
 
 internal fun relativeBangumiTime(seconds: Long): String {

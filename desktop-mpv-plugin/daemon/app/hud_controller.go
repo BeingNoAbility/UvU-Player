@@ -49,15 +49,15 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 			e.showToast(ctx, "弹幕已关闭")
 		}
 	case "offset_minus":
-		e.cfg.DanmakuOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec - 0.5)
+		e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec - 0.5)
 		e.assDirty = true
 		e.refreshRenderMode(ctx)
-		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.cfg.DanmakuOffsetSec))
+		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
 	case "offset_plus":
-		e.cfg.DanmakuOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec + 0.5)
+		e.sessionOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec + 0.5)
 		e.assDirty = true
 		e.refreshRenderMode(ctx)
-		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.cfg.DanmakuOffsetSec))
+		e.showToast(ctx, fmt.Sprintf("弹幕时间偏移: %+.1fs", e.sessionOffsetSec))
 	case "toggle_comments":
 		if e.hudMode == osd.HUDComments {
 			e.closeHUD(ctx)
@@ -78,14 +78,22 @@ func (e *Engine) dispatchCommand(ctx context.Context, cmd, arg string) {
 			break
 		}
 		if e.hudMode == osd.HUDManualMatch && e.searchState.PickingEpisodes {
-			e.searchState.PickingEpisodes = false
-			e.searchState.Candidates = e.searchState.AllCandidates
-			e.searchState.SelectedIdx = 0
-			e.renderHUD(ctx)
+			e.manualBackToAnimeList(ctx)
 			break
 		}
 		e.closeHUD(ctx)
-	case "up", "down", "left", "right", "enter", "tab", "spoiler", "refresh", "prompt":
+	case "bs":
+		if e.hudMode == osd.HUDComments && e.commentsState.SelectedReview != nil {
+			e.commentsState.SelectedReview = nil
+			e.commentsState.DetailScroll = 0
+			e.renderHUD(ctx)
+			break
+		}
+		if e.hudMode == osd.HUDManualMatch && e.searchState.PickingEpisodes {
+			e.manualBackToAnimeList(ctx)
+			break
+		}
+	case "up", "down", "left", "right", "pgup", "pgdwn", "enter", "tab", "spoiler", "refresh", "prompt":
 		e.routeHUDAction(ctx, cmd, arg)
 	case "digit_1", "digit_2", "digit_3", "digit_4", "digit_5", "digit_6", "digit_7", "digit_8":
 		idx, _ := strconv.Atoi(strings.TrimPrefix(cmd, "digit_"))
@@ -152,6 +160,60 @@ func (e *Engine) switchCommentsToReviews(ctx context.Context) {
 	e.renderHUD(ctx)
 }
 
+func (e *Engine) activeManualBacking() []osd.SearchCandidate {
+	if e.searchState.PickingEpisodes {
+		return e.searchState.AllEpisodes
+	}
+	return e.searchState.AllCandidates
+}
+
+func (e *Engine) manualTotalPages() int {
+	n := len(e.activeManualBacking())
+	if n == 0 {
+		return 1
+	}
+	return (n + osd.ManualCandidatesPerPage - 1) / osd.ManualCandidatesPerPage
+}
+
+func (e *Engine) syncManualSearchPage() {
+	backing := e.activeManualBacking()
+	totalPages := e.manualTotalPages()
+	if e.searchState.Page < 0 {
+		e.searchState.Page = 0
+	}
+	if e.searchState.Page >= totalPages {
+		e.searchState.Page = totalPages - 1
+	}
+	start := e.searchState.Page * osd.ManualCandidatesPerPage
+	if start > len(backing) {
+		start = len(backing)
+	}
+	end := start + osd.ManualCandidatesPerPage
+	if end > len(backing) {
+		end = len(backing)
+	}
+	e.searchState.Candidates = backing[start:end]
+	if len(e.searchState.Candidates) == 0 {
+		e.searchState.SelectedIdx = 0
+	} else if e.searchState.SelectedIdx < 0 {
+		e.searchState.SelectedIdx = 0
+	} else if e.searchState.SelectedIdx >= len(e.searchState.Candidates) {
+		e.searchState.SelectedIdx = len(e.searchState.Candidates) - 1
+	}
+}
+
+func (e *Engine) manualBackToAnimeList(ctx context.Context) {
+	e.searchState.PickingEpisodes = false
+	e.searchState.Page = e.searchState.SavedAnimePage
+	e.searchState.SelectedIdx = e.searchState.SavedAnimeIdx
+	e.syncManualSearchPage()
+	e.renderHUD(ctx)
+}
+
+func (e *Engine) syncSearchKeywordProp(ctx context.Context) {
+	_ = e.ipc.SetProperty(ctx, "user-data/uvu-search-kw", e.searchState.Keyword)
+}
+
 func (e *Engine) openManualHUD(ctx context.Context) {
 	e.setHudMode(ctx, osd.HUDManualMatch)
 	if strings.TrimSpace(e.searchState.Keyword) == "" {
@@ -162,7 +224,10 @@ func (e *Engine) openManualHUD(ctx context.Context) {
 			e.searchState.Keyword = extract.CleanSearchKeyword(mctx.fileName)
 		}
 	}
+	e.syncSearchKeywordProp(ctx)
 	e.searchState.PickingEpisodes = false
+	e.searchState.Page = 0
+	e.searchState.SelectedIdx = 0
 	e.renderHUD(ctx)
 	e.runManualSearch(ctx)
 }
@@ -172,9 +237,13 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 	if kw == "" {
 		return
 	}
+	e.syncSearchKeywordProp(ctx)
 	e.searchState.Loading = true
 	e.searchState.ErrorText = ""
 	e.searchState.PickingEpisodes = false
+	e.searchState.AllEpisodes = nil
+	e.searchState.Page = 0
+	e.searchState.SelectedIdx = 0
 	e.renderHUD(ctx)
 
 	gen := e.fileGen
@@ -195,9 +264,9 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 					res = []bangumi.Candidate{*subj}
 				}
 			} else if extCat, ok := e.catalog.(bangumi.ExtendedCatalog); ok {
-				res, err = extCat.SearchWithTypes(fctx, kw, 8, []int{2, 6})
+				res, err = extCat.SearchWithTypes(fctx, kw, 20, []int{2, 6})
 			} else {
-				res, err = e.catalog.Search(fctx, kw, 8)
+				res, err = e.catalog.Search(fctx, kw, 20)
 			}
 			if err != nil {
 				serr = err.Error()
@@ -223,9 +292,6 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 		if fctx.Err() != nil {
 			return
 		}
-		if len(cands) > osd.ManualCandidatesPerPage {
-			cands = cands[:osd.ManualCandidatesPerPage]
-		}
 		e.sendAsync(fctx, asyncMsg{
 			gen: gen,
 			fn: func() {
@@ -235,8 +301,9 @@ func (e *Engine) runManualSearch(ctx context.Context) {
 				e.searchState.Loading = false
 				e.searchState.ErrorText = serr
 				e.searchState.AllCandidates = cands
-				e.searchState.Candidates = cands
+				e.searchState.Page = 0
 				e.searchState.SelectedIdx = 0
+				e.syncManualSearchPage()
 				if e.hudMode == osd.HUDManualMatch {
 					e.renderHUD(ctx)
 				}
@@ -259,7 +326,10 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 			}
 		case "down":
 			if e.commentsState.SelectedReview != nil {
-				e.commentsState.DetailScroll++
+				maxScroll := osd.MaxReviewDetailScroll(e.commentsState)
+				if e.commentsState.DetailScroll < maxScroll {
+					e.commentsState.DetailScroll++
+				}
 			} else {
 				maxLen := len(e.commentsState.Threads)
 				if e.commentsState.Tab == osd.TabSubjectReviews {
@@ -267,6 +337,37 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				}
 				if e.commentsState.SelectedIdx+1 < maxLen {
 					e.commentsState.SelectedIdx++
+				}
+			}
+		case "pgup":
+			if e.commentsState.SelectedReview != nil {
+				e.commentsState.DetailScroll -= 12
+				if e.commentsState.DetailScroll < 0 {
+					e.commentsState.DetailScroll = 0
+				}
+			} else {
+				e.commentsState.SelectedIdx -= 6
+				if e.commentsState.SelectedIdx < 0 {
+					e.commentsState.SelectedIdx = 0
+				}
+			}
+		case "pgdwn":
+			if e.commentsState.SelectedReview != nil {
+				maxScroll := osd.MaxReviewDetailScroll(e.commentsState)
+				e.commentsState.DetailScroll += 12
+				if e.commentsState.DetailScroll > maxScroll {
+					e.commentsState.DetailScroll = maxScroll
+				}
+			} else {
+				maxLen := len(e.commentsState.Threads)
+				if e.commentsState.Tab == osd.TabSubjectReviews {
+					maxLen = len(e.commentsState.Reviews)
+				}
+				if maxLen > 0 {
+					e.commentsState.SelectedIdx += 6
+					if e.commentsState.SelectedIdx >= maxLen {
+						e.commentsState.SelectedIdx = maxLen - 1
+					}
 				}
 			}
 		case "left":
@@ -332,21 +433,34 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 		case "up":
 			if e.searchState.SelectedIdx > 0 {
 				e.searchState.SelectedIdx--
+			} else if e.searchState.Page > 0 {
+				e.searchState.Page--
+				e.syncManualSearchPage()
+				if len(e.searchState.Candidates) > 0 {
+					e.searchState.SelectedIdx = len(e.searchState.Candidates) - 1
+				}
 			}
 		case "down":
 			if e.searchState.SelectedIdx+1 < len(e.searchState.Candidates) {
 				e.searchState.SelectedIdx++
-			}
-		case "left":
-			if e.searchState.PickingEpisodes {
-				e.searchState.PickingEpisodes = false
-				e.searchState.Candidates = e.searchState.AllCandidates
+			} else if e.searchState.Page+1 < e.manualTotalPages() {
+				e.searchState.Page++
 				e.searchState.SelectedIdx = 0
-			} else {
-				e.toggleSearchTarget(ctx)
-				return
+				e.syncManualSearchPage()
 			}
-		case "right", "tab":
+		case "left", "pgup":
+			if e.searchState.Page > 0 {
+				e.searchState.Page--
+				e.searchState.SelectedIdx = 0
+				e.syncManualSearchPage()
+			}
+		case "right", "pgdwn":
+			if e.searchState.Page+1 < e.manualTotalPages() {
+				e.searchState.Page++
+				e.searchState.SelectedIdx = 0
+				e.syncManualSearchPage()
+			}
+		case "tab":
 			if !e.searchState.PickingEpisodes {
 				e.toggleSearchTarget(ctx)
 				return
@@ -357,6 +471,7 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 		case "prompt":
 			if strings.TrimSpace(arg) != "" {
 				e.searchState.Keyword = strings.TrimSpace(arg)
+				e.syncSearchKeywordProp(ctx)
 				e.runManualSearch(ctx)
 				return
 			}
@@ -464,6 +579,75 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					e.applyAttributionState(attrib, th, lerr, true, &noConflict)
 					e.openCommentsHUD(ctx)
 					e.showToast(ctx, "已绑定 Bangumi: "+picked.Title)
+
+					// Bidirectional linkage (Bangumi -> Dandanplay): rescue danmaku if not locked by MANUAL/BILI_XML/HASH
+					if e.matchMethod != "MANUAL" && e.matchMethod != "BILI_XML" && e.matchMethod != "HASH" {
+						e.manualDanmakuEpoch++
+						dmEpoch := e.manualDanmakuEpoch
+						go func(targetSubjID int64, targetTitle string) {
+							animes, aerr := e.dandan.SearchAnime(fctx, targetTitle)
+							if aerr != nil || len(animes) == 0 || fctx.Err() != nil {
+								return
+							}
+							var pickedAnimeID int64
+							for _, a := range animes {
+								if bid, perr := strconv.ParseInt(strings.TrimSpace(a.BangumiID), 10, 64); perr == nil && bid == targetSubjID {
+									if pickedAnimeID == 0 {
+										pickedAnimeID = a.AnimeID
+									} else {
+										pickedAnimeID = -1
+										break
+									}
+								}
+							}
+							if pickedAnimeID <= 0 {
+								conv := make([]match.Anime, len(animes))
+								for i, a := range animes {
+									conv[i] = match.Anime{AnimeID: a.AnimeID, AnimeTitle: a.AnimeTitle, Type: a.Type}
+								}
+								if sel := match.SelectAnimeForFileNameSearchDetailed(conv, mctx.seasonHint, mctx.signals.ArcSubtitle, mctx.signals.MediaFormHint, targetTitle, mctx.signals.PartHint); sel != nil {
+									pickedAnimeID = sel.Anime.AnimeID
+								}
+							}
+							if pickedAnimeID <= 0 {
+								return
+							}
+							bgmAnime, berr := e.dandan.Bangumi(fctx, pickedAnimeID)
+							if berr != nil || bgmAnime == nil || fctx.Err() != nil {
+								return
+							}
+							eps := make([]match.Episode, len(bgmAnime.Episodes))
+							for i, ep := range bgmAnime.Episodes {
+								num := ep.EpisodeNumber
+								eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
+							}
+							loc := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
+							if loc == nil {
+								return
+							}
+							dmEntries, cerr := e.dandan.Comments(fctx, loc.EpisodeID, true)
+							if cerr != nil || len(dmEntries) == 0 || fctx.Err() != nil {
+								return
+							}
+							e.sendAsync(fctx, asyncMsg{
+								gen: gen,
+								fn: func() {
+									if e.manualDanmakuEpoch != dmEpoch {
+										return
+									}
+									e.entries = dmEntries
+									e.prepared = nil
+									e.assDirty = true
+									e.matchTitle = bgmAnime.AnimeTitle + " - " + loc.EpisodeTitle
+									e.matchMethod = "BANGUMI_DATABASE"
+									e.dandanAnimeTitle = bgmAnime.AnimeTitle
+									e.dandanAnimeID = bgmAnime.AnimeID
+									e.refreshRenderMode(ctx)
+									e.showToast(ctx, fmt.Sprintf("已联动更新弹幕 (%d 条)", len(dmEntries)))
+								},
+							})
+						}(subjectID, picked.Title)
+					}
 				},
 			})
 		}()
@@ -492,7 +676,31 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					AnimeID:      animeID,
 					AnimeTitle:   animeTitle,
 					EpisodeTitle: ep.EpisodeTitle,
+					MatchMethod:  "MANUAL",
+					Manual:       true,
 				})
+				mctx := buildMediaPipelineContext(mediaPath)
+				pickedNum, _ := strconv.Atoi(strings.TrimSpace(ep.EpisodeNumber))
+				localNum := 0
+				if mctx.epHint != nil {
+					localNum = *mctx.epHint
+				}
+				if bangumi.CanWriteFolderDanmakuBinding(mctx.folderCacheKey, &mctx.signals, pickedNum, localNum) {
+					e.cache.SaveFolderDanmaku(mctx.folderCacheKey, bangumi.FolderDanmakuBinding{
+						AnimeID:         animeID,
+						AnimeTitle:      animeTitle,
+						EpisodeOffset:   localNum - pickedNum,
+						MediaForm:       string(mctx.signals.MediaFormHint),
+						SampleFileTitle: extract.ParseMediaIdentitySignals(mctx.signals.FileName, "", nil).SeriesRoot,
+						Manual:          true,
+					}, 0)
+				}
+			}
+			var linkedURL string
+			if err == nil {
+				if bgm, berr := e.dandan.Bangumi(fctx, animeID); berr == nil && bgm != nil {
+					linkedURL = bgm.BangumiURL
+				}
 			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
@@ -512,6 +720,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					e.assDirty = true
 					e.matchTitle = animeTitle + " - " + ep.EpisodeTitle
 					e.matchMethod = "MANUAL"
+					e.dandanAnimeTitle = animeTitle
+					e.dandanAnimeID = animeID
+					if linkedURL != "" {
+						e.dandanBangumiURL = linkedURL
+					}
 					e.refreshRenderMode(ctx)
 					e.showToast(ctx, fmt.Sprintf("手动切换弹幕成功 (%d 条)", len(c)))
 				},
@@ -550,7 +763,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
 		}
 		mctx := buildMediaPipelineContext(mediaPath)
-		located := match.LocateEpisodeWithSibling(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode)
+		located := match.LocateEpisodeWithHints(eps, mctx.fileName, mctx.epHint, nil, 0, false, true, mctx.signals.SiblingMinEpisode, mctx.signals.IsSpecial, mctx.signals.SpecialIndex, mctx.signals.EpisodeDecimalHint)
 		if located != nil {
 			c, cerr := e.dandan.Comments(fctx, located.EpisodeID, true)
 			if fctx.Err() != nil {
@@ -562,7 +775,27 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					AnimeID:      bgmAnime.AnimeID,
 					AnimeTitle:   bgmAnime.AnimeTitle,
 					EpisodeTitle: located.EpisodeTitle,
+					MatchMethod:  "MANUAL",
+					Manual:       true,
 				})
+				pickedNum := 0
+				if located.EpisodeNumber != nil {
+					pickedNum, _ = strconv.Atoi(strings.TrimSpace(*located.EpisodeNumber))
+				}
+				localNum := 0
+				if mctx.epHint != nil {
+					localNum = *mctx.epHint
+				}
+				if bangumi.CanWriteFolderDanmakuBinding(mctx.folderCacheKey, &mctx.signals, pickedNum, localNum) {
+					e.cache.SaveFolderDanmaku(mctx.folderCacheKey, bangumi.FolderDanmakuBinding{
+						AnimeID:         bgmAnime.AnimeID,
+						AnimeTitle:      bgmAnime.AnimeTitle,
+						EpisodeOffset:   localNum - pickedNum,
+						MediaForm:       string(mctx.signals.MediaFormHint),
+						SampleFileTitle: extract.ParseMediaIdentitySignals(mctx.signals.FileName, "", nil).SeriesRoot,
+						Manual:          true,
+					}, 0)
+				}
 			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
@@ -584,6 +817,11 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					e.assDirty = true
 					e.matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
 					e.matchMethod = "MANUAL"
+					e.dandanAnimeTitle = bgmAnime.AnimeTitle
+					e.dandanAnimeID = bgmAnime.AnimeID
+					if bgmAnime.BangumiURL != "" {
+						e.dandanBangumiURL = bgmAnime.BangumiURL
+					}
 					e.refreshRenderMode(ctx)
 					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(c)))
 				},
@@ -591,12 +829,9 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			return
 		}
 
-		// Present first 8 episodes
-		epCands := make([]osd.SearchCandidate, 0, osd.ManualCandidatesPerPage)
+		// Present ALL episodes with full pagination (eliminating 8-episode truncation)
+		epCands := make([]osd.SearchCandidate, 0, len(bgmAnime.Episodes))
 		for i := range bgmAnime.Episodes {
-			if i >= osd.ManualCandidatesPerPage {
-				break
-			}
 			ep := bgmAnime.Episodes[i]
 			epCopy := ep
 			epCands = append(epCands, osd.SearchCandidate{
@@ -612,11 +847,15 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			gen: gen,
 			fn: func() {
 				e.searchState.Loading = false
+				e.searchState.SavedAnimePage = e.searchState.Page
+				e.searchState.SavedAnimeIdx = e.searchState.SelectedIdx
 				e.searchState.PickingEpisodes = true
 				pickedCopy := picked
 				e.searchState.PickedAnime = &pickedCopy
-				e.searchState.Candidates = epCands
+				e.searchState.AllEpisodes = epCands
+				e.searchState.Page = 0
 				e.searchState.SelectedIdx = 0
+				e.syncManualSearchPage()
 				e.renderHUD(ctx)
 			},
 		})

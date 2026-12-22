@@ -49,6 +49,10 @@ data class MediaIdentitySignals(
     val isHeterogeneousFolder: Boolean,
     val normalizedParentDir: String,
     val isGenericFolder: Boolean,
+    val partHint: Int? = null,
+    val isSpecial: Boolean = false,
+    val specialIndex: Int? = null,
+    val episodeDecimalHint: Double? = null,
 )
 
 object MediaIdentityParser {
@@ -223,18 +227,21 @@ object MediaIdentityParser {
     private val epBracketRegex = Regex("""^(?:EP?|第)?0*(\d{1,3})(?:\s*[-~]\s*\d{1,3})?(?:v\d+)?(?:集|话|話)?$""", RegexOption.IGNORE_CASE)
     private val techSplitRegex = Regex("""[\s_\-&+/,]+""")
     private val seasonSubfolderRegex = Regex(
-        """(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|Part\s*(\d{1,2})|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)""",
+        """(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)""",
+    )
+    private val partSegmentRegex = Regex(
+        """(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*部分|(上|下)半季|(前|后)半)""",
     )
     private val movieKeywordRegex = Regex("""(?i)(?:剧场版|劇場版|新剧场版|新劇場版|电影版|電影版|\bthe\s+movie\b|\bmovie\b)""")
     private val ovaKeywordRegex = Regex("""(?i)(?:\bova\b|\boad\b)""")
     private val spKeywordRegex = Regex("""(?i)(?:\bsp\d*\b|\bspecials?\b|特典|番外|特别篇|特別篇)""")
-    private val extraFileRegex = Regex("""(?i)(?:^|[\s.\-_\[【(（])(?:ncop\d*|nced\d*|op\d*|ed\d*|pv\d*|cm\d*|menu\d*|menus|trailer|teaser|preview|creditless|interview|iv\d*|特典|预告|預告|花絮|映像特典|sp\d*|ova\d*|oad\d*)(?:$|[\s.\-_\]】)）])""")
+    private val extraFileRegex = Regex("""(?i)(?:^|[\s.\-_\[【(（])(?:ncop\d*|nced\d*|op\d*|ed\d*|pv\d*|cm\d*|menu\d*|menus|trailer|teaser|preview|creditless|interview|iv\d*|特典|预告|預告|花絮|映像特典|sp\d*|ova\d*|oad\d*|s00e\d+)(?:$|[\s.\-_\]】)）])""")
     private val releaseGroupHintRegex = Regex("""(?i)(?:字幕|压制|壓制|搬运|搬運|合集|工作室|学园|學園|sub|subs|raw|raws|team|studio|rip|fansub|house)$""")
     private val versionTokenRegex = Regex("""\s*\d+\.\d+(?:\+\d+\.\d+)?""")
     private val gluedAcronymPrefixRegex = Regex("""^([A-Za-z]{2,6})(?=[\u4E00-\u9FFF])""")
     private val cutTechTailRegex = Regex("""(?i)(?:[\s.\-_]+(?:2160p|1440p|1080p|720p|480p|4k|8k|hdr10\+?|hdr|dv|dovi|bdrip|webrip|web-?dl|remux|bluray|blu-?ray|x264|x265|hevc|avc|av1|10bit|hi10p|flac|aac|ddp|truehd|atmos).*$)""")
-    private val cutEpisodeTailRegex = Regex("""(?i)(?:(?:^|[\s.\-_]+)(?:S\d{1,2}\s*E\d{1,3}|S\d{1,2}\s+\d{1,3}|\bEP?\s*\d{1,3}\b|第\s*\d{1,3}\s*[话話集]).*$)""")
-    private val trailingBareEpRegex = Regex("""(?:\s+[-_]\s*\d{1,3}(?:v\d+)?|\s+\d{2,3}(?:v\d+)?)$""")
+    private val cutEpisodeTailRegex = Regex("""(?i)(?:(?:^|[\s.\-_]+)(?:S\d{1,2}\s*E\d{1,3}(?:\.5)?|S\d{1,2}\s+\d{1,3}|\bEP?\s*\d{1,3}(?:\.5)?\b|第\s*\d{1,3}(?:\.5)?\s*[话話集]|(?:SP|OVA|OAD)\s*\d{1,3}\b).*$)""")
+    private val trailingBareEpRegex = Regex("""(?:\s+[-_]\s*\d{1,3}(?:\.5)?(?:v\d+)?|\s+\d{2,3}(?:\.5)?(?:v\d+)?)$""")
     private val multiSpaceRegex = Regex("""\s+""")
 
     private enum class BracketKind {
@@ -284,6 +291,30 @@ object MediaIdentityParser {
         return num to isFinal
     }
 
+    fun extractPartHint(text: String): Int? {
+        val folded = foldCjkVariants(text)
+        val m = partSegmentRegex.find(folded) ?: return null
+        val g1 = m.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (g1.isNotEmpty()) {
+            return when (g1.uppercase()) {
+                "1", "I" -> 1
+                "2", "II" -> 2
+                "3", "III" -> 3
+                "4", "IV" -> 4
+                else -> g1.toIntOrNull()
+            }
+        }
+        val g2 = m.groupValues.getOrNull(2)?.trim().orEmpty()
+        if (g2.isNotEmpty()) return parseCjkOrDigitInt(g2)
+        val g3 = m.groupValues.getOrNull(3)?.trim().orEmpty()
+        if (g3 == "上") return 1
+        if (g3 == "下") return 2
+        val g4 = m.groupValues.getOrNull(4)?.trim().orEmpty()
+        if (g4 == "前") return 1
+        if (g4 == "后") return 2
+        return null
+    }
+
     private fun extractYear(text: String): Int? =
         yearAnywhereRegex.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
@@ -322,8 +353,9 @@ object MediaIdentityParser {
             return BracketKind.RELEASE_TAG
         }
         val (sNum, isFin) = extractSeasonFromSegment(t)
-        if ((sNum != null || isFin) && t.length <= 14) {
-            val remainder = seasonSubfolderRegex.replace(foldCjkVariants(t), "").trim()
+        val partNum = extractPartHint(t)
+        if ((sNum != null || isFin || partNum != null) && t.length <= 18) {
+            val remainder = partSegmentRegex.replace(seasonSubfolderRegex.replace(foldCjkVariants(t), ""), "").trim()
             if (remainder.isEmpty()) return BracketKind.SEASON
         }
         if (t.length <= 16 && detectFormFromText(t, allowMixedTvMovie = true) != MediaFormHint.UNKNOWN) {
@@ -355,6 +387,7 @@ object MediaIdentityParser {
         val title: String,
         val extraTitles: List<String> = emptyList(),
         val seasonHint: Int?,
+        val partHint: Int? = null,
         val isFinalSeason: Boolean,
         val mediaFormHint: MediaFormHint,
         val yearHint: Int?,
@@ -362,9 +395,10 @@ object MediaIdentityParser {
 
     private fun parseFileNameCore(rawFileName: String): ParsedFileName {
         val stem = stripKnownExtension(rawFileName).trim()
-        if (stem.isEmpty()) return ParsedFileName("", emptyList(), null, false, MediaFormHint.UNKNOWN, null)
+        if (stem.isEmpty()) return ParsedFileName("", emptyList(), null, null, false, MediaFormHint.UNKNOWN, null)
 
         var seasonHint: Int? = EpisodeNumberExtractor.extractSeason(rawFileName)
+        var partHint: Int? = extractPartHint(stem)
         var isFinal = false
         var formHint = MediaFormHint.UNKNOWN
         var yearHint = extractYear(stem)
@@ -411,6 +445,7 @@ object MediaIdentityParser {
                 BracketKind.SEASON -> {
                     val (s, fin) = extractSeasonFromSegment(inner)
                     if (seasonHint == null && s != null) seasonHint = s
+                    if (partHint == null) partHint = extractPartHint(inner)
                     if (fin) isFinal = true
                 }
                 BracketKind.MEDIA_FORM -> {
@@ -446,6 +481,7 @@ object MediaIdentityParser {
         if (chosenTitle.isNotEmpty()) {
             val (s, fin) = extractSeasonFromSegment(chosenTitle)
             if (seasonHint == null && s != null) seasonHint = s
+            if (partHint == null) partHint = extractPartHint(chosenTitle)
             if (fin) isFinal = true
             if (formHint == MediaFormHint.UNKNOWN) {
                 formHint = detectFormFromText(chosenTitle, allowMixedTvMovie = true)
@@ -455,6 +491,7 @@ object MediaIdentityParser {
             title = chosenTitle,
             extraTitles = extraTitles,
             seasonHint = seasonHint,
+            partHint = partHint,
             isFinalSeason = isFinal,
             mediaFormHint = formHint,
             yearHint = yearHint,
@@ -493,12 +530,16 @@ object MediaIdentityParser {
             val prefixStripped = seasonSubfolderRegex.find(folded)?.range?.first ?: -1
             if (prefixStripped <= 2) return true
         }
+        if (extractPartHint(folded) != null) {
+            val partStart = partSegmentRegex.find(folded)?.range?.first ?: -1
+            if (partStart <= 2) return true
+        }
         return false
     }
 
     private fun extractArcSubtitleFromSubfolder(cleanSeg: String): String? {
-        val folded = foldCjkVariants(cleanSeg)
         var remainder = seasonSubfolderRegex.replace(cleanSeg, " ")
+        remainder = partSegmentRegex.replace(remainder, " ")
         remainder = Regex("""(?i)(?:旧?tv|剧场版|劇場版|新剧场版|ova|oad|sp|specials?|特典|\+)""").replace(remainder, " ")
         remainder = multiSpaceRegex.replace(remainder, " ").trim(' ', '-', '_', '·', '(', ')', '（', '）')
         if (remainder.isEmpty()) return null
@@ -599,13 +640,24 @@ object MediaIdentityParser {
 
         // 3. 解析文件名自身信号
         val parsedFile = parseFileNameCore(effectiveFileName)
-        val episodeHint = EpisodeNumberExtractor.extractEpisode(effectiveFileName)
+        val specialInfo = EpisodeNumberExtractor.extractSpecialInfo(effectiveFileName)
+        val episodeDecimalHint = EpisodeNumberExtractor.extractFractionalEpisode(effectiveFileName)
+        val episodeHint = if (specialInfo != null || episodeDecimalHint != null) {
+            null
+        } else {
+            EpisodeNumberExtractor.extractEpisode(effectiveFileName)
+        }
 
         var seriesRoot = ""
         var arcSubtitle: String? = null
         var seasonHint = parsedFile.seasonHint
+        var partHint = parsedFile.partHint
         var isFinalSeason = parsedFile.isFinalSeason
-        var mediaFormHint = parsedFile.mediaFormHint
+        var mediaFormHint = when {
+            specialInfo != null && (specialInfo.kind == "OVA" || specialInfo.kind == "OAD") -> MediaFormHint.OVA
+            specialInfo != null -> MediaFormHint.SP
+            else -> parsedFile.mediaFormHint
+        }
         var yearHint = parsedFile.yearHint
 
         if (meaningfulParents.isNotEmpty()) {
@@ -616,6 +668,7 @@ object MediaIdentityParser {
             if (isSeasonOrFormSubfolder(nearest)) {
                 val (sNum, isFin) = extractSeasonFromSegment(nearest)
                 if (seasonHint == null && sNum != null) seasonHint = sNum
+                if (partHint == null) partHint = extractPartHint(nearest)
                 if (isFin) isFinalSeason = true
                 if (mediaFormHint == MediaFormHint.UNKNOWN) {
                     mediaFormHint = detectFormFromText(nearest, allowMixedTvMovie = false)
@@ -624,12 +677,16 @@ object MediaIdentityParser {
                 if (meaningfulParents.size >= 2) {
                     val gp = stripSafeOrdinalPrefix(meaningfulParents[meaningfulParents.size - 2])
                     if (yearHint == null) yearHint = extractYear(gp)
+                    val (gpSeason, gpFin) = extractSeasonFromSegment(gp)
+                    if (seasonHint == null && gpSeason != null) seasonHint = gpSeason
+                    if (gpFin) isFinalSeason = true
                     seriesRoot = cleanOutsideTitleFragment(gp)
                 }
             } else {
                 val cleanNearest = cleanOutsideTitleFragment(nearest)
                 val (sNum, isFin) = extractSeasonFromSegment(nearest)
                 if (seasonHint == null && sNum != null) seasonHint = sNum
+                if (partHint == null) partHint = extractPartHint(nearest)
                 if (isFin) isFinalSeason = true
                 if (mediaFormHint == MediaFormHint.UNKNOWN) {
                     mediaFormHint = detectFormFromText(nearest, allowMixedTvMovie = false)
@@ -721,12 +778,18 @@ object MediaIdentityParser {
                 rootAliases.forEach(::addQuery)
                 fileAliases.forEach(::addQuery)
             }
-            rootPrimary.isNotEmpty() && (isFinalSeason || (seasonHint != null && seasonHint > 1)) -> {
+            rootPrimary.isNotEmpty() && (isFinalSeason || (seasonHint != null && seasonHint > 1) || (partHint != null && partHint > 1)) -> {
                 if (isFinalSeason) {
                     addQuery("$rootPrimary 最终季")
                 }
+                if (seasonHint != null && seasonHint > 1 && partHint != null && partHint > 1) {
+                    addQuery("$rootPrimary 第${seasonHint}季 Part $partHint")
+                }
                 if (seasonHint != null && seasonHint > 1) {
                     addQuery("$rootPrimary 第${seasonHint}季")
+                }
+                if (partHint != null && partHint > 1 && (seasonHint == null || seasonHint <= 1)) {
+                    addQuery("$rootPrimary Part $partHint")
                 }
                 rootAliases.forEach(::addQuery)
                 fileAliases.forEach(::addQuery)
@@ -755,6 +818,10 @@ object MediaIdentityParser {
             isHeterogeneousFolder = isHeterogeneousFolder,
             normalizedParentDir = normalizedParentDir,
             isGenericFolder = isGenericFolder,
+            partHint = partHint,
+            isSpecial = specialInfo != null,
+            specialIndex = specialInfo?.index,
+            episodeDecimalHint = episodeDecimalHint,
         )
     }
 }

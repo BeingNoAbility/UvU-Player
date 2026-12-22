@@ -18,7 +18,15 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+
+open class DandanplayHttpException(
+    val statusCode: Int,
+    val retryAfterSeconds: Long? = null,
+    message: String = "dandanplay HTTP $statusCode",
+) : RuntimeException(message)
 
 class DandanplayApi(
     private val appId: String = "",
@@ -87,8 +95,17 @@ class DandanplayApi(
                     retryDelayMs = sec * 1_000L
                     null
                 } else if (!response.status.isSuccess()) {
+                    val status = response.status.value
+                    val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
                     val errorBody = readLimitedBody(response.bodyAsChannel(), ERROR_RESPONSE_LIMIT_BYTES)
-                    throw RuntimeException("dandanplay HTTP ${response.status.value}: ${errorBody.take(300)}")
+                    val bodySec = if (status == 429) {
+                        Regex(""""retryAfterSeconds"\s*:\s*(\d+)""").find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    } else null
+                    throw DandanplayHttpException(
+                        statusCode = status,
+                        retryAfterSeconds = headerSec ?: bodySec,
+                        message = "dandanplay HTTP $status: ${errorBody.take(300)}",
+                    )
                 } else {
                     readLimitedBody(response.bodyAsChannel(), JSON_RESPONSE_LIMIT_BYTES)
                 }
@@ -139,9 +156,34 @@ class DandanplayApi(
         return json.decodeFromString(DandanplaySearchAnimeResponse.serializer(), body)
     }
 
+    private data class CachedBangumi(
+        val response: DandanplayBangumiResponse,
+        val expiresAtMs: Long,
+    )
+
+    private val bangumiCacheMutex = Mutex()
+    private val bangumiCache = object : LinkedHashMap<Long, CachedBangumi>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedBangumi>?): Boolean =
+            size > BANGUMI_MEMORY_CACHE_MAX
+    }
+
     suspend fun bangumi(animeId: Long): DandanplayBangumiResponse {
+        val now = pluginTimeMillis()
+        bangumiCacheMutex.withLock {
+            val cached = bangumiCache[animeId]
+            if (cached != null) {
+                if (cached.expiresAtMs > now) return cached.response
+                bangumiCache.remove(animeId)
+            }
+        }
         val body = get("/api/v2/bangumi/$animeId")
-        return json.decodeFromString(DandanplayBangumiResponse.serializer(), body)
+        val parsed = json.decodeFromString(DandanplayBangumiResponse.serializer(), body)
+        if (parsed.bangumi != null) {
+            bangumiCacheMutex.withLock {
+                bangumiCache[animeId] = CachedBangumi(parsed, pluginTimeMillis() + BANGUMI_MEMORY_CACHE_TTL_MS)
+            }
+        }
+        return parsed
     }
 
     suspend fun shin(): DandanplayShinResponse {
@@ -164,5 +206,7 @@ class DandanplayApi(
         const val JSON_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024
         const val ERROR_RESPONSE_LIMIT_BYTES = 16 * 1024
         const val INITIAL_RESPONSE_BUFFER_BYTES = 32 * 1024
+        const val BANGUMI_MEMORY_CACHE_TTL_MS = 10 * 60 * 1_000L
+        const val BANGUMI_MEMORY_CACHE_MAX = 64
     }
 }

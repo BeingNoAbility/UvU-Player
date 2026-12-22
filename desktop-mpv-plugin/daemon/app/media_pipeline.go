@@ -8,10 +8,12 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/extract"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/match"
@@ -81,7 +83,7 @@ func buildMediaPipelineContext(mediaPath string) mediaPipelineContext {
 	signals := extract.ParseMediaIdentitySignals(fileName, logicalPath, siblings)
 	folderCacheKey := bangumi.BuildScopedFolderCacheKey("DESKTOP", signals.NormalizedParentDir)
 	epHint := signals.EpisodeHint
-	if epHint == nil {
+	if epHint == nil && !signals.IsSpecial && signals.EpisodeDecimalHint == nil {
 		epHint = extract.ExtractEpisode(fileName)
 	}
 	seasonHint := signals.SeasonHint
@@ -144,26 +146,32 @@ func stableCacheKeyForPath(mediaPath string) (string, int64, string) {
 }
 
 func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
+	e.fileTransitioning = false
 	e.cancelActiveFile()
 	e.fileGen++
 	gen := e.fileGen
 
-	if e.danmakuSid > 0 {
-		_, _ = e.ipc.Command(ctx, []any{"sub-remove", e.danmakuSid})
-		e.danmakuSid = 0
-		_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
-	}
+	e.restoreSecondaryAssOverride(ctx)
 	e.cleanupTempAss()
 	_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDDanmaku)
 
-	// Re-sync track-list and sid on fresh file
+	// Re-sync track-list, sid, and secondary-sid on fresh file (do NOT blind sub-remove old ID on new file!)
 	e.hasKnownTrackList = false
 	e.tracks = nil
+	e.danmakuSid = 0
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "sid"); err == nil {
 		e.applySid(raw)
 	}
+	if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sid"); err == nil {
+		e.applySecondarySid(raw)
+	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "track-list"); err == nil {
 		e.applyTrackList(ctx, raw)
+	}
+	if e.danmakuSid > 0 {
+		e.removeDanmakuTrack(ctx)
+	} else {
+		_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
 	}
 	if raw, err := e.ipc.GetPropertyRaw(ctx, "time-pos"); err == nil {
 		var tp float64
@@ -180,8 +188,13 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 	e.searchEpoch = 0
 	e.entries = nil
 	e.prepared = nil
+	e.sessionOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec)
+	e.officialShiftSec = 0
 	e.matchTitle = ""
 	e.matchMethod = ""
+	e.dandanAnimeTitle = ""
+	e.dandanAnimeID = 0
+	e.dandanBangumiURL = ""
 	e.visibleDmCount = 0
 	e.lastOsdSentData = ""
 	e.commentsState = osd.CommentsState{Tab: osd.TabEpisodeComments}
@@ -194,6 +207,7 @@ func (e *Engine) onMediaLoaded(ctx context.Context, path string) {
 		Target:  osd.SearchTargetDanmaku,
 		Keyword: initialKw,
 	}
+	e.syncSearchKeywordProp(ctx)
 	e.hudMode = osd.HUDNone
 	_ = e.ipc.RemoveOSDOverlay(ctx, osd.OverlayIDHud)
 	_ = e.ipc.SetProperty(ctx, "user-data/uvu-hud-mode", string(osd.HUDNone))
@@ -238,7 +252,6 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 	fileName := mctx.fileName
 	signals := mctx.signals
 	folderCacheKey := mctx.folderCacheKey
-	cacheKey, fileSize, fileHash := stableCacheKeyForPath(mediaPath)
 
 	var entries []dandan.CommentEntry
 	var matchTitle string
@@ -246,10 +259,11 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 	var dandanTitle string
 	var dandanAnimeID int64
 	var dandanBangumiURL string
+	var officialShift int
 	epHint := mctx.epHint
 	seasonHint := mctx.seasonHint
 
-	// 1) Local Bili XML sidecar check
+	// 1) Local Bili XML sidecar check BEFORE computing 16MB file hash (zero wasted disk I/O)
 	if e.cfg.LocalBiliXmlSidecar {
 		if sidecar := dandan.FindSidecarXML(mediaPath); sidecar != "" {
 			if raw, err := os.ReadFile(sidecar); err == nil {
@@ -260,7 +274,69 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 		}
 	}
 
-	// 2) Persisted manual danmaku selection
+	var cacheKey string
+	var fileSize int64
+	var fileHash string
+	hashComputed := false
+	ensureCacheKey := func() (string, int64, string) {
+		if !hashComputed {
+			cacheKey, fileSize, fileHash = stableCacheKeyForPath(mediaPath)
+			hashComputed = true
+		}
+		return cacheKey, fileSize, fileHash
+	}
+
+	// Push sidecar danmaku immediately before computing hash for Bangumi attribution!
+	pushedDanmaku := false
+	pushDanmakuNow := func(ck string) {
+		if len(entries) == 0 || ctx.Err() != nil {
+			return
+		}
+		pushedDanmaku = true
+		entriesSnap := entries
+		shiftSnap := officialShift
+		matchTitleSnap := matchTitle
+		matchMethodSnap := matchMethod
+		dandanTitleSnap := dandanTitle
+		dandanAnimeIDSnap := dandanAnimeID
+		dandanBangumiURLSnap := dandanBangumiURL
+		e.sendAsync(ctx, asyncMsg{
+			gen: gen,
+			fn: func() {
+				if ck != "" {
+					e.cacheKey = ck
+				}
+				if e.manualDanmakuEpoch != startDmEpoch {
+					return
+				}
+				e.entries = entriesSnap
+				e.prepared = nil
+				e.assDirty = true
+				if shiftSnap != 0 {
+					e.officialShiftSec = float64(shiftSnap)
+					e.sessionOffsetSec = config.ClampOffsetSec(e.cfg.DanmakuOffsetSec + float64(shiftSnap))
+				}
+				e.matchTitle = matchTitleSnap
+				e.matchMethod = matchMethodSnap
+				e.dandanAnimeTitle = dandanTitleSnap
+				e.dandanAnimeID = dandanAnimeIDSnap
+				if dandanBangumiURLSnap != "" {
+					e.dandanBangumiURL = dandanBangumiURLSnap
+				}
+				e.refreshRenderMode(runCtx)
+				e.showToast(runCtx, fmt.Sprintf("已加载弹幕 %d 条 (%s)", len(entriesSnap), matchMethodSnap))
+			},
+		})
+	}
+	if len(entries) > 0 {
+		pushDanmakuNow("")
+	}
+
+	if len(entries) == 0 {
+		ensureCacheKey()
+	}
+
+	// 2) Persisted manual / auto per-episode danmaku cache
 	if len(entries) == 0 && e.cache != nil {
 		manual, ok := e.cache.LoadManualDanmaku(cacheKey)
 		if !ok && cacheKey != mediaPath {
@@ -272,26 +348,134 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 				matchTitle = manual.AnimeTitle + " - " + manual.EpisodeTitle
 				dandanTitle = manual.AnimeTitle
 				dandanAnimeID = manual.AnimeID
-				matchMethod = "MANUAL"
+				if manual.MatchMethod != "" {
+					matchMethod = manual.MatchMethod
+				} else {
+					matchMethod = "MANUAL"
+				}
 			}
 		}
 	}
 
-	// 3) Dandanplay v2 Hash match
+	// 2.5) FolderDanmakuBinding propagation (safe guarded folder-level danmaku reuse)
+	if len(entries) == 0 && e.cache != nil && folderCacheKey != "" {
+		if fb, ok := e.cache.LoadFolderDanmaku(folderCacheKey); ok && bangumi.ShouldUseFolderDanmakuBinding(fb, &signals) {
+			if bgmAnime, err := e.dandan.Bangumi(ctx, fb.AnimeID); err == nil && bgmAnime != nil {
+				eps := make([]match.Episode, len(bgmAnime.Episodes))
+				for i, ep := range bgmAnime.Episodes {
+					num := ep.EpisodeNumber
+					eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
+				}
+				if located := match.LocateEpisodeWithHints(eps, fileName, epHint, nil, int64(fb.EpisodeOffset), false, true, signals.SiblingMinEpisode, signals.IsSpecial, signals.SpecialIndex, signals.EpisodeDecimalHint); located != nil {
+					if c, cerr := e.dandan.Comments(ctx, located.EpisodeID, true); cerr == nil {
+						entries = c
+						matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
+						dandanTitle = bgmAnime.AnimeTitle
+						dandanAnimeID = bgmAnime.AnimeID
+						dandanBangumiURL = bgmAnime.BangumiURL
+						if fb.Manual {
+							matchMethod = "MANUAL"
+						} else {
+							matchMethod = "DANDANPLAY_DATABASE"
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 3) Dandanplay v2 Hash match (including safe disambiguation of !isMatched candidates)
 	if len(entries) == 0 && fileHash != "" {
-		if mr, err := e.dandan.Match(ctx, fileName, fileHash, fileSize); err == nil && mr.IsMatched && len(mr.Matches) > 0 {
-			best := mr.Matches[0]
-			if c, cerr := e.dandan.Comments(ctx, best.EpisodeID, true); cerr == nil {
-				entries = c
-				matchTitle = best.AnimeTitle + " - " + best.EpisodeTitle
-				dandanTitle = best.AnimeTitle
-				dandanAnimeID = best.AnimeID
-				matchMethod = "HASH"
+		if mr, err := e.dandan.Match(ctx, fileName, fileHash, fileSize); err == nil && len(mr.Matches) > 0 {
+			var best *dandan.MatchResult
+			if mr.IsMatched {
+				b := mr.Matches[0]
+				best = &b
+			} else {
+				cands := make([]match.DandanMatchCandidate, len(mr.Matches))
+				for i, m := range mr.Matches {
+					cands[i] = match.DandanMatchCandidate{
+						EpisodeID:    m.EpisodeID,
+						AnimeID:      m.AnimeID,
+						AnimeTitle:   m.AnimeTitle,
+						EpisodeTitle: m.EpisodeTitle,
+						Type:         m.Type,
+						Shift:        m.Shift,
+					}
+				}
+				if dis := match.DisambiguateDandanMatches(cands, fileName, &signals, seasonHint, epHint); dis != nil {
+					best = &dandan.MatchResult{
+						EpisodeID:    dis.EpisodeID,
+						AnimeID:      dis.AnimeID,
+						AnimeTitle:   dis.AnimeTitle,
+						EpisodeTitle: dis.EpisodeTitle,
+						Type:         dis.Type,
+						Shift:        dis.Shift,
+					}
+				}
+			}
+			if best != nil {
+				if c, cerr := e.dandan.Comments(ctx, best.EpisodeID, true); cerr == nil {
+					entries = c
+					matchTitle = best.AnimeTitle + " - " + best.EpisodeTitle
+					dandanTitle = best.AnimeTitle
+					dandanAnimeID = best.AnimeID
+					officialShift = best.Shift
+					matchMethod = "HASH"
+					if e.cache != nil && epHint != nil && *epHint > 0 && bangumi.CanWriteFolderDanmakuBinding(folderCacheKey, &signals, *epHint, *epHint) {
+						e.cache.SaveFolderDanmaku(folderCacheKey, bangumi.FolderDanmakuBinding{
+							AnimeID:         best.AnimeID,
+							AnimeTitle:      best.AnimeTitle,
+							EpisodeOffset:   0,
+							MediaForm:       string(signals.MediaFormHint),
+							SampleFileTitle: extract.ParseMediaIdentitySignals(signals.FileName, "", nil).SeriesRoot,
+							Manual:          false,
+						}, bangumi.DefaultAutoCacheTTL)
+					}
+				}
 			}
 		}
 	}
 
-	searchDandanByKeywords := func(keywords []string) {
+	searchDandanByKeywords := func(keywords []string, targetBangumiSubjectID int64) {
+		// If targetBangumiSubjectID is provided, first attempt exact bangumiId bridge across searchAnime results
+		if targetBangumiSubjectID > 0 {
+			for _, kw := range keywords {
+				if strings.TrimSpace(kw) == "" {
+					continue
+				}
+				animes, err := e.dandan.SearchAnime(ctx, kw)
+				if err != nil || len(animes) == 0 {
+					continue
+				}
+				var bridged []dandan.AnimeSummary
+				for _, a := range animes {
+					if bid, perr := strconv.ParseInt(strings.TrimSpace(a.BangumiID), 10, 64); perr == nil && bid == targetBangumiSubjectID {
+						bridged = append(bridged, a)
+					}
+				}
+				if len(bridged) == 1 {
+					if bgmAnime, berr := e.dandan.Bangumi(ctx, bridged[0].AnimeID); berr == nil && bgmAnime != nil {
+						eps := make([]match.Episode, len(bgmAnime.Episodes))
+						for i, ep := range bgmAnime.Episodes {
+							num := ep.EpisodeNumber
+							eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
+						}
+						if located := match.LocateEpisodeWithHints(eps, fileName, epHint, nil, 0, false, true, signals.SiblingMinEpisode, signals.IsSpecial, signals.SpecialIndex, signals.EpisodeDecimalHint); located != nil {
+							if c, cerr := e.dandan.Comments(ctx, located.EpisodeID, true); cerr == nil {
+								entries = c
+								matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
+								dandanTitle = bgmAnime.AnimeTitle
+								dandanAnimeID = bgmAnime.AnimeID
+								dandanBangumiURL = bgmAnime.BangumiURL
+								matchMethod = "BANGUMI_DATABASE"
+								return
+							}
+						}
+					}
+				}
+			}
+		}
 		for _, kw := range keywords {
 			if strings.TrimSpace(kw) == "" {
 				continue
@@ -304,11 +488,11 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 			for i, a := range animes {
 				converted[i] = match.Anime{AnimeID: a.AnimeID, AnimeTitle: a.AnimeTitle, Type: a.Type}
 			}
-			chosenAnime := match.SelectAnimeForFileNameSearchWithHints(converted, seasonHint, signals.ArcSubtitle, signals.MediaFormHint)
-			if chosenAnime == nil {
+			sel := match.SelectAnimeForFileNameSearchDetailed(converted, seasonHint, signals.ArcSubtitle, signals.MediaFormHint, kw, signals.PartHint)
+			if sel == nil {
 				continue
 			}
-			bgmAnime, err := e.dandan.Bangumi(ctx, chosenAnime.AnimeID)
+			bgmAnime, err := e.dandan.Bangumi(ctx, sel.Anime.AnimeID)
 			if err != nil || bgmAnime == nil {
 				continue
 			}
@@ -317,7 +501,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 				num := ep.EpisodeNumber
 				eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
 			}
-			if located := match.LocateEpisodeWithSibling(eps, fileName, epHint, nil, 0, false, true, signals.SiblingMinEpisode); located != nil {
+			if located := match.LocateEpisodeWithHints(eps, fileName, epHint, nil, 0, false, true, signals.SiblingMinEpisode, signals.IsSpecial, signals.SpecialIndex, signals.EpisodeDecimalHint); located != nil {
 				if c, cerr := e.dandan.Comments(ctx, located.EpisodeID, true); cerr == nil {
 					entries = c
 					matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
@@ -337,42 +521,37 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 		if fallback := extract.CleanSearchKeyword(fileName); fallback != "" {
 			kws = append(kws, fallback)
 		}
-		searchDandanByKeywords(kws)
-	}
-
-	// Fetch bangumiUrl when hash/manual matched dandanAnimeID
-	if dandanAnimeID > 0 && dandanBangumiURL == "" {
-		if bgmAnime, err := e.dandan.Bangumi(ctx, dandanAnimeID); err == nil && bgmAnime != nil {
-			dandanBangumiURL = bgmAnime.BangumiURL
-		}
+		searchDandanByKeywords(kws, 0)
 	}
 
 	if ctx.Err() != nil {
 		return
 	}
 
-	// Push Danmaku immediately to main loop
-	if len(entries) > 0 {
-		e.sendAsync(ctx, asyncMsg{
-			gen: gen,
-			fn: func() {
-				e.cacheKey = cacheKey
-				if e.manualDanmakuEpoch != startDmEpoch {
-					return
-				}
-				e.entries = entries
-				e.prepared = nil
-				e.assDirty = true
-				e.matchTitle = matchTitle
-				e.matchMethod = matchMethod
-				e.refreshRenderMode(runCtx)
-				e.showToast(runCtx, fmt.Sprintf("已加载弹幕 %d 条 (%s)", len(entries), matchMethod))
-			},
-		})
+	// Push Danmaku immediately to main loop BEFORE fetching bangumiUrl metadata!
+	if len(entries) > 0 && !pushedDanmaku {
+		pushDanmakuNow(cacheKey)
+	}
+
+	// Fetch bangumiUrl AFTER danmaku is already displayed (uses 10-min in-memory cache)
+	if dandanAnimeID > 0 && dandanBangumiURL == "" {
+		if bgmAnime, err := e.dandan.Bangumi(ctx, dandanAnimeID); err == nil && bgmAnime != nil {
+			dandanBangumiURL = bgmAnime.BangumiURL
+			if dandanBangumiURL != "" {
+				urlCopy := dandanBangumiURL
+				e.sendAsync(ctx, asyncMsg{
+					gen: gen,
+					fn: func() {
+						e.dandanBangumiURL = urlCopy
+					},
+				})
+			}
+		}
 	}
 
 	// 5) Standalone Bangumi attribution & initial episode comments preload
 	if e.cfg.BangumiCommentsEnabled {
+		ensureCacheKey()
 		sigCopy := signals
 		attrib := e.resolver.Resolve(ctx, bangumi.AttributionRequest{
 			CacheKey:         cacheKey,
@@ -386,26 +565,11 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 			FolderCacheKey:   folderCacheKey,
 		})
 
-		// Reverse rescue: Bangumi official title -> Dandanplay when initial Dandanplay missed
+		// Reverse rescue: Bangumi subjectId exact bridge first, then official title fallback
 		if len(entries) == 0 && attrib.SubjectID != nil && !attrib.Conflict && strings.TrimSpace(attrib.SubjectTitle) != "" {
-			searchDandanByKeywords([]string{attrib.SubjectTitle})
+			searchDandanByKeywords([]string{attrib.SubjectTitle}, *attrib.SubjectID)
 			if len(entries) > 0 {
-				e.sendAsync(ctx, asyncMsg{
-					gen: gen,
-					fn: func() {
-						e.cacheKey = cacheKey
-						if e.manualDanmakuEpoch != startDmEpoch {
-							return
-						}
-						e.entries = entries
-						e.prepared = nil
-						e.assDirty = true
-						e.matchTitle = matchTitle
-						e.matchMethod = matchMethod
-						e.refreshRenderMode(runCtx)
-						e.showToast(runCtx, fmt.Sprintf("已加载弹幕 %d 条 (%s)", len(entries), matchMethod))
-					},
-				})
+				pushDanmakuNow(cacheKey)
 			}
 		}
 
@@ -425,12 +589,27 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 		e.sendAsync(ctx, asyncMsg{
 			gen: gen,
 			fn: func() {
+				if e.cacheKey == mediaPath && cacheKey != "" {
+					e.cacheKey = cacheKey
+				}
 				if e.manualAttrEpoch != startAttrEpoch {
 					return
 				}
 				e.applyAttributionState(attrib, threads, loadErr, false, nil)
 				if e.hudMode == osd.HUDComments {
 					e.renderHUD(runCtx)
+				}
+			},
+		})
+	}
+
+	// Lightweight shortcut discovery OSD hint when auto-match finds no danmaku
+	if len(entries) == 0 && ctx.Err() == nil {
+		e.sendAsync(ctx, asyncMsg{
+			gen: gen,
+			fn: func() {
+				if e.manualDanmakuEpoch == startDmEpoch && len(e.entries) == 0 {
+					e.showToast(runCtx, "未自动匹配到弹幕 · 按 M 手动匹配 / C 评论 / D 开关")
 				}
 			},
 		})
@@ -445,7 +624,12 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 	attrEpoch := e.manualAttrEpoch
 	path := e.currentPath
 	ck := e.cacheKey
-	title := e.matchTitle
+	dTitle := e.dandanAnimeTitle
+	if dTitle == "" {
+		dTitle = strings.Split(e.matchTitle, " - ")[0]
+	}
+	dAnimeID := e.dandanAnimeID
+	dBangumiURL := e.dandanBangumiURL
 	fctx := e.activeFileCtx(ctx)
 	go func() {
 		if ck == path && path != "" {
@@ -453,10 +637,17 @@ func (e *Engine) reloadCommentsAttribution(ctx context.Context) {
 		}
 		mctx := buildMediaPipelineContext(path)
 		sigCopy := mctx.signals
+		if dBangumiURL == "" && dAnimeID > 0 {
+			if bgm, err := e.dandan.Bangumi(fctx, dAnimeID); err == nil && bgm != nil {
+				dBangumiURL = bgm.BangumiURL
+			}
+		}
 		attrib := e.resolver.Resolve(fctx, bangumi.AttributionRequest{
 			CacheKey:         ck,
 			FileName:         mctx.fileName,
-			DandanAnimeTitle: strings.Split(title, " - ")[0],
+			DandanAnimeTitle: dTitle,
+			DandanAnimeID:    dAnimeID,
+			DandanBangumiURL: dBangumiURL,
 			EpisodeHint:      mctx.epHint,
 			SeasonHint:       mctx.seasonHint,
 			Signals:          &sigCopy,

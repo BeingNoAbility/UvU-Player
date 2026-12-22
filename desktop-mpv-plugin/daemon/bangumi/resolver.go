@@ -5,9 +5,11 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/extract"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/match"
@@ -133,12 +135,81 @@ func canWriteFolderCache(folderKey string, signals *extract.MediaIdentitySignals
 		return false
 	}
 	if manual {
-		return true
+		return !signals.IsSpecial
+	}
+	if signals.IsSpecial {
+		return false
 	}
 	if mediaForm == extract.FormMovie || signals.MediaFormHint == extract.FormMovie {
 		return false
 	}
 	return signals.RegularSiblingCount >= 2 && signals.EpisodeHint != nil
+}
+
+func computeAutoCacheTTL(airDate *string, conflict bool) time.Duration {
+	if conflict {
+		return ShortAutoCacheTTL
+	}
+	if airDate == nil || len(strings.TrimSpace(*airDate)) < 10 {
+		return DefaultAutoCacheTTL
+	}
+	parsed, err := time.Parse("2006-01-02", strings.TrimSpace(*airDate)[:10])
+	if err != nil {
+		return DefaultAutoCacheTTL
+	}
+	if time.Since(parsed) < 180*24*time.Hour {
+		return ShortAutoCacheTTL
+	}
+	return DefaultAutoCacheTTL
+}
+
+// CanWriteFolderDanmakuBinding enforces strict anti-poisoning rules for folder-level danmaku propagation.
+func CanWriteFolderDanmakuBinding(folderKey string, signals *extract.MediaIdentitySignals, pickedNum, localNum int) bool {
+	if strings.TrimSpace(folderKey) == "" || signals == nil {
+		return false
+	}
+	if signals.IsGenericFolder || signals.IsHeterogeneousFolder || signals.IsSpecial {
+		return false
+	}
+	if signals.MediaFormHint == extract.FormMovie || signals.MediaFormHint == extract.FormOVA || signals.MediaFormHint == extract.FormSP {
+		return false
+	}
+	return pickedNum > 0 && localNum > 0
+}
+
+// ShouldUseFolderDanmakuBinding checks whether a cached folder danmaku binding is safe to apply to signals.
+func ShouldUseFolderDanmakuBinding(binding FolderDanmakuBinding, signals *extract.MediaIdentitySignals) bool {
+	if signals == nil || signals.IsGenericFolder || signals.IsHeterogeneousFolder || signals.IsSpecial {
+		return false
+	}
+	curForm := signals.MediaFormHint
+	if curForm == extract.FormMovie || curForm == extract.FormOVA || curForm == extract.FormSP {
+		return false
+	}
+	cachedForm := extract.MediaFormHint(binding.MediaForm)
+	if (cachedForm == extract.FormMovie || cachedForm == extract.FormOVA || cachedForm == extract.FormSP) && curForm == extract.FormTV {
+		return false
+	}
+	fileOnly := extract.ParseMediaIdentitySignals(signals.FileName, "", nil)
+	fileTitle := strings.TrimSpace(fileOnly.SeriesRoot)
+	if fileTitle != "" {
+		overlapCached := hasTitleOverlap(fileTitle, binding.AnimeTitle)
+		overlapRoot := hasTitleOverlap(fileTitle, signals.SeriesRoot)
+		overlapSample := strings.TrimSpace(binding.SampleFileTitle) != "" && hasTitleOverlap(fileTitle, binding.SampleFileTitle)
+		if !overlapCached && !overlapRoot && !overlapSample {
+			fileIsPureLatin := isPureLatinTitle(fileTitle)
+			sameScriptConflict := true
+			if fileIsPureLatin {
+				sameScriptConflict = (strings.TrimSpace(binding.SampleFileTitle) != "" && isPureLatinTitle(binding.SampleFileTitle)) ||
+					(strings.TrimSpace(binding.AnimeTitle) != "" && isPureLatinTitle(binding.AnimeTitle)) ||
+					(strings.TrimSpace(signals.SeriesRoot) != "" && isPureLatinTitle(signals.SeriesRoot))
+			}
+			if sameScriptConflict {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func shouldUseFolderEntry(entry FolderConsensusEntry, signals *extract.MediaIdentitySignals) bool {
@@ -284,12 +355,44 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 	if signals != nil {
 		siblingMinEp = signals.SiblingMinEpisode
 	}
-	epHint := req.EpisodeHint
-	if epHint == nil && signals != nil {
-		epHint = signals.EpisodeHint
+	isSpecial := false
+	var specialIndex *int
+	if signals != nil {
+		isSpecial = signals.IsSpecial
+		specialIndex = signals.SpecialIndex
+	} else if sp := extract.ExtractSpecialInfo(req.FileName); sp != nil {
+		isSpecial = true
+		idx := sp.Index
+		specialIndex = &idx
 	}
-	if epHint == nil {
-		epHint = extract.ExtractEpisode(req.FileName)
+	var epDecimal *float64
+	if !isSpecial {
+		if signals != nil && signals.EpisodeDecimalHint != nil {
+			epDecimal = signals.EpisodeDecimalHint
+		} else {
+			epDecimal = extract.ExtractFractionalEpisode(req.FileName)
+		}
+	}
+	var epQuery *int
+	if !isSpecial && epDecimal == nil {
+		epQuery = req.EpisodeHint
+		if epQuery == nil && signals != nil {
+			epQuery = signals.EpisodeHint
+		}
+		if epQuery == nil {
+			epQuery = extract.ExtractEpisode(req.FileName)
+		}
+	}
+	allowZero := epQuery != nil && *epQuery == 0
+	var epHint *int
+	if epQuery != nil && *epQuery > 0 {
+		epHint = epQuery
+	}
+	epOpts := episodeResolveOpts{
+		allowZero:          allowZero,
+		isSpecial:          isSpecial,
+		specialIndex:       specialIndex,
+		episodeDecimalHint: epDecimal,
 	}
 	seasonHint := req.SeasonHint
 	if seasonHint == nil && signals != nil {
@@ -331,7 +434,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 				})
 			}
 		}
-		epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epHint, siblingMinEp, budget)
+		epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epQuery, siblingMinEp, epOpts, budget)
 		return AttributionResult{
 			SubjectID:    &sid,
 			SubjectTitle: chosenTitle,
@@ -366,7 +469,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 			)
 			if compatible {
 				sid := cached.SubjectID
-				epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epHint, siblingMinEp, budget)
+				epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epQuery, siblingMinEp, epOpts, budget)
 				return AttributionResult{
 					SubjectID:    &sid,
 					SubjectTitle: cached.Title,
@@ -401,7 +504,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 			)
 			if folderCompatible {
 				sid := fc.SubjectID
-				epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epHint, siblingMinEp, budget)
+				epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epQuery, siblingMinEp, epOpts, budget)
 				if epID != nil || epHint == nil || r.comments == nil {
 					return AttributionResult{
 						SubjectID:    &sid,
@@ -417,7 +520,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 					if walkedCand, walkedEp := r.walkSequelsForEpisode(ctx, sid, *epHint, siblingMinEp, signals.MediaFormHint, budget); walkedCand != nil && walkedEp != nil {
 						wsid := walkedCand.SubjectID
 						if req.CacheKey != "" {
-							r.cache.SaveAttributionWithType(req.CacheKey, wsid, walkedCand.Title, subjectTypeValue(walkedCand), false)
+							r.cache.SaveAttributionWithTTL(req.CacheKey, wsid, walkedCand.Title, subjectTypeValue(walkedCand), false, computeAutoCacheTTL(walkedCand.Date, false))
 						}
 						wid := walkedEp.ID
 						wsort := extractSortPtr(*walkedEp)
@@ -465,15 +568,20 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 		if bridgeTypeMismatch {
 			dandanTitle = ""
 		} else {
-			epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epHint, siblingMinEp, budget)
+			epID, epTitle, epSort, epConflict := r.resolveEpisode(ctx, sid, epQuery, siblingMinEp, epOpts, budget)
 			if r.cache != nil {
 				st := subjectTypeValue(subj)
+				var airDate *string
+				if subj != nil {
+					airDate = subj.Date
+				}
+				ttl := computeAutoCacheTTL(airDate, epConflict)
 				if req.CacheKey != "" {
-					r.cache.SaveAttributionWithType(req.CacheKey, sid, resolvedTitle, st, false)
+					r.cache.SaveAttributionWithTTL(req.CacheKey, sid, resolvedTitle, st, false, ttl)
 				}
 				form := inferMediaForm(subj, signals)
 				if canWriteFolderCache(req.FolderCacheKey, signals, form, false) {
-					r.cache.SaveFolderConsensus(req.FolderCacheKey, FolderConsensusEntry{
+					r.cache.SaveFolderConsensusWithTTL(req.FolderCacheKey, FolderConsensusEntry{
 						SubjectID:       sid,
 						Title:           resolvedTitle,
 						MediaForm:       string(form),
@@ -481,7 +589,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 						SampleFileTitle: extractSampleFileTitle(signals),
 						SubjectType:     st,
 						Manual:          false,
-					})
+					}, ttl)
 				}
 			}
 			var cands []Candidate
@@ -669,13 +777,13 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 	var epSort *int
 	var epConflict bool
 	if preloadedID == chosen.SubjectID && len(preloadedEps) > 0 {
-		epID, epTitle, epSort, epConflict = ResolveEpisodeFromListWithOptions(preloadedEps, epHint, true, siblingMinEp)
+		epID, epTitle, epSort, epConflict = ResolveEpisodeFromListFull(preloadedEps, epQuery, true, siblingMinEp, epOpts.allowZero, epOpts.isSpecial, epOpts.specialIndex, epOpts.episodeDecimalHint)
 	} else {
-		epID, epTitle, epSort, epConflict = r.resolveEpisode(ctx, chosen.SubjectID, epHint, siblingMinEp, budget)
+		epID, epTitle, epSort, epConflict = r.resolveEpisode(ctx, chosen.SubjectID, epQuery, siblingMinEp, epOpts, budget)
 	}
 
 	// Sequel walk Case B: episode overflow
-	if epID == nil && epHint != nil && *epHint > 1 && r.supportsRelated() {
+	if epID == nil && epHint != nil && *epHint > 1 && !isSpecial && epDecimal == nil && r.supportsRelated() {
 		if walkedCand, walkedEp := r.walkSequelsForEpisode(ctx, chosen.SubjectID, *epHint, siblingMinEp, formHint, budget); walkedCand != nil && walkedEp != nil {
 			chosen = walkedCand
 			wid := walkedEp.ID
@@ -690,12 +798,13 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 	sid := chosen.SubjectID
 	if !conflict && r.cache != nil {
 		st := subjectTypeValue(chosen)
+		ttl := computeAutoCacheTTL(chosen.Date, conflict || epConflict)
 		if req.CacheKey != "" {
-			r.cache.SaveAttributionWithType(req.CacheKey, sid, chosen.Title, st, false)
+			r.cache.SaveAttributionWithTTL(req.CacheKey, sid, chosen.Title, st, false, ttl)
 		}
 		form := inferMediaForm(chosen, signals)
 		if canWriteFolderCache(req.FolderCacheKey, signals, form, false) {
-			r.cache.SaveFolderConsensus(req.FolderCacheKey, FolderConsensusEntry{
+			r.cache.SaveFolderConsensusWithTTL(req.FolderCacheKey, FolderConsensusEntry{
 				SubjectID:       sid,
 				Title:           chosen.Title,
 				MediaForm:       string(form),
@@ -703,7 +812,7 @@ func (r *StandaloneResolver) Resolve(ctx context.Context, req AttributionRequest
 				SampleFileTitle: extractSampleFileTitle(signals),
 				SubjectType:     st,
 				Manual:          false,
-			})
+			}, ttl)
 		}
 	}
 	return AttributionResult{
@@ -822,6 +931,17 @@ func pickBestSequel(rel []RelatedSubject, visited map[int64]bool, formHint extra
 	if len(sequels) == 0 {
 		return nil
 	}
+	sort.Slice(sequels, func(i, j int) bool {
+		di := strings.TrimSpace(sequels[i].Date)
+		dj := strings.TrimSpace(sequels[j].Date)
+		if (di == "") != (dj == "") {
+			return di != ""
+		}
+		if di != dj {
+			return di < dj
+		}
+		return sequels[i].ID < sequels[j].ID
+	})
 	if len(sequels) == 1 {
 		return &sequels[0]
 	}
@@ -836,11 +956,19 @@ func pickBestSequel(rel []RelatedSubject, visited map[int64]bool, formHint extra
 	return &sequels[0]
 }
 
+type episodeResolveOpts struct {
+	allowZero          bool
+	isSpecial          bool
+	specialIndex       *int
+	episodeDecimalHint *float64
+}
+
 func (r *StandaloneResolver) resolveEpisode(
 	ctx context.Context,
 	subjectID int64,
 	epHint *int,
 	siblingMinEp *int,
+	opts episodeResolveOpts,
 	budget *httpBudget,
 ) (*int64, string, *int, bool) {
 	if r.comments == nil || subjectID <= 0 || !budget.spend() {
@@ -851,7 +979,15 @@ func (r *StandaloneResolver) resolveEpisode(
 	if err != nil || len(eps) == 0 {
 		return nil, "", nil, false
 	}
-	return ResolveEpisodeFromListWithOptions(eps, epHint, true, siblingMinEp)
+	return ResolveEpisodeFromListFull(eps, epHint, true, siblingMinEp, opts.allowZero, opts.isSpecial, opts.specialIndex, opts.episodeDecimalHint)
+}
+
+func matchesExactFloat(v float64, target float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && math.Abs(v-target) < 1e-6
+}
+
+func matchesExactFloatPtr(v *float64, target float64) bool {
+	return v != nil && matchesExactFloat(*v, target)
 }
 
 func exactPositiveInt(v float64) (int, bool) {
@@ -897,14 +1033,116 @@ func ResolveEpisodeFromListWithOptions(
 	allowCumulativeSortFallback bool,
 	siblingMinEpisode *int,
 ) (*int64, string, *int, bool) {
+	return ResolveEpisodeFromListFull(eps, epHint, allowCumulativeSortFallback, siblingMinEpisode, false, false, nil, nil)
+}
+
+func ResolveEpisodeFromListFull(
+	eps []EpisodeRef,
+	epHint *int,
+	allowCumulativeSortFallback bool,
+	siblingMinEpisode *int,
+	allowZero bool,
+	isSpecial bool,
+	specialIndex *int,
+	episodeDecimalHint *float64,
+) (*int64, string, *int, bool) {
 	var regular []EpisodeRef
+	var specials []EpisodeRef
 	for _, ep := range eps {
-		if ep.ID > 0 && ep.Type == 0 {
+		if ep.ID <= 0 {
+			continue
+		}
+		switch ep.Type {
+		case 0:
 			regular = append(regular, ep)
+		case 1:
+			specials = append(specials, ep)
 		}
 	}
 
+	if isSpecial {
+		if specialIndex == nil || *specialIndex <= 0 {
+			return nil, "", nil, false
+		}
+		idx := *specialIndex
+		var matches []EpisodeRef
+		for _, ep := range specials {
+			if ep.Ep != nil {
+				if v, ok := exactPositiveInt(*ep.Ep); ok && v == idx {
+					matches = append(matches, ep)
+				}
+			}
+		}
+		if len(matches) == 0 {
+			for _, ep := range specials {
+				if v, ok := exactPositiveInt(ep.Sort); ok && v == idx {
+					matches = append(matches, ep)
+				}
+			}
+		}
+		if len(matches) == 1 {
+			m := matches[0]
+			id := m.ID
+			return &id, episodeTitleOrName(m), extractSortPtr(m), false
+		}
+		if len(matches) > 1 {
+			return nil, "", nil, true
+		}
+		return nil, "", nil, false
+	}
+
+	if episodeDecimalHint != nil && !math.IsNaN(*episodeDecimalHint) && !math.IsInf(*episodeDecimalHint, 0) && *episodeDecimalHint > 0 {
+		target := *episodeDecimalHint
+		var matches []EpisodeRef
+		for _, ep := range regular {
+			if matchesExactFloatPtr(ep.Ep, target) || matchesExactFloat(ep.Sort, target) {
+				matches = append(matches, ep)
+			}
+		}
+		if len(matches) == 0 {
+			for _, ep := range specials {
+				if matchesExactFloatPtr(ep.Ep, target) || matchesExactFloat(ep.Sort, target) {
+					matches = append(matches, ep)
+				}
+			}
+		}
+		if len(matches) == 1 {
+			m := matches[0]
+			id := m.ID
+			return &id, episodeTitleOrName(m), extractSortPtr(m), false
+		}
+		if len(matches) > 1 {
+			return nil, "", nil, true
+		}
+		return nil, "", nil, false
+	}
+
 	if epHint != nil {
+		if *epHint == 0 && allowZero {
+			var matches []EpisodeRef
+			for _, ep := range regular {
+				if matchesExactFloatPtr(ep.Ep, 0) || matchesExactFloat(ep.Sort, 0) {
+					matches = append(matches, ep)
+				}
+			}
+			if len(matches) == 0 {
+				for _, ep := range specials {
+					if matchesExactFloatPtr(ep.Ep, 0) || matchesExactFloat(ep.Sort, 0) {
+						matches = append(matches, ep)
+					}
+				}
+			}
+			if len(matches) == 1 {
+				m := matches[0]
+				id := m.ID
+				zero := 0
+				return &id, episodeTitleOrName(m), &zero, false
+			}
+			if len(matches) > 1 {
+				return nil, "", nil, true
+			}
+			return nil, "", nil, false
+		}
 		if *epHint <= 0 {
 			return nil, "", nil, false
 		}

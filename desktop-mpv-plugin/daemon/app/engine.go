@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -17,15 +18,20 @@ import (
 type RenderMode string
 
 const (
-	RenderModeDisabled RenderMode = "disabled"
-	RenderModeSubAdd   RenderMode = "sub-add"
-	RenderModeOSDPos   RenderMode = "osd-pos"
+	RenderModeDisabled     RenderMode = "disabled"
+	RenderModeSubAdd       RenderMode = "sub-add"
+	RenderModeSecondarySub RenderMode = "secondary-sub"
+	RenderModeOSDPos       RenderMode = "osd-pos"
+
+	tickIntervalActive = 16 * time.Millisecond
+	tickIntervalIdle   = 250 * time.Millisecond
 )
 
 type TrackItem struct {
 	ID               int64  `json:"id"`
 	Type             string `json:"type"`
 	Selected         bool   `json:"selected"`
+	MainSelection    *int64 `json:"main-selection"`
 	External         bool   `json:"external"`
 	ExternalFilename string `json:"external-filename"`
 	Title            string `json:"title"`
@@ -37,47 +43,61 @@ type OSDDimensions struct {
 }
 
 type DebugSnapshot struct {
-	PID                 int      `json:"pid"`
-	Path                string   `json:"path"`
-	RenderMode          string   `json:"renderMode"`
-	PrimarySid          string   `json:"primarySid"`
-	DanmakuSid          int64    `json:"danmakuSid"`
-	DanmakuEnabled      bool     `json:"danmakuEnabled"`
-	DanmakuCount        int      `json:"danmakuCount"`
-	VisibleDanmakuCount int      `json:"visibleDanmakuCount"`
-	OSDWidth            int      `json:"osdWidth"`
-	OSDHeight           int      `json:"osdHeight"`
-	Paused              bool     `json:"paused"`
-	TimePos             float64  `json:"timePos"`
-	OffsetSec           float64  `json:"offsetSec"`
-	MatchTitle          string   `json:"matchTitle"`
-	MatchMethod         string   `json:"matchMethod"`
-	BangumiSubjectID    int64    `json:"bangumiSubjectId"`
-	BangumiEpisodeID    int64    `json:"bangumiEpisodeId"`
-	BangumiConflict     bool     `json:"bangumiConflict"`
-	HUDMode             string   `json:"hudMode"`
-	HUDTab              string   `json:"hudTab"`
-	HUDPage             int      `json:"hudPage"`
-	HUDTotalItems       int      `json:"hudTotalItems"`
-	HUDSelectedIdx      int      `json:"hudSelectedIdx"`
-	HUDSpoilerRevealed  bool     `json:"hudSpoilerRevealed"`
-	HUDVisibleLines     []string `json:"hudVisibleLines"`
-	CandidateCount      int      `json:"candidateCount"`
-	CustomPromptActive  bool     `json:"customPromptActive"`
-	LastTickSeq         int64    `json:"lastTickSeq"`
+	PID                   int      `json:"pid"`
+	Path                  string   `json:"path"`
+	RenderMode            string   `json:"renderMode"`
+	PrimarySid            string   `json:"primarySid"`
+	SecondarySid          string   `json:"secondarySid"`
+	SecondarySubSupported bool     `json:"secondarySubSupported"`
+	DanmakuSid            int64    `json:"danmakuSid"`
+	DanmakuEnabled        bool     `json:"danmakuEnabled"`
+	DanmakuCount          int      `json:"danmakuCount"`
+	VisibleDanmakuCount   int      `json:"visibleDanmakuCount"`
+	OSDWidth              int      `json:"osdWidth"`
+	OSDHeight             int      `json:"osdHeight"`
+	Paused                bool     `json:"paused"`
+	TimePos               float64  `json:"timePos"`
+	OffsetSec             float64  `json:"offsetSec"`
+	MatchTitle            string   `json:"matchTitle"`
+	MatchMethod           string   `json:"matchMethod"`
+	BangumiSubjectID      int64    `json:"bangumiSubjectId"`
+	BangumiEpisodeID      int64    `json:"bangumiEpisodeId"`
+	BangumiConflict       bool     `json:"bangumiConflict"`
+	HUDMode               string   `json:"hudMode"`
+	HUDTab                string   `json:"hudTab"`
+	HUDPage               int      `json:"hudPage"`
+	HUDTotalItems         int      `json:"hudTotalItems"`
+	HUDSelectedIdx        int      `json:"hudSelectedIdx"`
+	HUDSpoilerRevealed    bool     `json:"hudSpoilerRevealed"`
+	HUDVisibleLines       []string `json:"hudVisibleLines"`
+	CandidateCount        int      `json:"candidateCount"`
+	CustomPromptActive    bool     `json:"customPromptActive"`
+	LastTickSeq           int64    `json:"lastTickSeq"`
 }
 
-// DecideRenderMode is pure and deterministic:
-// ONLY enters "sub-add" when NO primary subtitle track is selected (sid == no) AND sub-visibility is true.
-// Whenever ANY primary subtitle (ASS/SRT/VTT/PGS) exists or sub-visibility hides sub-add, selects "osd-pos".
-func DecideRenderMode(danmakuEnabled bool, hasActivePrimarySub bool, subVisibility bool) RenderMode {
+// DecideRenderMode implements 3-tier non-destructive desktop mpv routing:
+// 1) RenderModeSubAdd: NO primary subtitle (sid == no) AND sub-visibility == true;
+// 2) RenderModeSecondarySub: primary subtitle active, mpv >= 0.39 (secondary-sub-ass-override supported),
+//    sub-visibility && secondary-sub-visibility == true, and user has NOT selected a secondary subtitle;
+// 3) RenderModeOSDPos: mpv 0.37, user occupies secondary-sid, or subtitle visibility hides sub tracks.
+func DecideRenderMode(
+	danmakuEnabled bool,
+	hasActivePrimarySub bool,
+	subVisibility bool,
+	secondarySubSupported bool,
+	secondarySubVisibility bool,
+	hasUserSecondarySub bool,
+) RenderMode {
 	if !danmakuEnabled {
 		return RenderModeDisabled
 	}
-	if hasActivePrimarySub || !subVisibility {
-		return RenderModeOSDPos
+	if !hasActivePrimarySub && subVisibility {
+		return RenderModeSubAdd
 	}
-	return RenderModeSubAdd
+	if hasActivePrimarySub && secondarySubSupported && subVisibility && secondarySubVisibility && !hasUserSecondarySub {
+		return RenderModeSecondarySub
+	}
+	return RenderModeOSDPos
 }
 
 type asyncMsg struct {
@@ -103,34 +123,45 @@ type Engine struct {
 	searchEpoch        int64
 
 	// Playback state
-	currentPath       string
-	cacheKey          string
-	tracks            []TrackItem
-	hasKnownTrackList bool
-	rawSid            string
-	subVisibility     bool
-	paused            bool
-	speed             float64
-	anchorTimeSec     float64
-	anchorWall        time.Time
-	osdW              int
-	osdH              int
+	currentPath                  string
+	cacheKey                     string
+	fileTransitioning            bool
+	tracks                       []TrackItem
+	hasKnownTrackList            bool
+	rawSid                       string
+	rawSecondarySid              string
+	subVisibility                bool
+	secondarySubVisibility       bool
+	secondarySubSupported        bool
+	savedSecondaryAssOverride    string
+	secondaryAssOverrideModified bool
+	paused                       bool
+	speed                        float64
+	anchorTimeSec                float64
+	anchorWall                   time.Time
+	osdW                         int
+	osdH                         int
 
 	// Danmaku state
-	entries         []dandan.CommentEntry
-	prepared        []danmaku.PreparedDanmaku
-	preparedW       int
-	preparedH       int
-	renderMode      RenderMode
-	danmakuSid      int64
-	tempAssPath     string
-	assDirty        bool
-	matchTitle      string
-	matchMethod     string
-	visibleDmCount  int
-	lastOsdSentData string
-	lastCmdSeq      int64
-	tickSeq         atomic.Int64
+	entries          []dandan.CommentEntry
+	prepared         []danmaku.PreparedDanmaku
+	preparedW        int
+	preparedH        int
+	renderMode       RenderMode
+	danmakuSid       int64
+	tempAssPath      string
+	assDirty         bool
+	sessionOffsetSec float64
+	officialShiftSec float64
+	matchTitle       string
+	matchMethod      string
+	dandanAnimeTitle string
+	dandanAnimeID    int64
+	dandanBangumiURL string
+	visibleDmCount   int
+	lastOsdSentData  string
+	lastCmdSeq       int64
+	tickSeq          atomic.Int64
 
 	// HUD & Bangumi state
 	hudMode        osd.HUDMode
@@ -151,24 +182,33 @@ func NewEngine(cfg config.Config, client *ipc.Client) *Engine {
 	resolver := bangumi.NewStandaloneResolver(catalog, comments, cache)
 
 	return &Engine{
-		cfg:           cfg,
-		ipc:           client,
-		dandan:        dandanClient,
-		catalog:       catalog,
-		comments:      comments,
-		cache:         cache,
-		resolver:      resolver,
-		asyncCh:       make(chan asyncMsg, 64),
-		subVisibility: true,
-		speed:         1.0,
-		anchorWall:    time.Now(),
-		osdW:          danmaku.CanonicalPlayResX,
-		osdH:          danmaku.CanonicalPlayResY,
-		renderMode:    RenderModeDisabled,
-		hudMode:       osd.HUDNone,
-		commentsState: osd.CommentsState{Tab: osd.TabEpisodeComments},
-		searchState:   osd.ManualSearchState{Target: osd.SearchTargetDanmaku},
+		cfg:                    cfg,
+		ipc:                    client,
+		dandan:                 dandanClient,
+		catalog:                catalog,
+		comments:               comments,
+		cache:                  cache,
+		resolver:               resolver,
+		asyncCh:                make(chan asyncMsg, 64),
+		rawSecondarySid:        "no",
+		subVisibility:          true,
+		secondarySubVisibility: true,
+		speed:                  1.0,
+		anchorWall:             time.Now(),
+		osdW:                   danmaku.CanonicalPlayResX,
+		osdH:                   danmaku.CanonicalPlayResY,
+		renderMode:             RenderModeDisabled,
+		sessionOffsetSec:       config.ClampOffsetSec(cfg.DanmakuOffsetSec),
+		hudMode:                osd.HUDNone,
+		commentsState:          osd.CommentsState{Tab: osd.TabEpisodeComments},
+		searchState:            osd.ManualSearchState{Target: osd.SearchTargetDanmaku},
 	}
+}
+
+func (e *Engine) effectiveDanmakuConfig() config.Config {
+	cfg := e.cfg
+	cfg.DanmakuOffsetSec = config.ClampOffsetSec(e.sessionOffsetSec)
+	return cfg
 }
 
 func (e *Engine) activeFileCtx(fallback context.Context) context.Context {
@@ -197,6 +237,41 @@ func (e *Engine) sendAsync(ctx context.Context, msg asyncMsg) {
 	}
 }
 
+func (e *Engine) hasActiveScrollDanmaku() bool {
+	if len(e.prepared) == 0 || !e.cfg.DanmakuEnabled || !e.cfg.DanmakuShowScroll {
+		return false
+	}
+	effectiveTime := e.currentVideoTime() - e.sessionOffsetSec
+	endIdx := sort.Search(len(e.prepared), func(i int) bool {
+		return e.prepared[i].Entry.TimeSec > effectiveTime+0.5
+	})
+	maxWindow := e.cfg.DanmakuDurationSec
+	if maxWindow < 6.0 {
+		maxWindow = 6.0
+	}
+	startThreshold := effectiveTime - maxWindow - 0.5
+	for i := endIdx - 1; i >= 0; i-- {
+		dm := e.prepared[i]
+		if dm.Entry.TimeSec < startThreshold {
+			break
+		}
+		if dm.Entry.Mode != dandan.ModeScroll {
+			continue
+		}
+		if effectiveTime >= dm.Entry.TimeSec-0.5 && effectiveTime <= dm.Entry.TimeSec+dm.DurationSec+0.25 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) desiredTickInterval() time.Duration {
+	if e.renderMode == RenderModeOSDPos && !e.paused && e.hasActiveScrollDanmaku() {
+		return tickIntervalActive
+	}
+	return tickIntervalIdle
+}
+
 func (e *Engine) Run(ctx context.Context) error {
 	defer e.cleanupTempAss()
 	defer e.cancelActiveFile()
@@ -211,9 +286,14 @@ func (e *Engine) Run(ctx context.Context) error {
 		"osd-dimensions",
 		"track-list",
 		"user-data/uvu-cmd",
+		"secondary-sid",
+		"secondary-sub-visibility",
 	}
 	for i, p := range props {
 		if err := e.ipc.ObserveProperty(ctx, int64(i+1), p); err != nil {
+			if p == "secondary-sid" || p == "secondary-sub-visibility" {
+				continue
+			}
 			return err
 		}
 	}
@@ -221,8 +301,17 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.syncInitialProperties(ctx)
 	e.syncDebugState(ctx, true)
 
-	frameTicker := time.NewTicker(33 * time.Millisecond)
+	curInterval := e.desiredTickInterval()
+	frameTicker := time.NewTicker(curInterval)
 	defer frameTicker.Stop()
+
+	updateTicker := func() {
+		next := e.desiredTickInterval()
+		if next != curInterval {
+			curInterval = next
+			frameTicker.Reset(next)
+		}
+	}
 
 	for {
 		select {
@@ -234,10 +323,12 @@ func (e *Engine) Run(ctx context.Context) error {
 			return nil
 		case ev := <-e.ipc.Events():
 			e.handleIPCEvent(ctx, ev)
+			updateTicker()
 		case msg := <-e.asyncCh:
 			if msg.gen == e.fileGen || msg.gen == 0 {
 				msg.fn()
 				e.syncDebugState(ctx, false)
+				updateTicker()
 			}
 		case <-frameTicker.C:
 			if !e.toastTextEmptyAndExpired() && time.Now().After(e.toastUntil) {
@@ -250,6 +341,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			if e.cfg.DebugState && time.Since(e.lastDebugPush) >= 250*time.Millisecond {
 				e.syncDebugState(ctx, false)
 			}
+			updateTicker()
 		}
 	}
 }
@@ -261,6 +353,7 @@ func (e *Engine) toastTextEmptyAndExpired() bool {
 func (e *Engine) shutdownCleanup() {
 	cctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
+	e.restoreSecondaryAssOverride(cctx)
 	if e.danmakuSid > 0 {
 		_, _ = e.ipc.Command(cctx, []any{"sub-remove", e.danmakuSid})
 	}

@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.danmaku.source
 
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
+import io.github.beingnoability.uvuplayer.domain.MediaIdentitySignals
 
 enum class DanmakuMatchMethod {
     BANGUMI_DATABASE,
@@ -11,6 +12,7 @@ enum class DanmakuMatchMethod {
     HASH,
     FILENAME_SEARCH,
     MANUAL,
+    BILI_XML,
     NONE,
 }
 
@@ -21,9 +23,18 @@ data class DanmakuMatchResult(
     val episodeTitle: String,
     val shift: Int,
     val matchMethod: DanmakuMatchMethod = DanmakuMatchMethod.NONE,
+    val ambiguous: Boolean = false,
 )
 
 interface DanmakuSourceProvider {
     suspend fun match(fileName: String, fileHash: String, fileSize: Long): DanmakuMatchResult?
+    suspend fun match(
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        signals: MediaIdentitySignals?,
+        seasonHint: Int?,
+        episodeHint: Int?,
+    ): DanmakuMatchResult? = match(fileName, fileHash, fileSize)
     suspend fun fetch(episodeId: Long): List<DanmakuEntry>
 }

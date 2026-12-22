@@ -103,6 +103,7 @@ data class MediaPlaybackContext(
     val logicalPath: String = "",
     val siblingFileNames: List<String> = emptyList(),
     val computePrefixMd5AndSize: suspend (maxBytes: Long) -> MediaPrefixHashResult? = { null },
+    val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> ByteArray? = { _, _ -> null },
 ) {
     override fun toString(): String =
         "MediaPlaybackContext(mediaKey=$mediaKey, fileName=$fileName, urlOrPath=<redacted>, " +
@@ -156,6 +157,10 @@ data class ExtensionControlAction(
 private val DEFAULT_FALSE_STATE_FLOW: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 private val DEFAULT_EMPTY_CONTROL_ACTIONS_FLOW: StateFlow<List<ExtensionControlAction>> =
     MutableStateFlow<List<ExtensionControlAction>>(emptyList()).asStateFlow()
+private val DEFAULT_EMPTY_STRING_LIST_FLOW: StateFlow<List<String>> =
+    MutableStateFlow<List<String>>(emptyList()).asStateFlow()
+private val DEFAULT_FULL_BRIGHTNESS_FLOW: StateFlow<Float> =
+    MutableStateFlow(1.0f).asStateFlow()
 
 interface ExtensionPlayerSession {
     val context: Context
@@ -166,6 +171,12 @@ interface ExtensionPlayerSession {
     val playbackState: StateFlow<PlaybackStatusSnapshot>
     /** Seek 跳转完成事件流（新位置毫秒）。 */
     val seekEvents: Flow<Long>
+    /** 同目录兄弟文件名异步更新流（每集独立创建，严禁跨集复用）。 */
+    val siblingFileNamesFlow: StateFlow<List<String>>
+        get() = DEFAULT_EMPTY_STRING_LIST_FLOW
+    /** 叠加层亮度缩放系数流（用于 HDR 压暗实时合成，1.0f 表示不压暗）。 */
+    val overlayBrightness: StateFlow<Float>
+        get() = DEFAULT_FULL_BRIGHTNESS_FLOW
     val isTvDevice: Boolean
     fun seekTo(targetPositionMs: Long)
     fun showToast(message: String)

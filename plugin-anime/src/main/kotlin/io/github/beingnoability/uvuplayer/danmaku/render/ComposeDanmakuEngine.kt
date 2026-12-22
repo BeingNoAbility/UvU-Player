@@ -4,7 +4,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
 
-class ComposeDanmakuEngine : BaseDanmakuEngine() {
+class ComposeDanmakuEngine(
+    isTv: Boolean = false,
+) : BaseDanmakuEngine(isTv = isTv) {
 
     override fun engineName(): String = "compose"
 
@@ -13,11 +15,11 @@ class ComposeDanmakuEngine : BaseDanmakuEngine() {
     }
 
     override fun activate(e: DanmakuEntry, posSec: Double, screenW: Float, baseSpeed: Float): Boolean {
-        val fontPx = effectiveFontSp() * fontScalePx
-        val width = measureDanmakuTextWidth(e.text, fontPx)
+        val fontPx = effectiveFontSp(screenW, lastScreenH) * fontScalePx
+        val width = measureDanmakuTextWidth(e.text, fontPx, bold = config.bold)
         when (e.mode) {
             DanmakuMode.SCROLL -> {
-                val lane = scrollAllocator.allocate(e.timeSec, width, baseSpeed)
+                val lane = scrollAllocator.allocate(e.timeSec, width + scrollGapPx(fontPx), baseSpeed)
                 if (lane < 0) return false
                 val x = (screenW - (posSec - e.timeSec) * baseSpeed).toFloat()
                 active.add(ActiveDanmaku(e, lane, width, x))
@@ -39,12 +41,15 @@ class ComposeDanmakuEngine : BaseDanmakuEngine() {
 
     override fun draw(scope: DrawScope) {
         if (active.isEmpty()) return
-        val strokePx = config.strokeWidth
-        val fontPx = effectiveFontSp() * fontScalePx
+        val fontPx = effectiveFontSp(scope.size.width, scope.size.height) * fontScalePx
+        val strokePx = effectiveStrokePx(fontPx)
         val h = scope.size.height
+        val brightness = overlayBrightness
+        val bold = config.bold
         active.forEach { d ->
             val y = laneY(d.entry.mode, d.lane, h)
-            scope.drawDanmakuText(d.entry.text, d.x, y, laneHeight, fontPx, d.entry.color, strokePx)
+            val dimmedRgb = applyHdrBrightnessToRgb(d.entry.color, brightness)
+            scope.drawDanmakuText(d.entry.text, d.x, y, laneHeight, fontPx, dimmedRgb, strokePx, bold = bold)
         }
     }
 }

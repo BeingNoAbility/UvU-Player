@@ -4,10 +4,100 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/bangumi"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
 )
 
-const commentsPageSize = 6
+const (
+	commentsContentStartY = 178.0
+	commentsContentMaxY   = 968.0
+)
+
+func buildReviewDetailLines(st CommentsState) []string {
+	rev := st.SelectedReview
+	if rev == nil {
+		return nil
+	}
+	allBody := wrapRunes(rev.Content.RenderDisplayText(st.SpoilerRevealed), 52)
+	for _, reply := range rev.Comments {
+		allBody = append(allBody, wrapRunes(fmt.Sprintf("↳ %s: %s", reply.Author, reply.Content.RenderDisplayText(st.SpoilerRevealed)), 52)...)
+	}
+	return allBody
+}
+
+// MaxReviewDetailScroll returns the maximum valid DetailScroll line offset for the currently opened review.
+func MaxReviewDetailScroll(st CommentsState) int {
+	allBody := buildReviewDetailLines(st)
+	if len(allBody) == 0 {
+		return 0
+	}
+	availH := commentsContentMaxY - (commentsContentStartY + 34.0)
+	visibleLines := int(availH / 28.0)
+	if visibleLines < 1 {
+		visibleLines = 1
+	}
+	if len(allBody) <= visibleLines {
+		return 0
+	}
+	return len(allBody) - visibleLines
+}
+
+func measureThreadHeight(th bangumi.EpisodeCommentThread, expanded, spoilerRevealed bool) float64 {
+	h := 26.0 // author meta line
+	bodyLines := wrapRunes(th.Content.RenderDisplayText(spoilerRevealed), 52)
+	maxBody := 3
+	if expanded {
+		maxBody = 6
+	}
+	if len(bodyLines) > maxBody {
+		h += float64(maxBody) * 25.0
+	} else {
+		h += float64(len(bodyLines)) * 25.0
+	}
+	if expanded && len(th.Replies) > 0 {
+		for ri, rep := range th.Replies {
+			if ri >= 4 {
+				break
+			}
+			rtxt := fmt.Sprintf("↳ %s: %s", rep.Author, rep.Content.RenderDisplayText(spoilerRevealed))
+			h += float64(len(wrapRunes(rtxt, 48))) * 22.0
+		}
+	}
+	return h + 10.0
+}
+
+func measureReviewHeight(rev bangumi.SubjectReviewSummary) float64 {
+	h := 28.0
+	if len(wrapRunes(rev.Summary, 52)) > 0 {
+		h += 24.0
+	}
+	return h + 14.0
+}
+
+// computeViewportStart dynamically anchors the scroll viewport so selectedIdx ALWAYS fits inside availH,
+// regardless of wrapped lines or expanded reply threads above it.
+func computeViewportStart(heights []float64, selectedIdx int, availH float64) int {
+	n := len(heights)
+	if n == 0 {
+		return 0
+	}
+	if selectedIdx < 0 {
+		selectedIdx = 0
+	}
+	if selectedIdx >= n {
+		selectedIdx = n - 1
+	}
+	used := heights[selectedIdx]
+	start := selectedIdx
+	for start > 0 {
+		if used+heights[start-1] > availH {
+			break
+		}
+		start--
+		used += heights[start]
+	}
+	return start
+}
 
 func RenderCommentsHUD(st CommentsState) HUDRender {
 	var b strings.Builder
@@ -60,20 +150,36 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 		danmaku.EscapeASSText(badge),
 	))
 
-	// Tab header
+	// Tab header + dynamic idx/total position indicator
 	epTabColor, revTabColor := "8C8580", "8C8580"
+	posCounter := ""
 	if st.Tab == TabEpisodeComments {
 		epTabColor = "FFD088"
+		if len(st.Threads) > 0 {
+			posCounter = fmt.Sprintf("  %d/%d", clampIdx(st.SelectedIdx, len(st.Threads))+1, len(st.Threads))
+		}
 	} else {
 		revTabColor = "FFD088"
+		if st.SelectedReview != nil {
+			allLen := len(buildReviewDetailLines(st))
+			if allLen > 0 {
+				curLine := st.DetailScroll + 1
+				if curLine > allLen {
+					curLine = allLen
+				}
+				posCounter = fmt.Sprintf("  行 %d/%d", curLine, allLen)
+			}
+		} else if len(st.Reviews) > 0 {
+			posCounter = fmt.Sprintf("  %d/%d", clampIdx(st.SelectedIdx, len(st.Reviews))+1, len(st.Reviews))
+		}
 	}
 	b.WriteString(fmt.Sprintf(
-		`{\an7\pos(1162,134)\fnSans\fs21\b1\bord1\1c&H%s&\3c&H000000&}[1] 单集评论 (%d)    {\1c&H%s&}[2] 条目长评 (%d)`+"\n",
-		epTabColor, len(st.Threads), revTabColor, len(st.Reviews),
+		`{\an7\pos(1162,134)\fnSans\fs21\b1\bord1\1c&H%s&\3c&H000000&}[1] 单集评论 (%d)    {\1c&H%s&}[2] 条目长评 (%d){\fs18\1c&HB8B0A8&}%s`+"\n",
+		epTabColor, len(st.Threads), revTabColor, len(st.Reviews), posCounter,
 	))
 
-	y := 178.0
-	maxY := 968.0
+	y := commentsContentStartY
+	maxY := commentsContentMaxY
 
 	if st.Loading {
 		msg := "正在加载 Bangumi 评论..."
@@ -97,16 +203,14 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 		visibleLines = append(visibleLines, detailHead)
 		y += 34
 
-		allBody := wrapRunes(rev.Content.RenderDisplayText(st.SpoilerRevealed), 52)
-		for _, reply := range rev.Comments {
-			allBody = append(allBody, fmt.Sprintf("↳ %s: %s", reply.Author, reply.Content.RenderDisplayText(st.SpoilerRevealed)))
-		}
+		allBody := buildReviewDetailLines(st)
+		maxScroll := MaxReviewDetailScroll(st)
 		startLine := st.DetailScroll
 		if startLine < 0 {
 			startLine = 0
 		}
-		if startLine >= len(allBody) && len(allBody) > 0 {
-			startLine = len(allBody) - 1
+		if startLine > maxScroll {
+			startLine = maxScroll
 		}
 		for i := startLine; i < len(allBody); i++ {
 			if y+26 > maxY {
@@ -122,13 +226,13 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 			b.WriteString(fmt.Sprintf(`{\an7\pos(1168,%.0f)\fnSans\fs21\bord1\1c&HB8B0A8&}%s`+"\n", y, msg))
 			visibleLines = append(visibleLines, msg)
 		} else {
-			pageStart := (st.SelectedIdx / commentsPageSize) * commentsPageSize
-			pageEnd := pageStart + commentsPageSize
-			if pageEnd > len(st.Reviews) {
-				pageEnd = len(st.Reviews)
+			heights := make([]float64, len(st.Reviews))
+			for i, rev := range st.Reviews {
+				heights[i] = measureReviewHeight(rev)
 			}
-			for idx := pageStart; idx < pageEnd; idx++ {
-				if y+70 > maxY {
+			pageStart := computeViewportStart(heights, st.SelectedIdx, maxY-y)
+			for idx := pageStart; idx < len(st.Reviews); idx++ {
+				if idx > pageStart && y+heights[idx] > maxY {
 					break
 				}
 				rev := st.Reviews[idx]
@@ -138,7 +242,7 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 				if selected {
 					prefix = "▶ "
 					titleColor = "FFD896"
-					b.WriteString(fmt.Sprintf(`{\an7\pos(1152,%.0f)\p1\bord0\shad0\1c&H382E26&\1a&H38&}m 0 0 l 724 0 l 724 104 l 0 104{\p0}`+"\n", y-4))
+					b.WriteString(fmt.Sprintf(`{\an7\pos(1152,%.0f)\p1\bord0\shad0\1c&H382E26&\1a&H38&}m 0 0 l 724 0 l 724 58 l 0 58{\p0}`+"\n", y-4))
 				}
 				head := fmt.Sprintf("%s%s · %s (回帖 %d)", prefix, rev.Title, rev.Author, rev.Replies)
 				b.WriteString(fmt.Sprintf(`{\an7\pos(1164,%.0f)\fnSans\fs21\b1\bord1\1c&H%s&}%s`+"\n", y, titleColor, danmaku.EscapeASSText(truncateDisplay(head, 48))))
@@ -156,7 +260,7 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 			}
 		}
 	} else {
-		// Episode Comments Thread list
+		// Episode Comments Thread list (dynamically height-anchored so SelectedIdx is never clipped)
 		if len(st.Threads) == 0 {
 			msg := "暂无单集吐槽评论 (可按 ←→ 切换条目长评或 M 手动匹配)"
 			for _, ln := range wrapRunes(msg, 46) {
@@ -165,13 +269,13 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 				y += 28
 			}
 		} else {
-			pageStart := (st.SelectedIdx / commentsPageSize) * commentsPageSize
-			pageEnd := pageStart + commentsPageSize
-			if pageEnd > len(st.Threads) {
-				pageEnd = len(st.Threads)
+			heights := make([]float64, len(st.Threads))
+			for i, th := range st.Threads {
+				heights[i] = measureThreadHeight(th, th.ID == st.ExpandedThreadID, st.SpoilerRevealed)
 			}
-			for idx := pageStart; idx < pageEnd; idx++ {
-				if y+48 > maxY {
+			pageStart := computeViewportStart(heights, st.SelectedIdx, maxY-y)
+			for idx := pageStart; idx < len(st.Threads); idx++ {
+				if idx > pageStart && y+48 > maxY {
 					break
 				}
 				th := st.Threads[idx]
@@ -245,6 +349,16 @@ func RenderCommentsHUD(st CommentsState) HUDRender {
 	b.WriteString(fmt.Sprintf(`{\an7\pos(1158,998)\fnSans\fs18\b0\bord1\1c&HBEC0C4&}%s`, danmaku.EscapeASSText(footer)))
 
 	return HUDRender{Data: b.String(), VisibleLines: visibleLines}
+}
+
+func clampIdx(idx, n int) int {
+	if idx < 0 {
+		return 0
+	}
+	if idx >= n {
+		return n - 1
+	}
+	return idx
 }
 
 func truncateDisplay(s string, maxRunes int) string {

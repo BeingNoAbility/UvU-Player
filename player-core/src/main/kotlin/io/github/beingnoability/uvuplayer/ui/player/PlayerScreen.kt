@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -39,16 +40,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.layout
@@ -657,13 +652,16 @@ fun PlayerScreen(
                     )
                 }
 
-                // Plane 1: 字幕层 + 弹幕扩展层（HDR 时宿主统一对 RGB 施加亮度压暗、绝不压 Alpha，且 :plugin-anime 零改动）
+                // Plane 1: 字幕层 + 扩展叠层（通过 overlayBrightness 透传亮度系数，0-saveLayer 顶点/滤镜直合成）
                 val effectiveHdrDimmer = if (mediaInfo?.hdrInfo?.isHDR == true) {
                     sessionState.hdrOverlayBrightness.coerceIn(0.4f, 1.0f)
                 } else {
                     1.0f
                 }
-                val danmakuBaseModifier = if (isPortraitOrientation && !isTv) {
+                SideEffect {
+                    viewModel.updateEffectiveOverlayBrightness(effectiveHdrDimmer)
+                }
+                val extensionOverlayModifier = if (isPortraitOrientation && !isTv) {
                     Modifier.clampedVideoContentRectLayout(
                         mediaInfo = mediaInfo,
                         aspectMode = sessionState.videoAspectMode,
@@ -672,7 +670,6 @@ fun PlayerScreen(
                 } else {
                     Modifier.fillMaxSize()
                 }
-                val danmakuModifier = danmakuBaseModifier.hdrRgbBrightnessDimmer(effectiveHdrDimmer)
                 val renderSubtitleLayer: @Composable () -> Unit = {
                     if (activeEngineKind == PlaybackEngineKind.MEDIA3 && media3SubEngine != null) {
                         SubtitleOverlayView(
@@ -690,9 +687,11 @@ fun PlayerScreen(
                     }
                 }
                 val renderExtensionOverlayLayer: @Composable () -> Unit = {
-                    Box(modifier = danmakuModifier) {
-                        controllers.values.forEach { ctrl ->
-                            ctrl.VideoOverlayContent(Modifier.fillMaxSize())
+                    if (controllers.isNotEmpty()) {
+                        Box(modifier = extensionOverlayModifier) {
+                            controllers.values.forEach { ctrl ->
+                                ctrl.VideoOverlayContent(Modifier.fillMaxSize())
+                            }
                         }
                     }
                 }
@@ -853,28 +852,5 @@ private fun Modifier.clampedVideoContentRectLayout(
     val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
     layout(cw, ch) {
         placeable.place(left, top)
-    }
-}
-
-/** 宿主持有的统一 HDR 叠层亮度压暗（仅按比例缩放 RGB、保持 Alpha=1.0 不透明语义，`:plugin-anime` 零改动）。 */
-private fun Modifier.hdrRgbBrightnessDimmer(dimmer: Float): Modifier {
-    val d = dimmer.coerceIn(0.4f, 1.0f)
-    if (d >= 0.995f) return this
-    val matrix = ColorMatrix(
-        floatArrayOf(
-            d, 0f, 0f, 0f, 0f,
-            0f, d, 0f, 0f, 0f,
-            0f, 0f, d, 0f, 0f,
-            0f, 0f, 0f, 1f, 0f,
-        ),
-    )
-    val filter = ColorFilter.colorMatrix(matrix)
-    return drawWithContent {
-        drawIntoCanvas { canvas ->
-            val paint = Paint().apply { colorFilter = filter }
-            canvas.saveLayer(Rect(0f, 0f, size.width, size.height), paint)
-            drawContent()
-            canvas.restore()
-        }
     }
 }

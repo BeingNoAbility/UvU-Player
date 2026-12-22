@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/config"
@@ -20,15 +21,24 @@ const (
 	maxJSONBytes = 4 * 1024 * 1024
 )
 
+type cachedBangumiAnime struct {
+	anime     *BangumiAnime
+	expiresAt time.Time
+}
+
 type Client struct {
-	baseURL            string
-	appID              string
-	appSecret          string
-	useProxy           bool
-	proxyURL           string
-	proxyAPIKey        string
-	allowInsecureHTTP  bool
-	httpClient         *http.Client
+	baseURL           string
+	appID             string
+	appSecret         string
+	useProxy          bool
+	proxyURL          string
+	proxyAPIKey       string
+	allowInsecureHTTP bool
+	httpClient        *http.Client
+
+	bgmMu    sync.Mutex
+	bgmCache map[int64]cachedBangumiAnime
+	bgmOrder []int64
 }
 
 type MatchRequest struct {
@@ -122,6 +132,7 @@ func NewClient(cfg config.Config) *Client {
 		proxyAPIKey:       proxyKey,
 		allowInsecureHTTP: cfg.DanmakuAllowInsecureHTTP,
 		httpClient:        config.BuildHTTPClient(timeout, cfg.NetworkProxyURL),
+		bgmCache:          make(map[int64]cachedBangumiAnime),
 	}
 }
 
@@ -316,6 +327,19 @@ func (c *Client) SearchAnime(ctx context.Context, keyword string) ([]AnimeSummar
 }
 
 func (c *Client) Bangumi(ctx context.Context, animeID int64) (*BangumiAnime, error) {
+	now := time.Now()
+	c.bgmMu.Lock()
+	if c.bgmCache != nil {
+		if entry, ok := c.bgmCache[animeID]; ok {
+			if now.Before(entry.expiresAt) {
+				c.bgmMu.Unlock()
+				return entry.anime, nil
+			}
+			delete(c.bgmCache, animeID)
+		}
+	}
+	c.bgmMu.Unlock()
+
 	raw, err := c.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v2/bangumi/%d", animeID), "", nil)
 	if err != nil {
 		return nil, err
@@ -323,6 +347,25 @@ func (c *Client) Bangumi(ctx context.Context, animeID int64) (*BangumiAnime, err
 	var resp BangumiResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
+	}
+	if resp.Bangumi != nil {
+		c.bgmMu.Lock()
+		if c.bgmCache == nil {
+			c.bgmCache = make(map[int64]cachedBangumiAnime)
+		}
+		if _, exists := c.bgmCache[animeID]; !exists {
+			if len(c.bgmOrder) >= 64 {
+				evict := c.bgmOrder[0]
+				c.bgmOrder = c.bgmOrder[1:]
+				delete(c.bgmCache, evict)
+			}
+			c.bgmOrder = append(c.bgmOrder, animeID)
+		}
+		c.bgmCache[animeID] = cachedBangumiAnime{
+			anime:     resp.Bangumi,
+			expiresAt: time.Now().Add(10 * time.Minute),
+		}
+		c.bgmMu.Unlock()
 	}
 	return resp.Bangumi, nil
 }

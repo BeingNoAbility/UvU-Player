@@ -7,7 +7,18 @@ import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
 import kotlin.math.ceil
 
-abstract class BaseDanmakuEngine : DanmakuEngine {
+abstract class BaseDanmakuEngine(
+    protected val isTv: Boolean = false,
+) : DanmakuEngine {
+
+    private data class LayoutMetricsKey(
+        val fontSp: Float,
+        val fontScalePx: Float,
+        val density: Float,
+        val strokeWidth: Float,
+        val bold: Boolean,
+        val displayArea: Float,
+    )
 
     private var disposed = false
 
@@ -19,6 +30,10 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
     protected val config: DanmakuConfig get() = configValue
     protected var pxPerSpValue = 1f
     protected val fontScalePx: Float get() = pxPerSpValue
+    protected var densityValue = 1f
+    protected val density: Float get() = densityValue
+    protected var overlayBrightnessValue = 1.0f
+    protected val overlayBrightness: Float get() = overlayBrightnessValue
     protected var forceRedraw = true
 
     protected var scrollAllocator = ScrollLaneAllocator(0)
@@ -27,9 +42,11 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
 
     protected var laneHeight = 0f
     protected var laneCount = 0
-    private var lastScreenW = 0f
-    private var lastScreenH = 0f
-    private var lastFontKey = 0L
+    protected var lastScreenW = 0f
+        private set
+    protected var lastScreenH = 0f
+        private set
+    private var lastMetricsKey: LayoutMetricsKey? = null
     private var lastPosSec = Double.NaN
     private var paused = false
     private var activationDeferred = false
@@ -74,11 +91,20 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         val old = configValue
         if (old == config) return
         configValue = config
+        if (old.opacity != config.opacity) {
+            forceRedraw = true
+        }
+        val atlasResetNeeded = old.fontSize != config.fontSize ||
+            old.strokeWidth != config.strokeWidth ||
+            old.bold != config.bold
         if (!needsActiveRebuild(old, config)) return
         clearActive()
         scrollAllocator.reset()
         topAllocator.reset()
         bottomAllocator.reset()
+        if (atlasResetNeeded) {
+            onFontScaleChanged()
+        }
         if (lastScreenH > 0f) recomputeLanes(lastScreenH)
         val cursorBase = if (old.timeOffsetSec != config.timeOffsetSec && !lastPosSec.isNaN()) {
             lastPosSec + old.timeOffsetSec - config.timeOffsetSec
@@ -95,9 +121,11 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
             old.displayArea != new.displayArea ||
             old.speedMultiplier != new.speedMultiplier ||
             old.strokeWidth != new.strokeWidth ||
+            old.bold != new.bold ||
             old.hideScroll != new.hideScroll ||
             old.hideTop != new.hideTop ||
             old.hideBottom != new.hideBottom ||
+            old.hideColored != new.hideColored ||
             old.timeOffsetSec != new.timeOffsetSec ||
             old.engineType != new.engineType
 
@@ -125,6 +153,30 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         }
     }
 
+    override fun setDisplayMetrics(density: Float, fontScalePx: Float) {
+        val nextDensity = if (density > 0f) density else densityValue
+        val nextFontScale = if (fontScalePx > 0f) fontScalePx else pxPerSpValue
+        if (nextDensity != densityValue || nextFontScale != pxPerSpValue) {
+            densityValue = nextDensity
+            pxPerSpValue = nextFontScale
+            clearActive()
+            scrollAllocator.reset()
+            topAllocator.reset()
+            bottomAllocator.reset()
+            onFontScaleChanged()
+            lastPosSec = Double.NaN
+            forceRedraw = true
+        }
+    }
+
+    override fun setOverlayBrightness(brightness: Float) {
+        val clamped = brightness.coerceIn(0.4f, 1.0f)
+        if (clamped != overlayBrightnessValue) {
+            overlayBrightnessValue = clamped
+            forceRedraw = true
+        }
+    }
+
     override fun onSeek(positionMs: Long) {
         clearActive()
         scrollAllocator.reset()
@@ -142,11 +194,11 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         onFrameStarted()
         val posSec = positionMs / 1000.0 - config.timeOffsetSec
 
-        val fontKey = fontKey()
-        if (screenW != lastScreenW || screenH != lastScreenH || fontKey != lastFontKey) {
+        val metricsKey = layoutMetricsKey(screenW, screenH)
+        if (screenW != lastScreenW || screenH != lastScreenH || metricsKey != lastMetricsKey) {
             lastScreenW = screenW
             lastScreenH = screenH
-            lastFontKey = fontKey
+            lastMetricsKey = metricsKey
             clearActive()
             recomputeLanes(screenH)
             cursor = binarySearchCursor(posSec)
@@ -167,7 +219,6 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
 
         val wallDelta = if (paused || seekDetected) 0f else deltaSec.coerceIn(0f, MAX_WALL_DELTA)
         val baseSpeed = scrollSpeed(screenW)
-        val advanceSpeed = baseSpeed * playbackRate
         val scrollDur = BASE_SCROLL_DURATION / config.speedMultiplier.coerceAtLeast(0.01f)
         var activated = false
 
@@ -190,6 +241,10 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
                 cursor++
                 continue
             }
+            if (config.hideColored && (e.color and 0xFFFFFF) != 0xFFFFFF) {
+                cursor++
+                continue
+            }
             if (active.size >= effectiveMaxOnScreen()) {
                 cursor++
                 continue
@@ -202,12 +257,13 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
             cursor++
         }
 
+        // 确定性平滑坐标：由单调平滑时钟 posSec 直接求值，彻底消除掉帧累计漂移与回弹
         val it = active.iterator()
         while (it.hasNext()) {
             val d = it.next()
             when (d.entry.mode) {
                 DanmakuMode.SCROLL -> {
-                    d.x -= advanceSpeed * wallDelta
+                    d.x = (screenW - (posSec - d.entry.timeSec) * baseSpeed).toFloat()
                     if (d.x < -d.width) {
                         it.remove()
                         onActiveRemoved(d)
@@ -226,7 +282,7 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
             }
         }
 
-        val dirty = forceRedraw || activated || (!paused && wallDelta > 0f && active.isNotEmpty())
+        val dirty = forceRedraw || activated || (!paused && (wallDelta > 0f || rawDelta != 0.0) && active.isNotEmpty())
         forceRedraw = false
         return dirty
     }
@@ -265,8 +321,28 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         active.clear()
     }
 
-    protected fun effectiveFontSp(): Float =
-        if (config.fontSize > 0f) config.fontSize else DEFAULT_FONT_SP
+    protected fun effectiveFontSp(
+        screenW: Float = lastScreenW,
+        screenH: Float = lastScreenH,
+    ): Float {
+        if (config.fontSize > 0f) return config.fontSize
+        if (isTv) return TV_DEFAULT_FONT_SP
+        if (screenH <= 0f || density <= 0f) return DEFAULT_FONT_SP
+        val screenHDp = screenH / density
+        return if (screenHDp < 360f) {
+            // 手机竖屏 16:9 视口按原始 screenH 自适应，下限 12sp
+            (screenHDp / 16f).coerceIn(MOBILE_PORTRAIT_MIN_FONT_SP, DEFAULT_FONT_SP)
+        } else {
+            // 手机横屏 16–18sp
+            (screenHDp / 22f).coerceIn(DEFAULT_FONT_SP, MOBILE_LANDSCAPE_MAX_FONT_SP)
+        }
+    }
+
+    /** 密度缩放且封顶于字号 25% 的物理像素描边宽度，防止 4K / 高 DPI 描边过细或过粗糊字。 */
+    protected fun effectiveStrokePx(fontPx: Float): Float =
+        (config.strokeWidth * density).coerceIn(0f, (fontPx * 0.25f).coerceAtLeast(0f))
+
+    protected fun scrollGapPx(fontPx: Float): Float = (fontPx * SCROLL_GAP_FACTOR).coerceAtLeast(0f)
 
     protected fun effectiveMaxOnScreen(): Int =
         if (config.maxOnScreen <= 0) MAX_ON_SCREEN_HARD_LIMIT
@@ -276,12 +352,14 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         (screenW * config.speedMultiplier.coerceAtLeast(0.01f) / BASE_SCROLL_DURATION).toFloat()
 
     protected fun recomputeLanes(screenH: Float) {
-        laneHeight = effectiveFontSp() * fontScalePx * LINE_HEIGHT_FACTOR
-        val usable = screenH * config.displayArea
+        laneHeight = effectiveFontSp(lastScreenW, screenH) * fontScalePx * LINE_HEIGHT_FACTOR
+        val safeArea = config.displayArea.coerceIn(0.25f, 1.0f)
+        val usable = screenH * safeArea
         laneCount = ((usable / laneHeight).toInt()).coerceAtLeast(1)
+        val bottomLanes = (laneCount / 2).coerceAtLeast(1)
         scrollAllocator = ScrollLaneAllocator(laneCount)
         topAllocator = FixedLaneAllocator(laneCount)
-        bottomAllocator = FixedLaneAllocator(laneCount)
+        bottomAllocator = FixedLaneAllocator(bottomLanes)
     }
 
     protected fun isHidden(mode: DanmakuMode): Boolean = when (mode) {
@@ -292,7 +370,10 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
     }
 
     protected fun laneY(mode: DanmakuMode, lane: Int, screenH: Float): Float = when (mode) {
-        DanmakuMode.BOTTOM -> screenH - (lane + 1) * laneHeight
+        DanmakuMode.BOTTOM -> {
+            val safeBottomY = screenH * config.displayArea.coerceIn(0.25f, 1.0f)
+            (safeBottomY - (lane + 1) * laneHeight).coerceAtLeast(0f)
+        }
         else -> lane * laneHeight
     }
 
@@ -303,8 +384,14 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         return Color(r / 255f, g / 255f, b / 255f)
     }
 
-    private fun fontKey(): Long =
-        (effectiveFontSp().toBits().toLong() shl 32) or fontScalePx.toRawBits().toLong()
+    private fun layoutMetricsKey(screenW: Float, screenH: Float): LayoutMetricsKey = LayoutMetricsKey(
+        fontSp = effectiveFontSp(screenW, screenH),
+        fontScalePx = fontScalePx,
+        density = density,
+        strokeWidth = config.strokeWidth,
+        bold = config.bold,
+        displayArea = config.displayArea.coerceIn(0.25f, 1.0f),
+    )
 
     private fun binarySearchCursor(posSec: Double): Int {
         val speed = config.speedMultiplier.coerceAtLeast(0.01f)
@@ -323,7 +410,11 @@ abstract class BaseDanmakuEngine : DanmakuEngine {
         const val BASE_SCROLL_DURATION = 8.0
         const val FIXED_DURATION = 5.0
         const val DEFAULT_FONT_SP = 16f
+        const val MOBILE_PORTRAIT_MIN_FONT_SP = 12f
+        const val MOBILE_LANDSCAPE_MAX_FONT_SP = 18f
+        const val TV_DEFAULT_FONT_SP = 22f
         const val LINE_HEIGHT_FACTOR = 1.5f
+        const val SCROLL_GAP_FACTOR = 1.5f
         const val MAX_ON_SCREEN_HARD_LIMIT = 5_000
         const val SEEK_THRESHOLD = 1.0
         const val MAX_WALL_DELTA = 0.1f

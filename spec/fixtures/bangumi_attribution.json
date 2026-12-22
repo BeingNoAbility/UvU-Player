@@ -95,6 +95,21 @@
       "expectedSubjectId": 328609,
       "expectedConflict": false,
       "expectedEpisodeSort": 34
+    },
+    {
+      "name": "part2_hint_picks_second_cour_over_first_cour",
+      "fileName": "S01E13.mkv",
+      "logicalPath": "动画/间谍过家家/Season 1 Part 2/S01E13.mkv",
+      "siblingFileNames": ["S01E13.mkv", "S01E14.mkv", "S01E15.mkv"],
+      "dandanAnimeTitle": null,
+      "episodeHint": 13,
+      "bangumiSearchResults": [
+        { "subjectId": 329906, "title": "间谍过家家 Part 1", "type": 2, "date": "2022-04-09", "episodeCount": 12, "platform": "TV", "ratingTotal": 15000 },
+        { "subjectId": 389772, "title": "间谍过家家 Part 2", "type": 2, "date": "2022-10-01", "episodeCount": 13, "platform": "TV", "ratingTotal": 14000 }
+      ],
+      "expectedSubjectId": 389772,
+      "expectedConflict": false,
+      "expectedEpisodeSort": 13
     }
   ],
   "resolveEpisodeCases": [
@@ -160,6 +175,52 @@
         { "id": 9051, "type": 0, "ep": 8.0, "sort": 8.0, "name": "Ep8", "nameCn": "第8话" }
       ],
       "expectedEpisodeId": 9051,
+      "expectedConflict": false
+    },
+    {
+      "name": "special_episode_routes_only_to_type_1_sp",
+      "episodeHint": null,
+      "isSpecial": true,
+      "specialIndex": 2,
+      "episodes": [
+        { "id": 9060, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Ep1", "nameCn": "第1话" },
+        { "id": 9061, "type": 0, "ep": 2.0, "sort": 2.0, "name": "Ep2", "nameCn": "第2话" },
+        { "id": 9062, "type": 1, "ep": 2.0, "sort": 2.0, "name": "SP2", "nameCn": "特别篇2" }
+      ],
+      "expectedEpisodeId": 9062,
+      "expectedConflict": false
+    },
+    {
+      "name": "special_episode_missing_returns_null_not_ep1",
+      "episodeHint": null,
+      "isSpecial": true,
+      "specialIndex": 2,
+      "episodes": [
+        { "id": 9070, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Ep1", "nameCn": "第1话" }
+      ],
+      "expectedEpisodeId": null,
+      "expectedConflict": false
+    },
+    {
+      "name": "fractional_episode_decimal_hint_matches_4_5",
+      "episodeHint": null,
+      "episodeDecimalHint": 4.5,
+      "episodes": [
+        { "id": 9080, "type": 0, "ep": 4.0, "sort": 4.0, "name": "Ep4", "nameCn": "第4话" },
+        { "id": 9081, "type": 0, "ep": 4.5, "sort": 4.5, "name": "Recap", "nameCn": "总集篇" }
+      ],
+      "expectedEpisodeId": 9081,
+      "expectedConflict": false
+    },
+    {
+      "name": "explicit_zero_episode_matches_when_allow_zero_true",
+      "episodeHint": 0,
+      "allowZero": true,
+      "episodes": [
+        { "id": 9090, "type": 0, "ep": 0.0, "sort": 0.0, "name": "Ep0", "nameCn": "序章" },
+        { "id": 9091, "type": 0, "ep": 1.0, "sort": 1.0, "name": "Ep1", "nameCn": "第1话" }
+      ],
+      "expectedEpisodeId": 9090,
       "expectedConflict": false
     }
   ]

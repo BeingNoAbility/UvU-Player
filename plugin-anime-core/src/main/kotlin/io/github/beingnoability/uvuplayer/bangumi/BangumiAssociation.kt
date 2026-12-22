@@ -28,6 +28,7 @@ data class BangumiRelatedSubject(
     val name: String = "",
     val nameCn: String = "",
     val relation: String = "",
+    val date: String? = null,
 ) {
     val displayTitle: String get() = nameCn.ifBlank { name }
 }

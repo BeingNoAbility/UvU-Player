@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.plugin
 
+import io.github.beingnoability.uvuplayer.plugin.internal.PluginKeyValueBatch
 import io.github.beingnoability.uvuplayer.plugin.internal.PluginKeyValueStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -17,7 +18,7 @@ import java.nio.file.StandardCopyOption
 /**
  * 持久化到插件私有目录 JSON 文件的轻量 KV 存储，供 `:plugin-anime-core` 的
  * `ManualMatchCacheRepository` 与 `BangumiAttributionCacheRepository` 共用，
- * 避免依赖播放器私有数据库表。
+ * 避免依赖播放器私有数据库表。支持 `edit {}` 批量合并单次落盘，减少每集 I/O 次数。
  */
 internal class FilePluginKeyValueStorage(
     private val file: File,
@@ -35,6 +36,7 @@ internal class FilePluginKeyValueStorage(
     override suspend fun putString(key: String, value: String) {
         mutex.withLock {
             val map = ensureLoadedLocked()
+            if (map[key] == value) return
             map[key] = value
             persistLocked(map)
         }
@@ -44,6 +46,31 @@ internal class FilePluginKeyValueStorage(
         mutex.withLock {
             val map = ensureLoadedLocked()
             if (map.remove(key) != null) {
+                persistLocked(map)
+            }
+        }
+    }
+
+    override suspend fun edit(block: PluginKeyValueBatch.() -> Unit) {
+        mutex.withLock {
+            val map = ensureLoadedLocked()
+            var dirty = false
+            val batch = object : PluginKeyValueBatch {
+                override fun putString(key: String, value: String) {
+                    if (map[key] != value) {
+                        map[key] = value
+                        dirty = true
+                    }
+                }
+
+                override fun remove(key: String) {
+                    if (map.remove(key) != null) {
+                        dirty = true
+                    }
+                }
+            }
+            block(batch)
+            if (dirty) {
                 persistLocked(map)
             }
         }
@@ -103,10 +130,18 @@ internal class FilePluginKeyValueStorage(
 private data class MediaCacheIndexEntry(
     val matchCacheKeys: Set<String> = emptySet(),
     val attributionCacheKeys: Set<String> = emptySet(),
+    val folderCacheKeys: Set<String> = emptySet(),
+)
+
+internal data class MediaCacheRemovalPlan(
+    val matchCacheKeys: Set<String>,
+    val attributionCacheKeys: Set<String>,
+    val unsharedFolderCacheKeys: Set<String>,
 )
 
 /**
- * 关联播放器的 `mediaKey` 与插件内弹幕/Bangumi 缓存键，确保用户从历史页删除/清空时同步清理插件缓存。
+ * 关联播放器的 `mediaKey` 与插件内弹幕/Bangumi/目录缓存键，确保用户从历史页删除/清空时同步清理插件缓存，
+ * 且删除单集时仅在无其他残余 `mediaKey` 共享该目录时返回待清理的 `folderCacheKey`。
  */
 internal class AnimePluginMediaKeyIndex(
     private val kvStorage: PluginKeyValueStorage,
@@ -120,16 +155,19 @@ internal class AnimePluginMediaKeyIndex(
         mediaKey: String,
         matchCacheKey: String? = null,
         attributionCacheKey: String? = null,
+        folderCacheKey: String? = null,
     ) {
         if (mediaKey.isBlank()) return
-        if (matchCacheKey.isNullOrBlank() && attributionCacheKey.isNullOrBlank()) return
+        if (matchCacheKey.isNullOrBlank() && attributionCacheKey.isNullOrBlank() && folderCacheKey.isNullOrBlank()) return
         mutex.withLock {
             val map = loadLocked().toMutableMap()
             val prev = map[mediaKey] ?: MediaCacheIndexEntry()
             val next = MediaCacheIndexEntry(
                 matchCacheKeys = if (matchCacheKey.isNullOrBlank()) prev.matchCacheKeys else prev.matchCacheKeys + matchCacheKey,
                 attributionCacheKeys = if (attributionCacheKey.isNullOrBlank()) prev.attributionCacheKeys else prev.attributionCacheKeys + attributionCacheKey,
+                folderCacheKeys = if (folderCacheKey.isNullOrBlank()) prev.folderCacheKeys else prev.folderCacheKeys + folderCacheKey,
             )
+            if (next == prev && mediaKey in map) return
             map[mediaKey] = next
             val trimmed = if (map.size > MAX_INDEXED_MEDIA) {
                 map.entries.drop(map.size - MAX_INDEXED_MEDIA).associate { it.key to it.value }
@@ -139,15 +177,30 @@ internal class AnimePluginMediaKeyIndex(
     }
 
     suspend fun consumeForRemoval(mediaKey: String): Pair<Set<String>, Set<String>> {
-        if (mediaKey.isBlank()) return emptySet<String>() to emptySet()
+        val plan = consumeForRemovalPlan(mediaKey)
+        return plan.matchCacheKeys to plan.attributionCacheKeys
+    }
+
+    suspend fun consumeForRemovalPlan(mediaKey: String): MediaCacheRemovalPlan {
+        if (mediaKey.isBlank()) return MediaCacheRemovalPlan(emptySet(), emptySet(), emptySet())
         return mutex.withLock {
             val map = loadLocked().toMutableMap()
             val removed = map.remove(mediaKey)
             if (removed != null) {
                 kvStorage.putString(key, json.encodeToString(serializer, map))
-                (removed.matchCacheKeys + mediaKey) to (removed.attributionCacheKeys + mediaKey)
+                val stillReferencedFolders = map.values.flatMapTo(HashSet()) { it.folderCacheKeys }
+                val unsharedFolders = removed.folderCacheKeys.filterTo(LinkedHashSet()) { it !in stillReferencedFolders }
+                MediaCacheRemovalPlan(
+                    matchCacheKeys = removed.matchCacheKeys + mediaKey,
+                    attributionCacheKeys = removed.attributionCacheKeys + mediaKey,
+                    unsharedFolderCacheKeys = unsharedFolders,
+                )
             } else {
-                setOf(mediaKey) to setOf(mediaKey)
+                MediaCacheRemovalPlan(
+                    matchCacheKeys = setOf(mediaKey),
+                    attributionCacheKeys = setOf(mediaKey),
+                    unsharedFolderCacheKeys = emptySet(),
+                )
             }
         }
     }

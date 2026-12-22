@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "filter_types_colored_and_keywords",
+      "options": {
+        "hideScroll": false,
+        "hideTop": true,
+        "hideBottom": false,
+        "hideColored": true,
+        "mergeDuplicates": false,
+        "blockedKeywords": ["剧透", "SPOILER"]
+      },
+      "entries": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "正常白色滚动" },
+        { "timeSec": 1.5, "mode": 1, "color": 16711680, "text": "红色弹幕应过滤" },
+        { "timeSec": 2.0, "mode": 5, "color": 16777215, "text": "顶部弹幕应隐藏" },
+        { "timeSec": 2.5, "mode": 4, "color": 16777215, "text": "底部白色保留" },
+        { "timeSec": 3.0, "mode": 1, "color": 16777215, "text": "这里有剧透内容" },
+        { "timeSec": 3.5, "mode": 1, "color": 16777215, "text": "huge spoiler alert" },
+        { "timeSec": 4.0, "mode": 1, "color": 16777215, "text": "   " }
+      ],
+      "expected": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "正常白色滚动" },
+        { "timeSec": 2.5, "mode": 4, "color": 16777215, "text": "底部白色保留" }
+      ]
+    },
+    {
+      "name": "anchored_5s_merge_same_mode_and_split_window",
+      "options": {
+        "hideScroll": false,
+        "hideTop": false,
+        "hideBottom": false,
+        "hideColored": false,
+        "mergeDuplicates": true,
+        "blockedKeywords": []
+      },
+      "entries": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "草" },
+        { "timeSec": 3.0, "mode": 1, "color": 16777215, "text": "草" },
+        { "timeSec": 6.0, "mode": 1, "color": 16777215, "text": "草" },
+        { "timeSec": 6.1, "mode": 1, "color": 16777215, "text": "草" },
+        { "timeSec": 8.0, "mode": 1, "color": 16777215, "text": "草" }
+      ],
+      "expected": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "草 ×3" },
+        { "timeSec": 6.1, "mode": 1, "color": 16777215, "text": "草 ×2" }
+      ]
+    },
+    {
+      "name": "mode_isolation_prevents_cross_mode_merge",
+      "options": {
+        "hideScroll": false,
+        "hideTop": false,
+        "hideBottom": false,
+        "hideColored": false,
+        "mergeDuplicates": true,
+        "blockedKeywords": []
+      },
+      "entries": [
+        { "timeSec": 2.0, "mode": 1, "color": 16777215, "text": "前方高能" },
+        { "timeSec": 2.5, "mode": 5, "color": 16777215, "text": "前方高能" },
+        { "timeSec": 3.0, "mode": 4, "color": 16777215, "text": "前方高能" },
+        { "timeSec": 3.5, "mode": 5, "color": 16777215, "text": "前方高能" }
+      ],
+      "expected": [
+        { "timeSec": 2.0, "mode": 1, "color": 16777215, "text": "前方高能" },
+        { "timeSec": 2.5, "mode": 5, "color": 16777215, "text": "前方高能 ×2" },
+        { "timeSec": 3.0, "mode": 4, "color": 16777215, "text": "前方高能" }
+      ]
+    },
+    {
+      "name": "run_length_collapse_ge3_preserves_doubles",
+      "options": {
+        "hideScroll": false,
+        "hideTop": false,
+        "hideBottom": false,
+        "hideColored": false,
+        "mergeDuplicates": true,
+        "blockedKeywords": []
+      },
+      "entries": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "哈哈哈" },
+        { "timeSec": 2.0, "mode": 1, "color": 16777215, "text": "哈哈哈哈哈哈" },
+        { "timeSec": 2.1, "mode": 1, "color": 16777215, "text": "2333" },
+        { "timeSec": 2.5, "mode": 1, "color": 16777215, "text": "2333333" },
+        { "timeSec": 3.0, "mode": 1, "color": 16777215, "text": "100" },
+        { "timeSec": 3.2, "mode": 1, "color": 16777215, "text": "10" },
+        { "timeSec": 3.4, "mode": 1, "color": 16777215, "text": "2022" },
+        { "timeSec": 3.6, "mode": 1, "color": 16777215, "text": "202" },
+        { "timeSec": 3.8, "mode": 1, "color": 16777215, "text": "good" },
+        { "timeSec": 4.0, "mode": 1, "color": 16777215, "text": "god" }
+      ],
+      "expected": [
+        { "timeSec": 1.0, "mode": 1, "color": 16777215, "text": "哈哈哈 ×2" },
+        { "timeSec": 2.1, "mode": 1, "color": 16777215, "text": "2333 ×2" },
+        { "timeSec": 3.0, "mode": 1, "color": 16777215, "text": "100" },
+        { "timeSec": 3.2, "mode": 1, "color": 16777215, "text": "10" },
+        { "timeSec": 3.4, "mode": 1, "color": 16777215, "text": "2022" },
+        { "timeSec": 3.6, "mode": 1, "color": 16777215, "text": "202" },
+        { "timeSec": 3.8, "mode": 1, "color": 16777215, "text": "good" },
+        { "timeSec": 4.0, "mode": 1, "color": 16777215, "text": "god" }
+      ]
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,28 +24,41 @@ import (
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/osd"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/watchdog"
 )
 
 func TestDecideRenderModeStrictDualPolicy(t *testing.T) {
-	if got := app.DecideRenderMode(false, false, true); got != app.RenderModeDisabled {
+	if got := app.DecideRenderMode(false, false, true, true, true, false); got != app.RenderModeDisabled {
 		t.Fatalf("disabled expected, got %s", got)
 	}
-	if got := app.DecideRenderMode(true, false, true); got != app.RenderModeSubAdd {
+	if got := app.DecideRenderMode(true, false, true, true, true, false); got != app.RenderModeSubAdd {
 		t.Fatalf("no primary sub & visible -> expected sub-add, got %s", got)
 	}
-	if got := app.DecideRenderMode(true, true, true); got != app.RenderModeOSDPos {
-		t.Fatalf("active primary sub -> expected osd-pos, got %s", got)
+	if got := app.DecideRenderMode(true, true, true, true, true, false); got != app.RenderModeSecondarySub {
+		t.Fatalf("active primary sub on mpv>=0.39 with free secondary-sid -> expected secondary-sub, got %s", got)
 	}
-	if got := app.DecideRenderMode(true, false, false); got != app.RenderModeOSDPos {
+	if got := app.DecideRenderMode(true, true, true, false, true, false); got != app.RenderModeOSDPos {
+		t.Fatalf("mpv 0.37 without secondary-sub-ass-override -> expected osd-pos, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, true, true, true, true, true); got != app.RenderModeOSDPos {
+		t.Fatalf("user occupies secondary-sid -> expected osd-pos yield, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, true, true, true, false, false); got != app.RenderModeOSDPos {
+		t.Fatalf("secondary-sub-visibility false -> expected osd-pos, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, false, false, true, true, false); got != app.RenderModeOSDPos {
 		t.Fatalf("sub-visibility false -> expected osd-pos isolation, got %s", got)
+	}
+	if got := app.DecideRenderMode(true, true, false, true, true, false); got != app.RenderModeOSDPos {
+		t.Fatalf("primary sub + sub-visibility false -> expected osd-pos, got %s", got)
 	}
 }
 
 func TestDanmakuASSAndOSDFrameBottomAvoidance(t *testing.T) {
 	cfg := config.DefaultConfig()
 	entries := []dandan.CommentEntry{
-		{TimeSec: 1.0, Mode: dandan.ModeScroll, Color: 0xFF8800, Text: "测试滚动 {tag} \\ escape"},
+		{TimeSec: 1.0, Mode: dandan.ModeScroll, Color: 0xFF8800, Text: `测试滚动 {tag} \_(ツ)_/ \N`},
 		{TimeSec: 1.0, Mode: dandan.ModeBottom, Color: 0x00FF00, Text: "底部测试"},
 		{TimeSec: 1.0, Mode: dandan.ModeTop, Color: 0xFFFFFF, Text: "顶部测试"},
 	}
@@ -53,8 +67,19 @@ func TestDanmakuASSAndOSDFrameBottomAvoidance(t *testing.T) {
 	if !strings.Contains(ass, `PlayResX: 1920`) || !strings.Contains(ass, `Dialogue:`) {
 		t.Fatalf("invalid ASS header/events: %s", ass)
 	}
-	if !strings.Contains(ass, `\{tag\} \N escape`) {
-		t.Fatalf("expected ASS escape safety, got: %s", ass)
+	// Kaomoji `\_(ツ)_/` stays intact without U+2060 or `\N` newline break; `\N` gets U+2060 word joiner
+	if !strings.Contains(ass, `\{tag\} \_(ツ)_/ \`+"\u2060"+`N`) {
+		t.Fatalf("expected safe U+2060 ASS escape preserving kaomoji, got: %s", ass)
+	}
+
+	// Overtake guard: fast wide danmaku must NOT share lane with slower short danmaku when it would catch up
+	alloc := danmaku.NewScrollLaneAllocator(2)
+	laneA := alloc.AllocateWithCanvas(0.0, 100, 200, 1920)
+	// At t=1.0s, A has moved 200px >= 100px (clears entry spacing), but B is much faster (400px/s):
+	// exitA = 0 + (1920+100)/200 = 10.1s; reachLeftB = 1.0 + 1920/400 = 5.8s < 10.1s -> MUST take lane 1!
+	laneB := alloc.AllocateWithCanvas(1.0, 1200, 400, 1920)
+	if laneA != 0 || laneB != 1 {
+		t.Fatalf("expected overtake guard to assign separate lanes (0,1), got (%d,%d)", laneA, laneB)
 	}
 
 	// Headless --vo=null reports 0x0 -> must fall back to 1920x1080
@@ -79,8 +104,8 @@ func TestDanmakuASSAndOSDFrameBottomAvoidance(t *testing.T) {
 	if f1.Data == f2.Data {
 		t.Fatal("expected scroll x position to advance between t=2s and t=3s")
 	}
-	if !strings.Contains(f1.Data, `\pos(`) || !strings.Contains(f1.Data, `\1c&H0088FF&`) {
-		t.Fatalf("missing inline ASS tags in osd frame: %s", f1.Data)
+	if !strings.Contains(f1.Data, `\pos(`) || !strings.Contains(f1.Data, `\1c&H0088FF&`) || !strings.Contains(f1.Data, `\fnsans-serif`) {
+		t.Fatalf("missing inline ASS tags or unified font in osd frame: %s", f1.Data)
 	}
 }
 
@@ -697,15 +722,15 @@ func TestAutoSidDefersSubAddUntilResolved(t *testing.T) {
 	}
 }
 
-func TestConfigOffsetClampedToFiveSeconds(t *testing.T) {
-	if got := config.ClampOffsetSec(8.5); got != 5.0 {
-		t.Fatalf("expected clamp +5.0, got %v", got)
+func TestConfigOffsetClampedToSixtySeconds(t *testing.T) {
+	if got := config.ClampOffsetSec(85.5); got != 60.0 {
+		t.Fatalf("expected clamp +60.0, got %v", got)
 	}
-	if got := config.ClampOffsetSec(-9.0); got != -5.0 {
-		t.Fatalf("expected clamp -5.0, got %v", got)
+	if got := config.ClampOffsetSec(-90.0); got != -60.0 {
+		t.Fatalf("expected clamp -60.0, got %v", got)
 	}
-	if got := config.ClampOffsetSec(2.5); got != 2.5 {
-		t.Fatalf("expected unclamped 2.5, got %v", got)
+	if got := config.ClampOffsetSec(25.5); got != 25.5 {
+		t.Fatalf("expected unclamped 25.5, got %v", got)
 	}
 }
 
@@ -931,5 +956,157 @@ func TestFileSwitchCancelsInFlightManualSearchContext(t *testing.T) {
 	case <-searchCancelled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("switching file did NOT cancel in-flight manual search via fileCtx")
+	}
+}
+
+func TestManualHUDFullPaginationAndCommentsViewportAnchoring(t *testing.T) {
+	// 1) Dynamic height-based viewport anchoring in comments HUD: expanding thread #0 with 4 replies
+	// must NOT clip SelectedIdx=5 off screen, and MaxReviewDetailScroll clamps DetailScroll.
+	longText := strings.Repeat("这是一条非常长的评论正文用于测试折行高度锚定", 6)
+	longRich := bangumi.RichText{Nodes: []bangumi.RichTextNode{{Kind: bangumi.NodeText, Text: longText}}}
+	threads := make([]bangumi.EpisodeCommentThread, 10)
+	for i := range threads {
+		reps := make([]bangumi.EpisodeReply, 0)
+		if i == 0 {
+			for r := 0; r < 4; r++ {
+				reps = append(reps, bangumi.EpisodeReply{
+					ID:      int64(100 + r),
+					Author:  fmt.Sprintf("ReplyUser%d", r),
+					Content: longRich,
+				})
+			}
+		}
+		threads[i] = bangumi.EpisodeCommentThread{
+			ID:      int64(i + 1),
+			Author:  fmt.Sprintf("AuthorMarker_%02d", i),
+			Content: longRich,
+			Replies: reps,
+		}
+	}
+	cmRender := osd.RenderCommentsHUD(osd.CommentsState{
+		Tab:              osd.TabEpisodeComments,
+		Threads:          threads,
+		SelectedIdx:      6,
+		ExpandedThreadID: 1,
+	})
+	joined := strings.Join(cmRender.VisibleLines, "\n")
+	if !strings.Contains(joined, "AuthorMarker_06") {
+		t.Fatalf("dynamic viewport failed to keep SelectedIdx=6 visible when thread 0 expanded: %v", cmRender.VisibleLines)
+	}
+	if !strings.Contains(cmRender.Data, "7/10") {
+		t.Fatalf("expected 7/10 position counter in comments HUD header")
+	}
+	reviewSt := osd.CommentsState{
+		Tab: osd.TabSubjectReviews,
+		SelectedReview: &bangumi.ReviewDetail{
+			BlogID:  1,
+			Title:   "Long Review",
+			Author:  "Critique",
+			Content: bangumi.RichText{Nodes: []bangumi.RichTextNode{{Kind: bangumi.NodeText, Text: strings.Repeat("line\n", 60)}}},
+		},
+	}
+	maxScr := osd.MaxReviewDetailScroll(reviewSt)
+	if maxScr <= 10 || maxScr >= 60 {
+		t.Fatalf("expected bounded MaxReviewDetailScroll between 10 and 60, got %d", maxScr)
+	}
+
+	// 2) Full pagination (>8 anime results AND >8 episodes) with pgdwn, digit_1 on page 2, and BS return
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "Unmatched Special Movie.mkv")
+	if err := os.WriteFile(videoPath, []byte("unmatched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var animesJSON []string
+	for i := 1; i <= 11; i++ {
+		animesJSON = append(animesJSON, fmt.Sprintf(`{"animeId":%d,"animeTitle":"测试番剧_%02d","type":"tvseries"}`, 200+i, i))
+	}
+	var epsJSON []string
+	for i := 1; i <= 12; i++ {
+		epsJSON = append(epsJSON, fmt.Sprintf(`{"episodeId":%d,"episodeNumber":"%d","episodeTitle":"第%d话标题"}`, 8000+i, i, i))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v2/match":
+			_, _ = w.Write([]byte(`{"isMatched":false,"matches":[]}`))
+		case r.URL.Path == "/api/v2/search/anime":
+			_, _ = w.Write([]byte(`{"animes":[` + strings.Join(animesJSON, ",") + `]}`))
+		case r.URL.Path == "/api/v2/bangumi/209":
+			_, _ = w.Write([]byte(`{"bangumi":{"animeId":209,"animeTitle":"测试番剧_09","episodes":[` + strings.Join(epsJSON, ",") + `]}}`))
+		case r.URL.Path == "/api/v2/comment/8009":
+			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"第9话弹幕"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sockPath := filepath.Join(td, "mpv.sock")
+	mpvMock := newMockMpvServer(t, sockPath, videoPath)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, err := ipc.Connect(ctx, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache")
+	cfg.DandanplayBaseURL = srv.URL
+	cfg.BangumiCommentsEnabled = false
+
+	eng := app.NewEngine(cfg, client)
+	go func() { _ = eng.Run(ctx) }()
+
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.Path == videoPath
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":1,"cmd":"toggle_manual"}`)
+	sP0 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "manual_match" && s.HUDTotalItems == 11 && s.CandidateCount == 8 && s.HUDPage == 0
+	})
+	if !strings.Contains(strings.Join(sP0.HUDVisibleLines, "\n"), "第 1/2 页") {
+		t.Fatalf("expected page 1/2 header, got: %v", sP0.HUDVisibleLines)
+	}
+
+	// Page down -> page 2 (items 9..11, 3 candidates)
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":2,"cmd":"pgdwn"}`)
+	sP1 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDPage == 1 && s.CandidateCount == 3 && strings.Contains(strings.Join(s.HUDVisibleLines, "\n"), "测试番剧_09")
+	})
+	if sP1.HUDTotalItems != 11 {
+		t.Fatalf("expected total 11 on page 2, got %d", sP1.HUDTotalItems)
+	}
+
+	// Pick [1] on page 2 -> selects anime #9 (animeId=209), enters Step 2 with all 12 episodes!
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":3,"cmd":"digit_1"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDTotalItems == 12 && s.CandidateCount == 8 && s.HUDPage == 0 && strings.Contains(strings.Join(s.HUDVisibleLines, "\n"), "第1话标题")
+	})
+
+	// BS returns to Step 1 preserving page 1!
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":4,"cmd":"bs"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDTotalItems == 11 && s.HUDPage == 1 && s.CandidateCount == 3
+	})
+
+	// Re-enter Step 2, flip right to page 2 of episodes (ep 9..12), pick [1] -> ep 9 (8009)!
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":5,"cmd":"digit_1"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDTotalItems == 12 && s.HUDPage == 0
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":6,"cmd":"right"}`)
+	_ = waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDTotalItems == 12 && s.HUDPage == 1 && s.CandidateCount == 4 && strings.Contains(strings.Join(s.HUDVisibleLines, "\n"), "第9话标题")
+	})
+	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":7,"cmd":"digit_1"}`)
+	sPicked := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.HUDMode == "none" && s.DanmakuCount == 1 && strings.Contains(s.MatchTitle, "第9话标题")
+	})
+	if sPicked.MatchMethod != "MANUAL" {
+		t.Fatalf("expected MANUAL match method, got %s", sPicked.MatchMethod)
 	}
 }

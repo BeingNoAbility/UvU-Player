@@ -25,6 +25,7 @@ data class DandanplayMatch(
     val animeId: Long = 0,
     val animeTitle: String = "",
     val episodeTitle: String = "",
+    val type: String? = null,
     val shift: Int = 0,
 )
 

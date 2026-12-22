@@ -729,6 +729,8 @@ internal class EpisodeLoader(
     suspend fun attachExtensions(
         prepared: PreparedEpisodeInfo,
         queue: PlaybackQueue? = null,
+        siblingFileNamesFlow: StateFlow<List<String>>,
+        overlayBrightnessFlow: StateFlow<Float>,
         isRequestActive: () -> Boolean,
         playbackSnapshotFlow: StateFlow<PlaybackStatusSnapshot>,
         seekEvents: SharedFlow<Long>,
@@ -754,6 +756,8 @@ internal class EpisodeLoader(
             override val positionMs: StateFlow<Long> = engine.position
             override val playbackState: StateFlow<PlaybackStatusSnapshot> = playbackSnapshotFlow
             override val seekEvents = seekEvents
+            override val siblingFileNamesFlow: StateFlow<List<String>> = siblingFileNamesFlow
+            override val overlayBrightness: StateFlow<Float> = overlayBrightnessFlow
             override val isTvDevice: Boolean = isTvDevice
             override fun seekTo(targetPositionMs: Long) = onSeekTo(targetPositionMs)
             override fun showToast(message: String) = onShowToast(message)
@@ -795,15 +799,7 @@ internal class EpisodeLoader(
         val resolvedMetadataBag = prepared.metadataBag?.copy(
             sourceProviderId = prepared.metadataBag.sourceProviderId ?: prepared.providerId,
         ) ?: PlaybackMetadataBag(sourceProviderId = prepared.providerId)
-        val siblingFileNames = queue?.items
-            ?.asSequence()
-            ?.map { item ->
-                item.title.ifBlank { item.url.substringBefore('?').substringAfterLast('/') }
-            }
-            ?.filter { it.isNotBlank() }
-            ?.take(MAX_EXTENSION_SIBLING_FILES)
-            ?.toList()
-            .orEmpty()
+        val siblingFileNames = extractExtensionSiblingNames(queue)
         return MediaPlaybackContext(
             mediaKey = prepared.recordKey,
             fileName = prepared.recordTitle,
@@ -821,6 +817,10 @@ internal class EpisodeLoader(
                 val result: MediaPrefixHashResult? = hashProvider.computePrefixMd5AndSize(currentPlayable, maxBytes)
                 result
             },
+            loadSiblingSidecar = { suffixes, maxBytes ->
+                val provider = MediaSourceRegistry.find(prepared.providerId)
+                provider?.loadSiblingSidecar(appContext, currentPlayable, suffixes, maxBytes)
+            },
         )
     }
 
@@ -829,6 +829,8 @@ internal class EpisodeLoader(
         request: PlayerLaunchRequest,
         settings: PlayerSessionSettings,
         hadNonZeroZoom: Boolean,
+        siblingFileNamesFlow: StateFlow<List<String>>,
+        overlayBrightnessFlow: StateFlow<Float>,
         isRequestActive: () -> Boolean,
         playbackSnapshotFlow: StateFlow<PlaybackStatusSnapshot>,
         seekEvents: SharedFlow<Long>,
@@ -873,6 +875,8 @@ internal class EpisodeLoader(
             val created = attachExtensions(
                 prepared = prepared,
                 queue = request.queue,
+                siblingFileNamesFlow = siblingFileNamesFlow,
+                overlayBrightnessFlow = overlayBrightnessFlow,
                 isRequestActive = isRequestActive,
                 playbackSnapshotFlow = playbackSnapshotFlow,
                 seekEvents = seekEvents,
@@ -927,6 +931,16 @@ internal class EpisodeLoader(
     )
 
     internal companion object {
+        internal fun extractExtensionSiblingNames(queue: PlaybackQueue?): List<String> = queue?.items
+            ?.asSequence()
+            ?.map { item ->
+                item.title.ifBlank { item.url.substringBefore('?').substringAfterLast('/') }
+            }
+            ?.filter { it.isNotBlank() }
+            ?.take(MAX_EXTENSION_SIBLING_FILES)
+            ?.toList()
+            .orEmpty()
+
         private val ALLOWED_DIAG_CONTAINER_EXTS = setOf(
             "mkv", "mka", "mp4", "m4v", "mov", "ts", "m2ts", "mts",
             "webm", "avi", "flv", "wmv", "asf", "rmvb", "rm", "mpg", "mpeg", "vob",

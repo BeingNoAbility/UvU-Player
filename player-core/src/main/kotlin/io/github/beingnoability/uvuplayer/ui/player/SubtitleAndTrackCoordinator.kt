@@ -321,7 +321,19 @@ internal class SubtitleAndTrackCoordinator(
             var ok = false
             try {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    lease.file.outputStream().use { out -> input.copyTo(out) }
+                    lease.file.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_EXTENSION_EXTERNAL_FILE_BYTES) {
+                                throw IllegalArgumentException("外部文件超过 16 MB 上限")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
                 } ?: error("无法读取文件")
                 ok = true
                 lease.file
@@ -330,6 +342,10 @@ internal class SubtitleAndTrackCoordinator(
                 lease.close()
             }
         }
+    }
+
+    private companion object {
+        const val MAX_EXTENSION_EXTERNAL_FILE_BYTES = 16L * 1024L * 1024L
     }
 
     fun clearEpisodeTempSubtitles() {

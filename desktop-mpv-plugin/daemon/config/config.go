@@ -30,10 +30,13 @@ type Config struct {
 	DanmakuBold                    bool    `json:"danmakuBold"`
 	DanmakuDurationSec             float64 `json:"danmakuDurationSec"`
 	DanmakuMaxLines                int     `json:"danmakuMaxLines"`
-	DanmakuShowScroll              bool    `json:"danmakuShowScroll"`
-	DanmakuShowTop                 bool    `json:"danmakuShowTop"`
-	DanmakuShowBottom              bool    `json:"danmakuShowBottom"`
-	DanmakuOffsetSec               float64 `json:"danmakuOffsetSec"`
+	DanmakuShowScroll              bool     `json:"danmakuShowScroll"`
+	DanmakuShowTop                 bool     `json:"danmakuShowTop"`
+	DanmakuShowBottom              bool     `json:"danmakuShowBottom"`
+	DanmakuShowColored             bool     `json:"danmakuShowColored"`
+	DanmakuMergeDuplicates         bool     `json:"danmakuMergeDuplicates"`
+	DanmakuBlockedKeywords         []string `json:"danmakuBlockedKeywords"`
+	DanmakuOffsetSec               float64  `json:"danmakuOffsetSec"`
 	DandanplayBaseURL              string  `json:"dandanplayBaseUrl"`
 	DandanplayAppID                string  `json:"dandanplayAppId"`
 	DandanplayAppSecret            string  `json:"dandanplayAppSecret"`
@@ -70,6 +73,8 @@ func DefaultConfig() Config {
 		DanmakuShowScroll:        true,
 		DanmakuShowTop:           true,
 		DanmakuShowBottom:        true,
+		DanmakuShowColored:       true,
+		DanmakuMergeDuplicates:   true,
 		DanmakuOffsetSec:         0.0,
 		DandanplayBaseURL:        DefaultDandanplayBaseURL,
 		DandanplayUseProxy:       true,
@@ -239,11 +244,11 @@ func Load(explicitPath string) Config {
 }
 
 func ClampOffsetSec(v float64) float64 {
-	if v < -5.0 {
-		return -5.0
+	if v < -60.0 {
+		return -60.0
 	}
-	if v > 5.0 {
-		return 5.0
+	if v > 60.0 {
+		return 60.0
 	}
 	return v
 }

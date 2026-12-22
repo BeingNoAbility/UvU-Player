@@ -93,6 +93,7 @@ internal fun AnimePluginSettingsSection(
     var showBangumiPicker by remember { mutableStateOf(false) }
     var showCustomBangumiDialog by remember { mutableStateOf(false) }
     var showNetworkProxyDialog by remember { mutableStateOf(false) }
+    var showBlockedKeywordsDialog by remember { mutableStateOf(false) }
 
     val summaryText = remember(
         isTv,
@@ -172,12 +173,47 @@ internal fun AnimePluginSettingsSection(
             isTv = isTv,
         )
         UvUSettingDivider()
+        UvUSwitchRow(
+            title = "合并重复刷屏弹幕",
+            subtitle = "5 秒内相同弹幕自动折叠为「原文 ×N」，高能段落更清晰",
+            checked = state.danmakuMergeDuplicates,
+            onCheckedChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuMergeDuplicates = v) } } },
+        )
+        UvUSettingDivider()
+        val effectiveBold = state.danmakuBold ?: isTv
+        UvUSwitchRow(
+            title = "弹幕粗体显示",
+            subtitle = if (state.danmakuBold == null) "当前跟随设备默认（TV 开启 / 手机关闭）" else "已手动指定",
+            checked = effectiveBold,
+            onCheckedChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuBold = v) } } },
+        )
+        UvUSettingDivider()
+        UvUActionRow(
+            title = "屏蔽关键词",
+            subtitle = if (state.danmakuBlockedKeywords.isEmpty()) {
+                "未设置（支持逗号分隔，忽略大小写过滤）"
+            } else {
+                state.danmakuBlockedKeywords.joinToString(" · ")
+            },
+            trailingText = if (state.danmakuBlockedKeywords.isEmpty()) "设置" else "${state.danmakuBlockedKeywords.size} 条",
+            onClick = { showBlockedKeywordsDialog = true },
+        )
+        UvUSettingDivider()
         UvUAdaptiveSliderRow(
             title = "默认弹幕描边",
             valueLabel = if (state.danmakuStrokeWidth <= 0f) "无描边" else "%.1fpx".format(state.danmakuStrokeWidth),
             value = state.danmakuStrokeWidth,
             valueRange = 0f..6f,
             onValueChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuStrokeWidth = v) } } },
+            isTv = isTv,
+        )
+        UvUSettingDivider()
+        UvUAdaptiveSliderRow(
+            title = "默认同屏弹幕上限",
+            valueLabel = if (state.danmakuMaxOnScreen <= 0) "自动" else "${state.danmakuMaxOnScreen} 条",
+            value = state.danmakuMaxOnScreen.toFloat().coerceIn(0f, 300f),
+            valueRange = 0f..300f,
+            onValueChange = { v -> scope.launch { settingsStore.update { it.copy(danmakuMaxOnScreen = v.toInt()) } } },
             isTv = isTv,
         )
 
@@ -419,6 +455,29 @@ internal fun AnimePluginSettingsSection(
                 }
             },
             onDismiss = { showCustomBangumiDialog = false },
+        )
+    }
+
+    if (showBlockedKeywordsDialog) {
+        UvUTextEditDialog(
+            title = "弹幕屏蔽关键词",
+            initialValue = state.danmakuBlockedKeywords.joinToString(", "),
+            label = "关键词（逗号分隔）",
+            placeholder = "例如: 剧透, 前排, 打卡",
+            helperText = "命中任意关键词（忽略大小写）的弹幕将自动隐藏；清空即关闭关键词屏蔽。",
+            defaultValue = "",
+            onSave = { raw ->
+                val parsed = raw.split(',', '，', '\n', ';', '；')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(64)
+                scope.launch {
+                    settingsStore.update { it.copy(danmakuBlockedKeywords = parsed) }
+                    showMessage(if (parsed.isEmpty()) "已清空弹幕屏蔽关键词" else "已保存 ${parsed.size} 个屏蔽关键词")
+                }
+            },
+            onDismiss = { showBlockedKeywordsDialog = false },
         )
     }
 }

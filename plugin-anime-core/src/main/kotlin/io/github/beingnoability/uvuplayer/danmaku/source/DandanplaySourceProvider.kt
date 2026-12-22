@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.danmaku.source
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuEntry
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuMode
 import io.github.beingnoability.uvuplayer.danmaku.model.DanmakuSource
+import io.github.beingnoability.uvuplayer.domain.MediaIdentitySignals
 import io.github.beingnoability.uvuplayer.plugin.internal.runPluginCatching
 
 class DandanplaySourceProvider(
@@ -10,19 +11,46 @@ class DandanplaySourceProvider(
 ) : DanmakuSourceProvider {
 
     override suspend fun match(fileName: String, fileHash: String, fileSize: Long): DanmakuMatchResult? =
+        match(fileName, fileHash, fileSize, signals = null, seasonHint = null, episodeHint = null)
+
+    override suspend fun match(
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        signals: MediaIdentitySignals?,
+        seasonHint: Int?,
+        episodeHint: Int?,
+    ): DanmakuMatchResult? =
         runPluginCatching {
             val resp = api.match(fileName, fileHash, fileSize)
-            if (!resp.isMatched) return@runPluginCatching null
-            resp.matches.firstOrNull()?.let {
-                DanmakuMatchResult(
-                    episodeId = it.episodeId,
-                    animeId = it.animeId,
-                    animeTitle = it.animeTitle,
-                    episodeTitle = it.episodeTitle,
-                    shift = it.shift,
-                    matchMethod = DanmakuMatchMethod.HASH,
-                )
+            if (resp.isMatched) {
+                return@runPluginCatching resp.matches.firstOrNull()?.let {
+                    DanmakuMatchResult(
+                        episodeId = it.episodeId,
+                        animeId = it.animeId,
+                        animeTitle = it.animeTitle,
+                        episodeTitle = it.episodeTitle,
+                        shift = it.shift,
+                        matchMethod = DanmakuMatchMethod.HASH,
+                    )
+                }
             }
+            if (resp.matches.isEmpty()) return@runPluginCatching null
+            val chosen = DanmakuMatcher.disambiguateDandanMatches(
+                matches = resp.matches,
+                fileName = fileName,
+                signals = signals,
+                seasonHint = seasonHint,
+                episodeHint = episodeHint,
+            ) ?: return@runPluginCatching null
+            DanmakuMatchResult(
+                episodeId = chosen.episodeId,
+                animeId = chosen.animeId,
+                animeTitle = chosen.animeTitle,
+                episodeTitle = chosen.episodeTitle,
+                shift = chosen.shift,
+                matchMethod = DanmakuMatchMethod.FILENAME_SEARCH,
+            )
         }.getOrNull()
 
     override suspend fun fetch(episodeId: Long): List<DanmakuEntry> =

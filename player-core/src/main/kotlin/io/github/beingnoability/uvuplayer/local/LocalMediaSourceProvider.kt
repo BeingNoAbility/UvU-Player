@@ -369,6 +369,71 @@ class LocalMediaSourceProvider(
         maxBytes = maxBytes,
     )
 
+    override suspend fun loadSiblingSidecar(
+        context: Context?,
+        media: PlayableMedia,
+        suffixes: List<String>,
+        maxBytes: Long,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
+        val target = resolveLocalTarget(media.mediaKey, media.contentUri)
+            ?: media.url.takeIf { it.isNotBlank() }
+            ?: return@withContext null
+        if (LocalMediaSourceSupport.isDirectFileUri(target)) {
+            val filePath = if (target.startsWith("file://", ignoreCase = true)) {
+                runCatching { URI(target).path }.getOrNull()
+                    ?: Uri.parse(target).path
+                    ?: target.removePrefix("file://")
+            } else {
+                target
+            }
+            val file = File(filePath)
+            val parent = file.parentFile ?: return@withContext null
+            val stem = file.name.substringBeforeLast('.', missingDelimiterValue = file.name)
+            if (stem.isBlank()) return@withContext null
+            for (rawSuffix in suffixes) {
+                val suffix = rawSuffix.trim().trimStart('.')
+                if (suffix.isEmpty()) continue
+                val cand = File(parent, "$stem.$suffix")
+                if (cand.isFile && cand.canRead() && cand.length() in 1L..maxBytes) {
+                    val bytes = runCatching { cand.readBytes() }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+                }
+            }
+            return@withContext null
+        }
+        val appContext = context ?: return@withContext null
+        val videoName = media.title.ifBlank { target.substringAfterLast('/') }
+        val stem = videoName.substringBeforeLast('.', missingDelimiterValue = videoName)
+        if (stem.isBlank()) return@withContext null
+        val siblings = LocalMediaSourceSupport.listSafSiblingEntries(appContext, target)
+        if (siblings.isEmpty()) return@withContext null
+        for (rawSuffix in suffixes) {
+            val suffix = rawSuffix.trim().trimStart('.')
+            if (suffix.isEmpty()) continue
+            val wantedName = "$stem.$suffix"
+            val matched = siblings.firstOrNull { it.name.equals(wantedName, ignoreCase = true) } ?: continue
+            if (matched.size > maxBytes) continue
+            val bytes = runCatching {
+                appContext.contentResolver.openInputStream(Uri.parse(matched.path))?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) return@use null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+        }
+        null
+    }
+
     override suspend fun listSiblingSubtitles(
         context: Context?,
         mediaKey: String?,
