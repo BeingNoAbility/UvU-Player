@@ -845,16 +845,14 @@ internal class AndroidAtlasDanmakuEngine(
             val ascent = -ceil(textPaint.ascent().toDouble()).toInt()
             val baseline = (region.top + metrics.padding + ascent).toFloat()
             val textX = (region.left + leftOverlap + metrics.padding - sliceStartX).toFloat()
-            val needsClip = sliceStartX > 0 || leftOverlap > 0 || key.tileIndex > 0
-            if (needsClip) {
-                canvas.save()
-                canvas.clipRect(
-                    region.left,
-                    region.top,
-                    region.left + region.width,
-                    region.top + region.height,
-                )
-            }
+            // 始终裁剪至目标图集槽位：保证多片宽弹幕 Tile 0 及粗体/emoji 外溢绝不污染同行相邻缓存槽
+            canvas.save()
+            canvas.clipRect(
+                region.left,
+                region.top,
+                region.left + region.width,
+                region.top + region.height,
+            )
             if (strokePx > 0f) {
                 textPaint.style = Paint.Style.STROKE
                 textPaint.strokeWidth = strokePx
@@ -864,9 +862,7 @@ internal class AndroidAtlasDanmakuEngine(
             textPaint.style = Paint.Style.FILL
             textPaint.color = android.graphics.Color.WHITE
             canvas.drawText(key.text, textX, baseline, textPaint)
-            if (needsClip) {
-                canvas.restore()
-            }
+            canvas.restore()
         }
 
         fun close() {

@@ -50,6 +50,7 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -233,6 +234,9 @@ class WebDavMediaSourceProvider(
         )
 
         val call = client.newCall(request)
+        val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
         try {
             val response = call.execute()
             response.use { resp ->
@@ -254,6 +258,8 @@ class WebDavMediaSourceProvider(
         } catch (_: Throwable) {
             call.cancel()
             null
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
@@ -298,39 +304,48 @@ class WebDavMediaSourceProvider(
             .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
             .build()
 
-        for (rawSuffix in suffixes) {
-            val suffix = rawSuffix.trim().trimStart('.')
-            if (suffix.isEmpty()) continue
-            val candidateUrl = "$stemUrl.$suffix"
-            val reqBuilder = Request.Builder().url(candidateUrl).get()
-            for ((k, v) in headers) {
-                reqBuilder.header(k, v)
-            }
-            val call = baseClient.newCall(reqBuilder.build())
-            try {
-                call.execute().use { resp ->
-                    if (resp.code !in 200..299) return@use
-                    val contentLength = resp.header("Content-Length")?.toLongOrNull()
-                    if (contentLength != null && contentLength > maxBytes) return@use
-                    val body = resp.body
-                    val bytes = readBoundedBytes(body.byteStream(), maxBytes)
-                    if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+        kotlinx.coroutines.withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
+            for (rawSuffix in suffixes) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val suffix = rawSuffix.trim().trimStart('.')
+                if (suffix.isEmpty()) continue
+                val candidateUrl = "$stemUrl.$suffix"
+                val reqBuilder = Request.Builder().url(candidateUrl).get()
+                for ((k, v) in headers) {
+                    reqBuilder.header(k, v)
                 }
-            } catch (cancelled: CancellationException) {
-                call.cancel()
-                throw cancelled
-            } catch (_: Throwable) {
-                call.cancel()
+                val call = baseClient.newCall(reqBuilder.build())
+                val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
+                try {
+                    call.execute().use { resp ->
+                        if (resp.code !in 200..299) return@use
+                        val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                        if (contentLength != null && contentLength > maxBytes) return@use
+                        val body = resp.body
+                        val bytes = readBoundedBytes(body.byteStream(), maxBytes)
+                        if (bytes != null && bytes.isNotEmpty()) return@withTimeoutOrNull bytes
+                    }
+                } catch (cancelled: CancellationException) {
+                    call.cancel()
+                    throw cancelled
+                } catch (_: Throwable) {
+                    call.cancel()
+                } finally {
+                    cancelHandle?.dispose()
+                }
             }
+            null
         }
-        null
     }
 
-    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+    private suspend fun readBoundedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(16 * 1024)
         var total = 0L
         while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val n = input.read(buf)
             if (n <= 0) break
             total += n
@@ -645,5 +660,6 @@ class WebDavMediaSourceProvider(
 
     companion object {
         const val CHOICE_ADD_WEBDAV = "add_webdav"
+        private const val SIDECAR_PROBE_TIMEOUT_MS = 2_000L
     }
 }

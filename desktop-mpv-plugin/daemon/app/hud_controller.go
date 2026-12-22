@@ -378,10 +378,18 @@ func (e *Engine) routeHUDAction(ctx context.Context, cmd, arg string) {
 				e.commentsState.Tab = osd.TabEpisodeComments
 				e.commentsState.SelectedIdx = 0
 			}
-		case "right", "tab":
+		case "right":
 			if e.commentsState.Tab == osd.TabEpisodeComments {
 				e.switchCommentsToReviews(ctx)
 				return
+			}
+		case "tab":
+			if e.commentsState.Tab == osd.TabEpisodeComments {
+				e.switchCommentsToReviews(ctx)
+				return
+			} else if e.commentsState.SelectedReview == nil {
+				e.commentsState.Tab = osd.TabEpisodeComments
+				e.commentsState.SelectedIdx = 0
 			}
 		case "enter":
 			if e.commentsState.Tab == osd.TabEpisodeComments {
@@ -697,9 +705,16 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 				}
 			}
 			var linkedURL string
+			autoBangumiCleared := false
 			if err == nil {
 				if bgm, berr := e.dandan.Bangumi(fctx, animeID); berr == nil && bgm != nil {
 					linkedURL = bgm.BangumiURL
+				}
+				if e.cache != nil {
+					mctx := buildMediaPipelineContext(mediaPath)
+					epAuto := e.cache.ClearAttributionIfAuto(ck)
+					folderAuto := e.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
+					autoBangumiCleared = epAuto && folderAuto
 				}
 			}
 			e.sendAsync(fctx, asyncMsg{
@@ -725,6 +740,18 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					if linkedURL != "" {
 						e.dandanBangumiURL = linkedURL
 					}
+					if autoBangumiCleared {
+						e.commentsState.SubjectID = nil
+						e.commentsState.SubjectTitle = ""
+						e.commentsState.EpisodeID = nil
+						e.commentsState.EpisodeTitle = ""
+						e.commentsState.EpisodeSort = nil
+						e.commentsState.Threads = nil
+						e.commentsState.Reviews = nil
+						if e.hudMode == osd.HUDComments {
+							e.reloadCommentsAttribution(ctx)
+						}
+					}
 					e.refreshRenderMode(ctx)
 					e.showToast(ctx, fmt.Sprintf("手动切换弹幕成功 (%d 条)", len(c)))
 				},
@@ -733,11 +760,12 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		return
 	}
 
-	// Danmaku anime picked -> try auto locate episode; if missing, present up to 8 episodes
+	// Danmaku anime picked -> try auto locate episode; if missing, present ALL episodes with pagination
 	e.searchState.Loading = true
 	e.renderHUD(ctx)
 	e.manualDanmakuEpoch++
 	dmEpoch := e.manualDanmakuEpoch
+	searchEpoch := e.searchEpoch
 	go func() {
 		if ck == mediaPath && mediaPath != "" {
 			ck, _, _ = stableCacheKeyForPath(mediaPath)
@@ -750,6 +778,9 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
 				fn: func() {
+					if e.manualDanmakuEpoch != dmEpoch || e.searchEpoch != searchEpoch || e.hudMode != osd.HUDManualMatch {
+						return
+					}
 					e.searchState.Loading = false
 					e.searchState.ErrorText = "获取分集失败"
 					e.renderHUD(ctx)
@@ -769,6 +800,7 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 			if fctx.Err() != nil {
 				return
 			}
+			autoBangumiCleared := false
 			if cerr == nil && e.cache != nil {
 				e.cache.SaveManualDanmaku(ck, bangumi.ManualDanmakuEntry{
 					EpisodeID:    located.EpisodeID,
@@ -796,6 +828,9 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 						Manual:          true,
 					}, 0)
 				}
+				epAuto := e.cache.ClearAttributionIfAuto(ck)
+				folderAuto := e.cache.ClearFolderConsensusIfAuto(mctx.folderCacheKey)
+				autoBangumiCleared = epAuto && folderAuto
 			}
 			e.sendAsync(fctx, asyncMsg{
 				gen: gen,
@@ -822,6 +857,15 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 					if bgmAnime.BangumiURL != "" {
 						e.dandanBangumiURL = bgmAnime.BangumiURL
 					}
+					if autoBangumiCleared {
+						e.commentsState.SubjectID = nil
+						e.commentsState.SubjectTitle = ""
+						e.commentsState.EpisodeID = nil
+						e.commentsState.EpisodeTitle = ""
+						e.commentsState.EpisodeSort = nil
+						e.commentsState.Threads = nil
+						e.commentsState.Reviews = nil
+					}
 					e.refreshRenderMode(ctx)
 					e.showToast(ctx, fmt.Sprintf("手动匹配成功 (%d 条弹幕)", len(c)))
 				},
@@ -846,6 +890,9 @@ func (e *Engine) confirmManualSelection(ctx context.Context) {
 		e.sendAsync(fctx, asyncMsg{
 			gen: gen,
 			fn: func() {
+				if e.manualDanmakuEpoch != dmEpoch || e.searchEpoch != searchEpoch || e.hudMode != osd.HUDManualMatch {
+					return
+				}
 				e.searchState.Loading = false
 				e.searchState.SavedAnimePage = e.searchState.Page
 				e.searchState.SavedAnimeIdx = e.searchState.SelectedIdx

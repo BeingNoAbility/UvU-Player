@@ -60,7 +60,9 @@ object BangumiGatewayRequestGate {
     private var pacingDeadline = 0L
     private var rateLimitDeadline = 0L
     private var consecutiveGatewayFailures = 0
+    @Volatile
     private var gatewayCircuitOpenUntil = 0L
+    @Volatile
     private var officialBridgeCooldownUntil = 0L
 
     private val monotonicOrigin = TimeSource.Monotonic.markNow()
@@ -251,6 +253,10 @@ class BangumiGatewayEndpoint(
             throw httpErr
         } catch (rateErr: BangumiRateLimitException) {
             throw rateErr
+        } catch (apiErr: BangumiApiException) {
+            throw apiErr
+        } catch (serErr: kotlinx.serialization.SerializationException) {
+            throw serErr
         } catch (ioErr: Throwable) {
             BangumiGatewayRequestGate.recordGatewayFailure()
             throw ioErr

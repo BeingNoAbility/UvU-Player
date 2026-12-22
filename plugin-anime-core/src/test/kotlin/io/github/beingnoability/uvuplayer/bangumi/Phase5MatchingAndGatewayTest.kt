@@ -542,4 +542,87 @@ class Phase5MatchingAndGatewayTest {
         assertEquals(309311L, manualRes.subjectId, "Manual override must never be auto-evicted")
         assertEquals(0, getSubjectCalls)
     }
+
+    @Test
+    fun `DanmakuMatcher strictOffset rejects out-of-range folder binding offset without raw episode fallback`() {
+        val matcher = io.github.beingnoability.uvuplayer.danmaku.source.DanmakuMatcher(
+            io.github.beingnoability.uvuplayer.danmaku.source.DandanplayApi(),
+        )
+        val episodes = (1..12).map { n ->
+            io.github.beingnoability.uvuplayer.danmaku.source.DandanplayEpisode(
+                episodeId = 5000L + n,
+                episodeTitle = "第${n}话",
+                episodeNumber = n.toString(),
+            )
+        }
+        // In-range with offset=12: episode 15 -> 15 - 12 = 3
+        val hit = matcher.locateEpisode(
+            episodes = episodes,
+            fileName = "Ep15.mkv",
+            episodeHint = 15,
+            bangumiEpisodeOffset = 12L,
+            allowFileNameFallback = false,
+            strictOffset = true,
+        )
+        assertEquals(5003L, hit?.episodeId)
+
+        // Out-of-range low (5 - 12 <= 0): strictOffset MUST return null instead of snapping to ep 5!
+        val lowMiss = matcher.locateEpisode(
+            episodes = episodes,
+            fileName = "Ep05.mkv",
+            episodeHint = 5,
+            bangumiEpisodeOffset = 12L,
+            allowFileNameFallback = false,
+            strictOffset = true,
+        )
+        assertNull(lowMiss, "strictOffset=true must not fall back to raw episodeHint=5 when offset subtraction <= 0")
+
+        // Out-of-range high (25 - 12 = 13 > 12): strictOffset MUST return null!
+        val highMiss = matcher.locateEpisode(
+            episodes = episodes,
+            fileName = "Ep25.mkv",
+            episodeHint = 25,
+            bangumiEpisodeOffset = 12L,
+            allowFileNameFallback = false,
+            strictOffset = true,
+        )
+        assertNull(highMiss, "strictOffset=true must not fall back when offset-adjusted episode is missing")
+    }
+
+    @Test
+    fun `Part and Cour CJK extraction avoids false positives in ordinary titles and parses avant-cour variants`() {
+        assertNull(MediaIdentityParser.parse("我的前半生 S01E01.mkv", "电视剧/我的前半生/S01E01.mkv").partHint)
+        assertEquals(1, MediaIdentityParser.parse("进击的巨人 完结篇 前篇.mkv").partHint)
+        assertEquals(2, MediaIdentityParser.parse("进击的巨人 完结篇 後編.mkv").partHint)
+        assertEquals(2, MediaIdentityParser.parse("某番 第2クール 01.mkv").partHint)
+        assertEquals(1, MediaIdentityParser.parse("某番 (前半) 01.mkv").partHint)
+    }
+
+    @Test
+    fun `BangumiCommentProvider propagates usedOfficialFallbackFlow reactively from per-request payload`() = runBlocking {
+        var fallbackFlag = true
+        val transport = object : io.github.beingnoability.uvuplayer.bangumi.comment.BangumiCommentTransport {
+            override suspend fun getEpisodes(subjectId: Long, limit: Int, offset: Int) =
+                io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodesDto(emptyList(), 0)
+            override suspend fun getEpisodeComments(episodeId: Long) = emptyList<io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeCommentDto>()
+            override suspend fun getEpisodeCommentsWithSource(episodeId: Long) =
+                io.github.beingnoability.uvuplayer.bangumi.comment.BangumiEpisodeCommentsPayload(
+                    comments = emptyList(),
+                    usedOfficialFallback = fallbackFlag,
+                )
+        }
+        val provider = io.github.beingnoability.uvuplayer.bangumi.comment.BangumiCommentProvider(api = transport)
+        assertFalse(provider.usedOfficialFallbackFlow.value)
+
+        provider.getEpisodeComments(episodeId = 1001L, refresh = true)
+        assertTrue(provider.usedOfficialFallbackFlow.value)
+
+        fallbackFlag = false
+        provider.getEpisodeComments(episodeId = 1002L, refresh = true)
+        assertFalse(provider.usedOfficialFallbackFlow.value)
+
+        val rl = BangumiRateLimitException(retryAfterSeconds = 12L)
+        assertEquals(12L, rl.retryAfterSeconds)
+        assertTrue(rl.message?.contains("12") == true)
+    }
 }

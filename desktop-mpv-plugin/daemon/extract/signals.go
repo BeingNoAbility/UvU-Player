@@ -149,7 +149,7 @@ var (
 	reSigEpBracket      = regexp.MustCompile(`(?i)^(?:EP?|第)?0*(\d{1,3})(?:\s*[-~]\s*\d{1,3})?(?:v\d+)?(?:集|话|話)?$`)
 	reSigTechSplit      = regexp.MustCompile(`[\s_\-&+/,]+`)
 	reSigSeasonSub      = regexp.MustCompile(`(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)`)
-	reSigPartSub        = regexp.MustCompile(`(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*部分|(上|下)半季|(前|后)半)`)
+	reSigPartSub        = regexp.MustCompile(`(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*(?:部分|クール)|(上|下)半季|(前|后|後)(?:篇|编|編)|(?:^|[\s._\-(\[【])(前|后|後)半(?:$|[\s._\-)\]】季篇]))`)
 	reSigFinalSeason    = regexp.MustCompile(`(?i)\bfinal(?:\s+season)?\b`)
 	reSigMovieKeyword   = regexp.MustCompile(`(?i)(?:剧场版|劇場版|新剧场版|新劇場版|电影版|電影版|\bthe\s+movie\b|\bmovie\b)`)
 	reSigTvKeyword      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z])tv(?:版|$|[^A-Za-z])`)
@@ -291,7 +291,17 @@ func ExtractPartHint(text string) *int {
 			v := 1
 			return &v
 		}
-		if m[4] == "后" {
+		if m[4] == "后" || m[4] == "後" {
+			v := 2
+			return &v
+		}
+	}
+	if len(m) > 5 && strings.TrimSpace(m[5]) != "" {
+		if m[5] == "前" {
+			v := 1
+			return &v
+		}
+		if m[5] == "后" || m[5] == "後" {
 			v := 2
 			return &v
 		}

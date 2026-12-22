@@ -163,6 +163,10 @@ func BuildHTTPClient(timeout time.Duration, rawProxyURL string) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
+		// Match Android followRedirects=false so custom headers (e.g. X-API-Key) never leak across redirects.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 

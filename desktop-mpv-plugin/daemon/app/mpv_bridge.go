@@ -195,14 +195,16 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
 			}
 		case "track-list":
 			prevHadMediaTrack := e.hasNonDanmakuMediaTrack()
-			e.applyTrackList(ctx, ev.Data)
-			if prevHadMediaTrack && len(e.tracks) == 0 {
+			if prevHadMediaTrack && isTrackListEmpty(ev.Data) {
 				// mpv emits track-list=[] BEFORE end-file and path=null during loadfile teardown.
-				// Lock out refreshRenderMode immediately so stale danmaku cannot inject sub-add into the incoming file.
+				// Run onFileTransitionStart BEFORE applyTrackList clears e.danmakuSid so secondary-sid="no"
+				// and sid="auto" are reliably restored before Episode N+1 opens!
 				e.onFileTransitionStart(ctx)
+				e.applyTrackList(ctx, ev.Data)
 				e.syncDebugState(ctx, true)
 				break
 			}
+			e.applyTrackList(ctx, ev.Data)
 			e.refreshRenderMode(ctx)
 			e.syncDebugState(ctx, true)
 		case "osd-dimensions":
@@ -216,6 +218,14 @@ func (e *Engine) handleIPCEvent(ctx context.Context, ev ipc.Event) {
 			e.handleUserCmd(ctx, ev.Data)
 		}
 	}
+}
+
+func isTrackListEmpty(raw json.RawMessage) bool {
+	var items []TrackItem
+	if json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	return len(items) == 0
 }
 
 func parseTrackIDProp(raw json.RawMessage) string {
@@ -377,12 +387,19 @@ func (e *Engine) removeDanmakuTrack(ctx context.Context) {
 	if e.danmakuSid > 0 {
 		removed := e.danmakuSid
 		removedStr := strconv.FormatInt(removed, 10)
+		// Query live secondary-sid before clearing: on mpv >= 0.39, track-list with user's new
+		// main-selection=1 can arrive BEFORE secondary-sid property-change; relying on stale
+		// e.rawSecondarySid would overwrite the user's newly selected secondary subtitle with "no"!
+		if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sid"); err == nil {
+			e.applySecondarySid(raw)
+		}
+		if e.rawSecondarySid == removedStr {
+			_ = e.ipc.SetProperty(ctx, "secondary-sid", "no")
+			e.rawSecondarySid = "no"
+		}
 		_, _ = e.ipc.Command(ctx, []any{"sub-remove", removed})
 		if e.rawSid == removedStr {
 			e.rawSid = "no"
-		}
-		if e.rawSecondarySid == removedStr {
-			e.rawSecondarySid = "no"
 		}
 		e.danmakuSid = 0
 		_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
@@ -395,15 +412,24 @@ func (e *Engine) onFileTransitionStart(ctx context.Context) {
 	e.restoreSecondaryAssOverride(ctx)
 	// Clear our own injected secondary-sid before the next file opens so mpv's persistent
 	// secondary-sid option does NOT accidentally bind Episode N+1's embedded sub #2 as secondary!
-	if e.danmakuSid > 0 && e.rawSecondarySid == strconv.FormatInt(e.danmakuSid, 10) {
-		_ = e.ipc.SetProperty(ctx, "secondary-sid", "no")
-		e.rawSecondarySid = "no"
-	}
-	// Similarly, if Mode A selected our danmaku track as sid, restore sid=auto so Episode N+1
-	// picks its own default subtitle cleanly instead of inheriting a stale numeric sid!
-	if e.danmakuSid > 0 && e.rawSid == strconv.FormatInt(e.danmakuSid, 10) {
-		_ = e.ipc.SetProperty(ctx, "sid", "auto")
-		e.rawSid = "auto"
+	if e.danmakuSid > 0 {
+		removedStr := strconv.FormatInt(e.danmakuSid, 10)
+		if raw, err := e.ipc.GetPropertyRaw(ctx, "secondary-sid"); err == nil {
+			e.applySecondarySid(raw)
+		}
+		if e.rawSecondarySid == removedStr {
+			_ = e.ipc.SetProperty(ctx, "secondary-sid", "no")
+			e.rawSecondarySid = "no"
+		}
+		// Similarly, if Mode A selected our danmaku track as sid, restore sid=auto so Episode N+1
+		// picks its own default subtitle cleanly instead of inheriting a stale numeric sid!
+		if raw, err := e.ipc.GetPropertyRaw(ctx, "sid"); err == nil {
+			e.applySid(raw)
+		}
+		if e.rawSid == removedStr {
+			_ = e.ipc.SetProperty(ctx, "sid", "auto")
+			e.rawSid = "auto"
+		}
 	}
 	e.danmakuSid = 0
 	_ = e.ipc.SetProperty(ctx, "user-data/uvu-danmaku-sid", 0)
@@ -470,12 +496,24 @@ func (e *Engine) refreshRenderMode(ctx context.Context) {
 			e.lastOsdSentData = ""
 		}
 		if len(e.entries) > 0 {
+			attached := true
 			if prev != RenderModeSecondarySub || e.assDirty {
-				e.applySecondarySubASS(ctx)
+				attached = e.applySecondarySubASS(ctx)
 			} else if e.rawSecondarySid == "no" && e.danmakuSid > 0 {
 				e.ensureSecondaryAssOverrideNo(ctx)
-				_ = e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid)
-				e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
+				if err := e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid); err == nil {
+					e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
+				} else {
+					attached = false
+				}
+			}
+			if !attached {
+				e.restoreSecondaryAssOverride(ctx)
+				e.removeDanmakuTrack(ctx)
+				e.cleanupTempAss()
+				e.renderMode = RenderModeOSDPos
+				e.ensurePrepared()
+				e.renderDanmakuOSDFrame(ctx)
 			}
 		}
 
@@ -543,26 +581,31 @@ func (e *Engine) applySubAddASS(ctx context.Context) {
 // applySecondarySubASS attaches danmaku on mpv >= 0.39 using `sub-add <path> auto` (NEVER `select`,
 // guaranteeing primary subtitle sid is never hijacked), then routes it to `secondary-sid` with
 // `secondary-sub-ass-override=no` (saving the original value to restore on every exit).
-func (e *Engine) applySecondarySubASS(ctx context.Context) {
+// Returns false on any IPC failure so refreshRenderMode can restore override and fall back to osd-pos.
+func (e *Engine) applySecondarySubASS(ctx context.Context) bool {
 	e.removeDanmakuTrack(ctx)
 	e.cleanupTempAss()
 	tmpPath, ok := e.writeTempASSFile()
 	if !ok {
-		return
+		return false
 	}
 	e.tempAssPath = tmpPath
 	e.assDirty = false
-	if _, err := e.ipc.Command(ctx, []any{"sub-add", tmpPath, "auto", "UvU Danmaku"}); err == nil {
-		if raw, gerr := e.ipc.GetPropertyRaw(ctx, "track-list"); gerr == nil {
-			e.applyTrackList(ctx, raw)
-		}
-		if e.danmakuSid > 0 {
-			e.ensureSecondaryAssOverrideNo(ctx)
-			if err := e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid); err == nil {
-				e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
-			}
-		}
+	if _, err := e.ipc.Command(ctx, []any{"sub-add", tmpPath, "auto", "UvU Danmaku"}); err != nil {
+		return false
 	}
+	if raw, gerr := e.ipc.GetPropertyRaw(ctx, "track-list"); gerr == nil {
+		e.applyTrackList(ctx, raw)
+	}
+	if e.danmakuSid <= 0 {
+		return false
+	}
+	e.ensureSecondaryAssOverrideNo(ctx)
+	if err := e.ipc.SetProperty(ctx, "secondary-sid", e.danmakuSid); err != nil {
+		return false
+	}
+	e.rawSecondarySid = strconv.FormatInt(e.danmakuSid, 10)
+	return true
 }
 
 func (e *Engine) ensurePrepared() {

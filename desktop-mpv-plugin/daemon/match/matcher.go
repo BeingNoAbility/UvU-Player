@@ -46,7 +46,7 @@ var (
 	reSeasonCjkWord   = regexp.MustCompile(`第\s*([一二三四五六七八九十两]{1,3})\s*[季期]`)
 	reSeasonWordS     = regexp.MustCompile(`(?i)\bs\s*(\d{1,2})\b`)
 	reSeasonRoman     = regexp.MustCompile(`(?:^|[\s._\-:：/])(II|III|IV)(?:$|[\s._\-:：/\[【(（])`)
-	rePartBeforeRoman = regexp.MustCompile(`(?i)(?:part|cour)\s*$`)
+	rePartBeforeRoman = regexp.MustCompile(`(?i)(?:part|cour)[\s._\-:：/]*$`)
 )
 
 func ExtractExplicitSeason(title string) *int {
@@ -613,6 +613,64 @@ func LocateEpisodeWithHints(
 	specialIndex *int,
 	episodeDecimalHint *float64,
 ) *Episode {
+	return locateEpisodeCore(
+		episodes,
+		fileName,
+		episodeHint,
+		episodeOrdinalHint,
+		bangumiEpisodeOffset,
+		allowReverseOffset,
+		allowFileNameFallback,
+		siblingMinEpisode,
+		isSpecial,
+		specialIndex,
+		episodeDecimalHint,
+		false,
+	)
+}
+
+// LocateEpisodeForFolderBinding enforces strictOffset when bangumiEpisodeOffset != 0 so out-of-range
+// episodes never silently snap back to an unshifted episodeHint or filename fallback.
+func LocateEpisodeForFolderBinding(
+	episodes []Episode,
+	fileName string,
+	episodeHint *int,
+	bangumiEpisodeOffset int64,
+	siblingMinEpisode *int,
+	isSpecial bool,
+	specialIndex *int,
+	episodeDecimalHint *float64,
+) *Episode {
+	return locateEpisodeCore(
+		episodes,
+		fileName,
+		episodeHint,
+		nil,
+		bangumiEpisodeOffset,
+		false,
+		bangumiEpisodeOffset == 0,
+		siblingMinEpisode,
+		isSpecial,
+		specialIndex,
+		episodeDecimalHint,
+		bangumiEpisodeOffset != 0,
+	)
+}
+
+func locateEpisodeCore(
+	episodes []Episode,
+	fileName string,
+	episodeHint *int,
+	episodeOrdinalHint *int,
+	bangumiEpisodeOffset int64,
+	allowReverseOffset bool,
+	allowFileNameFallback bool,
+	siblingMinEpisode *int,
+	isSpecial bool,
+	specialIndex *int,
+	episodeDecimalHint *float64,
+	strictOffset bool,
+) *Episode {
 	var fileSpecial *extract.SpecialEpisodeInfo
 	if !isSpecial {
 		fileSpecial = extract.ExtractSpecialInfo(fileName)
@@ -643,12 +701,17 @@ func LocateEpisodeWithHints(
 	}
 
 	offset := int(bangumiEpisodeOffset)
-	if int64(offset) == bangumiEpisodeOffset && offset != 0 && episodeHint != nil {
-		seriesNumber := *episodeHint - offset
-		if seriesNumber > 0 {
-			if ep := findByNumber(episodes, seriesNumber); ep != nil {
-				return ep
+	if int64(offset) == bangumiEpisodeOffset && offset != 0 {
+		if episodeHint != nil {
+			seriesNumber := *episodeHint - offset
+			if seriesNumber > 0 {
+				if ep := findByNumber(episodes, seriesNumber); ep != nil {
+					return ep
+				}
 			}
+		}
+		if strictOffset {
+			return nil
 		}
 	}
 	if episodeHint != nil {

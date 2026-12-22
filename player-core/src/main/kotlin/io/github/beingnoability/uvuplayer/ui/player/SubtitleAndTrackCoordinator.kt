@@ -17,6 +17,7 @@ import io.github.beingnoability.uvuplayer.core.player.matchesTrackPattern
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -325,6 +326,7 @@ internal class SubtitleAndTrackCoordinator(
                         val buf = ByteArray(16 * 1024)
                         var total = 0L
                         while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
                             total += n

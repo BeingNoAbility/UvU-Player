@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.bangumi.comment
 
+import io.github.beingnoability.uvuplayer.bangumi.BangumiApiException
 import io.github.beingnoability.uvuplayer.bangumi.BangumiGatewayEndpoint
 import io.github.beingnoability.uvuplayer.bangumi.BangumiGatewayHttpException
 import io.github.beingnoability.uvuplayer.bangumi.BangumiGatewayRequestGate
@@ -22,11 +23,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
+data class BangumiEpisodeCommentsPayload(
+    val comments: List<BangumiEpisodeCommentDto>,
+    val usedOfficialFallback: Boolean = false,
+)
+
 interface BangumiCommentTransport {
     suspend fun getEpisodes(subjectId: Long, limit: Int, offset: Int): BangumiEpisodesDto
     suspend fun getEpisodeComments(episodeId: Long): List<BangumiEpisodeCommentDto>
-    /** 最近一次评论请求是否由 GATEWAY 熔断回落至 OFFICIAL（供头像白名单临时放行 official 主机）。 */
-    val lastEpisodeCommentsUsedOfficialFallback: Boolean get() = false
+    suspend fun getEpisodeCommentsWithSource(episodeId: Long): BangumiEpisodeCommentsPayload =
+        BangumiEpisodeCommentsPayload(getEpisodeComments(episodeId), usedOfficialFallback = false)
 }
 
 class BangumiCommentApi(
@@ -45,9 +51,8 @@ class BangumiCommentApi(
         explicitNulls = false
     }
 
-    @Volatile
-    override var lastEpisodeCommentsUsedOfficialFallback: Boolean = false
-        private set
+    private fun canInlineOfficialFallback(circuitOpen: Boolean): Boolean =
+        circuitOpen || !BangumiGatewayRequestGate.isOfficialBridgeOnCooldown()
 
     override suspend fun getEpisodes(subjectId: Long, limit: Int, offset: Int): BangumiEpisodesDto {
         require(subjectId > 0)
@@ -67,17 +72,30 @@ class BangumiCommentApi(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: BangumiGatewayHttpException) {
-                if (e.statusCode >= 500 || (e.statusCode == 429 && BangumiGatewayRequestGate.isGatewayCircuitOpen())) {
+                val circuitOpen = BangumiGatewayRequestGate.isGatewayCircuitOpen()
+                if ((e.statusCode >= 500 || (e.statusCode == 429 && circuitOpen)) && canInlineOfficialFallback(circuitOpen)) {
                     return fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset)
                 }
-                throw BangumiCommentApiException(e.statusCode)
+                val msg = if (e.statusCode == 429 && e.retryAfterSeconds != null) {
+                    "Bangumi HTTP 429 (${e.retryAfterSeconds}s)"
+                } else {
+                    e.message ?: "Bangumi HTTP ${e.statusCode}"
+                }
+                throw BangumiCommentApiException(e.statusCode, msg)
             } catch (e: BangumiRateLimitException) {
                 if (BangumiGatewayRequestGate.isGatewayCircuitOpen()) {
                     return fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset)
                 }
                 throw BangumiCommentApiException(429, e.message ?: "Bangumi HTTP 429")
-            } catch (_: Throwable) {
-                return fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset)
+            } catch (e: BangumiApiException) {
+                throw e
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (canInlineOfficialFallback(BangumiGatewayRequestGate.isGatewayCircuitOpen())) {
+                    return fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset)
+                }
+                throw err
             }
             return json.decodeFromString(BangumiEpisodesDto.serializer(), body)
         }
@@ -104,43 +122,67 @@ class BangumiCommentApi(
         return json.decodeFromString(BangumiEpisodesDto.serializer(), body)
     }
 
-    override suspend fun getEpisodeComments(episodeId: Long): List<BangumiEpisodeCommentDto> {
+    override suspend fun getEpisodeComments(episodeId: Long): List<BangumiEpisodeCommentDto> =
+        getEpisodeCommentsWithSource(episodeId).comments
+
+    override suspend fun getEpisodeCommentsWithSource(episodeId: Long): BangumiEpisodeCommentsPayload {
         require(episodeId > 0)
         val gw = gatewayEndpoint
         if (gw != null) {
             if (BangumiGatewayRequestGate.isGatewayCircuitOpen()) {
-                val res = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId)
-                lastEpisodeCommentsUsedOfficialFallback = true
-                return res
+                return BangumiEpisodeCommentsPayload(
+                    comments = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId),
+                    usedOfficialFallback = true,
+                )
             }
             val body = try {
                 gw.episodeComments(episodeId, maxBytes = limits.episodeCommentsBytes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: BangumiGatewayHttpException) {
-                if (e.statusCode >= 500 || (e.statusCode == 429 && BangumiGatewayRequestGate.isGatewayCircuitOpen())) {
-                    val res = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId)
-                    lastEpisodeCommentsUsedOfficialFallback = true
-                    return res
+                val circuitOpen = BangumiGatewayRequestGate.isGatewayCircuitOpen()
+                if ((e.statusCode >= 500 || (e.statusCode == 429 && circuitOpen)) && canInlineOfficialFallback(circuitOpen)) {
+                    return BangumiEpisodeCommentsPayload(
+                        comments = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId),
+                        usedOfficialFallback = true,
+                    )
                 }
-                throw BangumiCommentApiException(e.statusCode)
+                val msg = if (e.statusCode == 429 && e.retryAfterSeconds != null) {
+                    "Bangumi HTTP 429 (${e.retryAfterSeconds}s)"
+                } else {
+                    e.message ?: "Bangumi HTTP ${e.statusCode}"
+                }
+                throw BangumiCommentApiException(e.statusCode, msg)
             } catch (e: BangumiRateLimitException) {
                 if (BangumiGatewayRequestGate.isGatewayCircuitOpen()) {
-                    val res = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId)
-                    lastEpisodeCommentsUsedOfficialFallback = true
-                    return res
+                    return BangumiEpisodeCommentsPayload(
+                        comments = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId),
+                        usedOfficialFallback = true,
+                    )
                 }
                 throw BangumiCommentApiException(429, e.message ?: "Bangumi HTTP 429")
-            } catch (_: Throwable) {
-                val res = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId)
-                lastEpisodeCommentsUsedOfficialFallback = true
-                return res
+            } catch (e: BangumiApiException) {
+                throw e
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (canInlineOfficialFallback(BangumiGatewayRequestGate.isGatewayCircuitOpen())) {
+                    return BangumiEpisodeCommentsPayload(
+                        comments = fetchEpisodeCommentsDirect(fallbackOfficialNextUrl, episodeId),
+                        usedOfficialFallback = true,
+                    )
+                }
+                throw err
             }
-            lastEpisodeCommentsUsedOfficialFallback = false
-            return json.decodeFromString(ListSerializer(BangumiEpisodeCommentDto.serializer()), body)
+            return BangumiEpisodeCommentsPayload(
+                comments = json.decodeFromString(ListSerializer(BangumiEpisodeCommentDto.serializer()), body),
+                usedOfficialFallback = false,
+            )
         }
-        lastEpisodeCommentsUsedOfficialFallback = false
-        return fetchEpisodeCommentsDirect(nextBaseUrl, episodeId)
+        return BangumiEpisodeCommentsPayload(
+            comments = fetchEpisodeCommentsDirect(nextBaseUrl, episodeId),
+            usedOfficialFallback = false,
+        )
     }
 
     private suspend fun fetchEpisodeCommentsDirect(

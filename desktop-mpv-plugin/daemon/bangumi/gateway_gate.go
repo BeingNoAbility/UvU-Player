@@ -87,7 +87,7 @@ func (g *GatewayRequestGate) AwaitSlot(ctx context.Context) error {
 	}
 }
 
-func (g *GatewayRequestGate) RecordRateLimit(retryAfterHeader string) {
+func (g *GatewayRequestGate) RecordRateLimit(retryAfterHeader string) int64 {
 	sec := int64(gatewayDefaultRetryAfter / time.Second)
 	if parsed, err := strconv.ParseInt(strings.TrimSpace(retryAfterHeader), 10, 64); err == nil {
 		sec = parsed
@@ -112,6 +112,7 @@ func (g *GatewayRequestGate) RecordRateLimit(retryAfterHeader string) {
 		}
 	}
 	g.mu.Unlock()
+	return sec
 }
 
 func (g *GatewayRequestGate) RecordGatewaySuccess() {

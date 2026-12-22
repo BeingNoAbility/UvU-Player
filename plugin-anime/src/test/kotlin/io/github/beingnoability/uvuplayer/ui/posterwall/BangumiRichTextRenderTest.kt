@@ -322,4 +322,52 @@ class BangumiRichTextRenderTest {
         )
         assertEquals(0, tv.getLinkAnnotations(0, tv.length).size)
     }
+
+    @Test
+    fun `展开剧透内嵌外链不产生重叠LinkAnnotation且高危与超长URL被拒绝`() {
+        assertEquals(null, parseSafeExternalHttpUrl("https://bgm.tv@evil.example/subject/1"))
+        assertEquals(null, parseSafeExternalHttpUrl("https://user:pass@bgm.tv/subject/1"))
+        assertEquals(null, parseSafeExternalHttpUrl("https://bgm.tv/" + "a".repeat(2050)))
+
+        // 1) [mask] 内嵌 [url] 展开态：外链与 [收起剧透] 区间完全互不重叠
+        val spoilerWithLink = listOf(
+            spoiler(
+                text("剧透前置 "),
+                BangumiRichTextNode.Link("https://bgm.tv/subject/400602", listOf(text("参考条目"))),
+            ),
+        )
+        val revealed = buildRichTextAnnotatedString(
+            nodes = spoilerWithLink,
+            revealSpoiler = true,
+            emojiSlots = emptyList(),
+            onSurfaceVariant = Color.Gray,
+            surfaceVariant = Color.DarkGray,
+            isTv = false,
+            onOpenUrl = {},
+            onToggleSpoiler = {},
+        )
+        val revealedLinks = revealed.getLinkAnnotations(0, revealed.length)
+        assertEquals(2, revealedLinks.size, "expected separate url + collapse-spoiler LinkAnnotations")
+        assertTrue(
+            revealedLinks[0].end <= revealedLinks[1].start || revealedLinks[1].end <= revealedLinks[0].start,
+            "LinkAnnotations inside revealed spoiler must not overlap: $revealedLinks",
+        )
+        assertTrue(revealed.text.contains("[收起剧透]"))
+
+        // 2) [url] 包裹未展开 [mask]：外层跳过 url LinkAnnotation，防止与 [点击显示剧透] 重叠
+        val linkWrappingHiddenSpoiler = listOf(
+            BangumiRichTextNode.Link("https://bgm.tv/subject/1", listOf(spoiler(text("隐藏秘密")))),
+        )
+        val hiddenWrapped = buildRichTextAnnotatedString(
+            nodes = linkWrappingHiddenSpoiler,
+            revealSpoiler = false,
+            emojiSlots = emptyList(),
+            onSurfaceVariant = Color.Gray,
+            surfaceVariant = Color.DarkGray,
+            isTv = false,
+            onOpenUrl = {},
+            onToggleSpoiler = {},
+        )
+        assertEquals(1, hiddenWrapped.getLinkAnnotations(0, hiddenWrapped.length).size)
+    }
 }

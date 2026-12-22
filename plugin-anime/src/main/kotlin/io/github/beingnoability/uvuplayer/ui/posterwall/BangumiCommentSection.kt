@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -827,7 +829,7 @@ fun BangumiEpisodeCommentPanel(
                                     showEpisodePicker = true
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = if (mappedEpisode == null) {
                                         MaterialTheme.colorScheme.errorContainer
@@ -840,13 +842,17 @@ fun BangumiEpisodeCommentPanel(
                                         MaterialTheme.colorScheme.onSecondaryContainer
                                     },
                                 ),
-                                modifier = Modifier.tvFocusHighlight(),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .defaultMinSize(minWidth = 1.dp, minHeight = 32.dp)
+                                    .tvFocusHighlight(),
                             ) {
                                 Text(
                                     text = epChipLabel,
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -873,7 +879,9 @@ fun BangumiEpisodeCommentPanel(
                                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     },
-                                    modifier = Modifier.tvFocusHighlight(),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 1.dp, minHeight = 32.dp)
+                                        .tvFocusHighlight(),
                                 ) {
                                     Text(
                                         text = mode.label,
@@ -1030,7 +1038,11 @@ private fun BangumiEpisodePickerDialog(
     val selectedIdx = remember(episodes, currentEpisodeId) {
         episodes.indexOfFirst { it.id == currentEpisodeId }.takeIf { it >= 0 } ?: 0
     }
-    LaunchedEffect(Unit) {
+    val pickerListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (selectedIdx - 1).coerceAtLeast(0),
+    )
+    LaunchedEffect(selectedIdx) {
+        pickerListState.scrollToItem((selectedIdx - 1).coerceAtLeast(0))
         withFrameNanos { }
         withFrameNanos { }
         runCatching { initialFocusRequester.requestFocus() }
@@ -1053,6 +1065,7 @@ private fun BangumiEpisodePickerDialog(
                 Text("选择 Bangumi 分集评论", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.size(8.dp))
                 LazyColumn(
+                    state = pickerListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1113,7 +1126,7 @@ private fun formatEpisodeSortNumber(sort: Double): String {
 }
 
 private fun formatEpisodePickerChipLabel(ep: BangumiEpisodeRef?): String {
-    if (ep == null) return "未匹配集数 · 选集 ▾"
+    if (ep == null) return "未匹配 · 选集 ▾"
     val num = formatEpisodeSortNumber(ep.sort)
     return if (ep.type == 1) "[SP] $num ▾" else "第 $num 话 ▾"
 }

@@ -161,26 +161,21 @@ class DandanplayApi(
         val expiresAtMs: Long,
     )
 
-    private val bangumiCacheMutex = Mutex()
-    private val bangumiCache = object : LinkedHashMap<Long, CachedBangumi>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedBangumi>?): Boolean =
-            size > BANGUMI_MEMORY_CACHE_MAX
-    }
-
     suspend fun bangumi(animeId: Long): DandanplayBangumiResponse {
+        val cacheKey = baseUrl.trimEnd('/') to animeId
         val now = pluginTimeMillis()
         bangumiCacheMutex.withLock {
-            val cached = bangumiCache[animeId]
+            val cached = bangumiCache[cacheKey]
             if (cached != null) {
                 if (cached.expiresAtMs > now) return cached.response
-                bangumiCache.remove(animeId)
+                bangumiCache.remove(cacheKey)
             }
         }
         val body = get("/api/v2/bangumi/$animeId")
         val parsed = json.decodeFromString(DandanplayBangumiResponse.serializer(), body)
         if (parsed.bangumi != null) {
             bangumiCacheMutex.withLock {
-                bangumiCache[animeId] = CachedBangumi(parsed, pluginTimeMillis() + BANGUMI_MEMORY_CACHE_TTL_MS)
+                bangumiCache[cacheKey] = CachedBangumi(parsed, pluginTimeMillis() + BANGUMI_MEMORY_CACHE_TTL_MS)
             }
         }
         return parsed
@@ -208,5 +203,11 @@ class DandanplayApi(
         const val INITIAL_RESPONSE_BUFFER_BYTES = 32 * 1024
         const val BANGUMI_MEMORY_CACHE_TTL_MS = 10 * 60 * 1_000L
         const val BANGUMI_MEMORY_CACHE_MAX = 64
+
+        val bangumiCacheMutex = Mutex()
+        val bangumiCache = object : LinkedHashMap<Pair<String, Long>, CachedBangumi>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Long>, CachedBangumi>?): Boolean =
+                size > BANGUMI_MEMORY_CACHE_MAX
+        }
     }
 }

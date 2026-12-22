@@ -128,8 +128,8 @@ func TestParityEpisodeExtract(t *testing.T) {
 				gotIdx = &v
 			}
 			assertIntPtrEq(t, c.Name+" specialIndex", c.SpecialIndex, gotIdx)
-			assertFloat64PtrEq(t, c.Name+" episodeDecimal", c.EpisodeDecimal, extract.ExtractFractionalEpisode(c.Input))
 		}
+		assertFloat64PtrEq(t, c.Name+" episodeDecimal", c.EpisodeDecimal, extract.ExtractFractionalEpisode(c.Input))
 	}
 }
 
@@ -212,16 +212,14 @@ func TestParityMediaIdentitySignals(t *testing.T) {
 				t.Fatalf("%s queryContains=%q missing in %v", c.Name, *c.Expected.QueryContains, sig.QueryCandidates)
 			}
 		}
-		if c.Expected.PartHint != nil {
-			assertIntPtrEq(t, c.Name+" partHint", c.Expected.PartHint, sig.PartHint)
-		}
+		assertIntPtrEq(t, c.Name+" partHint", c.Expected.PartHint, sig.PartHint)
 		if c.Expected.IsSpecial != nil {
 			if sig.IsSpecial != *c.Expected.IsSpecial {
 				t.Fatalf("%s isSpecial: want=%v got=%v", c.Name, *c.Expected.IsSpecial, sig.IsSpecial)
 			}
 			assertIntPtrEq(t, c.Name+" specialIndex", c.Expected.SpecialIndex, sig.SpecialIndex)
-			assertFloat64PtrEq(t, c.Name+" episodeDecimalHint", c.Expected.EpisodeDecimalHint, sig.EpisodeDecimalHint)
 		}
+		assertFloat64PtrEq(t, c.Name+" episodeDecimalHint", c.Expected.EpisodeDecimalHint, sig.EpisodeDecimalHint)
 	}
 }
 

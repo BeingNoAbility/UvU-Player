@@ -24,6 +24,7 @@ import (
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/dandan"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/danmaku"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/ipc"
+	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/match"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/osd"
 	"github.com/beingnoability/uvuplayer/desktop-mpv-plugin/daemon/watchdog"
 )
@@ -166,14 +167,16 @@ func TestWatchdogExitsWhenParentPIDDead(t *testing.T) {
 
 // mockMpvServer emulates vanilla mpv JSON IPC for end-to-end Engine verification.
 type mockMpvServer struct {
-	mu          sync.Mutex
-	conn        net.Conn
-	props       map[string]any
-	commands    []string
-	overlays    map[int]string
-	subAdded    []string
-	subRemoved  []int64
-	debugEvents chan string
+	mu               sync.Mutex
+	conn             net.Conn
+	props            map[string]any
+	commands         []string
+	setPropHistory   []string
+	overlays         map[int]string
+	subAdded         []string
+	subRemoved       []int64
+	failSecondarySid bool
+	debugEvents      chan string
 }
 
 func newMockMpvServer(t *testing.T, sockPath, videoPath string) *mockMpvServer {
@@ -266,8 +269,16 @@ func (m *mockMpvServer) handleCmd(raw json.RawMessage, reqID int64) {
 		case "set_property":
 			key, _ := arr[1].(string)
 			m.mu.Lock()
-			m.props[key] = arr[2]
+			failSec := key == "secondary-sid" && m.failSecondarySid
+			if !failSec {
+				m.props[key] = arr[2]
+				m.setPropHistory = append(m.setPropHistory, fmt.Sprintf("%s=%v", key, arr[2]))
+			}
 			m.mu.Unlock()
+			if failSec {
+				m.writeJSON(map[string]any{"request_id": reqID, "error": "property error"})
+				return
+			}
 			if key == "user-data/uvu-osd-debug" {
 				if s, ok := arr[2].(string); ok {
 					select {
@@ -279,13 +290,27 @@ func (m *mockMpvServer) handleCmd(raw json.RawMessage, reqID int64) {
 			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
 		case "sub-add":
 			path, _ := arr[1].(string)
+			flags := "select"
+			if len(arr) >= 3 {
+				if f, ok := arr[2].(string); ok && f != "" {
+					flags = f
+				}
+			}
 			m.mu.Lock()
 			m.subAdded = append(m.subAdded, path)
-			m.props["sid"] = 2
-			m.props["track-list"] = []map[string]any{{
-				"id": 2, "type": "sub", "selected": true, "external": true,
+			newTrack := map[string]any{
+				"id": 2, "type": "sub", "selected": flags == "select", "external": true,
 				"external-filename": path, "title": "UvU Danmaku",
-			}}
+			}
+			if flags == "auto" {
+				existing, _ := m.props["track-list"].([]map[string]any)
+				updated := append([]map[string]any(nil), existing...)
+				updated = append(updated, newTrack)
+				m.props["track-list"] = updated
+			} else {
+				m.props["sid"] = 2
+				m.props["track-list"] = []map[string]any{newTrack}
+			}
 			m.mu.Unlock()
 			m.writeJSON(map[string]any{"request_id": reqID, "error": "success"})
 		case "sub-remove":
@@ -400,12 +425,15 @@ func TestEngineEndToEndWithMockMPVandHTTP(t *testing.T) {
 		doneErr <- eng.Run(ctx)
 	}()
 
-	// 1. Plain video (sid=false) MUST use Mode A ("sub-add") and resolve Bangumi subject/episode
+	// 1. Plain video (sid=false) MUST use Mode A ("sub-add") and keep Bangumi attribution lazy while HUD is closed
 	s1 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
-		return s.RenderMode == "sub-add" && s.DanmakuCount == 2 && s.BangumiSubjectID == 400602 && s.BangumiEpisodeID == 1670640
+		return s.RenderMode == "sub-add" && s.DanmakuCount == 2
 	})
 	if s1.PrimarySid != "no" {
 		t.Fatalf("expected primarySid=no in plain video, got %s", s1.PrimarySid)
+	}
+	if s1.BangumiSubjectID != 0 {
+		t.Fatalf("expected lazy Bangumi attribution (subjectId=0) when danmaku matched and comments HUD closed, got %d", s1.BangumiSubjectID)
 	}
 
 	// 2. Primary embedded ASS track becomes active (sid=1) -> MUST remove injected sub-add and switch cleanly to "osd-pos"
@@ -429,10 +457,10 @@ func TestEngineEndToEndWithMockMPVandHTTP(t *testing.T) {
 		t.Fatalf("expected sub-remove and osd-pos overlay, removed=%d overlay=%q", removedLen, overlayDanmaku)
 	}
 
-	// 3. Interactive Comment HUD: open, check spoiler hidden -> press P -> spoiler revealed -> switch Reviews tab
+	// 3. Interactive Comment HUD: open lazily resolves Bangumi subject/episode, check spoiler hidden -> press P -> spoiler revealed -> switch Reviews tab
 	mpvMock.emitPropChange("user-data/uvu-cmd", `{"seq":1,"cmd":"toggle_comments"}`)
 	s3 := waitDebugCondition(t, mpvMock.debugEvents, func(s app.DebugSnapshot) bool {
-		return s.HUDMode == "comments" && s.HUDTotalItems == 1 && !s.HUDSpoilerRevealed
+		return s.HUDMode == "comments" && s.BangumiSubjectID == 400602 && s.BangumiEpisodeID == 1670640 && s.HUDTotalItems == 1 && !s.HUDSpoilerRevealed
 	})
 	if len(s3.HUDVisibleLines) == 0 || !strings.Contains(strings.Join(s3.HUDVisibleLines, "\n"), "剧透已隐藏") {
 		t.Fatalf("expected masked spoiler in comments HUD, got: %v", s3.HUDVisibleLines)
@@ -1108,5 +1136,173 @@ func TestManualHUDFullPaginationAndCommentsViewportAnchoring(t *testing.T) {
 	})
 	if sPicked.MatchMethod != "MANUAL" {
 		t.Fatalf("expected MANUAL match method, got %s", sPicked.MatchMethod)
+	}
+}
+
+func TestTrackListEmptyBeforeEndFileResetsSecondarySidAndApplyFailureFallsBack(t *testing.T) {
+	td := t.TempDir()
+	videoPath := filepath.Join(td, "TestShow S01E01.mkv")
+	if err := os.WriteFile(videoPath, []byte("fake-mkv"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/match":
+			_, _ = w.Write([]byte(`{"isMatched":true,"matches":[{"episodeId":9001,"animeId":100,"animeTitle":"TestShow","episodeTitle":"Ep1"}]}`))
+		case "/api/v2/comment/9001":
+			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215","m":"测试弹幕"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1) Verify track-list=[] emitted BEFORE end-file still resets secondary-sid="no" & secondary-sub-ass-override="strip"
+	sock1 := filepath.Join(td, "mpv_teardown.sock")
+	mpv1 := newMockMpvServer(t, sock1, videoPath)
+	mpv1.mu.Lock()
+	mpv1.props["secondary-sub-ass-override"] = "strip"
+	mpv1.props["secondary-sub-visibility"] = true
+	mpv1.props["secondary-sid"] = false
+	mpv1.props["sid"] = 1
+	mpv1.props["track-list"] = []map[string]any{
+		{"id": 1, "type": "video", "selected": true},
+		{"id": 1, "type": "sub", "selected": true, "external": false, "title": "CHS"},
+	}
+	mpv1.mu.Unlock()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	client1, err := ipc.Connect(ctx1, sock1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client1.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DebugState = true
+	cfg.CacheDir = filepath.Join(td, "cache1")
+	cfg.DandanplayBaseURL = srv.URL
+	cfg.BangumiCommentsEnabled = false
+
+	eng1 := app.NewEngine(cfg, client1)
+	go func() { _ = eng1.Run(ctx1) }()
+
+	_ = waitDebugCondition(t, mpv1.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "secondary-sub" && s.DanmakuSid == 2
+	})
+
+	// Simulate real mpv loadfile teardown: track-list=[] arrives BEFORE end-file and path change!
+	mpv1.emitPropChange("track-list", []map[string]any{})
+	_ = waitDebugCondition(t, mpv1.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "disabled" && s.DanmakuSid == 0
+	})
+	mpv1.mu.Lock()
+	secSid := mpv1.props["secondary-sid"]
+	overrideVal := mpv1.props["secondary-sub-ass-override"]
+	mpv1.mu.Unlock()
+	if secSid != "no" {
+		t.Fatalf("expected secondary-sid reset to 'no' on track-list=[] teardown, got %v", secSid)
+	}
+	if overrideVal != "strip" {
+		t.Fatalf("expected secondary-sub-ass-override restored to 'strip' on teardown, got %v", overrideVal)
+	}
+	cancel1()
+
+	// 2) Verify applySecondarySubASS failure restores secondary-sub-ass-override, removes track, and falls back to osd-pos
+	sock2 := filepath.Join(td, "mpv_fallback.sock")
+	mpv2 := newMockMpvServer(t, sock2, videoPath)
+	mpv2.mu.Lock()
+	mpv2.failSecondarySid = true
+	mpv2.props["secondary-sub-ass-override"] = "strip"
+	mpv2.props["secondary-sub-visibility"] = true
+	mpv2.props["secondary-sid"] = false
+	mpv2.props["sid"] = 1
+	mpv2.props["track-list"] = []map[string]any{
+		{"id": 1, "type": "video", "selected": true},
+		{"id": 1, "type": "sub", "selected": true, "external": false, "title": "CHS"},
+	}
+	mpv2.mu.Unlock()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	client2, err := ipc.Connect(ctx2, sock2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client2.Close()
+
+	cfg2 := cfg
+	cfg2.CacheDir = filepath.Join(td, "cache2")
+	eng2 := app.NewEngine(cfg2, client2)
+	go func() { _ = eng2.Run(ctx2) }()
+
+	_ = waitDebugCondition(t, mpv2.debugEvents, func(s app.DebugSnapshot) bool {
+		return s.RenderMode == "osd-pos" && s.DanmakuSid == 0 && s.VisibleDanmakuCount >= 1
+	})
+	mpv2.mu.Lock()
+	ov2 := mpv2.props["secondary-sub-ass-override"]
+	rem2 := len(mpv2.subRemoved)
+	mpv2.mu.Unlock()
+	if ov2 != "strip" {
+		t.Fatalf("expected secondary-sub-ass-override restored to 'strip' after applySecondarySubASS failure, got %v", ov2)
+	}
+	if rem2 == 0 {
+		t.Fatalf("expected failed danmaku track to be sub-removed on fallback to osd-pos")
+	}
+	cancel2()
+}
+
+func TestStrictFolderOffsetAndNoRedirectCredentialLeak(t *testing.T) {
+	episodes := make([]match.Episode, 12)
+	for i := 1; i <= 12; i++ {
+		numStr := strconv.Itoa(i)
+		episodes[i-1] = match.Episode{
+			EpisodeID:     int64(5000 + i),
+			EpisodeNumber: &numStr,
+			EpisodeTitle:  fmt.Sprintf("第%d话", i),
+		}
+	}
+	ep15 := 15
+	hit := match.LocateEpisodeForFolderBinding(episodes, "Ep15.mkv", &ep15, 12, nil, false, nil, nil)
+	if hit == nil || hit.EpisodeID != 5003 {
+		t.Fatalf("expected offset-adjusted ep 3 (5003), got %+v", hit)
+	}
+	ep5 := 5
+	lowMiss := match.LocateEpisodeForFolderBinding(episodes, "Ep05.mkv", &ep5, 12, nil, false, nil, nil)
+	if lowMiss != nil {
+		t.Fatalf("strict folder offset must return nil when 5-12<=0 instead of snapping to ep 5, got %+v", lowMiss)
+	}
+
+	// Verify BuildHTTPClient does NOT follow 302 redirects (preventing X-API-Key leak to external hosts)
+	targetHit := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	httpClient := config.BuildHTTPClient(5*time.Second, "")
+	req, err := http.NewRequest(http.MethodGet, redirectSrv.URL+"/gateway", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-API-Key", "secret-key")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 returned directly without following redirect, got %d", resp.StatusCode)
+	}
+	if targetHit {
+		t.Fatal("HTTP client followed 302 redirect and leaked request to external host!")
 	}
 }

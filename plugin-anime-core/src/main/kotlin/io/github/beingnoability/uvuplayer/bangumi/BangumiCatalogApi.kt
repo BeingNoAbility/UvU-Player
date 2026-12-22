@@ -267,11 +267,19 @@ class BangumiCatalogApi(
         readLimitedJson(response.bodyAsChannel())
     }
 
-    private fun isGatewayFallbackTrigger(err: Throwable): Boolean = when (err) {
-        is BangumiRateLimitException -> BangumiGatewayRequestGate.isGatewayCircuitOpen()
-        is BangumiGatewayHttpException -> err.statusCode >= 500 ||
-            (err.statusCode == 429 && BangumiGatewayRequestGate.isGatewayCircuitOpen())
-        else -> true
+    private fun isGatewayFallbackTrigger(err: Throwable): Boolean {
+        val circuitOpen = BangumiGatewayRequestGate.isGatewayCircuitOpen()
+        val triggerable = when (err) {
+            is BangumiRateLimitException -> circuitOpen
+            is BangumiGatewayHttpException -> err.statusCode >= 500 || (err.statusCode == 429 && circuitOpen)
+            is BangumiApiException -> false
+            is kotlinx.serialization.SerializationException -> false
+            else -> true
+        }
+        if (!triggerable) return false
+        // 官方桥接已确认处于大陆不可达冷却窗且网关尚未熔断时，避免首错内联回退白等完整 12s 超时
+        if (!circuitOpen && BangumiGatewayRequestGate.isOfficialBridgeOnCooldown()) return false
+        return true
     }
 
     private fun BangumiSubjectDto.toCandidate(source: BangumiCandidateSource): BangumiCandidate =
@@ -302,7 +310,9 @@ class BangumiCatalogApi(
 open class BangumiApiException(message: String) : Exception(message)
 
 class BangumiRateLimitException(val retryAfterSeconds: Long? = null) :
-    BangumiApiException("Bangumi HTTP 429")
+    BangumiApiException(
+        retryAfterSeconds?.let { "Bangumi HTTP 429 (${it}s)" } ?: "Bangumi HTTP 429",
+    )
 
 @Serializable
 private data class BangumiSearchFilter(

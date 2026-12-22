@@ -234,7 +234,8 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
     )
     try:
         ipc = IpcClient(sock1)
-        d1 = ipc.wait_debug(lambda d: d.get("renderMode") == "sub-add" and d.get("danmakuCount") == 8 and d.get("bangumiSubjectId") == 400602, "sub-add + bangumi")
+        d1 = ipc.wait_debug(lambda d: d.get("renderMode") == "sub-add" and d.get("danmakuCount") == 8, "sub-add danmaku")
+        assert d1.get("bangumiSubjectId", 0) == 0, f"expected lazy Bangumi attribution (subjectId=0) before opening comments HUD, got {d1}"
         assert d1["primarySid"] == "no", f"expected primarySid=no, got {d1['primarySid']}"
         assert d1["danmakuSid"] > 0, f"expected danmakuSid > 0, got {d1}"
         daemon_pid1 = d1["pid"]
@@ -253,9 +254,9 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
         ipc.cmd("keypress", "D")
         ipc.wait_debug(lambda d: d.get("danmakuEnabled") is True and d.get("renderMode") == "sub-add", "keypress D re-enable danmaku")
 
-        # Real Lua keybinding chain verification: keypress C opens comments HUD, ESC closes it
+        # Real Lua keybinding chain verification: keypress C lazily resolves Bangumi & opens comments HUD, ESC closes it
         ipc.cmd("keypress", "C")
-        ipc.wait_debug(lambda d: d.get("hudMode") == "comments", "keypress C open comments HUD")
+        ipc.wait_debug(lambda d: d.get("hudMode") == "comments" and d.get("bangumiSubjectId") == 400602 and d.get("hudTotalItems") == 2, "keypress C lazy bangumi + comments HUD")
         ipc.cmd("keypress", "ESC")
         ipc.wait_debug(lambda d: d.get("hudMode") == "none", "keypress ESC close comments HUD")
 
@@ -320,7 +321,15 @@ def run_suite_for_mpv(mpv_bin, lua_script, env_base, videos, td):
 
         # Runtime sid toggle check: disabling primary sub -> sub-add; re-enabling -> expected_with_sub_mode
         ipc.cmd("loadfile", with_ass, "replace")
-        ipc.wait_debug(lambda d: d.get("path") == with_ass and d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1", f"with_ass {expected_with_sub_mode}")
+        d_ass = ipc.wait_debug(lambda d: d.get("path") == with_ass and d.get("renderMode") == expected_with_sub_mode and d.get("primarySid") == "1", f"with_ass {expected_with_sub_mode}")
+        if supports_secondary:
+            # Pressing Alt+j on a 1-subtitle MKV (only primary sid=1 + danmaku) must NOT displace or turn off secondary danmaku
+            ipc.cmd("keypress", "Alt+j")
+            time.sleep(0.3)
+            d_after_altj = ipc.get_debug()
+            assert d_after_altj["renderMode"] == "secondary-sub" and d_after_altj["danmakuSid"] == d_ass["danmakuSid"], (
+                f"Alt+j with 1 embedded sub broke secondary-sub danmaku: {d_after_altj}"
+            )
         ipc.cmd("set_property", "sid", "no")
         ipc.wait_debug(lambda d: d.get("renderMode") == "sub-add" and d.get("primarySid") == "no" and d.get("danmakuSid", 0) > 0, "sid=no switches to sub-add")
         if supports_secondary:

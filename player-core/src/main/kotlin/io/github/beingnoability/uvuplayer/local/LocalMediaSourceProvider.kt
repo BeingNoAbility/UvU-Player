@@ -46,6 +46,7 @@ import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
 import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -420,6 +421,7 @@ class LocalMediaSourceProvider(
                     val buf = ByteArray(16 * 1024)
                     var total = 0L
                     while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
                         if (n <= 0) break
                         total += n

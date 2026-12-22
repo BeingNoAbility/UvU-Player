@@ -229,6 +229,8 @@ func (c *LocalCache) SaveDanmakuWithTTL(key string, e ManualDanmakuEntry, ttl ti
 	if key == "" || e.EpisodeID <= 0 {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := c.now()
 	isManual := e.isManualBinding()
 	e.Manual = isManual
@@ -241,8 +243,6 @@ func (c *LocalCache) SaveDanmakuWithTTL(key string, e ManualDanmakuEntry, ttl ti
 		}
 		e.ExpiresAt = now.Add(ttl).Unix()
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if existing, ok := c.manualMap[key]; ok && existing.isManualBinding() && !isManual {
 		return
 	}
@@ -273,6 +273,8 @@ func (c *LocalCache) SaveFolderDanmaku(folderKey string, entry FolderDanmakuBind
 	if folderKey == "" || entry.AnimeID <= 0 {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := c.now()
 	entry.UpdatedAt = now.Unix()
 	if entry.Manual {
@@ -283,8 +285,6 @@ func (c *LocalCache) SaveFolderDanmaku(folderKey string, entry FolderDanmakuBind
 		}
 		entry.ExpiresAt = now.Add(ttl).Unix()
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if existing, ok := c.folderDanmakuMap[folderKey]; ok && existing.Manual && !entry.Manual {
 		return
 	}
@@ -325,6 +325,8 @@ func (c *LocalCache) SaveAttributionWithTTL(key string, subjectID int64, title s
 	if subjectType < 0 {
 		subjectType = 0
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := c.now()
 	var exp int64
 	if !manual {
@@ -333,8 +335,6 @@ func (c *LocalCache) SaveAttributionWithTTL(key string, subjectID int64, title s
 		}
 		exp = now.Add(ttl).Unix()
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if existing, ok := c.attribMap[key]; ok && existing.Manual && !manual {
 		return
 	}
@@ -360,6 +360,24 @@ func (c *LocalCache) ClearAttribution(key string) {
 		delete(c.attribMap, key)
 		c.saveAtomic(c.attribPath(), c.attribMap)
 	}
+}
+
+// ClearAttributionIfAuto removes a non-manual attribution entry (preserving manual bindings).
+// Returns true if no manual binding remains.
+func (c *LocalCache) ClearAttributionIfAuto(key string) bool {
+	if key == "" {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.attribMap[key]; ok {
+		if existing.Manual {
+			return false
+		}
+		delete(c.attribMap, key)
+		c.saveAtomic(c.attribPath(), c.attribMap)
+	}
+	return true
 }
 
 func (c *LocalCache) LoadFolderConsensus(folderKey string) (FolderConsensusEntry, bool) {
@@ -388,6 +406,8 @@ func (c *LocalCache) SaveFolderConsensusWithTTL(folderKey string, entry FolderCo
 	if folderKey == "" || entry.SubjectID <= 0 {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := c.now()
 	entry.UpdatedAt = now.Unix()
 	if entry.Manual {
@@ -398,8 +418,6 @@ func (c *LocalCache) SaveFolderConsensusWithTTL(folderKey string, entry FolderCo
 		}
 		entry.ExpiresAt = now.Add(ttl).Unix()
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if existing, ok := c.folderMap[folderKey]; ok && existing.Manual && !entry.Manual {
 		return
 	}
@@ -418,4 +436,22 @@ func (c *LocalCache) ClearFolderConsensus(folderKey string) {
 		delete(c.folderMap, folderKey)
 		c.saveAtomic(c.folderPath(), c.folderMap)
 	}
+}
+
+// ClearFolderConsensusIfAuto removes a non-manual folder consensus entry (preserving manual bindings).
+// Returns true if no manual folder binding remains.
+func (c *LocalCache) ClearFolderConsensusIfAuto(folderKey string) bool {
+	if folderKey == "" {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.folderMap[folderKey]; ok {
+		if existing.Manual {
+			return false
+		}
+		delete(c.folderMap, folderKey)
+		c.saveAtomic(c.folderPath(), c.folderMap)
+	}
+	return true
 }

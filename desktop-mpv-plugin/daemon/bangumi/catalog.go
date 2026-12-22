@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -226,10 +227,13 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, nil
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
+		var sec int64
 		if useGatewayAuth {
-			sharedGatewayGate.RecordRateLimit(resp.Header.Get("Retry-After"))
+			sec = sharedGatewayGate.RecordRateLimit(resp.Header.Get("Retry-After"))
+		} else if parsed, perr := strconv.ParseInt(strings.TrimSpace(resp.Header.Get("Retry-After")), 10, 64); perr == nil && parsed > 0 {
+			sec = parsed
 		}
-		return nil, ErrRateLimited
+		return nil, &RateLimitError{RemainingSec: sec}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if useGatewayAuth && resp.StatusCode >= 500 {
@@ -245,7 +249,7 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 		return nil, err
 	}
 	if len(raw) > bangumiJSONLimit {
-		return nil, fmt.Errorf("bangumi response too large")
+		return nil, errBangumiResponseTooLarge
 	}
 	if useGatewayAuth {
 		sharedGatewayGate.RecordGatewaySuccess()
@@ -253,16 +257,29 @@ func (c *HTTPCatalog) doJSON(ctx context.Context, client *http.Client, useGatewa
 	return raw, nil
 }
 
+var errBangumiResponseTooLarge = errors.New("bangumi response too large")
+
 func shouldFallbackFromGatewayErr(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errBangumiResponseTooLarge) {
 		return false
 	}
+	circuitOpen := sharedGatewayGate.IsGatewayCircuitOpen()
+	var triggerable bool
 	if errors.Is(err, ErrRateLimited) {
-		return sharedGatewayGate.IsGatewayCircuitOpen()
+		triggerable = circuitOpen
+	} else {
+		var st *httpStatusError
+		if errors.As(err, &st) {
+			triggerable = st.statusCode >= 500
+		} else {
+			triggerable = true
+		}
 	}
-	var st *httpStatusError
-	if errors.As(err, &st) {
-		return st.statusCode >= 500
+	if !triggerable {
+		return false
+	}
+	if !circuitOpen && sharedGatewayGate.IsOfficialBridgeOnCooldown() {
+		return false
 	}
 	return true
 }

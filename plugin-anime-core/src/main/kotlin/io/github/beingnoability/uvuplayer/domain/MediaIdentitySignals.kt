@@ -230,7 +230,7 @@ object MediaIdentityParser {
         """(?i)(?:第\s*([一二三四五六七八九十\d]{1,2})\s*[季部期]|Season\s*(\d{1,2})|\bS0?(\d{1,2})\b|最终季|最終季|Final(?:\s+Season)?|完结篇|完結篇)""",
     )
     private val partSegmentRegex = Regex(
-        """(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*部分|(上|下)半季|(前|后)半)""",
+        """(?i)(?:\b(?:Part|Cour)\s*[-_. ]*([1-4]|IV|III|II|I)\b|第\s*([一二三四1-4])\s*(?:部分|クール)|(上|下)半季|(前|后|後)(?:篇|编|編)|(?:^|[\s._\-(\[【])(前|后|後)半(?:$|[\s._\-)\]】季篇]))""",
     )
     private val movieKeywordRegex = Regex("""(?i)(?:剧场版|劇場版|新剧场版|新劇場版|电影版|電影版|\bthe\s+movie\b|\bmovie\b)""")
     private val ovaKeywordRegex = Regex("""(?i)(?:\bova\b|\boad\b)""")
@@ -311,7 +311,10 @@ object MediaIdentityParser {
         if (g3 == "下") return 2
         val g4 = m.groupValues.getOrNull(4)?.trim().orEmpty()
         if (g4 == "前") return 1
-        if (g4 == "后") return 2
+        if (g4 == "后" || g4 == "後") return 2
+        val g5 = m.groupValues.getOrNull(5)?.trim().orEmpty()
+        if (g5 == "前") return 1
+        if (g5 == "后" || g5 == "後") return 2
         return null
     }
 

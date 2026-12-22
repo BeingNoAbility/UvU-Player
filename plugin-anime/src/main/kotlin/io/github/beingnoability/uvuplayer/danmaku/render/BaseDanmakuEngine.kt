@@ -196,10 +196,19 @@ abstract class BaseDanmakuEngine(
 
         val metricsKey = layoutMetricsKey(screenW, screenH)
         if (screenW != lastScreenW || screenH != lastScreenH || metricsKey != lastMetricsKey) {
+            val prevMetrics = lastMetricsKey
+            val glyphStyleChanged = prevMetrics != null && (
+                prevMetrics.fontSp != metricsKey.fontSp ||
+                    prevMetrics.strokeWidth != metricsKey.strokeWidth ||
+                    prevMetrics.bold != metricsKey.bold
+                )
             lastScreenW = screenW
             lastScreenH = screenH
             lastMetricsKey = metricsKey
             clearActive()
+            if (glyphStyleChanged) {
+                onFontScaleChanged()
+            }
             recomputeLanes(screenH)
             cursor = binarySearchCursor(posSec)
             forceRedraw = true

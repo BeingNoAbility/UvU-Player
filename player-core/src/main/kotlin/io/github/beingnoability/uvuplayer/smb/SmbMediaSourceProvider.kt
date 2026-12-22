@@ -197,6 +197,12 @@ class SmbMediaSourceProvider internal constructor(
         val stemPath = if (lastDot > lastSlash) normalizedPath.substring(0, lastDot) else normalizedPath
         if (stemPath.isBlank()) return@withContext null
 
+        val candidatePaths = suffixes.mapNotNull { rawSuffix ->
+            val suffix = rawSuffix.trim().trimStart('.')
+            if (suffix.isEmpty()) null else "$stemPath.$suffix"
+        }
+        if (candidatePaths.isEmpty()) return@withContext null
+
         withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
             runSuspendCatching {
                 AndroidSmbClient(conn).use { client ->
@@ -204,29 +210,8 @@ class SmbMediaSourceProvider internal constructor(
                         if (cause != null) client.abort()
                     }
                     try {
-                        for (rawSuffix in suffixes) {
-                            currentCoroutineContext().ensureActive()
-                            val suffix = rawSuffix.trim().trimStart('.')
-                            if (suffix.isEmpty()) continue
-                            val candidatePath = "$stemPath.$suffix"
-                            val bytes = runSuspendCatching {
-                                client.openRead(candidatePath).use { source ->
-                                    if (source.size !in 1L..maxBytes) return@use null
-                                    val sizeInt = source.size.toInt()
-                                    val out = ByteArray(sizeInt)
-                                    var offset = 0
-                                    while (offset < sizeInt) {
-                                        currentCoroutineContext().ensureActive()
-                                        val n = source.read(offset.toLong(), out, sizeInt - offset)
-                                        if (n <= 0) break
-                                        offset += n
-                                    }
-                                    if (offset > 0) out.copyOf(offset) else null
-                                }
-                            }.getOrNull()
-                            if (bytes != null) return@use bytes
-                        }
-                        null
+                        currentCoroutineContext().ensureActive()
+                        client.readFirstExistingFile(candidatePaths, maxBytes)
                     } finally {
                         cancelHandle?.dispose()
                     }

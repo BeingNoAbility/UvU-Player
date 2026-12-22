@@ -468,9 +468,24 @@ private class AnimeExtensionSessionController(
                     (entries.isEmpty() && next.regularSiblingCount != prev.regularSiblingCount) ||
                     (attributionResult?.conflict == true)
                 if (!semanticChanged) return@collect
-                siblingRerunDone = true
                 pipelineMutex.withLock {
-                    if (manualDanmakuEpoch == 0L && manualAttrEpoch == 0L && !showManualMatchDialog && !showBangumiSubjectDialog) {
+                    if (siblingRerunDone || !initialPipelineStarted || !activeSettings.recognizeAnime) return@withLock
+                    val lockedNow = currentDanmakuMatchMethod in setOf(
+                        DanmakuMatchMethod.MANUAL,
+                        DanmakuMatchMethod.BILI_XML,
+                        DanmakuMatchMethod.HASH,
+                    )
+                    val stillSemanticChanged = (nextSiblingMin != null && nextSiblingMin > 1 && nextSiblingMin != prev.siblingMinEpisode) ||
+                        (next.isHeterogeneousFolder != prev.isHeterogeneousFolder) ||
+                        (entries.isEmpty() && next.regularSiblingCount != prev.regularSiblingCount) ||
+                        (attributionResult?.conflict == true)
+                    if (!lockedNow && stillSemanticChanged &&
+                        manualDanmakuEpoch == 0L &&
+                        manualAttrEpoch == 0L &&
+                        !showManualMatchDialog &&
+                        !showBangumiSubjectDialog
+                    ) {
+                        siblingRerunDone = true
                         runAutoMatchAndAttribution(activeSettings, allowAutoManualPrompt = false)
                     }
                 }
@@ -669,11 +684,12 @@ private class AnimeExtensionSessionController(
                                 fileName = cleanedFileName,
                                 episodeHint = episodeHint,
                                 bangumiEpisodeOffset = folderBinding.episodeOffset.toLong(),
-                                allowFileNameFallback = true,
+                                allowFileNameFallback = folderBinding.episodeOffset == 0,
                                 siblingMinEpisode = signals.siblingMinEpisode,
                                 isSpecial = signals.isSpecial,
                                 specialIndex = signals.specialIndex,
                                 episodeDecimalHint = signals.episodeDecimalHint,
+                                strictOffset = folderBinding.episodeOffset != 0,
                             )
                             if (located != null) {
                                 val fetched = runSuspendCatching { DandanplaySourceProvider(api).fetch(located.episodeId) }
@@ -1068,8 +1084,10 @@ private class AnimeExtensionSessionController(
         )
     }
 
-    /** 面板内选集纠偏后同步当前会话与单集归因缓存，避免屏幕旋转或 `applySettings()` 重建丢失。 */
+    /** 面板内选集纠偏后同步当前会话与单集归因缓存，并递增 epoch 防止在途自动归因覆写，避免屏幕旋转或 `applySettings()` 重建丢失。 */
     private fun persistManualCommentEpisodeSelection(ref: BangumiEpisodeRef) {
+        attributionEpoch++
+        manualAttrEpoch++
         val sortNum = ref.sort.toLong().coerceAtLeast(1L)
         lastCommentRemoteEpisodeId = ref.id
         lastCommentEpisodeNumber = sortNum
@@ -1159,8 +1177,9 @@ private class AnimeExtensionSessionController(
         val collapsed by isPortraitCompanionCollapsed.collectAsStateWithLifecycle()
         val listState = rememberLazyListState()
         val summary = buildAttributionSummary(attributionResult)
+        val commentUsedOfficialFallback by commentProvider.usedOfficialFallbackFlow.collectAsStateWithLifecycle()
         val gatewayFallbackActive = endpoints.preset == BangumiSourcePreset.GATEWAY &&
-            BangumiGatewayRequestGate.isGatewayCircuitOpen()
+            (BangumiGatewayRequestGate.isGatewayCircuitOpen() || commentUsedOfficialFallback)
         val effectiveEmojiBase = if (gatewayFallbackActive) OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl else endpoints.imageBaseUrl
         val effectiveAllowedHosts = if (gatewayFallbackActive) {
             endpoints.allowedAvatarHosts + OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts
@@ -1211,8 +1230,9 @@ private class AnimeExtensionSessionController(
         }
         val listState = rememberLazyListState()
         val summary = buildAttributionSummary(attributionResult)
+        val commentUsedOfficialFallback by commentProvider.usedOfficialFallbackFlow.collectAsStateWithLifecycle()
         val gatewayFallbackActive = endpoints.preset == BangumiSourcePreset.GATEWAY &&
-            BangumiGatewayRequestGate.isGatewayCircuitOpen()
+            (BangumiGatewayRequestGate.isGatewayCircuitOpen() || commentUsedOfficialFallback)
         val effectiveEmojiBase = if (gatewayFallbackActive) OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl else endpoints.imageBaseUrl
         val effectiveAllowedHosts = if (gatewayFallbackActive) {
             endpoints.allowedAvatarHosts + OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts
@@ -1399,7 +1419,7 @@ private class AnimeExtensionSessionController(
                         // 双向联动（Dandanplay -> Bangumi）：仅在当前无 manual==true Bangumi 绑定且类型合规时联动更新
                         val bridgedSubjectId = extractBangumiSubjectIdFromUrl(bgmUrl)
                         if (bridgedSubjectId != null && activeSettings.recognizeAnime) {
-                            val startAttrEpoch = attributionEpoch
+                            val linkedAttrEpoch = ++attributionEpoch
                             val linkedAttr = withContext(Dispatchers.IO) {
                                 val attrKey = session.media.stableRemoteKey ?: session.media.mediaKey
                                 val existingEp = attributionCacheRepo.load(attrKey)
@@ -1434,7 +1454,7 @@ private class AnimeExtensionSessionController(
                                     )
                                 }.getOrNull()
                             }
-                            if (linkedAttr != null && attributionEpoch == startAttrEpoch) {
+                            if (linkedAttr != null && attributionEpoch == linkedAttrEpoch) {
                                 attributionResult = linkedAttr
                                 syncControlActions()
                                 val epNum = linkedAttr.episodeSort?.toLong() ?: pickedNumericEp?.toLong() ?: localNumericEp?.toLong()

@@ -266,11 +266,12 @@ internal fun truncatedRichTextNodes(
 
 internal fun parseSafeExternalHttpUrl(raw: String): String? {
     val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
+    if (trimmed.isEmpty() || trimmed.length > 2048) return null
     val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase() ?: return null
     if (scheme != "http" && scheme != "https") return null
     if (uri.host.isNullOrBlank()) return null
+    if (uri.rawUserInfo != null) return null
     return trimmed
 }
 
@@ -313,7 +314,9 @@ internal fun buildRichTextAnnotatedString(
                 )
                 is BangumiRichTextNode.Link -> {
                     val linkStyle = SpanStyle(color = Color(0xFF42A5F5), textDecoration = TextDecoration.Underline)
-                    val safeUrl = if (!isTv && onOpenUrl != null) parseSafeExternalHttpUrl(node.url) else null
+                    val safeUrl = if (!isTv && onOpenUrl != null && (revealSpoiler || !containsSpoiler(node.children))) {
+                        parseSafeExternalHttpUrl(node.url)
+                    } else null
                     if (safeUrl != null && onOpenUrl != null) {
                         withLink(
                             LinkAnnotation.Clickable(
@@ -354,14 +357,24 @@ internal fun buildRichTextAnnotatedString(
                         }
                         emojiCursor += countValidEmojis(node.children)
                     } else if (node.style == BangumiTextStyle.SPOILER && !isTv && onToggleSpoiler != null) {
+                        // 展开态正文不用外层 LinkAnnotation 包裹，避免压住内层 [url] 链接点击；末尾附独立可点 [收起剧透]
+                        withStyle(SpanStyle(background = surfaceVariant)) {
+                            appendNodes(node.children)
+                        }
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = "spoiler",
-                                styles = TextLinkStyles(style = SpanStyle(background = surfaceVariant)),
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        color = primaryColor,
+                                        background = surfaceVariant,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                ),
                                 linkInteractionListener = { onToggleSpoiler() },
                             ),
                         ) {
-                            appendNodes(node.children)
+                            append(" [收起剧透] ")
                         }
                     } else {
                         val style = when (node.style) {

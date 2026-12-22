@@ -325,6 +325,9 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 				}
 				e.refreshRenderMode(runCtx)
 				e.showToast(runCtx, fmt.Sprintf("已加载弹幕 %d 条 (%s)", len(entriesSnap), matchMethodSnap))
+				if e.hudMode == osd.HUDComments && e.commentsState.SubjectID == nil && !e.commentsState.Loading {
+					e.reloadCommentsAttribution(runCtx)
+				}
 			},
 		})
 	}
@@ -366,7 +369,7 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 					num := ep.EpisodeNumber
 					eps[i] = match.Episode{EpisodeID: ep.EpisodeID, EpisodeNumber: &num, EpisodeTitle: ep.EpisodeTitle}
 				}
-				if located := match.LocateEpisodeWithHints(eps, fileName, epHint, nil, int64(fb.EpisodeOffset), false, true, signals.SiblingMinEpisode, signals.IsSpecial, signals.SpecialIndex, signals.EpisodeDecimalHint); located != nil {
+				if located := match.LocateEpisodeForFolderBinding(eps, fileName, epHint, int64(fb.EpisodeOffset), signals.SiblingMinEpisode, signals.IsSpecial, signals.SpecialIndex, signals.EpisodeDecimalHint); located != nil {
 					if c, cerr := e.dandan.Comments(ctx, located.EpisodeID, true); cerr == nil {
 						entries = c
 						matchTitle = bgmAnime.AnimeTitle + " - " + located.EpisodeTitle
@@ -549,8 +552,10 @@ func (e *Engine) loadPluginPipeline(runCtx, ctx context.Context, gen int64, medi
 		}
 	}
 
-	// 5) Standalone Bangumi attribution & initial episode comments preload
-	if e.cfg.BangumiCommentsEnabled {
+	// 5) Lazy Bangumi attribution: only run eagerly when Danmaku did not match (needed for reverse-rescue).
+	// When Danmaku already matched (including local .xml sidecar), skip 16 MiB hash & Bangumi HTTP until
+	// the user opens Comments HUD (`openCommentsHUD` triggers `reloadCommentsAttribution` lazily using dandanAnimeID/URL).
+	if e.cfg.BangumiCommentsEnabled && len(entries) == 0 {
 		ensureCacheKey()
 		sigCopy := signals
 		attrib := e.resolver.Resolve(ctx, bangumi.AttributionRequest{

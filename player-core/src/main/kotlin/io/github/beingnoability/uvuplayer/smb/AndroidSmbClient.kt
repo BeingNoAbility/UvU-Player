@@ -192,6 +192,51 @@ internal class AndroidSmbClient(
         }
     }
 
+    /**
+     * 在单次 SMB2 会话内按顺序探测并读取首个存在的旁挂小文件（如 `.danmaku.xml` / `.xml`），
+     * 使用独立 16 KiB 暂存缓冲写入 [java.io.ByteArrayOutputStream]，避免多块读覆写与多后缀重复握手/断连。
+     */
+    fun readFirstExistingFile(paths: List<String>, maxBytes: Long): ByteArray? {
+        if (paths.isEmpty() || maxBytes <= 0L) return null
+        return withShare { share ->
+            val buf = ByteArray(16 * 1024)
+            for (path in paths) {
+                if (aborted) return@withShare null
+                val bytes = runCatching {
+                    share.openFile(
+                        normalizePath(path),
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                        EnumSet.of(
+                            SMB2ShareAccess.FILE_SHARE_READ,
+                            SMB2ShareAccess.FILE_SHARE_WRITE,
+                            SMB2ShareAccess.FILE_SHARE_DELETE,
+                        ),
+                        SMB2CreateDisposition.FILE_OPEN,
+                        EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE, SMB2CreateOptions.FILE_RANDOM_ACCESS),
+                    ).use { file ->
+                        val size = file.getFileInformation(FileStandardInformation::class.java).endOfFile
+                        if (size !in 1L..maxBytes) return@use null
+                        val out = java.io.ByteArrayOutputStream(size.toInt().coerceAtMost(64 * 1024))
+                        var offset = 0L
+                        while (offset < size) {
+                            if (aborted) return@use null
+                            val want = minOf(buf.size.toLong(), size - offset).toInt()
+                            val n = file.read(buf, offset, 0, want)
+                            if (n <= 0) break
+                            if (out.size().toLong() + n > maxBytes) return@use null
+                            out.write(buf, 0, n)
+                            offset += n
+                        }
+                        if (out.size() > 0) out.toByteArray() else null
+                    }
+                }.getOrNull()
+                if (bytes != null) return@withShare bytes
+            }
+            null
+        }
+    }
+
     fun openRead(path: String): AndroidSmbFileHandle {
         val connected = connectShare()
         return try {

@@ -4,12 +4,21 @@ import io.github.beingnoability.uvuplayer.bangumi.OFFICIAL_BANGUMI_ENDPOINTS
 import io.github.beingnoability.uvuplayer.plugin.internal.pluginTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 interface BangumiCommentProviderContract {
     suspend fun resolveEpisodes(subjectId: Long, refresh: Boolean = false): List<BangumiEpisodeRef>
     suspend fun getEpisodeComments(episodeId: Long, refresh: Boolean = false): List<BangumiEpisodeCommentThread>
     suspend fun clear()
+    /** 响应式标记：最近一次评论加载是否由 GATEWAY 回落至 OFFICIAL（供 UI 同步放行 official 表情/图片主机）。 */
+    val usedOfficialFallbackFlow: StateFlow<Boolean> get() = NO_FALLBACK_FLOW
+
+    private companion object {
+        val NO_FALLBACK_FLOW: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    }
 }
 
 class BangumiCommentProvider(
@@ -33,6 +42,9 @@ class BangumiCommentProvider(
         episodeCommentCacheEntries,
         nowMillis,
     )
+
+    private val mutableUsedOfficialFallback = MutableStateFlow(false)
+    override val usedOfficialFallbackFlow: StateFlow<Boolean> = mutableUsedOfficialFallback.asStateFlow()
 
     init {
         require(cacheMaxEntries >= 2)
@@ -71,14 +83,16 @@ class BangumiCommentProvider(
         return episodeCommentsCache.getOrLoad(episodeId, refresh) {
             ensureEnabled()
             withContext(Dispatchers.Default) {
-                val response = api.getEpisodeComments(episodeId)
+                val payload = api.getEpisodeCommentsWithSource(episodeId)
+                val response = payload.comments
                 if (response.any { thread ->
                         thread.mainID != episodeId || thread.replies.any { it.mainID != episodeId }
                     }
                 ) {
                     throw BangumiCommentContractException("Bangumi 单集评论或回复 mainID 不一致")
                 }
-                val usedOfficialFallback = api.lastEpisodeCommentsUsedOfficialFallback
+                val usedOfficialFallback = payload.usedOfficialFallback
+                mutableUsedOfficialFallback.value = usedOfficialFallback
                 val effectiveAvatarHosts = if (usedOfficialFallback) {
                     allowedAvatarHosts + OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts
                 } else {

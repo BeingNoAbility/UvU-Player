@@ -43,7 +43,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -57,7 +56,6 @@ import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayAnimeSummary
 import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayApi
 import io.github.beingnoability.uvuplayer.danmaku.source.DandanplayEpisode
-import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
@@ -120,6 +118,7 @@ fun ManualMatchDialog(
     }
 
     fun doSearch(overrideKeyword: String? = null) {
+        if (searching) return
         val kw = (overrideKeyword ?: keyword).trim()
         if (kw.isBlank()) return
         if (overrideKeyword != null) keyword = kw
@@ -207,12 +206,10 @@ fun ManualMatchDialog(
         }
     }
 
-    AppBackHandler(enabled = step == 2) { backToSearch() }
-
     val windowHeightDp = rememberWindowContainerHeightDp()
     val dialogMaxHeight = (windowHeightDp * 0.86f).coerceIn(240.dp, 540.dp)
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (step == 2) backToSearch() else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
     ) {
         Surface(
@@ -245,20 +242,17 @@ fun ManualMatchDialog(
                             onValueChange = { keyword = it },
                             label = { Text("番剧名称") },
                             singleLine = true,
+                            downFocusRequester = downTarget,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { doSearch() }),
                             modifier = Modifier
                                 .weight(1f)
-                                .focusRequester(step1FieldRequester)
-                                .then(
-                                    if (downTarget != null) Modifier.focusProperties { down = downTarget }
-                                    else Modifier,
-                                ),
+                                .focusRequester(step1FieldRequester),
                         )
                         Spacer(Modifier.size(8.dp))
                         Button(
                             onClick = { doSearch() },
-                            enabled = !searching,
+                            enabled = isTv || !searching,
                             modifier = Modifier.tvFocusHighlight(),
                         ) {
                             Text("搜索")
@@ -462,6 +456,7 @@ fun ManualBangumiSubjectDialog(
     val firstResultRequester = remember { FocusRequester() }
 
     fun doSearch(overrideQuery: String? = null) {
+        if (loading) return
         val trimmed = (overrideQuery ?: query).trim()
         if (trimmed.isEmpty()) return
         if (overrideQuery != null) query = trimmed
@@ -536,18 +531,15 @@ fun ManualBangumiSubjectDialog(
                         onValueChange = { query = it },
                         label = { Text("动画名或 Subject ID") },
                         singleLine = true,
+                        downFocusRequester = downTarget,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { doSearch() }),
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(searchFieldFocusRequester)
-                            .then(
-                                if (downTarget != null) Modifier.focusProperties { down = downTarget }
-                                else Modifier,
-                            ),
+                            .focusRequester(searchFieldFocusRequester),
                     )
                     Spacer(Modifier.size(8.dp))
-                    Button(onClick = { doSearch() }, enabled = !loading, modifier = Modifier.tvFocusHighlight()) {
+                    Button(onClick = { doSearch() }, enabled = isTv || !loading, modifier = Modifier.tvFocusHighlight()) {
                         Text("搜索")
                     }
                 }

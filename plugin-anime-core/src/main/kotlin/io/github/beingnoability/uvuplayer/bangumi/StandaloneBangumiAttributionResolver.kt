@@ -1340,8 +1340,8 @@ class StandaloneBangumiAttributionResolver(
         private val CANDIDATE_PART_REGEX = Regex(
             """(?i)(?:\b(?:part|cour)\s*[.\-_]?\s*(0?[1-9]|II|III|IV)\b|第\s*([1-4一二三四])\s*(?:部分|クール))""",
         )
-        private val CANDIDATE_PART2_TEXT_REGEX = Regex("""(下半|後編|后篇|第2クール|2nd\s+cour)""", RegexOption.IGNORE_CASE)
-        private val CANDIDATE_PART1_TEXT_REGEX = Regex("""(上半|前編|前篇|第1クール|1st\s+cour)""", RegexOption.IGNORE_CASE)
+        private val CANDIDATE_PART2_TEXT_REGEX = Regex("""(下半|後編|后编|後篇|后篇|第2クール|2nd\s+cour|(?:^|[\s._\-(\[【])(?:后|後)半(?:$|[\s._\-)\]】季篇]))""", RegexOption.IGNORE_CASE)
+        private val CANDIDATE_PART1_TEXT_REGEX = Regex("""(上半|前編|前编|前篇|第1クール|1st\s+cour|(?:^|[\s._\-(\[【])前半(?:$|[\s._\-)\]】季篇]))""", RegexOption.IGNORE_CASE)
 
         internal fun extractCandidatePart(c: BangumiCandidate): Int? {
             fun parseRaw(raw: String?): Int? {

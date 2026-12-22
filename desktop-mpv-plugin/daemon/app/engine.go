@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"math"
 	"os"
 	"sort"
 	"sync/atomic"
@@ -242,8 +243,9 @@ func (e *Engine) hasActiveScrollDanmaku() bool {
 		return false
 	}
 	effectiveTime := e.currentVideoTime() - e.sessionOffsetSec
+	lookahead := 0.5 * math.Max(1.0, e.speed)
 	endIdx := sort.Search(len(e.prepared), func(i int) bool {
-		return e.prepared[i].Entry.TimeSec > effectiveTime+0.5
+		return e.prepared[i].Entry.TimeSec > effectiveTime+lookahead
 	})
 	maxWindow := e.cfg.DanmakuDurationSec
 	if maxWindow < 6.0 {
@@ -258,7 +260,7 @@ func (e *Engine) hasActiveScrollDanmaku() bool {
 		if dm.Entry.Mode != dandan.ModeScroll {
 			continue
 		}
-		if effectiveTime >= dm.Entry.TimeSec-0.5 && effectiveTime <= dm.Entry.TimeSec+dm.DurationSec+0.25 {
+		if effectiveTime >= dm.Entry.TimeSec-lookahead && effectiveTime <= dm.Entry.TimeSec+dm.DurationSec+0.25 {
 			return true
 		}
 	}

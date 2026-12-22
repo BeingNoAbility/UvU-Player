@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -327,10 +328,13 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
+		var sec int64
 		if useGatewayAuth {
-			sharedGatewayGate.RecordRateLimit(resp.Header.Get("Retry-After"))
+			sec = sharedGatewayGate.RecordRateLimit(resp.Header.Get("Retry-After"))
+		} else if parsed, perr := strconv.ParseInt(strings.TrimSpace(resp.Header.Get("Retry-After")), 10, 64); perr == nil && parsed > 0 {
+			sec = parsed
 		}
-		return nil, ErrRateLimited
+		return nil, &RateLimitError{RemainingSec: sec}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if useGatewayAuth && resp.StatusCode >= 500 {
@@ -346,7 +350,7 @@ func (c *HTTPCommentClient) getJSON(ctx context.Context, useGatewayAuth bool, fu
 		return nil, err
 	}
 	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("bangumi response exceeded %d bytes", limit)
+		return nil, fmt.Errorf("%w (%d bytes)", errBangumiResponseTooLarge, limit)
 	}
 	if useGatewayAuth {
 		sharedGatewayGate.RecordGatewaySuccess()

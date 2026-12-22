@@ -36,7 +36,7 @@ func RenderOSDFrame(prepared []PreparedDanmaku, videoTimeSec float64, cfg config
 	if cfg.DanmakuBold {
 		boldVal = 1
 	}
-	outline := cfg.DanmakuStrokeWidth
+	outline := cfg.DanmakuStrokeWidth * (float64(canvasH) / float64(CanonicalPlayResY))
 	if outline < 0 {
 		outline = 0
 	}

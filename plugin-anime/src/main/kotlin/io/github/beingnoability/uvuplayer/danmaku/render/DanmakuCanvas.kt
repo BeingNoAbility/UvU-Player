@@ -72,7 +72,7 @@ fun DanmakuCanvas(
         wakeGeneration.update { it + 1 }
     }
     val preparedInput = preparedState.value
-    val preparedEntries = if (preparedInput.source === entries && preparedInput.key == preprocessKey) {
+    val preparedEntries = if (preparedInput.source === entries) {
         preparedInput.entries
     } else {
         emptyList()
@@ -332,8 +332,15 @@ internal class DanmakuSmoothClock {
             reportedPosMs.toDouble() + sinceReportMs.coerceAtMost(MAX_FORWARD_EXTRAP_MS) * rate
         }
 
-        if (smoothPosMs.isNaN() || frozen) {
+        if (smoothPosMs.isNaN()) {
             smoothPosMs = extrapolatedTargetMs
+        } else if (frozen) {
+            // 暂停/缓冲冻结时保持不回退，避免前向推演的 250ms 在停帧瞬间可见倒跳；仅大幅偏差才硬对齐
+            smoothPosMs = if (abs(extrapolatedTargetMs - smoothPosMs) >= HARD_SNAP_THRESHOLD_MS) {
+                extrapolatedTargetMs
+            } else {
+                maxOf(smoothPosMs, extrapolatedTargetMs)
+            }
         } else {
             val frameDtMs = if (lastFrameNanos > 0L) {
                 ((frameNanos - lastFrameNanos).coerceIn(0L, MAX_FRAME_STEP_NANOS)) / 1_000_000.0

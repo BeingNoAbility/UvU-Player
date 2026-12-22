@@ -480,6 +480,7 @@ class DanmakuMatcher(
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
         episodeDecimalHint: Double? = null,
+        strictOffset: Boolean = false,
     ): DandanplayEpisode? {
         val fileSpecial = if (isSpecial) null else EpisodeNumberExtractor.extractSpecialInfo(fileName)
         val effectiveSpecial = isSpecial || (episodeHint == null && episodeDecimalHint == null && fileSpecial != null)
@@ -505,10 +506,15 @@ class DanmakuMatcher(
 
         // 显式偏移（含目录绑定偏移）必须先于未偏移 episodeHint 评估，避免局部集号短路命中错集
         val offset = bangumiEpisodeOffset.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-        if (offset != null && offset != 0 && episodeHint != null) {
-            (episodeHint - offset).takeIf { it > 0 }?.let { seriesNumber ->
-                episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == seriesNumber }?.let { return it }
+        if (offset != null && offset != 0) {
+            if (episodeHint != null) {
+                val seriesNumber = episodeHint - offset
+                if (seriesNumber > 0) {
+                    episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == seriesNumber }?.let { return it }
+                }
             }
+            // 目录绑定严格偏移模式：越界或缺失时返回 null 交由正常匹配，绝不静默回退到未偏移集号
+            if (strictOffset) return null
         }
         if (episodeHint != null) {
             episodes.firstOrNull { it.episodeNumber?.toIntOrNull() == episodeHint }?.let { return it }
@@ -839,7 +845,7 @@ class DanmakuMatcher(
             val romanMatch = Regex("(?:^|[\\s._\\-:：/])(II|III|IV)(?:$|[\\s._\\-:：/\\[【(（])").find(title)
             if (romanMatch != null) {
                 val before = title.substring(0, romanMatch.range.first)
-                if (!Regex("(?i)(?:part|cour)\\s*$").containsMatchIn(before)) {
+                if (!Regex("(?i)(?:part|cour)[\\s._\\-:：/]*$").containsMatchIn(before)) {
                     return when (romanMatch.groupValues[1]) {
                         "II" -> 2
                         "III" -> 3

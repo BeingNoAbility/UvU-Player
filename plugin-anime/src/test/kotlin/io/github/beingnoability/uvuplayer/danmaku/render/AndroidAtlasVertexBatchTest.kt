@@ -164,4 +164,35 @@ class AndroidAtlasVertexBatchTest {
         val converged = clock.sample(reportedPosMs = 60_050L, frameNanos = 1_048L * ms, playbackRate = 1.0f, frozen = false)
         assertTrue(converged in 60_000L..60_200L, "converged post-seek position unexpected: $converged")
     }
+
+    @Test
+    fun `DanmakuSmoothClock 暂停冻结不向后回弹且大跨度偏差仍立即对齐`() {
+        val clock = DanmakuSmoothClock()
+        val ms = 1_000_000L
+
+        // 播放态以 60Hz 逐帧外推至 ~192ms（单帧 dt 受 MAX_FRAME_STEP 限幅）
+        assertEquals(10_000L, clock.sample(reportedPosMs = 10_000L, frameNanos = 100L * ms, playbackRate = 1.0f, frozen = false))
+        var extrapolated = 10_000L
+        for (step in 1..12) {
+            extrapolated = clock.sample(
+                reportedPosMs = 10_000L,
+                frameNanos = (100L + step * 16L) * ms,
+                playbackRate = 1.0f,
+                frozen = false,
+            )
+        }
+        assertTrue(extrapolated in 10_150L..10_250L, "expected forward extrapolation, got $extrapolated")
+
+        // 暂停瞬间心跳仍停在 10000ms（差值 ~192ms < HARD_SNAP_THRESHOLD_MS）-> 严禁向后回弹
+        val onPause = clock.sample(reportedPosMs = 10_000L, frameNanos = 316L * ms, playbackRate = 1.0f, frozen = true)
+        assertTrue(onPause >= extrapolated, "pause must hold forward extrapolated frame without snapback: $extrapolated -> $onPause")
+
+        // 暂停态稳定保持
+        val stillPaused = clock.sample(reportedPosMs = 10_000L, frameNanos = 800L * ms, playbackRate = 1.0f, frozen = true)
+        assertEquals(onPause, stillPaused)
+
+        // 暂停态发生大跨度跳帧（>= HARD_SNAP_THRESHOLD_MS）-> 必须立即对齐新位置
+        val jumped = clock.sample(reportedPosMs = 15_000L, frameNanos = 816L * ms, playbackRate = 1.0f, frozen = true)
+        assertEquals(15_000L, jumped)
+    }
 }

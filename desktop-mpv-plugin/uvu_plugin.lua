@@ -139,12 +139,12 @@ local function set_hud_bindings(enable)
                     mp_input_active = true
                     set_hud_bindings(false)
                     local default_kw = mp.get_property("user-data/uvu-search-kw") or ""
-                    mp_input.get({
+                    local ok_input, input_err = pcall(mp_input.get, {
                         prompt = "UvU 搜番关键词: ",
                         default_text = default_kw,
                         submit = function(text)
                             if mp_input.terminate then
-                                mp_input.terminate()
+                                pcall(mp_input.terminate)
                             end
                             if text and text:match("%S") then
                                 send_cmd("prompt", text)
@@ -157,6 +157,14 @@ local function set_hud_bindings(enable)
                             end
                         end,
                     })
+                    if not ok_input then
+                        mp.msg.warn("uvu_plugin: mp.input.get failed (" .. tostring(input_err) .. "), falling back to daemon prompt")
+                        mp_input_active = false
+                        if predicted_hud ~= "none" and daemon_started then
+                            set_hud_bindings(true)
+                        end
+                        send_cmd(cmd, "")
+                    end
                     return
                 end
                 send_cmd(cmd, "")
@@ -202,10 +210,11 @@ end
 -- Mirror j/J skipping logic for secondary subtitle cycling (Alt+j / Alt+J) so injected UvU danmaku track stays invisible.
 local function cycle_secondary_sub_skip_danmaku(dir)
     local dm_sid = tonumber(mp.get_property_native("user-data/uvu-danmaku-sid")) or 0
+    local cur_primary = mp.get_property_number("sid")
     local tracks = mp.get_property_native("track-list") or {}
     local sub_count = 0
     for _, t in ipairs(tracks) do
-        if t.type == "sub" and t.id ~= dm_sid then
+        if t.type == "sub" and t.id ~= dm_sid and t.id ~= cur_primary then
             sub_count = sub_count + 1
         end
     end
@@ -253,14 +262,26 @@ mp.add_key_binding(opts.key_manual, "uvu-toggle-manual", function()
 end)
 
 mp.add_key_binding(opts.key_danmaku, "uvu-toggle-danmaku", function()
+    if not daemon_started then
+        mp.osd_message("UvU 插件未运行", 1.5)
+        return
+    end
     send_cmd("toggle_danmaku", "")
 end)
 
 mp.add_key_binding(opts.key_offset_minus, "uvu-offset-minus", function()
+    if not daemon_started then
+        mp.osd_message("UvU 插件未运行", 1.5)
+        return
+    end
     send_cmd("offset_minus", "")
 end)
 
 mp.add_key_binding(opts.key_offset_plus, "uvu-offset-plus", function()
+    if not daemon_started then
+        mp.osd_message("UvU 插件未运行", 1.5)
+        return
+    end
     send_cmd("offset_plus", "")
 end)
 

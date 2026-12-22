@@ -290,6 +290,7 @@ internal class AnimePluginSettingsStore(
                 danmakuDisplayArea = updated.danmakuDisplayArea.coerceIn(0.25f, 1.0f),
                 danmakuBlockedKeywords = normalizeDanmakuBlockedKeywords(updated.danmakuBlockedKeywords),
             )
+            if (normalized == old) return@withLock
             persist(old, normalized)
             mutableState.value = normalized
             io.github.beingnoability.uvuplayer.bangumi.comment.BangumiImagePools.configureProxyUrl(normalized.networkProxyUrl)

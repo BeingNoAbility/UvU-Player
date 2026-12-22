@@ -2,6 +2,7 @@ package io.github.beingnoability.uvuplayer.ui.player
 
 import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -207,6 +208,7 @@ internal fun DanmakuQuickSettingsDialog(
                         value = config.opacity,
                         valueRange = 0.2f..1f,
                         onCommitValue = { onConfigChange(config.copy(opacity = it)) },
+                        isTv = isTv,
                     )
                 }
                 item(key = "slider-fontsize") {
@@ -216,6 +218,7 @@ internal fun DanmakuQuickSettingsDialog(
                         value = config.fontSize.coerceIn(0f, 48f),
                         valueRange = 0f..48f,
                         onCommitValue = { onConfigChange(config.copy(fontSize = it)) },
+                        isTv = isTv,
                     )
                 }
                 item(key = "slider-speed") {
@@ -225,6 +228,7 @@ internal fun DanmakuQuickSettingsDialog(
                         value = config.speedMultiplier,
                         valueRange = 0.5f..2f,
                         onCommitValue = { onConfigChange(config.copy(speedMultiplier = it)) },
+                        isTv = isTv,
                     )
                 }
 
@@ -275,6 +279,9 @@ internal fun DanmakuQuickSettingsDialog(
                                     text = "官方偏移 ${sign}${officialShiftSec}s",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable {
+                                        onConfigChange(config.copy(timeOffsetSec = officialShiftSec.toDouble()))
+                                    },
                                 )
                             }
                         }
@@ -288,6 +295,7 @@ internal fun DanmakuQuickSettingsDialog(
                                 label = offsetText,
                                 selected = abs(off) >= 0.05,
                                 onClick = { onConfigChange(config.copy(timeOffsetSec = 0.0)) },
+                                compactText = true,
                                 modifier = Modifier.weight(1.25f),
                             )
                             CompactStepperButton("+0.5", onClick = { nudge(0.5) }, modifier = Modifier.weight(1f))
@@ -389,9 +397,12 @@ internal fun DanmakuQuickSettingsDialog(
             scrimColor = Color.Transparent,
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 6.dp,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             dragHandle = null,
+            contentWindowInsets = { WindowInsets(0) },
         ) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             panelContent(
                 Modifier
                     .fillMaxWidth()
@@ -409,6 +420,7 @@ private fun CompactChoiceChipButton(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compactText: Boolean = false,
 ) {
     FilledTonalButton(
         onClick = onClick,
@@ -429,7 +441,7 @@ private fun CompactChoiceChipButton(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = if (compactText) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
@@ -447,12 +459,12 @@ private fun CompactStepperButton(
     OutlinedButton(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp),
         modifier = modifier.tvFocusHighlight(),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             softWrap = false,
         )

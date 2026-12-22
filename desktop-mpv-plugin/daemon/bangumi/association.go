@@ -373,8 +373,8 @@ func explicitSeasonForCandidate(c Candidate) *int {
 
 var (
 	reCandPart      = regexp.MustCompile(`(?i)(?:\b(?:part|cour)\s*[.\-_]?\s*(0?[1-9]|II|III|IV)\b|第\s*([1-4一二三四])\s*(?:部分|クール))`)
-	reCandPart2Text = regexp.MustCompile(`(?i)(下半|後編|后篇|第2クール|2nd\s+cour)`)
-	reCandPart1Text = regexp.MustCompile(`(?i)(上半|前編|前篇|第1クール|1st\s+cour)`)
+	reCandPart2Text = regexp.MustCompile(`(?i)(下半|後編|后编|後篇|后篇|第2クール|2nd\s+cour|(?:^|[\s._\-(\[【])(?:后|後)半(?:$|[\s._\-)\]】季篇]))`)
+	reCandPart1Text = regexp.MustCompile(`(?i)(上半|前編|前编|前篇|第1クール|1st\s+cour|(?:^|[\s._\-(\[【])前半(?:$|[\s._\-)\]】季篇]))`)
 )
 
 func extractCandidatePart(c Candidate) *int {
