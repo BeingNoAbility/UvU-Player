@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuConfig
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItemCandidate
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuUiMatchStatus
@@ -98,6 +100,10 @@ internal fun DanmakuQuickSettingsDialog(
     loadedCount: Int,
     isTv: Boolean,
     isChinese: Boolean,
+    suggestedSeries: List<DanmakuSeriesCandidate> = emptyList(),
+    suggestedItems: List<DanmakuItemCandidate> = emptyList(),
+    onSelectSuggestedSeries: (DanmakuSeriesCandidate) -> Unit = {},
+    onSelectSuggestedItem: (DanmakuItemCandidate) -> Unit = {},
     onConfigChange: (DanmakuConfig) -> Unit,
     onSelectSource: (String) -> Unit,
     onOpenManualMatch: () -> Unit,
@@ -180,6 +186,43 @@ internal fun DanmakuQuickSettingsDialog(
                                     label = { Text(src.displayName.resolve(isChinese), maxLines = 1) },
                                     modifier = Modifier.tvFocusHighlight(),
                                 )
+                            }
+                        }
+                    }
+                }
+                val maxChips = if (isTv) 2 else 3
+                val visibleSeries = suggestedSeries.take(maxChips)
+                val visibleItems = if (visibleSeries.isEmpty()) suggestedItems.take(maxChips) else emptyList()
+                if (visibleSeries.isNotEmpty() || visibleItems.isNotEmpty()) {
+                    item(key = "suggested-candidates") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.dm_quick_suggested_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth().focusGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(visibleSeries, key = { "s_${it.seriesId}" }) { cand ->
+                                    FilledTonalButton(
+                                        onClick = { onSelectSuggestedSeries(cand) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.tvFocusHighlight(),
+                                    ) {
+                                        Text(cand.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                items(visibleItems, key = { "i_${it.itemId}" }) { item ->
+                                    FilledTonalButton(
+                                        onClick = { onSelectSuggestedItem(item) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.tvFocusHighlight(),
+                                    ) {
+                                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }
@@ -481,6 +524,7 @@ internal fun formatMatchStatusSubtitle(status: DanmakuUiMatchStatus, loadedCount
         }
     }
     DanmakuUiMatchStatus.ClearedByUser -> stringResource(R.string.dm_status_cleared)
+    is DanmakuUiMatchStatus.LowConfidence -> stringResource(R.string.dm_status_low_confidence)
     DanmakuUiMatchStatus.NoMatch -> stringResource(R.string.dm_status_no_match)
     is DanmakuUiMatchStatus.NetworkError -> stringResource(R.string.dm_status_network_error)
     is DanmakuUiMatchStatus.RateLimited -> status.retryAfterSec?.let {

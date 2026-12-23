@@ -508,6 +508,61 @@ class WebDavClient(
         null
     }
 
+    /**
+     * 有界流式 GET 读取小图/封面原字节（继承跨源 302 剥头、Digest/Basic 协商与源级 TLS）：
+     * - 仅明确缺失（404/403/410/405）或超过 [maxBytes] 返回 `null`（允许上层记入 24h 负缓存）；
+     * - 遇 429/5xx/网络超时等瞬时故障抛出异常，避免将有效封面误锁入 24h 负缓存。
+     */
+    suspend fun fetchBytesBounded(path: String, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return null
+        var channel: io.ktor.utils.io.ByteReadChannel? = null
+        return try {
+            val url = resolvePlayUrl(path)
+            executeWithDigestRetry(url = url, httpMethod = HttpMethod.Get) { resp ->
+                val responseChannel = resp.bodyAsChannel()
+                channel = responseChannel
+                try {
+                    if (!resp.status.isSuccess()) {
+                        val code = resp.status.value
+                        if (code == 404 || code == 403 || code == 410 || code == 405) {
+                            return@executeWithDigestRetry null
+                        }
+                        throw java.io.IOException("Transient WebDAV cover status HTTP $code")
+                    }
+                    val contentLength = resp.headers["Content-Length"]?.toLongOrNull()
+                    if (contentLength != null && contentLength > maxBytes.toLong()) {
+                        return@executeWithDigestRetry null
+                    }
+                    val out = java.io.ByteArrayOutputStream(
+                        contentLength?.toInt()?.coerceIn(1024, minOf(maxBytes, 256 * 1024)) ?: 32 * 1024,
+                    )
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = responseChannel.readAvailable(buffer)
+                        if (read <= 0) break
+                        if (total > maxBytes - read) {
+                            return@executeWithDigestRetry null
+                        }
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.toByteArray().takeIf { it.isNotEmpty() }
+                } finally {
+                    responseChannel.cancel(null)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            runCatching { channel?.cancel(cancelled) }
+            throw cancelled
+        } catch (err: Throwable) {
+            runCatching { channel?.cancel(err) }
+            throw err
+        } finally {
+            runCatching { channel?.cancel(null) }
+        }
+    }
+
     // === 内部 ===
 
     /**

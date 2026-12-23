@@ -384,6 +384,9 @@ internal class Media3PlayerEngine(
             if (videoSize.width > 0 && videoSize.height > 0) {
                 currentVideoW = videoSize.width
                 currentVideoH = videoSize.height
+                // Media3 VideoSize.width/height 已包含解码器/Surface 应用的旋转，必须同步为未应用旋转角（通常 0）以防二次交换宽高
+                @Suppress("DEPRECATION")
+                currentRotation = videoSize.unappliedRotationDegrees
                 if (videoSize.pixelWidthHeightRatio > 0f) {
                     currentSar = videoSize.pixelWidthHeightRatio
                 }

@@ -32,7 +32,31 @@ data class MediaInfo(
     val decoderName: String? = null,           // 实际视频解码器名（如 OMX.MS.HEVC.Decoder）
     val isHardwareDecoded: Boolean = true,
     val audioPassthroughActive: Boolean = false,
-)
+) {
+    /** 结合旋转元数据（90°/270° 交换宽高）与像素宽高比（SAR）后的真实显示宽度。 */
+    val effectiveDisplayWidth: Int
+        get() {
+            if (width <= 0 || height <= 0) return 0
+            val swap = ((rotation % 180) + 180) % 180 == 90
+            val rawW = if (swap) height else width
+            val sar = pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0.1f && it < 10f } ?: 1.0f
+            return if (swap) rawW else (rawW * sar).toInt().coerceAtLeast(1)
+        }
+
+    /** 结合旋转元数据（90°/270° 交换宽高）与像素宽高比（SAR）后的真实显示高度。 */
+    val effectiveDisplayHeight: Int
+        get() {
+            if (width <= 0 || height <= 0) return 0
+            val swap = ((rotation % 180) + 180) % 180 == 90
+            val rawH = if (swap) width else height
+            val sar = pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0.1f && it < 10f } ?: 1.0f
+            return if (swap) (rawH * sar).toInt().coerceAtLeast(1) else rawH
+        }
+
+    /** 是否为竖屏视频（严格按旋转与 SAR 校正后的显示尺寸判定，避免 `1920x1080 + rotation=90°` 误判）。 */
+    val isVerticalVideo: Boolean
+        get() = effectiveDisplayWidth > 0 && effectiveDisplayHeight > effectiveDisplayWidth
+}
 
 /** HDR 信息。从 video-params/gamma + primaries + colormatrix + dolby-vision-profile 检测。 */
 data class HdrInfo(

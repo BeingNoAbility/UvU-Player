@@ -31,6 +31,7 @@
 -keep class io.github.beingnoability.uvuplayer.extension.ValidatedPluginProxy { *; }
 
 # Keep MediaSourceProvider SPI v1 interfaces, ServiceLoader implementations & DTOs across R8 optimization
+-keep interface io.github.beingnoability.uvuplayer.core.media.MediaSource { *; }
 -keep interface io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider { *; }
 -keep class * implements io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider {
     public <init>();

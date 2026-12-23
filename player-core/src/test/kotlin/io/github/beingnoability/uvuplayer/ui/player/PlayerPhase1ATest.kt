@@ -54,6 +54,69 @@ class PlayerPhase1ATest {
     }
 
     @Test
+    fun `vertical video including rotated 1920x1080 defaults to portrait FULLSCREEN with vertical gesture dead zone`() {
+        val rawVertical = io.github.beingnoability.uvuplayer.core.player.MediaInfo(width = 1080, height = 1920, rotation = 0)
+        assertTrue(rawVertical.isVerticalVideo)
+        assertEquals(1080, rawVertical.effectiveDisplayWidth)
+        assertEquals(1920, rawVertical.effectiveDisplayHeight)
+
+        val rotatedPhoneClip = io.github.beingnoability.uvuplayer.core.player.MediaInfo(width = 1920, height = 1080, rotation = 90)
+        assertTrue(rotatedPhoneClip.isVerticalVideo)
+        assertEquals(1080, rotatedPhoneClip.effectiveDisplayWidth)
+        assertEquals(1920, rotatedPhoneClip.effectiveDisplayHeight)
+
+        val landscapeClip = io.github.beingnoability.uvuplayer.core.player.MediaInfo(width = 1920, height = 1080, rotation = 180)
+        assertFalse(landscapeClip.isVerticalVideo)
+
+        assertEquals(
+            PlayerPresentation.FULLSCREEN,
+            resolvePlayerPresentation(
+                hasPortraitCompanion = true,
+                fullscreenRequested = false,
+                isPortraitOrientation = true,
+                isTv = false,
+                isInPipMode = false,
+                isVerticalVideo = rotatedPhoneClip.isVerticalVideo,
+            ),
+        )
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                isTv = false,
+                isInPipMode = false,
+                autoLandscapeForWideVideo = true,
+                anyPortraitCompanion = false,
+                userManuallyToggledOrientation = false,
+                isPortraitOrientation = true,
+                videoWidth = rotatedPhoneClip.effectiveDisplayWidth,
+                videoHeight = rotatedPhoneClip.effectiveDisplayHeight,
+                alreadyAppliedForEpisode = false,
+            ),
+        )
+        assertTrue(
+            shouldBlockPlayerGesture(
+                presentation = PlayerPresentation.FULLSCREEN,
+                intent = PlayerGestureIntent.VERTICAL_DRAG,
+                isPortraitOrientation = true,
+                downY = 12f,
+                height = 2000f,
+                topDeadZone = 80f,
+                bottomDeadZone = 80f,
+            ),
+        )
+        assertFalse(
+            shouldBlockPlayerGesture(
+                presentation = PlayerPresentation.PORTRAIT_COMPANION,
+                intent = PlayerGestureIntent.VERTICAL_DRAG,
+                isPortraitOrientation = true,
+                downY = 12f,
+                height = 600f,
+                topDeadZone = 80f,
+                bottomDeadZone = 80f,
+            ),
+        )
+    }
+
+    @Test
     fun `advanceDoubleTapSeek accumulates taps 2 3 4 inside continuation window`() {
         val tap2 = advanceDoubleTapSeek(
             current = DoubleTapSeekState(),

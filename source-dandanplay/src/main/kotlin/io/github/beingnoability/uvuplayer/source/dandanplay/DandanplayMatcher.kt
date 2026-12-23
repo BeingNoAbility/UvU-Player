@@ -42,6 +42,7 @@ data class DandanplayMatchResult(
     val shift: Int = 0,
     val matchMethod: DandanplayMatchMethod = DandanplayMatchMethod.NONE,
     val ambiguous: Boolean = false,
+    val candidateAnimes: List<DandanplayAnimeSummary> = emptyList(),
 )
 
 class DandanplayCommentFetcher(private val api: DandanplayApi) {
@@ -492,7 +493,10 @@ class DandanplayMatcher(
             }
             signals?.queryCandidates?.forEach(::add)
             cleanSearchKeyword(fileName).takeIf { it.isNotBlank() }?.let(::add)
-        }.distinct().take(4)
+        }.map(String::trim)
+            .filter { it.isNotEmpty() && !isNoiseFileNameQuery(it) }
+            .distinct()
+            .take(4)
         if (keywords.isEmpty()) return@runSourceCatching null
         val effectiveSeason = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
         val effectiveEpisode = episodeHint ?: signals?.episodeHint
@@ -500,6 +504,7 @@ class DandanplayMatcher(
         val isSpecial = signals?.isSpecial == true
         val specialIndex = signals?.specialIndex
         val epDecimal = signals?.episodeDecimalHint
+        var fallbackCandidates: List<DandanplayAnimeSummary> = emptyList()
         for (keyword in keywords) {
             val search = api.searchAnime(keyword)
             val selection = selectAnimeForFileNameSearchDetailed(
@@ -510,6 +515,13 @@ class DandanplayMatcher(
                 queryTitle = keyword,
                 partHint = signals?.partHint,
             ) ?: continue
+            if (fallbackCandidates.isEmpty() && selection.candidateAnimes.isNotEmpty()) {
+                fallbackCandidates = selection.candidateAnimes
+            }
+            // 低置信/歧义关键词不提前短路，也不发无用 api.bangumi 请求，继续尝试后续候选关键词
+            if (selection.ambiguous) {
+                continue
+            }
             val anime = selection.anime
             val ep = locateEpisode(
                 animeId = anime.animeId,
@@ -529,7 +541,21 @@ class DandanplayMatcher(
                 episodeTitle = ep.episodeTitle,
                 shift = 0,
                 matchMethod = DandanplayMatchMethod.FILENAME_SEARCH,
-                ambiguous = selection.ambiguous,
+                ambiguous = false,
+                candidateAnimes = selection.candidateAnimes,
+            )
+        }
+        if (fallbackCandidates.isNotEmpty()) {
+            val first = fallbackCandidates.first()
+            return@runSourceCatching DandanplayMatchResult(
+                episodeId = 0L,
+                animeId = first.animeId,
+                animeTitle = first.animeTitle,
+                episodeTitle = "",
+                shift = 0,
+                matchMethod = DandanplayMatchMethod.FILENAME_SEARCH,
+                ambiguous = true,
+                candidateAnimes = fallbackCandidates,
             )
         }
         null
@@ -692,7 +718,32 @@ class DandanplayMatcher(
         data class AnimeSearchSelection(
             val anime: DandanplayAnimeSummary,
             val ambiguous: Boolean,
+            val candidateAnimes: List<DandanplayAnimeSummary> = listOf(anime),
         )
+
+        private val NOISE_QUERY_REGEX = Regex(
+            "(?i)^(?:img|vid|dsc|pxl|mov|mvi|rec|mvimg|wx_camera|screen[_\\s-]?record(?:ing)?|camera|video|movie|clip|demo|test|sample)[_\\s\\-0-9]*$|^\\d{4,}$",
+        )
+
+        internal fun isNoiseFileNameQuery(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return true
+            if (NOISE_QUERY_REGEX.matches(trimmed)) return true
+            val norm = MediaIdentityParser.normalizeForMatch(trimmed)
+            return norm.isEmpty() || norm.all { it.isDigit() }
+        }
+
+        private fun hasNonAsciiTitleOverlap(normQuery: String, title: String): Boolean {
+            val normTitle = MediaIdentityParser.normalizeForMatch(title)
+            if (normQuery.isEmpty() || normTitle.isEmpty()) return false
+            if (normTitle == normQuery || normTitle.contains(normQuery) || (normQuery.contains(normTitle) && normTitle.length >= 2)) {
+                return true
+            }
+            val setA = normQuery.toSet()
+            val setB = normTitle.toSet()
+            val common = setA.count { it in setB }
+            return common.toDouble() / minOf(setA.size, setB.size).coerceAtLeast(1).toDouble() >= 0.34
+        }
 
         fun selectAnimeForFileNameSearch(
             animes: List<DandanplayAnimeSummary>,
@@ -720,16 +771,48 @@ class DandanplayMatcher(
         ): AnimeSearchSelection? {
             val valid = animes.filter { it.animeId > 0L }
             if (valid.isEmpty()) return null
-            if (valid.size == 1) return AnimeSearchSelection(valid.single(), ambiguous = false)
-
+            val queryIsNoise = queryTitle != null && isNoiseFileNameQuery(queryTitle)
+            val normQuery = queryTitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
+            val queryIsPureAscii = normQuery != null && normQuery.all { it in 'a'..'z' || it in '0'..'9' }
             val normArc = arcSubtitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
+
+            if (valid.size == 1) {
+                val only = valid.single()
+                if (queryIsNoise) {
+                    return AnimeSearchSelection(only, ambiguous = true, candidateAnimes = listOf(only))
+                }
+                val onlyScore = scoreDandanAnime(
+                    title = only.animeTitle,
+                    type = only.type,
+                    normQuery = normQuery,
+                    seasonHint = seasonHint,
+                    partHint = partHint,
+                    normArc = normArc,
+                    mediaFormHint = mediaFormHint,
+                )
+                // 非纯拉丁查询词若与唯一候选零重合且总分过低，标低置信避免无关系杂片误中弹幕
+                val lowScore = normQuery != null &&
+                    !queryIsPureAscii &&
+                    !hasNonAsciiTitleOverlap(normQuery, only.animeTitle) &&
+                    onlyScore < 45
+                return AnimeSearchSelection(only, ambiguous = lowScore, candidateAnimes = listOf(only))
+            }
+
+            if (queryIsNoise) {
+                return AnimeSearchSelection(valid.first(), ambiguous = true, candidateAnimes = valid.take(5))
+            }
+
             if (normArc != null) {
                 val arcMatches = valid.filter { MediaIdentityParser.normalizeForMatch(it.animeTitle).contains(normArc) }
-                if (arcMatches.size == 1) return AnimeSearchSelection(arcMatches.single(), ambiguous = false)
+                if (arcMatches.size == 1) {
+                    return AnimeSearchSelection(arcMatches.single(), ambiguous = false, candidateAnimes = valid.take(5))
+                }
             }
             if (mediaFormHint == MediaFormHint.MOVIE) {
                 val movieMatches = valid.filter { isMovieAnimeTitle(it.animeTitle, it.type) }
-                if (movieMatches.size == 1) return AnimeSearchSelection(movieMatches.single(), ambiguous = false)
+                if (movieMatches.size == 1) {
+                    return AnimeSearchSelection(movieMatches.single(), ambiguous = false, candidateAnimes = valid.take(5))
+                }
             }
             val converted = valid.map {
                 DandanplayAnime(animeId = it.animeId, animeTitle = it.animeTitle, type = it.type)
@@ -737,11 +820,12 @@ class DandanplayMatcher(
             val selected = selectAnimeForSeason(converted, seasonHint)
             if (selected != null) {
                 val hit = valid.firstOrNull { it.animeId == selected.animeId }
-                if (hit != null) return AnimeSearchSelection(hit, ambiguous = false)
+                if (hit != null) {
+                    return AnimeSearchSelection(hit, ambiguous = false, candidateAnimes = valid.take(5))
+                }
             }
 
             // 以归一化标题相似度 + 形态 + 季/Part 评分替代无脑 valid.first()
-            val normQuery = queryTitle?.let(MediaIdentityParser::normalizeForMatch)?.takeIf { it.isNotEmpty() }
             val scored = valid.map { cand ->
                 cand to scoreDandanAnime(
                     title = cand.animeTitle,
@@ -755,8 +839,16 @@ class DandanplayMatcher(
             }.sortedByDescending { it.second }
             val top = scored[0]
             val second = scored[1]
-            val ambiguous = (top.second - second.second) < 25
-            return AnimeSearchSelection(top.first, ambiguous = ambiguous)
+            val lowAbsoluteScore = normQuery != null &&
+                !queryIsPureAscii &&
+                !hasNonAsciiTitleOverlap(normQuery, top.first.animeTitle) &&
+                top.second < 45
+            val ambiguous = (top.second - second.second) < 25 || lowAbsoluteScore
+            return AnimeSearchSelection(
+                anime = top.first,
+                ambiguous = ambiguous,
+                candidateAnimes = scored.take(5).map { it.first },
+            )
         }
 
         /** 对 `/api/v2/match` 在 `!isMatched && matches.isNotEmpty()` 返回的候选做严格高置信消歧，歧义时返回 null。 */

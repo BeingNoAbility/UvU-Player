@@ -95,6 +95,9 @@ internal class PlaybackProgressCoordinator(
     private val closed = AtomicBoolean(false)
 
     @Volatile
+    var recordHistoryEnabled: Boolean = true
+
+    @Volatile
     var activeEpisode: ActiveEpisodeSnapshot? = null
         private set
 
@@ -121,6 +124,9 @@ internal class PlaybackProgressCoordinator(
         if (explicitResumeMs != null) {
             return explicitResumeMs.takeIf { it > 0L }
         }
+        if (!recordHistoryEnabled) {
+            return null
+        }
         val record = runSuspendCatching {
             progressWriter.flush()
             recordRepo.getByMediaKey(prepared.recordKey)
@@ -136,7 +142,7 @@ internal class PlaybackProgressCoordinator(
         eof: Boolean,
         logger: AppLogger?,
     ) {
-        if (closed.get()) return
+        if (closed.get() || !recordHistoryEnabled) return
         progressWriter.enqueueWrite("save previous episode progress on switch", logger) {
             persistEpisodePlaybackProgress(
                 episode = previousEpisode,
@@ -154,7 +160,7 @@ internal class PlaybackProgressCoordinator(
         eof: Boolean,
         logger: AppLogger?,
     ) {
-        if (closed.get()) return
+        if (closed.get() || !recordHistoryEnabled) return
         val episode = activeEpisode ?: return
         if (positionMs <= 0L && episode.lastValidPositionMs <= 0L && !eof) return
         progressWriter.enqueueWrite("persist progress on ON_STOP", logger) {
@@ -175,11 +181,12 @@ internal class PlaybackProgressCoordinator(
         engine: PlaybackEngine,
         logger: AppLogger?,
     ): Job = scope.launch {
+        if (!recordHistoryEnabled || closed.get()) return@launch
         val existingResult = runSuspendCatching {
             progressWriter.flush()
             recordRepo.getByMediaKey(episode.recordKey)
         }
-        if (existingResult.isFailure || !isRequestActive() || closed.get()) return@launch
+        if (existingResult.isFailure || !isRequestActive() || closed.get() || !recordHistoryEnabled) return@launch
         val existing = existingResult.getOrNull()
         val initPos = existing?.takeIf { it.is_completed == 0L }?.position_ms ?: engine.position.value
         val initDuration = engine.state.value.durationMs
@@ -205,9 +212,9 @@ internal class PlaybackProgressCoordinator(
             }
         }
         var lastPersistedPositionMs = initPos
-        while (isRequestActive() && !closed.get()) {
+        while (isRequestActive() && !closed.get() && recordHistoryEnabled) {
             delay(10_000)
-            if (!isRequestActive() || closed.get()) return@launch
+            if (!isRequestActive() || closed.get() || !recordHistoryEnabled) return@launch
             val currentState = engine.state.value
             if (currentState.isTerminalPlaybackState()) return@launch
             val pos = engine.position.value
@@ -236,6 +243,7 @@ internal class PlaybackProgressCoordinator(
         logger: AppLogger?,
     ) {
         if (!closed.compareAndSet(false, true)) return
+        if (!recordHistoryEnabled) return
         val episode = finalEpisode ?: return
         progressWriter.enqueueWrite("persist playback record on exit", logger) {
             persistEpisodePlaybackProgress(

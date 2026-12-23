@@ -112,6 +112,8 @@ data class BackupSettingsV1(
     val autoLandscapeForWideVideo: Boolean = true,
     val dynamicColor: Boolean = true,
     val themeMode: String = ThemeMode.SYSTEM.name,
+    val recordPlaybackHistory: Boolean = true,
+    val browserGridMode: Boolean = false,
     val startupHome: String = StartupHome.MEDIA_SOURCE.name,
     val enableLogs: Boolean = false,
     val logLevel: String = "info",
@@ -414,19 +416,23 @@ class UvuBackupManager(
                     createdAt = pin.createdAt,
                 )
             }
-            val records = playbackRecordRepository.listAll().map { r ->
-                BackupPlaybackRecordV1(
-                    mediaKey = r.media_key,
-                    sourceKind = r.source_kind,
-                    url = r.url,
-                    contentUri = r.content_uri,
-                    title = r.title,
-                    positionMs = r.position_ms,
-                    durationMs = r.duration_ms,
-                    watchProgress = r.watch_progress,
-                    isCompleted = r.is_completed,
-                    lastPlayedAt = r.last_played_at,
-                )
+            val records = if (!s.recordPlaybackHistory) {
+                emptyList()
+            } else {
+                playbackRecordRepository.listAll().map { r ->
+                    BackupPlaybackRecordV1(
+                        mediaKey = r.media_key,
+                        sourceKind = r.source_kind,
+                        url = r.url,
+                        contentUri = r.content_uri,
+                        title = r.title,
+                        positionMs = r.position_ms,
+                        durationMs = r.duration_ms,
+                        watchProgress = r.watch_progress,
+                        isCompleted = r.is_completed,
+                        lastPlayedAt = r.last_played_at,
+                    )
+                }
             }
             val extData = exportExtensions(includeSecrets).mapValues { (_, data) ->
                 BackupExtensionDataV1(
@@ -473,6 +479,8 @@ class UvuBackupManager(
                     autoLandscapeForWideVideo = s.autoLandscapeForWideVideo,
                     dynamicColor = s.dynamicColor,
                     themeMode = s.themeMode.name,
+                    recordPlaybackHistory = s.recordPlaybackHistory,
+                    browserGridMode = s.browserGridMode,
                     startupHome = s.startupHome.name,
                     enableLogs = s.enableLogs,
                     logLevel = s.logLevel,
@@ -545,6 +553,8 @@ class UvuBackupManager(
                 autoLandscapeForWideVideo = bs.autoLandscapeForWideVideo,
                 dynamicColor = bs.dynamicColor,
                 themeMode = ThemeMode.fromStored(bs.themeMode, cur.themeMode),
+                recordPlaybackHistory = bs.recordPlaybackHistory,
+                browserGridMode = bs.browserGridMode,
                 startupHome = StartupHome.fromStored(bs.startupHome),
                 enableLogs = bs.enableLogs,
                 logLevel = sanitizeWhitelisted(bs.logLevel, ALLOWED_MPV_LOG_LEVELS, cur.logLevel),
@@ -643,21 +653,25 @@ class UvuBackupManager(
             }
         }
 
-        // Merge playback history inside PlaybackProgressWriter barrier + single DB transaction
-        val recordsToUpsert = payload.playbackHistory.map { rec ->
-            PlaybackRecord(
-                id = 0L,
-                media_key = rec.mediaKey,
-                source_kind = rec.sourceKind,
-                url = rec.url,
-                content_uri = rec.contentUri,
-                title = rec.title,
-                position_ms = rec.positionMs.coerceAtLeast(0L),
-                duration_ms = rec.durationMs.coerceAtLeast(0L),
-                watch_progress = if (rec.watchProgress.isFinite()) rec.watchProgress.coerceIn(0.0, 1.0) else 0.0,
-                is_completed = if (rec.isCompleted != 0L) 1L else 0L,
-                last_played_at = rec.lastPlayedAt.coerceAtLeast(0L),
-            )
+        // Merge playback history inside PlaybackProgressWriter barrier + single DB transaction (skip when restored history recording is disabled)
+        val recordsToUpsert = if (!bs.recordPlaybackHistory) {
+            emptyList()
+        } else {
+            payload.playbackHistory.map { rec ->
+                PlaybackRecord(
+                    id = 0L,
+                    media_key = rec.mediaKey,
+                    source_kind = rec.sourceKind,
+                    url = rec.url,
+                    content_uri = rec.contentUri,
+                    title = rec.title,
+                    position_ms = rec.positionMs.coerceAtLeast(0L),
+                    duration_ms = rec.durationMs.coerceAtLeast(0L),
+                    watch_progress = if (rec.watchProgress.isFinite()) rec.watchProgress.coerceIn(0.0, 1.0) else 0.0,
+                    is_completed = if (rec.isCompleted != 0L) 1L else 0L,
+                    last_played_at = rec.lastPlayedAt.coerceAtLeast(0L),
+                )
+            }
         }
         val restoredRecords = if (recordsToUpsert.isEmpty()) {
             0

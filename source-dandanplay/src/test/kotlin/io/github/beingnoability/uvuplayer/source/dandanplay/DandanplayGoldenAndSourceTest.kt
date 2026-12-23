@@ -170,4 +170,46 @@ class DandanplayGoldenAndSourceTest {
             http.close()
         }
     }
+
+    @Test
+    fun `low-confidence noise queries and low-relevance candidates mark ambiguous and preserve suggestions`() {
+        assertTrue(DandanplayMatcher.isNoiseFileNameQuery("VID_20260101"))
+        assertTrue(DandanplayMatcher.isNoiseFileNameQuery("IMG_001"))
+        assertTrue(DandanplayMatcher.isNoiseFileNameQuery("ScreenRecording_1234"))
+        assertTrue(DandanplayMatcher.isNoiseFileNameQuery("demo"))
+        assertTrue(DandanplayMatcher.isNoiseFileNameQuery("20260101"))
+        assertTrue(!DandanplayMatcher.isNoiseFileNameQuery("Frieren"))
+        assertTrue(!DandanplayMatcher.isNoiseFileNameQuery("Violet Evergarden"))
+        assertTrue(!DandanplayMatcher.isNoiseFileNameQuery("葬送的芙莉莲"))
+
+        val singleNoise = DandanplayMatcher.selectAnimeForFileNameSearchDetailed(
+            animes = listOf(DandanplayAnimeSummary(animeId = 101L, animeTitle = "某番剧")),
+            seasonHint = null,
+            queryTitle = "VID_20260101",
+        )
+        assertNotNull(singleNoise)
+        assertTrue(singleNoise.ambiguous)
+        assertEquals(listOf(101L), singleNoise.candidateAnimes.map { it.animeId })
+
+        val singleUnrelatedCjk = DandanplayMatcher.selectAnimeForFileNameSearchDetailed(
+            animes = listOf(DandanplayAnimeSummary(animeId = 202L, animeTitle = "完全无关的作品名")),
+            seasonHint = null,
+            queryTitle = "家庭旅游录像",
+        )
+        assertNotNull(singleUnrelatedCjk)
+        assertTrue(singleUnrelatedCjk.ambiguous)
+        assertEquals(listOf(202L), singleUnrelatedCjk.candidateAnimes.map { it.animeId })
+
+        val closeTwo = DandanplayMatcher.selectAnimeForFileNameSearchDetailed(
+            animes = listOf(
+                DandanplayAnimeSummary(animeId = 301L, animeTitle = "星空物语 甲篇"),
+                DandanplayAnimeSummary(animeId = 302L, animeTitle = "星空物语 乙篇"),
+            ),
+            seasonHint = null,
+            queryTitle = "星空物语",
+        )
+        assertNotNull(closeTwo)
+        assertTrue(closeTwo.ambiguous)
+        assertEquals(2, closeTwo.candidateAnimes.size)
+    }
 }

@@ -80,6 +80,10 @@ internal fun DanmakuManualMatchDialog(
     episodeHint: Int?,
     isTv: Boolean,
     isChinese: Boolean,
+    initialSuggestedSourceId: String? = null,
+    initialSuggestedSeries: List<DanmakuSeriesCandidate> = emptyList(),
+    initialSuggestedItems: List<DanmakuItemCandidate> = emptyList(),
+    initialPreselectedSeries: DanmakuSeriesCandidate? = null,
     onConfirm: (DanmakuSource, DanmakuItemCandidate) -> Unit,
     onClearMatch: () -> Unit,
     onResetAutoMatch: () -> Unit,
@@ -101,13 +105,37 @@ internal fun DanmakuManualMatchDialog(
         }.take(4)
     }
 
+    val useSuggested = selectedSourceId == initialSuggestedSourceId
     var step by remember(selectedSourceId) { mutableIntStateOf(1) }
     var keyword by remember(selectedSourceId) { mutableStateOf(if (mode == DanmakuManualMatchMode.DIRECT_ID_OR_URL) "" else initialKeyword) }
-    var seriesResults by remember(selectedSourceId) { mutableStateOf<List<DanmakuSeriesCandidate>>(emptyList()) }
-    var itemResults by remember(selectedSourceId) { mutableStateOf<List<DanmakuItemCandidate>>(emptyList()) }
+    var seriesResults by remember(selectedSourceId) {
+        mutableStateOf(if (useSuggested && mode == DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE) initialSuggestedSeries else emptyList())
+    }
+    var itemResults by remember(selectedSourceId) {
+        mutableStateOf(if (useSuggested && mode == DanmakuManualMatchMode.SINGLE_STEP_ITEM_SEARCH) initialSuggestedItems else emptyList())
+    }
     var selectedSeries by remember(selectedSourceId) { mutableStateOf<DanmakuSeriesCandidate?>(null) }
     var loading by remember(selectedSourceId) { mutableStateOf(false) }
     var error by remember(selectedSourceId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedSourceId, initialPreselectedSeries) {
+        val pre = initialPreselectedSeries ?: return@LaunchedEffect
+        if (selectedSourceId == initialSourceId && mode == DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE) {
+            selectedSeries = pre
+            step = 2
+            loading = true
+            error = null
+            val res = withContext(Dispatchers.IO) { activeSource.listSeriesItems(pre.seriesId) }
+            res.onSuccess {
+                itemResults = it
+                if (it.isEmpty()) error = context.localizedStringOrFallback(R.string.dm_manual_empty_items, "No episodes found")
+            }.onFailure { err ->
+                val reason = err.message ?: context.localizedStringOrFallback(R.string.dm_unknown_error, "Unknown error")
+                error = context.localizedStringOrFallback(R.string.dm_manual_items_failed, "Failed to load episodes: $reason", reason)
+            }
+            loading = false
+        }
+    }
 
     val fieldRequester = remember { FocusRequester() }
     val firstChipRequester = remember { FocusRequester() }
@@ -190,7 +218,9 @@ internal fun DanmakuManualMatchDialog(
     }
 
     LaunchedEffect(selectedSourceId) {
-        if (mode != DanmakuManualMatchMode.DIRECT_ID_OR_URL && initialKeyword.isNotBlank()) {
+        val hasPrefill = (mode == DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE && (seriesResults.isNotEmpty() || initialPreselectedSeries != null)) ||
+            (mode == DanmakuManualMatchMode.SINGLE_STEP_ITEM_SEARCH && itemResults.isNotEmpty())
+        if (!hasPrefill && mode != DanmakuManualMatchMode.DIRECT_ID_OR_URL && initialKeyword.isNotBlank()) {
             executeAction(initialKeyword)
         }
     }

@@ -309,6 +309,7 @@ class PlayerSessionViewModel(
         val prevGlobal = lastObservedGlobalSettings
         lastObservedGlobalSettings = incoming
         latestSettings = latestSettings.mergeGlobalUpdate(prevGlobal, incoming)
+        progressCoordinator.recordHistoryEnabled = latestSettings.recordPlaybackHistory
         return latestSettings
     }
 
@@ -369,12 +370,14 @@ class PlayerSessionViewModel(
         val previousPos = engine.position.value
         val previousState = engine.state.value
         if (previousEpisode != null && !keepActiveExtensions) {
-            onRequestThumbnailCapture?.invoke(previousEpisode.recordKey, previousPos, true)
-            PlayerExtensionHost.notifySessionEnded(
-                mediaKey = previousEpisode.recordKey,
-                positionMs = previousPos.coerceAtLeast(0L),
-                durationMs = previousState.durationMs.coerceAtLeast(0L),
-            )
+            if (latestSettings.recordPlaybackHistory) {
+                onRequestThumbnailCapture?.invoke(previousEpisode.recordKey, previousPos, true)
+                PlayerExtensionHost.notifySessionEnded(
+                    mediaKey = previousEpisode.recordKey,
+                    positionMs = previousPos.coerceAtLeast(0L),
+                    durationMs = previousState.durationMs.coerceAtLeast(0L),
+                )
+            }
             progressCoordinator.enqueueEpisodeSwitch(
                 previousEpisode, previousPos, previousState.durationMs, previousState.eof, appLogger,
             )
@@ -705,8 +708,10 @@ class PlayerSessionViewModel(
         _playbackIntent.update { it.onForegroundChanged(false) }
         val s = engine.state.value
         val pos = engine.position.value
-        progressCoordinator.activeEpisode?.let { active ->
-            onRequestThumbnailCapture?.invoke(active.recordKey, pos, true)
+        if (latestSettings.recordPlaybackHistory) {
+            progressCoordinator.activeEpisode?.let { active ->
+                onRequestThumbnailCapture?.invoke(active.recordKey, pos, true)
+            }
         }
         if (!s.paused && s.status == PlaybackStatus.PLAYING) {
             engine.pause()
@@ -725,8 +730,10 @@ class PlayerSessionViewModel(
         periodicSaveJob?.cancel()
         val finalState = engine.state.value
         val finalPos = engine.position.value
-        progressCoordinator.activeEpisode?.let { active ->
-            onRequestThumbnailCapture?.invoke(active.recordKey, finalPos, true)
+        if (latestSettings.recordPlaybackHistory) {
+            progressCoordinator.activeEpisode?.let { active ->
+                onRequestThumbnailCapture?.invoke(active.recordKey, finalPos, true)
+            }
         }
         if (!finalState.paused && finalState.status == PlaybackStatus.PLAYING) {
             engine.pause()
@@ -1384,11 +1391,13 @@ class PlayerSessionViewModel(
         )
         eofHandledForLoadId = decision.nextEofHandledForLoadId
         if (!decision.shouldTriggerEof) return
-        progressCoordinator.activeEpisode?.let { ep ->
-            PlayerExtensionHost.notifyPlaybackCompleted(
-                mediaKey = ep.recordKey,
-                durationMs = state.durationMs.coerceAtLeast(0L),
-            )
+        if (latestSettings.recordPlaybackHistory) {
+            progressCoordinator.activeEpisode?.let { ep ->
+                PlayerExtensionHost.notifyPlaybackCompleted(
+                    mediaKey = ep.recordKey,
+                    durationMs = state.durationMs.coerceAtLeast(0L),
+                )
+            }
         }
         _playbackIntent.update { it.onUserPause() }
         engine.pause()
@@ -1559,12 +1568,14 @@ class PlayerSessionViewModel(
         val loggerSnapshot = appLogger
         val finalState = engine.state.value
         val finalPos = engine.position.value
-        progressCoordinator.activeEpisode?.let { ep ->
-            PlayerExtensionHost.notifySessionEnded(
-                mediaKey = ep.recordKey,
-                positionMs = finalPos.coerceAtLeast(0L),
-                durationMs = finalState.durationMs.coerceAtLeast(0L),
-            )
+        if (latestSettings.recordPlaybackHistory) {
+            progressCoordinator.activeEpisode?.let { ep ->
+                PlayerExtensionHost.notifySessionEnded(
+                    mediaKey = ep.recordKey,
+                    positionMs = finalPos.coerceAtLeast(0L),
+                    durationMs = finalState.durationMs.coerceAtLeast(0L),
+                )
+            }
         }
 
         engine.releaseAsync()

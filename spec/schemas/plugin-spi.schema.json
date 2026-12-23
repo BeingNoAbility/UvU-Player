@@ -85,7 +85,8 @@
           "description": "Sibling video file names in the same folder (up to 250 entries, zero extra network I/O)."
         },
         "mediaWindowMaxBytes": { "type": "integer", "const": 16777216 },
-        "supportsSidecarFile": { "type": "boolean" }
+        "supportsSidecarFile": { "type": "boolean" },
+        "persistHistory": { "type": "boolean" }
       }
     },
     "PlaybackStatusSnapshot": {

@@ -52,6 +52,8 @@ data class StandaloneAttributionResult(
     val source: BangumiAttributionSource,
     val conflict: Boolean,
     val candidates: List<BangumiCandidate>,
+    val subjectConflict: Boolean = false,
+    val episodeConflict: Boolean = false,
 )
 
 @Serializable
@@ -392,6 +394,8 @@ class StandaloneBangumiAttributionResolver(
                 source = BangumiAttributionSource.MANUAL_OVERRIDE,
                 conflict = epConflict,
                 candidates = listOfNotNull(subject),
+                subjectConflict = false,
+                episodeConflict = epConflict,
             )
         }
 
@@ -443,6 +447,8 @@ class StandaloneBangumiAttributionResolver(
                 source = BangumiAttributionSource.LOCAL_CACHE,
                 conflict = epConflict,
                 candidates = emptyList(),
+                subjectConflict = false,
+                episodeConflict = epConflict,
             )
         }
 
@@ -470,6 +476,8 @@ class StandaloneBangumiAttributionResolver(
                 source = BangumiAttributionSource.EXTERNAL_METADATA,
                 conflict = epConflict,
                 candidates = listOfNotNull(subject),
+                subjectConflict = false,
+                episodeConflict = epConflict,
             )
         }
 
@@ -505,6 +513,8 @@ class StandaloneBangumiAttributionResolver(
                     source = BangumiAttributionSource.LOCAL_CACHE,
                     conflict = epConflict,
                     candidates = emptyList(),
+                    subjectConflict = false,
+                    episodeConflict = epConflict,
                 )
             }
         }
@@ -539,6 +549,8 @@ class StandaloneBangumiAttributionResolver(
                             source = BangumiAttributionSource.LOCAL_CACHE,
                             conflict = epConflict,
                             candidates = emptyList(),
+                            subjectConflict = false,
+                            episodeConflict = epConflict,
                         )
                     }
                     // 集号超出缓存条目范围（如合并多季目录）：尝试沿 /subjects 续集游走接续
@@ -624,18 +636,23 @@ class StandaloneBangumiAttributionResolver(
                     source = BangumiAttributionSource.DANDAN_BRIDGE,
                     conflict = epConflict,
                     candidates = listOfNotNull(subject),
+                    subjectConflict = false,
+                    episodeConflict = epConflict,
                 )
             }
         }
 
-        // Stage 3：有界多查询检索（<=3 次，高分早停）
+        // Stage 3：有界多查询检索（<=3 次，前置过滤相机/录屏/纯数字噪音名避免无意义搜索，高分早停）
         val searchQueries = buildList {
             dandanTitle?.let(::add)
             signals?.queryCandidates?.forEach(::add)
             if (isEmpty()) {
                 MediaIdentityParser.cleanSearchKeyword(request.fileName).takeIf { it.isNotBlank() }?.let(::add)
             }
-        }.map(String::trim).filter { it.isNotEmpty() }.distinct().take(MAX_SEARCH_QUERIES)
+        }.map(String::trim)
+            .filter { it.isNotEmpty() && !isNoiseVideoQuery(it) }
+            .distinct()
+            .take(MAX_SEARCH_QUERIES)
 
         if (searchQueries.isEmpty()) {
             return StandaloneAttributionResult(
@@ -751,7 +768,7 @@ class StandaloneBangumiAttributionResolver(
         }
 
         var (mapped, epConflict) = when {
-            chosen == null -> null to false
+            chosen == null || conflict -> null to false
             preloadedEpisodes != null && preloadedEpisodes.first == chosen.subjectId ->
                 resolveEpisodeFromList(
                     episodes = preloadedEpisodes.second,
@@ -776,7 +793,7 @@ class StandaloneBangumiAttributionResolver(
         }
 
         // 场景 B：集号溢出当前季条目时沿 /v0/subjects/{id}/subjects 续集游走并核验 /episodes
-        if (chosen != null && mapped == null && episodeNumber != null && episodeNumber > 1 && !isSpecial && episodeDecimalHint == null && catalog.supportsRelatedSubjects) {
+        if (chosen != null && !conflict && mapped == null && episodeNumber != null && episodeNumber > 1 && !isSpecial && episodeDecimalHint == null && catalog.supportsRelatedSubjects) {
             val walked = walkSequelsForEpisode(chosen.subjectId, episodeNumber, siblingMinEp, signals?.mediaFormHint ?: MediaFormHint.UNKNOWN, budget)
             if (walked != null) {
                 chosen = walked.first
@@ -819,6 +836,8 @@ class StandaloneBangumiAttributionResolver(
             source = source,
             conflict = conflict || epConflict,
             candidates = allCandidates,
+            subjectConflict = conflict,
+            episodeConflict = epConflict,
         )
     }
 
@@ -1116,9 +1135,20 @@ class StandaloneBangumiAttributionResolver(
             val valid = candidates.filter { it.subjectId > 0L && (it.type == null || it.type in allowedTypes) }
             if (valid.isEmpty()) return SelectionResult(null, conflict = false)
 
-            // 低置信度拦截：如果所有候选与查询词及 seriesRoot 均零重合，诚实拒绑；
-            // 在结构化匹配（signals != null）或季号筛选（targetSeason != null）时先过滤掉零重合噪音候选（如搜「半泽直树」返回的「好汉两个半 第一季」），避免噪音误导季号筛选！
+            // 低置信度拦截：
+            // 1) 若全部查询词均为相机/录屏/杂片噪音名（IMG_/VID_/DSC_/ScreenRecording/纯数字/demo/test），标 conflict=true 静音不自动绑定，保留候选；
+            // 2) 如果所有候选与查询词及 seriesRoot 均零重合，诚实拒绑；
+            // 3) 保留英文/罗马音番剧（如 Violet Evergarden / Frieren）走服务端别名检索，但单候选零字面重合且无结构佐证低分时标 conflict=true。
             val referenceTitles = listOfNotNull(queryTitle.takeIf { it.isNotBlank() }, signals?.seriesRoot?.takeIf { it.isNotBlank() }).distinct()
+            if (referenceTitles.isNotEmpty() && referenceTitles.all(::isNoiseVideoQuery)) {
+                return SelectionResult(
+                    chosen = valid.first(),
+                    conflict = true,
+                    topScore = 0,
+                    margin = 0,
+                    rankedTopTwo = valid.take(2),
+                )
+            }
             val plausible = if (referenceTitles.isNotEmpty()) {
                 val matched = valid.filter { cand -> isTitlePlausibleForReferences(cand, referenceTitles) }
                 if (matched.isEmpty()) return SelectionResult(null, conflict = false)
@@ -1130,7 +1160,24 @@ class StandaloneBangumiAttributionResolver(
             if (plausible.size == 1) {
                 val only = plausible.single()
                 val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                return SelectionResult(only, conflict = false, topScore = s, margin = s, rankedTopTwo = listOf(only))
+                val hasDirectOverlap = referenceTitles.any { ref ->
+                    hasTitleOverlap(ref, only.title) || (!only.originalTitle.isNullOrBlank() && hasTitleOverlap(ref, only.originalTitle))
+                }
+                val hasCorroboration = only.platform != null ||
+                    only.episodeCount != null ||
+                    only.ratingTotal != null ||
+                    !only.date.isNullOrBlank() ||
+                    signals?.seasonHint != null ||
+                    signals?.episodeHint != null ||
+                    signals?.yearHint != null
+                val lowConfidenceSingle = referenceTitles.isNotEmpty() && !hasDirectOverlap && !hasCorroboration && s < 10
+                return SelectionResult(
+                    chosen = only,
+                    conflict = lowConfidenceSingle,
+                    topScore = s,
+                    margin = s,
+                    rankedTopTwo = listOf(only),
+                )
             }
 
             val normQuery = normalizeTitle(queryTitle)
@@ -1373,11 +1420,24 @@ class StandaloneBangumiAttributionResolver(
 
         private const val NEW_ANIME_WINDOW_MS = 180L * 24L * 60L * 60L * 1_000L
 
+        private val NOISE_VIDEO_QUERY_REGEX = Regex(
+            "(?i)^(?:img|vid|dsc|pxl|mov|mvi|rec|mvimg|wx_camera|screen[_\\s-]?record(?:ing)?|camera|video|movie|clip|demo|test|sample)[_\\s\\-0-9]*$|^\\d{4,}$",
+        )
+
+        internal fun isNoiseVideoQuery(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return true
+            if (NOISE_VIDEO_QUERY_REGEX.matches(trimmed)) return true
+            val norm = normalizeTitle(trimmed)
+            return norm.isEmpty() || norm.all { it.isDigit() }
+        }
+
         private fun isTitlePlausibleForReferences(candidate: BangumiCandidate, references: List<String>): Boolean {
             for (ref in references) {
+                if (isNoiseVideoQuery(ref)) continue
                 if (hasTitleOverlap(ref, candidate.title)) return true
                 if (!candidate.originalTitle.isNullOrBlank() && hasTitleOverlap(ref, candidate.originalTitle)) return true
-                // 纯 ASCII 拉丁/缩写查询词（如 EVA、Violet Evergarden、Suzume）交由 Bangumi 服务端别名检索，不误拒中文/日文主标题
+                // 纯 ASCII 合法番名/缩写（如 EVA、Violet Evergarden、Suzume、Frieren）交由 Bangumi 服务端别名检索，不误拒中文/日文主标题
                 val normRef = normalizeTitle(ref)
                 if (normRef.isNotEmpty() && normRef.all { it in 'a'..'z' || it in '0'..'9' }) return true
             }

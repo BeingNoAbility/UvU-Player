@@ -1,6 +1,9 @@
 package io.github.beingnoability.uvuplayer.ui.browser
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
@@ -9,10 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,23 +33,31 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
@@ -58,6 +71,7 @@ import io.github.beingnoability.uvuplayer.ui.components.formatEpisodeBadge
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun EntryRow(
@@ -72,6 +86,104 @@ internal fun EntryRow(
         modifier = modifier,
         playbackRecord = playbackRecord,
     )
+}
+
+/**
+ * 封面大格模式下的 2:3 目录卡片：
+ * - 优先同步命中内存缓存零闪烁；未命中时严格按 200ms 视口防抖后异步探测 `folder.jpg`/`poster.jpg`，滑出即取消；
+ * - 无封面时渲染精致渐变底色 + 目录图标占位卡，底部保留 2 行防裁切标题。
+ */
+@Composable
+internal fun FolderCoverCard(
+    entry: MediaEntry,
+    coverKey: String,
+    source: MediaSource,
+    coverRepository: FolderCoverRepository,
+    refreshVersion: Int,
+    resumeVersion: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var bitmap by remember(coverKey, refreshVersion) {
+        mutableStateOf<Bitmap?>(coverRepository.getMemoryCached(coverKey))
+    }
+    LaunchedEffect(coverKey, source, refreshVersion, resumeVersion) {
+        if (bitmap != null) return@LaunchedEffect
+        val cached = coverRepository.getMemoryCached(coverKey)
+        if (cached != null) {
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        // 200ms 滚动防抖：快速滑动期间被 Compose 滑出释放时自动取消，零多余网络请求
+        delay(200L)
+        bitmap = coverRepository.loadFolderCover(
+            cacheKey = coverKey,
+            source = source,
+            folderPath = entry.path,
+        )
+    }
+
+    val surfaceTop = MaterialTheme.colorScheme.surfaceContainerHigh
+    val surfaceBottom = MaterialTheme.colorScheme.surfaceContainerLow
+    val placeholderBrush = remember(surfaceTop, surfaceBottom) {
+        Brush.verticalGradient(listOf(surfaceTop, surfaceBottom))
+    }
+
+    Surface(
+        shape = UvUShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFocusHighlight(shape = UvUShapes.medium)
+            .clip(UvUShapes.medium)
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .background(placeholderBrush),
+                contentAlignment = Alignment.Center,
+            ) {
+                val loadedBitmap = bitmap
+                if (loadedBitmap != null && !loadedBitmap.isRecycled) {
+                    val imageBitmap = remember(loadedBitmap) { loadedBitmap.asImageBitmap() }
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 internal fun browserIndexOrderFor(preset: WebDavSortPreset): BrowserIndexOrder = when (preset) {

@@ -81,6 +81,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        io.github.beingnoability.uvuplayer.ui.browser.FolderCoverRepositoryProvider.getIfInitialized()?.cancelActiveProbes()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_INITIAL_EXTERNAL_INTENT_CONSUMED, initialExternalIntentConsumed)

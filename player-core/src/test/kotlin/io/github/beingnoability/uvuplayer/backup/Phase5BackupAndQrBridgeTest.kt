@@ -472,6 +472,90 @@ class Phase5BackupAndQrBridgeTest {
         assertTrue(cleaned.contains("<lan-ip>"))
     }
 
+    @Test
+    fun `UvuBackupManager skips restoring playback history when restored recordPlaybackHistory is false`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cipher = PassthroughCipher()
+            val dbSrc = openInMemoryDb()
+            val storageSrc = InMemoryStorage()
+            val settingsSrc = SettingsRepositoryImpl(storageSrc, scope)
+            val webDavSettingsSrc = WebDavSettingsStore(storageSrc, scope)
+            val recSrc = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbSrc))
+            settingsSrc.awaitLoaded()
+            settingsSrc.update { it.copy(recordPlaybackHistory = false) }
+            recSrc.upsert(
+                PlaybackRecord(
+                    id = 0L,
+                    media_key = "local:/Videos/sample.mkv",
+                    source_kind = "LOCAL",
+                    url = "/Videos/sample.mkv",
+                    content_uri = null,
+                    title = "sample.mkv",
+                    position_ms = 60_000L,
+                    duration_ms = 120_000L,
+                    watch_progress = 0.5,
+                    is_completed = 0L,
+                    last_played_at = 1_700_000_000_000L,
+                ),
+            )
+            val mgrSrc = UvuBackupManager(
+                settingsRepository = settingsSrc,
+                webDavSettingsStore = webDavSettingsSrc,
+                webDavRepository = WebDavConnectionRepository(dbSrc, cipher),
+                smbRepository = SmbConnectionRepository(dbSrc, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbSrc)),
+                playbackRecordRepository = recSrc,
+                progressWriter = null,
+            )
+            val archive = mgrSrc.exportArchive(passphrase = "backup-pass-1234", includeSecrets = false)
+            val decrypted = UvuBackupCodec.decrypt(archive, "backup-pass-1234".toCharArray())
+            assertTrue(decrypted.playbackHistory.isEmpty(), "Export with recordPlaybackHistory=false must omit history")
+
+            // Also verify import ignores history even if archive manually carries records alongside recordPlaybackHistory=false
+            val archiveWithRecords = UvuBackupCodec.encrypt(
+                decrypted.copy(
+                    playbackHistory = listOf(
+                        BackupPlaybackRecordV1(
+                            mediaKey = "local:/Videos/injected.mkv",
+                            sourceKind = "LOCAL",
+                            url = "/Videos/injected.mkv",
+                            title = "injected.mkv",
+                            positionMs = 60_000L,
+                            durationMs = 120_000L,
+                            watchProgress = 0.5,
+                            isCompleted = 0L,
+                            lastPlayedAt = 1_700_000_000_000L,
+                        ),
+                    ),
+                ),
+                "backup-pass-1234".toCharArray(),
+                iterations = 10_000,
+            )
+
+            val dbDst = openInMemoryDb()
+            val storageDst = InMemoryStorage()
+            val settingsDst = SettingsRepositoryImpl(storageDst, scope)
+            val webDavSettingsDst = WebDavSettingsStore(storageDst, scope)
+            val recDst = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbDst))
+            val mgrDst = UvuBackupManager(
+                settingsRepository = settingsDst,
+                webDavSettingsStore = webDavSettingsDst,
+                webDavRepository = WebDavConnectionRepository(dbDst, cipher),
+                smbRepository = SmbConnectionRepository(dbDst, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbDst)),
+                playbackRecordRepository = recDst,
+                progressWriter = null,
+            )
+            val summary = mgrDst.importArchive(archiveWithRecords, passphrase = "backup-pass-1234", restoreSecrets = false)
+            assertFalse(settingsDst.state.value.recordPlaybackHistory)
+            assertEquals(0, summary.historyCount)
+            assertTrue(recDst.listAll().isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun httpRequest(
         url: String,
         method: String,

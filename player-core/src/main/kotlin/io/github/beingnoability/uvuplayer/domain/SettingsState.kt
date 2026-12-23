@@ -77,6 +77,8 @@ data class SettingsState(
     val autoLandscapeForWideVideo: Boolean = true,
     val dynamicColor: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val recordPlaybackHistory: Boolean = true,
+    val browserGridMode: Boolean = false,
     val startupHome: StartupHome = StartupHome.MEDIA_SOURCE,
 
     // === 日志 ===

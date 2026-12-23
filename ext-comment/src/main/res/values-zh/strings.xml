@@ -129,4 +129,6 @@
     <string name="cm_settings_proxy_invalid">格式无效：仅支持无凭据的 http://host:port 或 socks5://host:port</string>
     <string name="cm_settings_proxy_cleared">已清除评论代理</string>
     <string name="cm_settings_proxy_saved">已启用评论代理：%1$s</string>
+    <string name="cm_low_confidence_summary">已跳过低置信匹配</string>
+    <string name="cm_low_confidence_skipped">已跳过低置信度匹配以避免误加载错番评论，可点选下方疑似条目一键绑定或手动搜索：</string>
 </resources>

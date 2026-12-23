@@ -131,4 +131,6 @@
     <string name="cm_settings_proxy_invalid">Invalid format: only credential-free http://host:port or socks5://host:port is supported</string>
     <string name="cm_settings_proxy_cleared">Comment proxy cleared</string>
     <string name="cm_settings_proxy_saved">Comment proxy enabled: %1$s</string>
+    <string name="cm_low_confidence_summary">Low-confidence match skipped</string>
+    <string name="cm_low_confidence_skipped">Skipped low-confidence match to avoid wrong comments. Pick a possible match below or search manually:</string>
 </resources>

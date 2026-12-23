@@ -36,7 +36,6 @@ import java.util.ServiceLoader
 data class DanmakuExtensionSettings(
     val featureEnabled: Boolean = true,
     val defaultShow: Boolean = true,
-    val autoManualMatch: Boolean = false,
     val showMatchToast: Boolean = true,
     val opacity: Float = 1.0f,
     val fontSize: Float = 0f,
@@ -157,7 +156,6 @@ internal class DanmakuExtensionSettingsStore(
     fun exportGeneralSettingsMap(s: DanmakuExtensionSettings = mutableState.value): Map<String, String> = mapOf(
         KEY_FEATURE_ENABLED to s.featureEnabled.toString(),
         KEY_DEFAULT_SHOW to s.defaultShow.toString(),
-        KEY_AUTO_MANUAL to s.autoManualMatch.toString(),
         KEY_SHOW_TOAST to s.showMatchToast.toString(),
         KEY_OPACITY to s.opacity.toString(),
         KEY_FONT_SIZE to s.fontSize.toString(),
@@ -185,7 +183,6 @@ internal class DanmakuExtensionSettingsStore(
             cur.copy(
                 featureEnabled = map[KEY_FEATURE_ENABLED]?.toBooleanStrictOrNull() ?: cur.featureEnabled,
                 defaultShow = map[KEY_DEFAULT_SHOW]?.toBooleanStrictOrNull() ?: cur.defaultShow,
-                autoManualMatch = map[KEY_AUTO_MANUAL]?.toBooleanStrictOrNull() ?: cur.autoManualMatch,
                 showMatchToast = map[KEY_SHOW_TOAST]?.toBooleanStrictOrNull() ?: cur.showMatchToast,
                 opacity = map[KEY_OPACITY]?.toFloatOrNull() ?: cur.opacity,
                 fontSize = map[KEY_FONT_SIZE]?.toFloatOrNull() ?: cur.fontSize,
@@ -220,7 +217,6 @@ internal class DanmakuExtensionSettingsStore(
         return DanmakuExtensionSettings(
             featureEnabled = bool(KEY_FEATURE_ENABLED, true),
             defaultShow = bool(KEY_DEFAULT_SHOW, true),
-            autoManualMatch = bool(KEY_AUTO_MANUAL, false),
             showMatchToast = bool(KEY_SHOW_TOAST, true),
             opacity = str(KEY_OPACITY).toFloatOrNull() ?: 1.0f,
             fontSize = str(KEY_FONT_SIZE).toFloatOrNull() ?: 0f,
@@ -247,7 +243,6 @@ internal class DanmakuExtensionSettingsStore(
         storage.edit {
             putBoolean(KEY_FEATURE_ENABLED, s.featureEnabled)
             putBoolean(KEY_DEFAULT_SHOW, s.defaultShow)
-            putBoolean(KEY_AUTO_MANUAL, s.autoManualMatch)
             putBoolean(KEY_SHOW_TOAST, s.showMatchToast)
             putString(KEY_OPACITY, s.opacity.toString())
             putString(KEY_FONT_SIZE, s.fontSize.toString())
@@ -273,7 +268,6 @@ internal class DanmakuExtensionSettingsStore(
     companion object {
         private const val KEY_FEATURE_ENABLED = "dm_feature_enabled"
         private const val KEY_DEFAULT_SHOW = "dm_default_show"
-        private const val KEY_AUTO_MANUAL = "dm_auto_manual"
         private const val KEY_SHOW_TOAST = "dm_show_toast"
         private const val KEY_OPACITY = "dm_opacity"
         private const val KEY_FONT_SIZE = "dm_font_size"

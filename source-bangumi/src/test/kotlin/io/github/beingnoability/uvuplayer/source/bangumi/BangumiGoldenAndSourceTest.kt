@@ -192,6 +192,65 @@ class BangumiGoldenAndSourceTest {
         }
     }
 
+    @Test
+    fun `noise video queries and uncorroborated single zero-overlap candidates are marked low confidence while English anime succeeds`() {
+        assertTrue(StandaloneBangumiAttributionResolver.isNoiseVideoQuery("VID_20260101"))
+        assertTrue(StandaloneBangumiAttributionResolver.isNoiseVideoQuery("IMG_001"))
+        assertTrue(StandaloneBangumiAttributionResolver.isNoiseVideoQuery("DSC_0099"))
+        assertTrue(StandaloneBangumiAttributionResolver.isNoiseVideoQuery("ScreenRecording"))
+        assertTrue(StandaloneBangumiAttributionResolver.isNoiseVideoQuery("test"))
+        assertTrue(!StandaloneBangumiAttributionResolver.isNoiseVideoQuery("Violet Evergarden"))
+        assertTrue(!StandaloneBangumiAttributionResolver.isNoiseVideoQuery("Frieren"))
+
+        val noiseSelection = StandaloneBangumiAttributionResolver.disambiguateCandidates(
+            candidates = listOf(
+                BangumiCandidate(subjectId = 1001L, title = "某随机条目", type = 2, sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+            ),
+            queryTitle = "VID_20260101",
+            targetSeason = null,
+            episodeNumber = null,
+            signals = null,
+            allowedTypes = listOf(2),
+        )
+        assertTrue(noiseSelection.conflict)
+        assertEquals(1001L, noiseSelection.chosen?.subjectId)
+
+        val uncorroboratedAscii = StandaloneBangumiAttributionResolver.disambiguateCandidates(
+            candidates = listOf(
+                BangumiCandidate(subjectId = 1002L, title = "无关中文条目", type = 2, sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+            ),
+            queryTitle = "RandomClip",
+            targetSeason = null,
+            episodeNumber = null,
+            signals = null,
+            allowedTypes = listOf(2),
+        )
+        assertTrue(uncorroboratedAscii.conflict)
+
+        val corroboratedEnglishAnime = StandaloneBangumiAttributionResolver.disambiguateCandidates(
+            candidates = listOf(
+                BangumiCandidate(
+                    subjectId = 400602L,
+                    title = "葬送的芙莉莲",
+                    originalTitle = "葬送のフリーレン",
+                    type = 2,
+                    date = "2023-09-29",
+                    episodeCount = 28,
+                    platform = "TV",
+                    ratingTotal = 18000,
+                    sources = setOf(BangumiCandidateSource.TITLE_SEARCH),
+                ),
+            ),
+            queryTitle = "Frieren",
+            targetSeason = 1,
+            episodeNumber = 1,
+            signals = MediaIdentityParser.parse("[Subs] Frieren - 01 [1080p].mkv"),
+            allowedTypes = listOf(2),
+        )
+        assertEquals(400602L, corroboratedEnglishAnime.chosen?.subjectId)
+        assertTrue(!corroboratedEnglishAnime.conflict)
+    }
+
     private fun CommentRichText.collectPlain(): String = buildString {
         fun walk(list: List<CommentRichTextNode>) {
             list.forEach { n ->

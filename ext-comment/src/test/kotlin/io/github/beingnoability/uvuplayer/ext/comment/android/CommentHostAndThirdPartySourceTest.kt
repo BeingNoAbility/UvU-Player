@@ -23,6 +23,7 @@ import io.github.beingnoability.uvuplayer.ext.comment.CommentSourceCapabilities
 import io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate
 import io.github.beingnoability.uvuplayer.ext.comment.CommentTarget
 import io.github.beingnoability.uvuplayer.ext.comment.CommentThread
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
@@ -386,6 +387,136 @@ class CommentHostAndThirdPartySourceTest {
     }
 
     @Test
+    fun `low-confidence comment attribution stays silent with zero fetch, zero disk write, zero bus poison, no MANUAL_EMPTY, and exposes inline candidates`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-cm-lowconf").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val httpProvider = RealOkHttpProvider()
+        try {
+            val signalBus = DefaultSessionSignalBus()
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "local:/Videos/VID_20260101.mp4",
+                    fileName = "VID_20260101.mp4",
+                    urlOrPath = "/Videos/VID_20260101.mp4",
+                    stableRemoteKey = "local:/Videos/VID_20260101.mp4",
+                    sourceKind = ExtensionSourceKind.LOCAL,
+                    logicalPath = "Videos/VID_20260101.mp4",
+                )
+                override val signalBus: SessionSignalBus = signalBus
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+
+            var fetchCalls = 0
+            val lowConfSource = object : CommentSource {
+                override val sourceId: String = "low_conf_cm"
+                override val displayName: LocalizedText = LocalizedText("LowConfCM", "低置信评论源")
+                override val defaultPriority: Int = 5
+                override val capabilities = CommentSourceCapabilities(granularity = CommentGranularity.SUBJECT_ONLY)
+
+                override suspend fun resolveAttribution(context: CommentAttributionContext): CommentAttributionResult {
+                    if (context.manualSubjectId != null) {
+                        return CommentAttributionResult(
+                            sourceId = sourceId,
+                            subjectId = context.manualSubjectId,
+                            episodeId = null,
+                            episodeSort = null,
+                            episodeTitle = null,
+                            subjectTitle = "Confirmed Subject",
+                            origin = CommentAttributionOrigin.MANUAL_OVERRIDE,
+                            confidence = MatchConfidence.HIGH,
+                            publishedHints = mapOf(StandardHintKeys.SERIES_TITLE to "Confirmed Subject"),
+                        )
+                    }
+                    return CommentAttributionResult(
+                        sourceId = sourceId,
+                        subjectId = "999",
+                        episodeId = null,
+                        episodeSort = null,
+                        episodeTitle = null,
+                        subjectTitle = "Wrong Guess",
+                        origin = CommentAttributionOrigin.CATALOG_SEARCH,
+                        conflict = true,
+                        confidence = MatchConfidence.LOW,
+                        candidates = listOf(
+                            CommentSubjectCandidate("999", "Candidate One", date = "2024"),
+                            CommentSubjectCandidate("1000", "Candidate Two", date = "2025"),
+                        ),
+                        publishedHints = mapOf(StandardHintKeys.SERIES_TITLE to "PoisonGuess"),
+                    )
+                }
+
+                override suspend fun searchSubjects(keyword: String, limit: Int): List<CommentSubjectCandidate> = emptyList()
+
+                override suspend fun fetchComments(
+                    target: CommentTarget,
+                    sort: CommentSortOrder,
+                    cursor: String?,
+                    refresh: Boolean,
+                ): CommentPage {
+                    fetchCalls++
+                    return CommentPage(emptyList())
+                }
+            }
+
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = httpProvider,
+            )
+            val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val bindingStore = CommentBindingStore(InMemorySourceKeyValueStore())
+            val registry = CommentSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(lowConfSource))
+            val pipeline = SafeCommentImagePipeline(httpProvider)
+
+            val ctrl = CommentSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = bindingStore,
+                sourceRegistry = registry,
+                imagePipeline = pipeline,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+                coldStartSignalWaitMs = 0L,
+            )
+            try {
+                val res = ctrl.ensureAttribution(waitForColdStartSignals = false)
+                assertNotNull(res)
+                assertTrue(res.isLowConfidence)
+                assertNull(res.subjectId)
+                assertEquals(2, res.candidates.size)
+                assertEquals(0, fetchCalls)
+                assertFalse(ctrl.isManuallyCleared)
+                assertFalse(bindingStore.isDomainExplicitlyEmpty(fakeSession.media.mediaKey))
+                assertNull(bindingStore.load("low_conf_cm", fakeSession.media.mediaKey))
+                assertTrue(signalBus.hints.value.isEmpty())
+
+                // One-tap candidate selection binds & publishes high-confidence hint
+                ctrl.applyManualSubjectSelection(res.candidates.first())
+                assertEquals("999", ctrl.attributionResult?.subjectId)
+                assertEquals("Confirmed Subject", signalBus.hints.value[StandardHintKeys.SERIES_TITLE])
+                assertEquals("999", bindingStore.load("low_conf_cm", fakeSession.media.mediaKey)?.subjectId)
+            } finally {
+                ctrl.release()
+                pipeline.close()
+            }
+        } finally {
+            httpProvider.closeAll()
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `SafeCommentImagePipeline blocks all private and loopback SSRF URLs for both avatars and content images, and streams safe images with custom headers`() = runBlocking<Unit> {
         val httpProvider = RealOkHttpProvider()
         val strictPipeline = SafeCommentImagePipeline(httpProvider, allowLoopbackForTest = false)
@@ -450,6 +581,98 @@ class CommentHostAndThirdPartySourceTest {
         } finally {
             strictPipeline.close()
             httpProvider.closeAll()
+        }
+    }
+
+    @Test
+    fun `persistHistory=false keeps comment auto, manual, and clear strictly in-memory with zero disk writes`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-cm-nohist").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val httpProvider = RealOkHttpProvider()
+        try {
+            val backingKv = InMemorySourceKeyValueStore()
+            // Pre-populate a persisted MANUAL_EMPTY sentinel BEFORE incognito session starts to verify read+write isolation
+            CommentBindingStore(backingKv).saveDomainExplicitEmpty("webdav:s1:/Private/SecretMovie.mkv")
+            var writeCount = 0
+            val kvStore = object : io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore by backingKv {
+                override suspend fun putString(key: String, value: String) {
+                    writeCount++
+                    backingKv.putString(key, value)
+                }
+                override suspend fun remove(key: String) {
+                    writeCount++
+                    backingKv.remove(key)
+                }
+                override suspend fun edit(block: io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueBatch.() -> Unit) {
+                    writeCount++
+                    backingKv.edit(block)
+                }
+            }
+            val bindingStore = CommentBindingStore(kvStore)
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "webdav:s1:/Private/SecretMovie.mkv",
+                    fileName = "SecretMovie.mkv",
+                    urlOrPath = "https://dav.example.com/Private/SecretMovie.mkv",
+                    stableRemoteKey = "webdav:s1:/Private/SecretMovie.mkv",
+                    sourceKind = ExtensionSourceKind.WEBDAV,
+                    logicalPath = "Private/SecretMovie.mkv",
+                    persistHistory = false,
+                )
+                override val signalBus: SessionSignalBus = DefaultSessionSignalBus()
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+            val movieSource = FakeMovieCommentSource()
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = httpProvider,
+            )
+            val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val registry = CommentSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(movieSource))
+            val pipeline = SafeCommentImagePipeline(httpProvider)
+            val ctrl = CommentSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = bindingStore,
+                sourceRegistry = registry,
+                imagePipeline = pipeline,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+                coldStartSignalWaitMs = 0L,
+            )
+            try {
+                val attr = ctrl.ensureAttribution(waitForColdStartSignals = false)
+                assertEquals("tt1234567", attr?.subjectId)
+                assertEquals(0, writeCount, "auto attribution must not write disk when persistHistory=false")
+                ctrl.applyManualSubjectSelection(CommentSubjectCandidate("tt7654321", "Picked"))
+                assertEquals("tt7654321", ctrl.attributionResult?.subjectId)
+                assertEquals(0, writeCount, "manual subject selection must not write disk when persistHistory=false")
+                ctrl.applyManualClear()
+                assertTrue(ctrl.isManuallyCleared)
+                assertEquals(0, writeCount, "manual clear must not write disk when persistHistory=false")
+                ctrl.resetManualClearAndRematch()
+                assertFalse(ctrl.isManuallyCleared, "resetManualClearAndRematch must not deadlock on pre-existing disk MANUAL_EMPTY when persistHistory=false")
+                assertEquals("tt1234567", ctrl.attributionResult?.subjectId)
+                assertEquals(0, writeCount, "reset rematch must not write disk when persistHistory=false")
+            } finally {
+                ctrl.release()
+                pipeline.close()
+            }
+        } finally {
+            httpProvider.closeAll()
+            scope.cancel()
+            dir.deleteRecursively()
         }
     }
 

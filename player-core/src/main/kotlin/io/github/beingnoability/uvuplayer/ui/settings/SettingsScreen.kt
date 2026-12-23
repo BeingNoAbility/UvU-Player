@@ -100,8 +100,13 @@ import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
+import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
+import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
+import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUActionRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUAdaptiveSliderRow
@@ -257,7 +262,9 @@ private fun PhoneCollapsibleSettings(
         }
         else -> stringResource(state.appLanguage.labelRes)
     }
-    val homeLabel = stringResource(state.startupHome.labelRes)
+    val homeLabel = stringResource(
+        if (state.recordPlaybackHistory) state.startupHome.labelRes else StartupHome.MEDIA_SOURCE.labelRes,
+    )
     val generalSummary = stringResource(
         R.string.ui_settings_summary_appearance,
         themeLabel,
@@ -649,6 +656,8 @@ private fun GeneralAppearanceContent(
 ) {
     val scope = rememberCoroutineScope()
     val localContext = LocalContext.current
+    val appContext = localContext.applicationContext
+    var showDisableHistoryDialog by remember { mutableStateOf(false) }
     val themeOptions = ThemeMode.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
     val languageOptions = AppLanguage.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
     val homeOptions = StartupHome.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
@@ -694,13 +703,98 @@ private fun GeneralAppearanceContent(
     )
 
     UvUSettingGroupHeader(title = stringResource(R.string.ui_settings_group_startup_browse))
-    UvUSegmentedRow(
-        title = stringResource(R.string.ui_settings_startup_home),
-        options = homeOptions,
-        selectedValue = state.startupHome,
-        onSelect = { home -> scope.launch { repository.update { it.copy(startupHome = home) } } },
-        isTv = isTv,
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_record_history_title),
+        subtitle = stringResource(R.string.ui_settings_record_history_subtitle),
+        checked = state.recordPlaybackHistory,
+        onCheckedChange = { enabled ->
+            if (enabled) {
+                scope.launch { repository.update { it.copy(recordPlaybackHistory = true) } }
+            } else {
+                scope.launch {
+                    val hasExisting = withContext(Dispatchers.IO) {
+                        runCatching {
+                            PlaybackProgressWriter.default.flush()
+                            PlaybackRecordRepositoryImpl.get(appContext).listAll().isNotEmpty()
+                        }.getOrDefault(false)
+                    }
+                    if (hasExisting) {
+                        showDisableHistoryDialog = true
+                    } else {
+                        repository.update { it.copy(recordPlaybackHistory = false) }
+                    }
+                }
+            }
+        },
     )
+    if (state.recordPlaybackHistory) {
+        UvUSettingDivider()
+        UvUSegmentedRow(
+            title = stringResource(R.string.ui_settings_startup_home),
+            options = homeOptions,
+            selectedValue = state.startupHome,
+            onSelect = { home -> scope.launch { repository.update { it.copy(startupHome = home) } } },
+            isTv = isTv,
+        )
+    }
+
+    if (showDisableHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisableHistoryDialog = false },
+            title = { Text(stringResource(R.string.ui_settings_disable_history_dialog_title)) },
+            text = { Text(stringResource(R.string.ui_settings_disable_history_dialog_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDisableHistoryDialog = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    PlaybackProgressWriter.default.runBarrier {
+                                        PlaybackRecordRepositoryImpl.get(appContext).deleteAll()
+                                    }
+                                    PlaybackThumbnailStoreProvider.get(appContext).deleteAll()
+                                    PlayerExtensionHost.notifyMediaHistoryCleared()
+                                }
+                            }
+                            repository.update { it.copy(recordPlaybackHistory = false) }
+                            showMessage(
+                                localContext.localizedStringOrFallback(
+                                    R.string.ui_settings_disable_history_cleared_toast,
+                                    "Watch history disabled and existing records cleared",
+                                ),
+                            )
+                        }
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text(
+                        stringResource(R.string.ui_settings_disable_history_clear_btn),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { showDisableHistoryDialog = false },
+                        modifier = Modifier.tvFocusHighlight(),
+                    ) {
+                        Text(stringResource(R.string.ui_action_cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showDisableHistoryDialog = false
+                            scope.launch { repository.update { it.copy(recordPlaybackHistory = false) } }
+                        },
+                        modifier = Modifier.tvFocusHighlight(),
+                    ) {
+                        Text(stringResource(R.string.ui_settings_disable_history_keep_btn))
+                    }
+                }
+            },
+        )
+    }
 
     if (sourceProvidersWithSettings.isNotEmpty()) {
         UvUSettingDivider()

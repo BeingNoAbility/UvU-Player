@@ -873,6 +873,9 @@ internal fun EpisodeCommentPanel(
     modifier: Modifier = Modifier,
     attributionSummary: String? = null,
     isManuallyCleared: Boolean = false,
+    isLowConfidence: Boolean = false,
+    suggestedCandidates: List<io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate> = emptyList(),
+    onSelectSuggestedCandidate: ((io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate) -> Unit)? = null,
     isDrawer: Boolean = false,
     isTv: Boolean = false,
     collapsible: Boolean = !isDrawer,
@@ -1163,16 +1166,35 @@ internal fun EpisodeCommentPanel(
                             LazyColumn(state = listState, modifier = pagedModifier) {
                                 if (state.subjectId == null) {
                                     item(key = "cm-no-link") {
+                                        val maxChips = if (isTv) 2 else 3
+                                        val inlineCandidates = if (isManuallyCleared) emptyList() else suggestedCandidates.take(maxChips)
                                         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             Text(
-                                                text = if (isManuallyCleared) {
-                                                    stringResource(R.string.cm_cleared_body)
-                                                } else {
-                                                    stringResource(R.string.cm_no_subject_linked, sourceDisplayName)
+                                                text = when {
+                                                    isManuallyCleared -> stringResource(R.string.cm_cleared_body)
+                                                    isLowConfidence && inlineCandidates.isNotEmpty() ->
+                                                        stringResource(R.string.cm_low_confidence_skipped)
+                                                    else -> stringResource(R.string.cm_no_subject_linked, sourceDisplayName)
                                                 },
                                                 style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                                                 color = subColor,
                                             )
+                                            if (inlineCandidates.isNotEmpty() && onSelectSuggestedCandidate != null) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.focusGroup(),
+                                                ) {
+                                                    inlineCandidates.forEach { cand ->
+                                                        FilledTonalButton(
+                                                            onClick = { onSelectSuggestedCandidate(cand) },
+                                                            modifier = Modifier.tvFocusHighlight(),
+                                                        ) {
+                                                            Text(cand.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),

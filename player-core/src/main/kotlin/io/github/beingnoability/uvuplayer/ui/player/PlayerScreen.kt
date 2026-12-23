@@ -201,17 +201,19 @@ fun PlayerScreen(
         selectedPortraitCompanionExtId = sessionState.selectedPortraitCompanionExtId,
     )
     val isPortraitOrientation = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+    val isVerticalVideo = mediaInfo?.isVerticalVideo == true
     val presentation = resolvePlayerPresentation(
         hasPortraitCompanion = extUi.anyPortraitCompanion,
         fullscreenRequested = portraitFullscreenRequested,
         isPortraitOrientation = isPortraitOrientation,
         isTv = isTv,
         isInPipMode = isInPipMode,
+        isVerticalVideo = isVerticalVideo,
     )
     val isPortraitCompanion = presentation == PlayerPresentation.PORTRAIT_COMPANION
     val activeCompanionCollapsed = isPortraitCompanion && extUi.activePortraitCompanionCollapsed
 
-    // 横屏视频自动横屏：仅对 width > height 且无竖屏伴随区（纯净版或评论功能关闭）生效；竖屏收起评论绝不强切横屏
+    // 横屏视频自动横屏：仅对校正后 effectiveDisplayWidth > effectiveDisplayHeight 且无竖屏伴随区生效；竖屏收起评论绝不强切横屏
     var autoLandscapeAppliedGen by remember { mutableLongStateOf(-1L) }
     var userManuallyToggledOrientation by remember(sessionState.episodeGeneration) { mutableStateOf(false) }
     var landscapeEntrySource by remember { mutableStateOf(LandscapeEntrySource.NONE) }
@@ -227,6 +229,8 @@ fun PlayerScreen(
         sessionState.episodeGeneration,
         mediaInfo?.width,
         mediaInfo?.height,
+        mediaInfo?.rotation,
+        mediaInfo?.pixelWidthHeightRatio,
         extUi.anyPortraitCompanion,
         isPortraitOrientation,
         userManuallyToggledOrientation,
@@ -238,8 +242,8 @@ fun PlayerScreen(
                 anyPortraitCompanion = extUi.anyPortraitCompanion,
                 userManuallyToggledOrientation = userManuallyToggledOrientation,
                 isPortraitOrientation = isPortraitOrientation,
-                videoWidth = mediaInfo?.width ?: 0,
-                videoHeight = mediaInfo?.height ?: 0,
+                videoWidth = mediaInfo?.effectiveDisplayWidth ?: 0,
+                videoHeight = mediaInfo?.effectiveDisplayHeight ?: 0,
                 alreadyAppliedForEpisode = autoLandscapeAppliedGen == sessionState.episodeGeneration,
             )
         ) {
@@ -278,9 +282,9 @@ fun PlayerScreen(
         hasPlaybackError = effectiveError != null,
     )
 
-    // 报错、切回竖屏或 TV 端时自动解除手机防误触锁屏
-    LaunchedEffect(isTv, isPortraitOrientation, effectiveError) {
-        if (isScreenLocked && (isTv || isPortraitOrientation || effectiveError != null)) {
+    // 报错、切回竖屏伴随态或 TV 端时自动解除手机防误触锁屏（保留竖屏全屏态锁屏能力）
+    LaunchedEffect(isTv, isPortraitCompanion, effectiveError) {
+        if (isScreenLocked && (isTv || isPortraitCompanion || effectiveError != null)) {
             isScreenLocked = false
             showUnlockPill = false
         }
@@ -517,6 +521,7 @@ fun PlayerScreen(
     // 注意：不能用 `rememberUpdatedState(::localFun)`，Compose 编译器会记忆绑定函数引用导致捕获首帧 `hasValidVideoFrame=false` 永不更新！
     // 直接在 lambda 内从最新的 engine/surface/state 读取实时状态。
     val latestCaptureThumbnail by rememberUpdatedState { recordKey: String?, positionMs: Long, force: Boolean ->
+        if (!sessionState.recordPlaybackHistory) return@rememberUpdatedState
         val curState = engine.state.value
         val curInfo = engine.mediaInfo.value
         val surface = videoSurfaceView
@@ -553,8 +558,8 @@ fun PlayerScreen(
         onDispose { viewModel.onRequestThumbnailCapture = null }
     }
     // 首帧稳定 3.5s + 播放每 30s
-    LaunchedEffect(activeRecordKey, hasValidVideoFrame, videoSurfaceView, state.status, state.paused) {
-        if (activeRecordKey.isNullOrBlank() || !hasValidVideoFrame || videoSurfaceView == null) return@LaunchedEffect
+    LaunchedEffect(activeRecordKey, hasValidVideoFrame, videoSurfaceView, state.status, state.paused, sessionState.recordPlaybackHistory) {
+        if (!sessionState.recordPlaybackHistory || activeRecordKey.isNullOrBlank() || !hasValidVideoFrame || videoSurfaceView == null) return@LaunchedEffect
         if (state.paused && state.status == PlaybackStatus.PAUSED) {
             latestCaptureThumbnail(activeRecordKey, engine.position.value, false)
             return@LaunchedEffect
@@ -571,8 +576,8 @@ fun PlayerScreen(
         }
     }
     // Seek 稳定 600ms
-    LaunchedEffect(viewModel, activeRecordKey, hasValidVideoFrame) {
-        if (activeRecordKey.isNullOrBlank() || !hasValidVideoFrame) return@LaunchedEffect
+    LaunchedEffect(viewModel, activeRecordKey, hasValidVideoFrame, sessionState.recordPlaybackHistory) {
+        if (!sessionState.recordPlaybackHistory || activeRecordKey.isNullOrBlank() || !hasValidVideoFrame) return@LaunchedEffect
         viewModel.seekEvents.collectLatest { targetPosMs ->
             delay(600L)
             latestCaptureThumbnail(activeRecordKey, targetPosMs, false)
@@ -696,7 +701,7 @@ fun PlayerScreen(
         },
         onPreviousEpisode = if (hasEpisodeQueue) viewModel::selectPreviousEpisode else null,
         onNextEpisode = if (hasEpisodeQueue) viewModel::selectNextEpisode else null,
-        onToggleFullscreen = if (!isTv && !isInPipMode) {
+        onToggleFullscreen = if (!isTv && !isInPipMode && !(isVerticalVideo && isPortraitOrientation)) {
             {
                 userManuallyToggledOrientation = true
                 if (!isPortraitOrientation) {

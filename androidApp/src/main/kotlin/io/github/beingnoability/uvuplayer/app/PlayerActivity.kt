@@ -88,6 +88,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 进入播放页立即中断全部在途目录封面探测，让出 SMB/WebDAV 连接与带宽给视频起播
+        io.github.beingnoability.uvuplayer.ui.browser.FolderCoverRepositoryProvider.getIfInitialized()?.cancelActiveProbes()
         val isTv = applicationContext.isTvDevice()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(
@@ -187,12 +189,14 @@ class PlayerActivity : ComponentActivity() {
                 engineState.status,
                 mediaInfo?.width,
                 mediaInfo?.height,
+                mediaInfo?.rotation,
+                mediaInfo?.pixelWidthHeightRatio,
             ) {
                 if (!isTv) {
                     updatePipParams(
                         isPlaying = isActivelyPlayingForPip(engineState.paused, engineState.status),
-                        videoWidth = mediaInfo?.width ?: 0,
-                        videoHeight = mediaInfo?.height ?: 0,
+                        videoWidth = mediaInfo?.effectiveDisplayWidth ?: 0,
+                        videoHeight = mediaInfo?.effectiveDisplayHeight ?: 0,
                     )
                 }
             }
@@ -255,8 +259,8 @@ class PlayerActivity : ComponentActivity() {
                                         val info = sessionViewModel.mediaInfo.value
                                         updatePipParams(
                                             isPlaying = isActivelyPlayingForPip(s.paused, s.status),
-                                            videoWidth = info?.width ?: 0,
-                                            videoHeight = info?.height ?: 0,
+                                            videoWidth = info?.effectiveDisplayWidth ?: 0,
+                                            videoHeight = info?.effectiveDisplayHeight ?: 0,
                                         )
                                     }
                                 },
@@ -665,6 +669,7 @@ private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = Pla
     autoLoadSiblingSubtitle = autoLoadSiblingSubtitle,
     subtitleLanguagePreference = subtitleLanguagePreference,
     playbackEndBehavior = playbackEndBehavior,
+    recordPlaybackHistory = recordPlaybackHistory,
 )
 
 internal const val PLAYER_LAUNCH_INTENT_FLAGS: Int =

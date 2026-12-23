@@ -136,6 +136,7 @@ data class PlayerSessionSettings(
     val autoLoadSiblingSubtitle: Boolean = true,
     val subtitleLanguagePreference: String = "sc",
     val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    val recordPlaybackHistory: Boolean = true,
 ) {
     fun toSubtitleStyleConfig(): SubtitleStyleConfig = SubtitleStyleConfig(
         font = subtitleFont,
@@ -266,6 +267,7 @@ data class PlayerSessionUiState(
     val nightAudioDrc: Boolean = false,
     val hdrOverlayBrightness: Float = 0.72f,
     val extensionOverlayAboveSubtitles: Boolean = true,
+    val recordPlaybackHistory: Boolean = true,
     val videoAspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode =
         io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.FIT,
     val activeVideoZoom: Float = 1f,
@@ -321,6 +323,7 @@ data class PlayerSessionUiState(
                 nightAudioDrc
             },
             extensionOverlayAboveSubtitles = effective.extensionOverlayAboveSubtitles,
+            recordPlaybackHistory = effective.recordPlaybackHistory,
         )
     }
 
@@ -353,6 +356,7 @@ data class PlayerSessionUiState(
             audioVolumeBoostPercent = settings.audioVolumeBoostPercent,
             nightAudioDrc = settings.nightAudioDrc,
             extensionOverlayAboveSubtitles = settings.extensionOverlayAboveSubtitles,
+            recordPlaybackHistory = settings.recordPlaybackHistory,
             sleepTimerMode = sleepTimerMode,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             episodeGeneration = requestId,
@@ -849,6 +853,7 @@ internal class EpisodeLoader(
     suspend fun attachExtensions(
         prepared: PreparedEpisodeInfo,
         queue: PlaybackQueue? = null,
+        persistHistory: Boolean = true,
         siblingFileNamesFlow: StateFlow<List<String>>,
         overlayBrightnessFlow: StateFlow<Float>,
         mediaInfoFlow: StateFlow<ExtensionMediaInfo?>,
@@ -877,7 +882,7 @@ internal class EpisodeLoader(
         if (!isRequestActive()) return null
 
         val extensions = PlayerExtensionHost.extensions.value
-        val mediaContext = buildMediaPlaybackContext(prepared, queue)
+        val mediaContext = buildMediaPlaybackContext(prepared, queue, persistHistory)
         val sessionSignalBus = DefaultSessionSignalBus()
         val fingerprintCache = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<MediaFingerprintResult?>>()
         val session = object : ExtensionPlayerSession {
@@ -962,6 +967,7 @@ internal class EpisodeLoader(
     private fun buildMediaPlaybackContext(
         prepared: PreparedEpisodeInfo,
         queue: PlaybackQueue?,
+        persistHistory: Boolean = true,
     ): MediaPlaybackContext {
         val mediaIdentityUrl = prepared.recordUrl.ifBlank { prepared.playUrl }
         val currentPlayable = PlayableMedia(
@@ -992,6 +998,7 @@ internal class EpisodeLoader(
             metadataBag = resolvedMetadataBag,
             logicalPath = prepared.logicalPath,
             siblingFileNames = siblingFileNames,
+            persistHistory = persistHistory,
             streamMediaWindow = MediaWindowStreamer { offset, maxBytes, onChunk ->
                 hashProvider.streamMediaWindow(currentPlayable, offset, maxBytes, onChunk)
             },
@@ -1075,6 +1082,7 @@ internal class EpisodeLoader(
                 val created = attachExtensions(
                     prepared = prepared,
                     queue = request.queue,
+                    persistHistory = settings.recordPlaybackHistory,
                     siblingFileNamesFlow = siblingFileNamesFlow,
                     overlayBrightnessFlow = overlayBrightnessFlow,
                     mediaInfoFlow = mediaInfoFlow,

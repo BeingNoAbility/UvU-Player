@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,32 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+/** 统一适配 `LazyListState` 与 `LazyGridState` 的快速索引/滚动轨道控制器。 */
+internal interface BrowserScrollController {
+    val firstVisibleItemIndex: Int
+    val visibleItemCount: Int
+    val isScrollInProgress: Boolean
+    suspend fun scrollToItem(index: Int)
+}
+
+internal class LazyListBrowserScrollController(
+    private val state: LazyListState,
+) : BrowserScrollController {
+    override val firstVisibleItemIndex: Int get() = state.firstVisibleItemIndex
+    override val visibleItemCount: Int get() = state.layoutInfo.visibleItemsInfo.size
+    override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+    override suspend fun scrollToItem(index: Int) = state.scrollToItem(index)
+}
+
+internal class LazyGridBrowserScrollController(
+    private val state: LazyGridState,
+) : BrowserScrollController {
+    override val firstVisibleItemIndex: Int get() = state.firstVisibleItemIndex
+    override val visibleItemCount: Int get() = state.layoutInfo.visibleItemsInfo.size
+    override val isScrollInProgress: Boolean get() = state.isScrollInProgress
+    override suspend fun scrollToItem(index: Int) = state.scrollToItem(index)
+}
+
 /**
  * 手机端右侧自适应快速导航条：
  * - 当目录按名称排序且有效系统语言索引桶 >= 4 个时，展示 `# A..Z` / 系统语言字母索引条（点击/拖拽秒跳 + 气泡 + 触觉反馈）；
@@ -80,20 +107,20 @@ import kotlin.math.roundToInt
  */
 @Composable
 internal fun BoxScope.PhoneBrowserFastNavigator(
-    listState: LazyListState,
+    scrollController: BrowserScrollController,
     fastIndex: BrowserFastIndex,
 ) {
     if (!fastIndex.showFastNavigation) return
     if (fastIndex.useAlphabeticIndex) {
-        PhoneAlphabeticIndexRail(listState = listState, fastIndex = fastIndex)
+        PhoneAlphabeticIndexRail(scrollController = scrollController, fastIndex = fastIndex)
     } else {
-        PhoneProportionalFastScrollbar(listState = listState, totalCount = fastIndex.totalCount)
+        PhoneProportionalFastScrollbar(scrollController = scrollController, totalCount = fastIndex.totalCount)
     }
 }
 
 @Composable
 private fun BoxScope.PhoneAlphabeticIndexRail(
-    listState: LazyListState,
+    scrollController: BrowserScrollController,
     fastIndex: BrowserFastIndex,
 ) {
     val sections = fastIndex.sections
@@ -105,8 +132,8 @@ private fun BoxScope.PhoneAlphabeticIndexRail(
     var draggedSectionIdx by remember { mutableIntStateOf(-1) }
     var railHeightPx by remember { mutableFloatStateOf(1f) }
 
-    val activeFromList by remember(listState, fastIndex) {
-        derivedStateOf { fastIndex.activeSectionIndexFor(listState.firstVisibleItemIndex) }
+    val activeFromList by remember(scrollController, fastIndex) {
+        derivedStateOf { fastIndex.activeSectionIndexFor(scrollController.firstVisibleItemIndex) }
     }
     val highlightedIdx = if (isInteracting && draggedSectionIdx in sections.indices) {
         draggedSectionIdx
@@ -153,7 +180,7 @@ private fun BoxScope.PhoneAlphabeticIndexRail(
     }
 
     val railAlpha by animateFloatAsState(
-        targetValue = if (isInteracting || listState.isScrollInProgress) 0.96f else 0.72f,
+        targetValue = if (isInteracting || scrollController.isScrollInProgress) 0.96f else 0.72f,
         animationSpec = tween(160),
         label = "alphaRailFade",
     )
@@ -173,7 +200,7 @@ private fun BoxScope.PhoneAlphabeticIndexRail(
             .fillMaxHeight()
             .alpha(railAlpha)
             .onSizeChanged { sz -> if (sz.height > 0) railHeightPx = sz.height.toFloat() }
-            .pointerInput(sections) {
+            .pointerInput(sections, scrollController) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     isInteracting = true
@@ -185,7 +212,7 @@ private fun BoxScope.PhoneAlphabeticIndexRail(
                             lastTriggeredIdx = idx
                             draggedSectionIdx = idx
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { listState.scrollToItem(sections[idx].targetIndex) }
+                            scope.launch { scrollController.scrollToItem(sections[idx].targetIndex) }
                         }
                     }
                     try {
@@ -236,7 +263,7 @@ private fun BoxScope.PhoneAlphabeticIndexRail(
 
 @Composable
 private fun BoxScope.PhoneProportionalFastScrollbar(
-    listState: LazyListState,
+    scrollController: BrowserScrollController,
     totalCount: Int,
 ) {
     if (totalCount <= 1) return
@@ -248,18 +275,18 @@ private fun BoxScope.PhoneProportionalFastScrollbar(
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
     var showChrome by remember { mutableStateOf(false) }
 
-    val scrollFraction by remember(listState, totalCount) {
+    val scrollFraction by remember(scrollController, totalCount) {
         derivedStateOf {
-            val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+            val visibleCount = scrollController.visibleItemCount.coerceAtLeast(1)
             val maxFirst = (totalCount - visibleCount).coerceAtLeast(1)
-            (listState.firstVisibleItemIndex.toFloat() / maxFirst).coerceIn(0f, 1f)
+            (scrollController.firstVisibleItemIndex.toFloat() / maxFirst).coerceIn(0f, 1f)
         }
     }
     val effectiveFraction = if (isDragging) dragFraction else scrollFraction
     val dragDisplayIndex = (dragFraction * (totalCount - 1)).roundToInt().coerceIn(0, totalCount - 1)
 
-    LaunchedEffect(isDragging, listState.isScrollInProgress) {
-        if (isDragging || listState.isScrollInProgress) {
+    LaunchedEffect(isDragging, scrollController.isScrollInProgress) {
+        if (isDragging || scrollController.isScrollInProgress) {
             showChrome = true
         } else {
             delay(1_400L)
@@ -318,7 +345,7 @@ private fun BoxScope.PhoneProportionalFastScrollbar(
             .width(24.dp)
             .fillMaxHeight()
             .onSizeChanged { sz -> if (sz.height > 0) trackHeightPx = sz.height.toFloat() }
-            .pointerInput(totalCount) {
+            .pointerInput(totalCount, scrollController) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     isDragging = true
@@ -330,7 +357,7 @@ private fun BoxScope.PhoneProportionalFastScrollbar(
                         val target = (frac * (totalCount - 1)).roundToInt().coerceIn(0, totalCount - 1)
                         if (target != lastTarget) {
                             lastTarget = target
-                            scope.launch { listState.scrollToItem(target) }
+                            scope.launch { scrollController.scrollToItem(target) }
                         }
                     }
                     try {
@@ -372,16 +399,16 @@ private fun BoxScope.PhoneProportionalFastScrollbar(
 /** TV 端非聚焦极细右侧位置滚动条（提供千级目录空间感，绝不抢 D-Pad 焦点）。 */
 @Composable
 internal fun BoxScope.TvBrowserPositionTrack(
-    listState: LazyListState,
+    scrollController: BrowserScrollController,
     totalCount: Int,
 ) {
     if (totalCount < BrowserFastIndex.MIN_ITEMS_FOR_FAST_NAV) return
     val spacing = UvUDesignTokens.spacing
-    val fraction by remember(listState, totalCount) {
+    val fraction by remember(scrollController, totalCount) {
         derivedStateOf {
-            val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+            val visibleCount = scrollController.visibleItemCount.coerceAtLeast(1)
             val maxFirst = (totalCount - visibleCount).coerceAtLeast(1)
-            (listState.firstVisibleItemIndex.toFloat() / maxFirst).coerceIn(0f, 1f)
+            (scrollController.firstVisibleItemIndex.toFloat() / maxFirst).coerceIn(0f, 1f)
         }
     }
     BoxWithConstraints(

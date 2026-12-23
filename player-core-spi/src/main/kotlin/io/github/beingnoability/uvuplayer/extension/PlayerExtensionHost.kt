@@ -230,6 +230,7 @@ data class MediaPlaybackContext(
     val metadataBag: PlaybackMetadataBag = PlaybackMetadataBag(sourceProviderId = sourceProviderId),
     val logicalPath: String = "",
     val siblingFileNames: List<String> = emptyList(),
+    val persistHistory: Boolean = true,
     val streamMediaWindow: MediaWindowStreamer = MediaWindowStreamer { _, _, _ -> null },
     val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> SidecarFile? = { _, _ -> null },
 ) {
@@ -237,7 +238,8 @@ data class MediaPlaybackContext(
         "MediaPlaybackContext(mediaKey=$mediaKey, fileName=$fileName, urlOrPath=<redacted>, " +
             "stableRemoteKey=$stableRemoteKey, sourceKind=$sourceKind, sourceProviderId=$sourceProviderId, " +
             "fileSizeBytes=$fileSizeBytes, contentUri=${if (contentUri == null) "null" else "<redacted>"}, " +
-            "httpHeaders=<redacted>, metadataBag=$metadataBag, logicalPath=<redacted>, siblingCount=${siblingFileNames.size})"
+            "httpHeaders=<redacted>, metadataBag=$metadataBag, logicalPath=<redacted>, siblingCount=${siblingFileNames.size}, " +
+            "persistHistory=$persistHistory)"
 }
 
 /**

@@ -115,7 +115,6 @@
     <string name="dm_settings_enable_title">启用弹幕</string>
     <string name="dm_settings_enable_subtitle">从已启用弹幕源与本地旁挂文件自动匹配弹幕</string>
     <string name="dm_settings_default_show">起播默认显示弹幕</string>
-    <string name="dm_settings_auto_manual">自动匹配失败时弹出手动匹配</string>
     <string name="dm_settings_show_toast">显示匹配方式提示</string>
     <string name="dm_settings_style_title">弹幕外观与屏蔽规则</string>
     <string name="dm_settings_style_summary">不透明度 · 去重合并 · 粗体 · 屏蔽词 · 描边 · 同屏上限</string>
@@ -154,4 +153,7 @@
     <string name="dm_settings_proxy_saved">已启用弹幕代理：%1$s</string>
     <string name="dm_secret_show">显示</string>
     <string name="dm_secret_hide">隐藏</string>
+    <string name="dm_status_low_confidence">已跳过低置信度匹配 · 可点选疑似候选或手动匹配</string>
+    <string name="dm_toast_low_confidence">已跳过低置信度弹幕匹配，点开「弹幕设置」可快速确认</string>
+    <string name="dm_quick_suggested_label">疑似匹配 · 点选一键绑定</string>
 </resources>

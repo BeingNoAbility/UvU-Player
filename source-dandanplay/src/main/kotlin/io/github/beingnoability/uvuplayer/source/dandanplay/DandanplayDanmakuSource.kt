@@ -14,6 +14,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceCapabilities
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceError
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceFactory
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.identity.validateSafeRegexPattern
 import io.github.beingnoability.uvuplayer.ext.runtime.PREFIX_MD5_16M_CACHE_KEY
@@ -314,6 +315,29 @@ class DandanplayDanmakuSource(
         }
         val err = attempt.exceptionOrNull()?.let(::classifyError)
         val res = attempt.getOrNull() ?: return DanmakuMatchOutcome(hit = null, error = err)
+        if (res.ambiguous || res.episodeId <= 0L) {
+            val suggested = res.candidateAnimes
+                .ifEmpty {
+                    listOfNotNull(
+                        res.animeId.takeIf { it > 0L }?.let {
+                            DandanplayAnimeSummary(animeId = it, animeTitle = res.animeTitle)
+                        },
+                    )
+                }
+                .map { cand ->
+                    DanmakuSeriesCandidate(
+                        seriesId = cand.animeId.toString(),
+                        title = cand.animeTitle,
+                        typeLabel = cand.typeDescription?.takeIf { it.isNotBlank() } ?: cand.type,
+                    )
+                }
+            return DanmakuMatchOutcome(
+                hit = null,
+                error = null,
+                suggestedCandidates = suggested,
+                lowConfidenceSkipped = true,
+            )
+        }
         return DanmakuMatchOutcome(hit = res.toHit(), error = null)
     }
 
@@ -461,8 +485,13 @@ class DandanplayDanmakuSource(
         shiftSec = shift,
         origin = DanmakuMatchOrigin(matchMethod.toOriginKind(), detailLabel = matchMethod.name),
         ambiguous = ambiguous,
-        publishedHints = buildMap {
-            if (animeTitle.isNotBlank()) put(StandardHintKeys.SERIES_TITLE, animeTitle)
+        confidence = if (ambiguous) MatchConfidence.LOW else MatchConfidence.HIGH,
+        publishedHints = if (ambiguous) {
+            emptyMap()
+        } else {
+            buildMap {
+                if (animeTitle.isNotBlank()) put(StandardHintKeys.SERIES_TITLE, animeTitle)
+            }
         },
     )
 

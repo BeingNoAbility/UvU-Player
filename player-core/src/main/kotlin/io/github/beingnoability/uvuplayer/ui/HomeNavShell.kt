@@ -63,15 +63,19 @@ enum class HomeTab(
     SETTINGS(R.string.ui_tab_settings, Icons.Filled.Settings),
 }
 
-internal fun resolveStartupHomeTab(startupHome: StartupHome): HomeTab = when (startupHome) {
-    StartupHome.MEDIA_SOURCE -> HomeTab.MEDIA_SOURCE
-    StartupHome.RECENT -> HomeTab.RECENT
+internal fun resolveStartupHomeTab(
+    startupHome: StartupHome,
+    recordPlaybackHistory: Boolean = true,
+): HomeTab = when {
+    !recordPlaybackHistory -> HomeTab.MEDIA_SOURCE
+    startupHome == StartupHome.RECENT -> HomeTab.RECENT
+    else -> HomeTab.MEDIA_SOURCE
 }
 
 /**
- * 首页 3-Tab 导航壳（单一 Inset / Overscan 归属权）：
+ * 首页 3-Tab（关闭历史记录时收敛为 2-Tab）导航壳（单一 Inset / Overscan 归属权）：
  * - Android TV：左侧 NavigationRail 独占左 48dp + 上下 27dp Overscan（总宽 136dp），
- *   固定 3 项无 verticalScroll 真正垂直居中对齐右侧 CTA，并向子页传入单一安全内容区 padding；
+ *   无 verticalScroll 真正垂直居中对齐右侧 CTA，并向子页传入单一安全内容区 padding；
  * - Android 手机：外层 Scaffold 设 `contentWindowInsets = WindowInsets(0)`，
  *   由 NavigationBar 独占底部 inset、子页 TopAppBar 独占顶部 statusBars inset，根除双重系统栏塌陷。
  */
@@ -80,18 +84,28 @@ fun HomeNavShell(
     selectedTab: HomeTab,
     onSelectTab: (HomeTab) -> Unit,
     isTv: Boolean = rememberIsTvDevice(),
+    showRecentTab: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    val visibleTabs = remember(showRecentTab) {
+        HomeTab.entries.filter { showRecentTab || it != HomeTab.RECENT }
+    }
+    LaunchedEffect(showRecentTab, selectedTab) {
+        if (!showRecentTab && selectedTab == HomeTab.RECENT) {
+            onSelectTab(HomeTab.MEDIA_SOURCE)
+        }
+    }
     if (isTv) {
         val spacing = UvUDesignTokens.spacing
-        val railFocusRequesters = remember { HomeTab.entries.associateWith { FocusRequester() } }
+        val railFocusRequesters = remember(visibleTabs) { visibleTabs.associateWith { FocusRequester() } }
         var initialRailFocused by rememberSaveable { mutableStateOf(false) }
 
-        LaunchedEffect(isTv) {
+        LaunchedEffect(isTv, visibleTabs) {
             if (isTv && !initialRailFocused) {
                 initialRailFocused = true
                 withFrameNanos { }
-                runCatching { railFocusRequesters[selectedTab]?.requestFocus() }
+                val target = railFocusRequesters[selectedTab] ?: railFocusRequesters[visibleTabs.first()]
+                runCatching { target?.requestFocus() }
             }
         }
 
@@ -120,7 +134,7 @@ fun HomeNavShell(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                     ) {
-                        HomeTab.entries.forEach { tab ->
+                        visibleTabs.forEach { tab ->
                             val tabLabel = stringResource(tab.labelRes)
                             NavigationRailItem(
                                 selected = selectedTab == tab,
@@ -175,7 +189,7 @@ fun HomeNavShell(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                         ) {
-                            HomeTab.entries.forEach { tab ->
+                            visibleTabs.forEach { tab ->
                                 val tabLabel = stringResource(tab.labelRes)
                                 NavigationRailItem(
                                     selected = selectedTab == tab,
@@ -205,7 +219,7 @@ fun HomeNavShell(
                 containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
                     NavigationBar {
-                        HomeTab.entries.forEach { tab ->
+                        visibleTabs.forEach { tab ->
                             val tabLabel = stringResource(tab.labelRes)
                             NavigationBarItem(
                                 selected = selectedTab == tab,

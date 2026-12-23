@@ -12,6 +12,7 @@ import io.github.beingnoability.uvuplayer.platform.CrashRingBuffer
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
+import io.github.beingnoability.uvuplayer.ui.browser.FolderCoverRepositoryProvider
 import io.github.beingnoability.uvuplayer.ui.player.PlaybackTempFileSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,7 @@ class UvUApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         PlaybackThumbnailStoreProvider.getIfInitialized()?.clearMemoryCache()
+        FolderCoverRepositoryProvider.getIfInitialized()?.trimMemory()
         PlayerExtensionHost.notifyTrimMemory(level)
     }
 }

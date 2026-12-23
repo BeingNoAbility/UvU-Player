@@ -77,6 +77,9 @@
     <string name="ui_browser_unpin_folder_cd">Unpin current folder</string>
     <string name="ui_browser_remove_stale_pin">Remove broken pin</string>
     <string name="ui_browser_tv_right_jump_hint">%1$s · Press Right for quick jump</string>
+    <string name="ui_browser_tv_menu_jump_hint">%1$s · Press Menu for quick jump</string>
+    <string name="ui_browser_switch_grid_cd">Switch to cover grid view</string>
+    <string name="ui_browser_switch_list_cd">Switch to list view</string>
     <string name="ui_browser_search_placeholder">Search file names</string>
     <string name="ui_browser_load_failed_detail">Load failed: %1$s</string>
     <string name="ui_search_status_searching">Searching… Scanned %1$d items, found %2$d</string>
@@ -239,6 +242,13 @@
     <string name="ui_settings_dynamic_color_title">System dynamic color</string>
     <string name="ui_settings_dynamic_color_subtitle">Match system wallpaper colors (Android 12+)</string>
     <string name="ui_settings_startup_home">Startup home</string>
+    <string name="ui_settings_record_history_title">Record watch history</string>
+    <string name="ui_settings_record_history_subtitle">When off, hides Continue Watching and stops saving new playback progress, thumbnails, and extension match history</string>
+    <string name="ui_settings_disable_history_dialog_title">Turn off watch history?</string>
+    <string name="ui_settings_disable_history_dialog_message">You have existing Continue Watching records. You can keep them hidden or clear them now.</string>
+    <string name="ui_settings_disable_history_keep_btn">Turn off only</string>
+    <string name="ui_settings_disable_history_clear_btn">Turn off &amp; clear</string>
+    <string name="ui_settings_disable_history_cleared_toast">Watch history disabled and existing records cleared</string>
     <string name="ui_settings_end_behavior">On playback end</string>
     <string name="ui_settings_auto_landscape_title">Auto-landscape for wide videos</string>
     <string name="ui_settings_auto_landscape_subtitle">Automatically enter landscape for wide videos in pure edition or when comments are disabled</string>
@@ -330,6 +340,8 @@
     <string name="ui_storage_bucket_temp_subtitle">Temporary buffers, subtitles, and frame captures</string>
     <string name="ui_storage_bucket_logs_title">Diagnostic log files</string>
     <string name="ui_storage_bucket_logs_subtitle">Local troubleshooting logs</string>
+    <string name="ui_storage_bucket_folder_covers_title">Folder cover cache</string>
+    <string name="ui_storage_bucket_folder_covers_subtitle">Cached folder thumbnails for grid view</string>
     <string name="ui_storage_bucket_thumbs_title">Continue Watching thumbnails</string>
     <string name="ui_storage_bucket_thumbs_subtitle">History cover frames (recaptured on next playback)</string>
     <string name="ui_storage_bucket_fonts_title">Imported subtitle fonts</string>

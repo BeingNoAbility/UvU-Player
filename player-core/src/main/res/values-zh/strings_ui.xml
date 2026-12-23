@@ -77,6 +77,9 @@
     <string name="ui_browser_unpin_folder_cd">取消收藏当前目录</string>
     <string name="ui_browser_remove_stale_pin">移除失效收藏</string>
     <string name="ui_browser_tv_right_jump_hint">%1$s · 按右键快速跳转</string>
+    <string name="ui_browser_tv_menu_jump_hint">%1$s · 按菜单键快速跳转</string>
+    <string name="ui_browser_switch_grid_cd">切换为封面大格视图</string>
+    <string name="ui_browser_switch_list_cd">切换为列表视图</string>
     <string name="ui_browser_search_placeholder">搜索文件名</string>
     <string name="ui_browser_load_failed_detail">加载失败：%1$s</string>
     <string name="ui_search_status_searching">搜索中… 已扫 %1$d 项，找到 %2$d 个</string>
@@ -239,6 +242,13 @@
     <string name="ui_settings_dynamic_color_title">系统动态取色</string>
     <string name="ui_settings_dynamic_color_subtitle">跟随系统壁纸主题色（Android 12+）</string>
     <string name="ui_settings_startup_home">启动首页</string>
+    <string name="ui_settings_record_history_title">记录观看历史</string>
+    <string name="ui_settings_record_history_subtitle">关闭后隐藏「继续观看」页签，并停止记录新播放进度、续播截图与扩展匹配历史</string>
+    <string name="ui_settings_disable_history_dialog_title">关闭观看历史记录？</string>
+    <string name="ui_settings_disable_history_dialog_message">当前已有「继续观看」记录，您可以仅隐藏保留或同时清空已有历史。</string>
+    <string name="ui_settings_disable_history_keep_btn">仅关闭</string>
+    <string name="ui_settings_disable_history_clear_btn">关闭并清空</string>
+    <string name="ui_settings_disable_history_cleared_toast">已关闭观看历史并清空现有记录</string>
     <string name="ui_settings_end_behavior">播完行为</string>
     <string name="ui_settings_auto_landscape_title">横屏视频自动横屏</string>
     <string name="ui_settings_auto_landscape_subtitle">纯净版或关闭评论功能时，播放横屏视频自动切入横屏</string>
@@ -329,6 +339,8 @@
     <string name="ui_storage_bucket_temp_subtitle">临时缓冲、字幕与截帧文件</string>
     <string name="ui_storage_bucket_logs_title">诊断日志文件</string>
     <string name="ui_storage_bucket_logs_subtitle">本地排障日志</string>
+    <string name="ui_storage_bucket_folder_covers_title">目录封面缓存</string>
+    <string name="ui_storage_bucket_folder_covers_subtitle">封面大格模式自动缓存的目录封面图</string>
     <string name="ui_storage_bucket_thumbs_title">继续观看缩略图</string>
     <string name="ui_storage_bucket_thumbs_subtitle">历史记录封面图（清理后下次播放重新截取）</string>
     <string name="ui_storage_bucket_fonts_title">已导入字幕字体</string>

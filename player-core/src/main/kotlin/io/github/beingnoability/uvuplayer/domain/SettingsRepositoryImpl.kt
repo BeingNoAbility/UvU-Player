@@ -188,6 +188,8 @@ class SettingsRepositoryImpl(
             autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
             dynamicColor = readBoolean("dynamicColor", true),
             themeMode = ThemeMode.fromStored(readString("themeMode", null), defaultThemeMode),
+            recordPlaybackHistory = readBoolean("recordPlaybackHistory", true),
+            browserGridMode = readBoolean("browserGridMode", false),
             startupHome = StartupHome.fromStored(readString("startupHome", StartupHome.MEDIA_SOURCE.name)),
             enableLogs = readBoolean("enableLogs", false),
             logLevel = readString("logLevel", "info") ?: "info",
@@ -232,6 +234,8 @@ class SettingsRepositoryImpl(
         putBoolean("autoLandscapeForWideVideo", s.autoLandscapeForWideVideo)
         putBoolean("dynamicColor", s.dynamicColor)
         putString("themeMode", s.themeMode.name)
+        putBoolean("recordPlaybackHistory", s.recordPlaybackHistory)
+        putBoolean("browserGridMode", s.browserGridMode)
         putString("startupHome", s.startupHome.name)
         putBoolean("enableLogs", s.enableLogs)
         putString("logLevel", s.logLevel)

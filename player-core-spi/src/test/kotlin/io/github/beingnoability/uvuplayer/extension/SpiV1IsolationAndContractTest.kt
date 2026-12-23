@@ -273,7 +273,8 @@ class SpiV1IsolationAndContractTest {
             "logicalPath": "${media.logicalPath}",
             "siblingFileNames": ["ep01.mkv", "ep02.mkv"],
             "mediaWindowMaxBytes": $MEDIA_WINDOW_MAX_BYTES,
-            "supportsSidecarFile": true
+            "supportsSidecarFile": true,
+            "persistHistory": ${media.persistHistory}
           },
           "playerExtension": {
             "id": "org.example.extension",

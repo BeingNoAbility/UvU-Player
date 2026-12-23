@@ -117,7 +117,6 @@
     <string name="dm_settings_enable_title">Enable Danmaku</string>
     <string name="dm_settings_enable_subtitle">Auto-match danmaku from enabled sources and local sidecar files</string>
     <string name="dm_settings_default_show">Show Danmaku by Default</string>
-    <string name="dm_settings_auto_manual">Prompt Manual Match on Failure</string>
     <string name="dm_settings_show_toast">Show Match Method Toast</string>
     <string name="dm_settings_style_title">Appearance &amp; Filters</string>
     <string name="dm_settings_style_summary">Opacity · Merge duplicates · Bold · Keywords · Stroke · Max count</string>
@@ -156,4 +155,7 @@
     <string name="dm_settings_proxy_saved">Danmaku proxy enabled: %1$s</string>
     <string name="dm_secret_show">Show</string>
     <string name="dm_secret_hide">Hide</string>
+    <string name="dm_status_low_confidence">Skipped low-confidence match · Tap a suggestion or match manually</string>
+    <string name="dm_toast_low_confidence">Skipped low-confidence danmaku match; open Danmaku Settings to pick</string>
+    <string name="dm_quick_suggested_label">Possible matches (tap to bind)</string>
 </resources>

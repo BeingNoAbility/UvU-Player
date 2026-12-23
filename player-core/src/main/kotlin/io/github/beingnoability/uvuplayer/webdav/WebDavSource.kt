@@ -86,6 +86,21 @@ class WebDavSource(
 
     override suspend fun deleteFile(path: String): Boolean = client.delete(path)
 
+    override suspend fun loadFolderCover(
+        folderPath: String,
+        candidateNames: List<String>,
+        maxBytes: Int,
+    ): ByteArray? {
+        if (candidateNames.isEmpty() || maxBytes <= 0) return null
+        val trimmedBase = folderPath.trimEnd('/')
+        for (cand in candidateNames) {
+            val childPath = if (trimmedBase.isEmpty()) "/$cand" else "$trimmedBase/$cand"
+            val bytes = client.fetchBytesBounded(childPath, maxBytes)
+            if (bytes != null) return bytes
+        }
+        return null
+    }
+
     override fun close() {
         // 共享 HttpClient，不在此关闭
     }

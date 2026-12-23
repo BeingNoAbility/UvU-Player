@@ -188,7 +188,8 @@ internal fun resolvePlayerPresentation(
     isPortraitOrientation: Boolean,
     isTv: Boolean,
     isInPipMode: Boolean = false,
-): PlayerPresentation = if (!isTv && !isInPipMode && hasPortraitCompanion && !fullscreenRequested && isPortraitOrientation) {
+    isVerticalVideo: Boolean = false,
+): PlayerPresentation = if (!isTv && !isInPipMode && !isVerticalVideo && hasPortraitCompanion && !fullscreenRequested && isPortraitOrientation) {
     PlayerPresentation.PORTRAIT_COMPANION
 } else {
     PlayerPresentation.FULLSCREEN
@@ -203,10 +204,11 @@ internal fun shouldBlockPlayerGesture(
     topDeadZone: Float,
     bottomDeadZone: Float,
 ): Boolean {
+    // 竖屏全屏（如 9:16 竖屏视频铺满全屏）同样需要顶/底系统栏手势死区防与下拉通知栏/返回手势打架；
+    // 竖屏伴随态（PORTRAIT_COMPANION）已由 presentation != FULLSCREEN 放行。
     if (
         presentation != PlayerPresentation.FULLSCREEN ||
         intent != PlayerGestureIntent.VERTICAL_DRAG ||
-        isPortraitOrientation ||
         height <= 0f
     ) return false
     return downY < topDeadZone || downY > height - bottomDeadZone

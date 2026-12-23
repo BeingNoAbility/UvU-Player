@@ -30,6 +30,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuManualMatchMode
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchContext
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchHit
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOutcome
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceError
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
@@ -41,8 +42,10 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.android.ui.DanmakuSettings
 import io.github.beingnoability.uvuplayer.ext.danmaku.canWriteFolderDanmakuBinding
 import io.github.beingnoability.uvuplayer.ext.danmaku.shouldUseFolderDanmakuBinding
 import io.github.beingnoability.uvuplayer.ext.identity.EpisodeNumberExtractor
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
+import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.identity.buildScopedFolderCacheKey
 import io.github.beingnoability.uvuplayer.ext.identity.resolveMediaSourceScope
 import io.github.beingnoability.uvuplayer.ext.runtime.MediaFingerprintResult
@@ -89,6 +92,7 @@ sealed interface DanmakuUiMatchStatus {
     ) : DanmakuUiMatchStatus
 
     data object ClearedByUser : DanmakuUiMatchStatus
+    data class LowConfidence(val candidateCount: Int) : DanmakuUiMatchStatus
     data object NoMatch : DanmakuUiMatchStatus
     data class NetworkError(val detail: String) : DanmakuUiMatchStatus
     data class RateLimited(val retryAfterSec: Long?) : DanmakuUiMatchStatus
@@ -253,9 +257,27 @@ internal class DanmakuSessionController(
         normalizedParentDir = currentSignals.normalizedParentDir,
     )
 
+    internal data class SuggestedDanmakuCandidates(
+        val sourceId: String,
+        val series: List<DanmakuSeriesCandidate> = emptyList(),
+        val items: List<DanmakuItemCandidate> = emptyList(),
+    ) {
+        val isNotEmpty: Boolean get() = series.isNotEmpty() || items.isNotEmpty()
+        val count: Int get() = if (series.isNotEmpty()) series.size else items.size
+    }
+
+    private data class SingleSourceAttempt(
+        val hit: DanmakuMatchHit? = null,
+        val items: List<DanmakuItem> = emptyList(),
+        val suggested: SuggestedDanmakuCandidates? = null,
+        val error: DanmakuSourceError? = null,
+    )
+
     var entries by mutableStateOf<List<DanmakuItem>>(emptyList())
         private set
     var matchStatus by mutableStateOf<DanmakuUiMatchStatus>(DanmakuUiMatchStatus.Idle)
+        private set
+    var suggestedCandidates by mutableStateOf<SuggestedDanmakuCandidates?>(null)
         private set
     var activeConfig by mutableStateOf(settingsStore.state.value.toDanmakuConfig(isTv = session.isTvDevice))
         private set
@@ -268,6 +290,7 @@ internal class DanmakuSessionController(
     private var activeSettings = settingsStore.state.value
     private var showQuickSettings by mutableStateOf(false)
     private var showManualMatch by mutableStateOf(false)
+    private var pendingManualSeries by mutableStateOf<DanmakuSeriesCandidate?>(null)
     private var matchEpoch = 0L
     private var manualEpoch = 0L
     private var hintRescueDone = false
@@ -350,6 +373,7 @@ internal class DanmakuSessionController(
         if (!settings.featureEnabled) {
             activeSourceJob?.cancel()
             entries = emptyList()
+            suggestedCandidates = null
             matchStatus = DanmakuUiMatchStatus.Idle
         }
         syncControlActions()
@@ -429,16 +453,18 @@ internal class DanmakuSessionController(
         activeSourceJob?.cancel()
         if (!activeSettings.featureEnabled) return
 
-        // 0. 域级 MANUAL_EMPTY 哨兵短路（阻断全部回落源复活）
-        if (preferredSourceId == null) {
+        // 0. 域级 MANUAL_EMPTY 哨兵短路（阻断全部回落源复活；无痕态 persistHistory=false 彻底隔离持久化读盘）
+        if (preferredSourceId == null && session.media.persistHistory) {
             val emptyLocked = withContext(ioDispatcher) { bindingStore.isDomainExplicitlyEmpty(mediaCacheKey) }
             if (emptyLocked) {
                 if (matchEpoch == runEpoch) {
                     entries = emptyList()
+                    suggestedCandidates = null
                     officialShiftSec = 0.0
                     sessionTimeOffsetSec = 0.0
                     activeConfig = activeConfig.copy(timeOffsetSec = 0.0)
                     matchStatus = DanmakuUiMatchStatus.ClearedByUser
+                    syncControlActions()
                 }
                 return
             }
@@ -450,35 +476,53 @@ internal class DanmakuSessionController(
             sourceRegistry.enabledSourcesOrdered(activeSettings)
         }
         if (orderedSources.isEmpty()) {
-            if (matchEpoch == runEpoch) matchStatus = DanmakuUiMatchStatus.Idle
+            if (matchEpoch == runEpoch) {
+                suggestedCandidates = null
+                matchStatus = DanmakuUiMatchStatus.Idle
+                syncControlActions()
+            }
             return
         }
 
+        suggestedCandidates = null
         matchStatus = DanmakuUiMatchStatus.Matching
+        syncControlActions()
         val matchCtx = buildMatchContext()
         var lastError: DanmakuSourceError? = null
+        var bestSuggested: SuggestedDanmakuCandidates? = null
 
         val job = scope.launch(ioDispatcher) {
             for (source in orderedSources) {
                 if (matchEpoch != runEpoch) return@launch
                 if (!source.isConfigured) continue
-                val outcome = tryMatchSingleSource(source, matchCtx)
+                val attempt = tryMatchSingleSource(source, matchCtx)
                 if (matchEpoch != runEpoch) return@launch
-                if (outcome != null) {
-                    val (hit, items) = outcome
-                    applyHitOnMain(source, hit, items, runEpoch, showToast = activeSettings.showMatchToast)
-                    publishHintsAsync(source, hit)
+                if (attempt.hit != null) {
+                    applyHitOnMain(source, attempt.hit, attempt.items, runEpoch, showToast = activeSettings.showMatchToast)
+                    publishHintsAsync(source, attempt.hit)
                     return@launch
                 } else {
-                    lastError = lastSingleSourceError ?: lastError
+                    if (bestSuggested == null && attempt.suggested != null) {
+                        bestSuggested = attempt.suggested
+                    }
+                    if (attempt.error != null) {
+                        lastError = attempt.error
+                    }
                 }
             }
             withContext(mainDispatcher) {
                 if (matchEpoch != runEpoch || isManuallyCleared) return@withContext
-                matchStatus = lastError?.toUiStatus() ?: DanmakuUiMatchStatus.NoMatch
-                activeSourceId = orderedSources.firstOrNull { it.sourceId != LOCAL_DANMAKU_SOURCE_ID }?.sourceId
+                suggestedCandidates = bestSuggested
+                matchStatus = when {
+                    lastError != null -> lastError.toUiStatus()
+                    bestSuggested != null -> DanmakuUiMatchStatus.LowConfidence(bestSuggested.count)
+                    else -> DanmakuUiMatchStatus.NoMatch
+                }
+                activeSourceId = bestSuggested?.sourceId
+                    ?: orderedSources.firstOrNull { it.sourceId != LOCAL_DANMAKU_SOURCE_ID }?.sourceId
                     ?: orderedSources.firstOrNull()?.sourceId
-                emitUnmatchedFeedback(lastError, allowAutoPrompt)
+                syncControlActions()
+                emitUnmatchedFeedback(lastError, hasLowConfidenceCandidates = bestSuggested != null)
             }
         }
         activeSourceJob = job
@@ -491,58 +535,56 @@ internal class DanmakuSessionController(
         }
     }
 
-    @Volatile
-    private var lastSingleSourceError: DanmakuSourceError? = null
-
     private suspend fun tryMatchSingleSource(
         source: DanmakuSource,
         matchCtx: DanmakuMatchContext,
-    ): Pair<DanmakuMatchHit, List<DanmakuItem>>? {
-        lastSingleSourceError = null
+    ): SingleSourceAttempt {
         val bag = session.media.metadataBag
+        var singleError: DanmakuSourceError? = null
 
-        // 1. 单源单集绑定缓存
-        val cached = bindingStore.loadEpisode(source.sourceId, mediaCacheKey)
+        // 1. 单源单集绑定缓存（无痕态跳过读盘）
+        val cached = if (session.media.persistHistory) bindingStore.loadEpisode(source.sourceId, mediaCacheKey) else null
         if (cached != null && !cached.explicitlyEmpty && cached.itemId.isNotBlank() && (cached.manual || !bag.hasStructuredIdentifiers)) {
             val fetchedRes = runSuspendCatching { source.fetchDanmaku(cached.itemId) }.getOrElse { Result.failure(it) }
             val items = fetchedRes.getOrNull()
             if (!items.isNullOrEmpty()) {
                 val originKind = runCatching { MatchOriginKind.valueOf(cached.originKind) }.getOrDefault(MatchOriginKind.FOLDER_CACHE)
-                return DanmakuMatchHit(
+                val cachedHit = DanmakuMatchHit(
                     sourceId = source.sourceId,
                     itemId = cached.itemId,
                     seriesId = cached.seriesId.takeIf { it.isNotBlank() },
                     seriesTitle = cached.seriesTitle,
                     itemTitle = cached.itemTitle,
                     origin = io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin(originKind),
-                ) to items
+                )
+                return SingleSourceAttempt(hit = cachedHit, items = items)
             } else if (fetchedRes.isFailure) {
                 val err = source.classifyError(fetchedRes.exceptionOrNull())
-                lastSingleSourceError = err
+                singleError = err
                 if (err is DanmakuSourceError.RateLimited || err is DanmakuSourceError.AuthFailed) {
-                    return null
+                    return SingleSourceAttempt(error = err)
                 }
             }
         }
 
-        // 2. 单源目录绑定传播
-        if (source.capabilities.supportsFolderPropagation && !bag.hasStructuredIdentifiers && !folderCacheKey.isNullOrBlank()) {
+        // 2. 单源目录绑定传播（无痕态跳过读盘）
+        if (session.media.persistHistory && source.capabilities.supportsFolderPropagation && !bag.hasStructuredIdentifiers && !folderCacheKey.isNullOrBlank()) {
             val folderBinding = bindingStore.loadFolder(source.sourceId, folderCacheKey)
             if (folderBinding != null && shouldUseFolderDanmakuBinding(folderBinding, matchCtx.signals)) {
                 val folderOutcome = runSuspendCatching { source.matchFromFolderBinding(folderBinding, matchCtx) }.getOrNull()
                 val hit = folderOutcome?.hit
-                if (hit != null) {
+                if (hit != null && !hit.ambiguous && hit.confidence != MatchConfidence.LOW) {
                     val items = hit.preloadedItems ?: source.fetchDanmaku(hit.itemId).getOrNull()
                     if (!items.isNullOrEmpty()) {
                         persistAutoHit(source, hit, matchCtx)
-                        return hit to items
+                        return SingleSourceAttempt(hit = hit, items = items)
                     }
                 } else if (folderOutcome?.error != null) {
-                    lastSingleSourceError = folderOutcome.error
+                    singleError = folderOutcome.error
                     if (folderOutcome.error is DanmakuSourceError.RateLimited ||
                         folderOutcome.error is DanmakuSourceError.AuthFailed
                     ) {
-                        return null
+                        return SingleSourceAttempt(error = folderOutcome.error)
                     }
                 }
             }
@@ -552,27 +594,62 @@ internal class DanmakuSessionController(
         val autoOutcome = runSuspendCatching { source.autoMatch(matchCtx) }
             .getOrElse { DanmakuMatchOutcome(error = source.classifyError(it)) }
         if (autoOutcome.error != null) {
-            lastSingleSourceError = autoOutcome.error
+            singleError = autoOutcome.error
         }
-        val hit = autoOutcome.hit ?: return null
+        val explicitSuggested = SuggestedDanmakuCandidates(
+            sourceId = source.sourceId,
+            series = autoOutcome.suggestedCandidates,
+            items = autoOutcome.suggestedItems,
+        ).takeIf { it.isNotEmpty }
+
+        val hit = autoOutcome.hit
+        if (autoOutcome.lowConfidenceSkipped || hit == null || hit.ambiguous || hit.confidence == MatchConfidence.LOW) {
+            // 低置信度/歧义按会话未命中静音：不拉弹幕、不落盘、不广播 SessionSignalBus、不写 MANUAL_EMPTY，继续尝试 FALLBACK_CHAIN 下一源
+            val suggested = explicitSuggested ?: hit?.let { h ->
+                when {
+                    !h.seriesId.isNullOrBlank() -> SuggestedDanmakuCandidates(
+                        sourceId = source.sourceId,
+                        series = listOf(
+                            DanmakuSeriesCandidate(
+                                seriesId = h.seriesId!!,
+                                title = h.seriesTitle.ifBlank { h.itemTitle },
+                            ),
+                        ),
+                    )
+                    h.itemId.isNotBlank() -> SuggestedDanmakuCandidates(
+                        sourceId = source.sourceId,
+                        items = listOf(
+                            DanmakuItemCandidate(
+                                itemId = h.itemId,
+                                seriesId = h.seriesId,
+                                seriesTitle = h.seriesTitle,
+                                title = h.itemTitle.ifBlank { h.seriesTitle },
+                            ),
+                        ),
+                    )
+                    else -> null
+                }
+            }
+            return SingleSourceAttempt(suggested = suggested, error = singleError)
+        }
+
         val items = if (hit.preloadedItems != null) {
             hit.preloadedItems!!
         } else {
             val fetchRes = runSuspendCatching { source.fetchDanmaku(hit.itemId) }.getOrElse { Result.failure(it) }
             if (fetchRes.isFailure) {
-                lastSingleSourceError = source.classifyError(fetchRes.exceptionOrNull())
-                return null
+                return SingleSourceAttempt(error = source.classifyError(fetchRes.exceptionOrNull()))
             }
             fetchRes.getOrDefault(emptyList())
         }
         if (hit.origin.kind != MatchOriginKind.LOCAL_SIDECAR) {
             persistAutoHit(source, hit, matchCtx)
         }
-        return hit to items
+        return SingleSourceAttempt(hit = hit, items = items)
     }
 
     private suspend fun persistAutoHit(source: DanmakuSource, hit: DanmakuMatchHit, ctx: DanmakuMatchContext) {
-        if (hit.ambiguous || hit.itemId.isBlank()) return
+        if (!session.media.persistHistory || hit.ambiguous || hit.confidence == MatchConfidence.LOW || hit.itemId.isBlank()) return
         val ttl = DanmakuBindingStore.DEFAULT_AUTO_TTL_MS
         bindingStore.saveEpisode(
             sourceId = source.sourceId,
@@ -624,6 +701,7 @@ internal class DanmakuSessionController(
                 runSuspendCatching { source.matchFromHints(matchCtx) }.getOrNull()
             } ?: continue
             val hit = outcome.hit ?: continue
+            if (outcome.lowConfidenceSkipped || hit.ambiguous || hit.confidence == MatchConfidence.LOW) continue
             val items = hit.preloadedItems ?: withContext(ioDispatcher) {
                 runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
             }
@@ -644,6 +722,7 @@ internal class DanmakuSessionController(
         if (matchEpoch != expectedEpoch) return@withContext
         activeSourceId = source.sourceId
         entries = items
+        suggestedCandidates = null
         if (source.capabilities.supportsOfficialShift && hit.shiftSec != 0) {
             officialShiftSec = hit.shiftSec.toDouble().coerceIn(-60.0, 60.0)
             sessionTimeOffsetSec = officialShiftSec
@@ -660,6 +739,7 @@ internal class DanmakuSessionController(
             itemTitle = hit.itemTitle,
             count = items.size,
         )
+        syncControlActions()
         if (showToast) {
             val msg = when (hit.origin.kind) {
                 MatchOriginKind.LOCAL_SIDECAR -> session.context.localizedStringOrFallback(
@@ -695,7 +775,7 @@ internal class DanmakuSessionController(
         }
     }
 
-    private fun emitUnmatchedFeedback(error: DanmakuSourceError?, allowAutoPrompt: Boolean) {
+    private fun emitUnmatchedFeedback(error: DanmakuSourceError?, hasLowConfidenceCandidates: Boolean) {
         val ctx = session.context
         if (activeSettings.showMatchToast) {
             when (error) {
@@ -712,25 +792,73 @@ internal class DanmakuSessionController(
                     ctx.localizedStringOrFallback(R.string.dm_toast_network_error, "Danmaku network error."),
                 )
                 null -> session.showToast(
-                    ctx.localizedStringOrFallback(R.string.dm_toast_no_match, "No danmaku matched automatically"),
+                    if (hasLowConfidenceCandidates) {
+                        ctx.localizedStringOrFallback(
+                            R.string.dm_toast_low_confidence,
+                            "Low-confidence danmaku match skipped; pick in Danmaku Settings",
+                        )
+                    } else {
+                        ctx.localizedStringOrFallback(R.string.dm_toast_no_match, "No danmaku matched automatically")
+                    },
                 )
             }
         }
-        if (error == null &&
-            allowAutoPrompt &&
-            activeSettings.autoManualMatch &&
-            !session.isTvDevice &&
-            !session.media.metadataBag.hasStructuredIdentifiers &&
-            manualCapableSources().isNotEmpty()
-        ) {
-            setManualMatchVisible(true)
+    }
+
+    /** 点选内联疑似番剧候选：按当前集号直接拉取并绑定，无法唯一映射集号时平滑展开手动弹窗第 2 步选集。 */
+    fun bindSuggestedSeries(series: DanmakuSeriesCandidate) {
+        val sourceId = suggestedCandidates?.sourceId ?: activeSourceId ?: return
+        val source = sourceRegistry.find(sourceId)?.source ?: return
+        val reqEpoch = matchEpoch
+        setQuickSettingsVisible(false)
+        scope.launch {
+            val itemsRes = withContext(ioDispatcher) {
+                runSuspendCatching { source.listSeriesItems(series.seriesId) }.getOrElse { Result.failure(it) }
+            }
+            if (matchEpoch != reqEpoch) return@launch
+            val items = itemsRes.getOrNull().orEmpty()
+            val sig = currentSignals
+            val localEp = if (sig.isSpecial || sig.episodeDecimalHint != null) {
+                null
+            } else {
+                session.media.metadataBag.episodeNumber?.takeIf { it > 0 }
+                    ?: sig.episodeHint?.takeIf { it > 0 }
+                    ?: EpisodeNumberExtractor.extractEpisode(cleanedFileName)?.takeIf { it > 0 }
+            }
+            val exactMatches = if (localEp != null) {
+                items.filter { it.episodeNumber?.trim()?.toIntOrNull() == localEp }
+            } else {
+                emptyList()
+            }
+            val autoTarget = when {
+                exactMatches.size == 1 -> exactMatches.first()
+                items.size == 1 && !sig.isSpecial -> items.first()
+                else -> null
+            }
+            if (autoTarget != null) {
+                applyManualSelection(source, autoTarget)
+            } else {
+                activeSourceId = source.sourceId
+                pendingManualSeries = series
+                setManualMatchVisible(true)
+            }
         }
+    }
+
+    /** 点选内联疑似单集条目候选：直接绑定。 */
+    fun bindSuggestedItem(candidate: DanmakuItemCandidate) {
+        val sourceId = suggestedCandidates?.sourceId ?: activeSourceId ?: return
+        val source = sourceRegistry.find(sourceId)?.source ?: return
+        setQuickSettingsVisible(false)
+        scope.launch { applyManualSelection(source, candidate) }
     }
 
     /** 一键切源：取消上一任务并按所选源执行匹配/加载（清除域级置空锁）。 */
     fun switchSource(sourceId: String) {
         scope.launch {
-            withContext(ioDispatcher) { bindingStore.clearDomainExplicitEmpty(mediaCacheKey) }
+            if (session.media.persistHistory) {
+                withContext(ioDispatcher) { bindingStore.clearDomainExplicitEmpty(mediaCacheKey) }
+            }
             runFallbackChainLocked(preferredSourceId = sourceId, allowAutoPrompt = false)
         }
     }
@@ -756,6 +884,8 @@ internal class DanmakuSessionController(
         val fetched = fetchRes.getOrDefault(emptyList())
         activeSourceId = source.sourceId
         entries = fetched
+        suggestedCandidates = null
+        pendingManualSeries = null
         officialShiftSec = 0.0
         val srcLabel = sourceName(source)
         matchStatus = DanmakuUiMatchStatus.Matched(
@@ -766,50 +896,69 @@ internal class DanmakuSessionController(
             itemTitle = candidate.title,
             count = fetched.size,
         )
+        syncControlActions()
         val sig = currentSignals
         val pickedNum = candidate.episodeNumber?.trim()?.toIntOrNull()?.takeIf { it > 0 }
         val localNum = session.media.metadataBag.episodeNumber?.takeIf { it > 0 }
             ?: sig.episodeHint?.takeIf { it > 0 }
             ?: EpisodeNumberExtractor.extractEpisode(cleanedFileName)?.takeIf { it > 0 }
 
-        withContext(ioDispatcher) {
-            bindingStore.saveEpisode(
-                sourceId = source.sourceId,
-                mediaCacheKey = mediaCacheKey,
-                binding = DanmakuEpisodeBinding(
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.saveEpisode(
                     sourceId = source.sourceId,
-                    itemId = candidate.itemId,
-                    seriesId = candidate.seriesId.orEmpty(),
-                    seriesTitle = candidate.seriesTitle,
-                    itemTitle = candidate.title,
-                    originKind = MatchOriginKind.MANUAL.name,
-                    updatedAtMs = System.currentTimeMillis(),
-                    manual = true,
-                    explicitlyEmpty = false,
-                ),
-                mediaKeyForIndex = session.media.mediaKey,
-                folderCacheKeyForIndex = folderCacheKey,
-            )
-            if (source.capabilities.supportsFolderPropagation &&
-                !candidate.seriesId.isNullOrBlank() &&
-                canWriteFolderDanmakuBinding(folderCacheKey, sig, pickedNum, localNum)
-            ) {
-                bindingStore.saveFolder(
-                    sourceId = source.sourceId,
-                    folderCacheKey = folderCacheKey!!,
-                    binding = DanmakuFolderBinding(
+                    mediaCacheKey = mediaCacheKey,
+                    binding = DanmakuEpisodeBinding(
                         sourceId = source.sourceId,
-                        seriesId = candidate.seriesId!!,
+                        itemId = candidate.itemId,
+                        seriesId = candidate.seriesId.orEmpty(),
                         seriesTitle = candidate.seriesTitle,
-                        episodeOffset = localNum!! - pickedNum!!,
-                        mediaForm = sig.mediaFormHint.name,
-                        sampleFileTitle = MediaIdentityParser.parse(sig.fileName).seriesRoot,
+                        itemTitle = candidate.title,
+                        originKind = MatchOriginKind.MANUAL.name,
                         updatedAtMs = System.currentTimeMillis(),
                         manual = true,
+                        explicitlyEmpty = false,
                     ),
+                    mediaKeyForIndex = session.media.mediaKey,
+                    folderCacheKeyForIndex = folderCacheKey,
                 )
+                if (source.capabilities.supportsFolderPropagation &&
+                    !candidate.seriesId.isNullOrBlank() &&
+                    canWriteFolderDanmakuBinding(folderCacheKey, sig, pickedNum, localNum)
+                ) {
+                    bindingStore.saveFolder(
+                        sourceId = source.sourceId,
+                        folderCacheKey = folderCacheKey!!,
+                        binding = DanmakuFolderBinding(
+                            sourceId = source.sourceId,
+                            seriesId = candidate.seriesId!!,
+                            seriesTitle = candidate.seriesTitle,
+                            episodeOffset = localNum!! - pickedNum!!,
+                            mediaForm = sig.mediaFormHint.name,
+                            sampleFileTitle = MediaIdentityParser.parse(sig.fileName).seriesRoot,
+                            updatedAtMs = System.currentTimeMillis(),
+                            manual = true,
+                        ),
+                    )
+                }
             }
         }
+        val manualHints = buildMap {
+            val title = candidate.seriesTitle.ifBlank { candidate.title }.trim()
+            if (title.isNotEmpty()) put(StandardHintKeys.SERIES_TITLE, title)
+        }
+        publishHintsAsync(
+            source,
+            DanmakuMatchHit(
+                sourceId = source.sourceId,
+                itemId = candidate.itemId,
+                seriesId = candidate.seriesId,
+                seriesTitle = candidate.seriesTitle,
+                itemTitle = candidate.title,
+                origin = io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin(MatchOriginKind.MANUAL),
+                publishedHints = manualHints,
+            ),
+        )
         session.showToast(
             session.context.localizedStringOrFallback(
                 R.string.dm_toast_manual_matched,
@@ -828,9 +977,12 @@ internal class DanmakuSessionController(
             }
             if (matchEpoch != reqEpoch) return@launch
             if (parsed.isNotEmpty()) {
-                withContext(ioDispatcher) { bindingStore.clearDomainExplicitEmpty(mediaCacheKey) }
+                if (session.media.persistHistory) {
+                    withContext(ioDispatcher) { bindingStore.clearDomainExplicitEmpty(mediaCacheKey) }
+                }
                 activeSourceId = LOCAL_DANMAKU_SOURCE_ID
                 entries = parsed
+                suggestedCandidates = null
                 matchStatus = DanmakuUiMatchStatus.Matched(
                     sourceId = LOCAL_DANMAKU_SOURCE_ID,
                     sourceDisplayName = sourceName(sourceRegistry.localSource),
@@ -839,6 +991,7 @@ internal class DanmakuSessionController(
                     itemTitle = "",
                     count = parsed.size,
                 )
+                syncControlActions()
                 session.showToast(
                     session.context.localizedStringOrFallback(
                         R.string.dm_toast_local_loaded,
@@ -859,16 +1012,21 @@ internal class DanmakuSessionController(
         val reqEpoch = ++matchEpoch
         manualEpoch++
         activeSourceJob?.cancel()
-        withContext(ioDispatcher) {
-            bindingStore.saveDomainExplicitEmpty(mediaCacheKey, mediaKeyForIndex = session.media.mediaKey)
-            folderCacheKey?.let { bindingStore.clearAllAutoFoldersForKey(it) }
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.saveDomainExplicitEmpty(mediaCacheKey, mediaKeyForIndex = session.media.mediaKey)
+                folderCacheKey?.let { bindingStore.clearAllAutoFoldersForKey(it) }
+            }
         }
         if (matchEpoch != reqEpoch) return
         entries = emptyList()
+        suggestedCandidates = null
+        pendingManualSeries = null
         officialShiftSec = 0.0
         sessionTimeOffsetSec = 0.0
         activeConfig = activeConfig.copy(timeOffsetSec = 0.0)
         matchStatus = DanmakuUiMatchStatus.ClearedByUser
+        syncControlActions()
         session.showToast(
             session.context.localizedStringOrFallback(R.string.dm_toast_cleared, "Set to no danmaku for this episode"),
         )
@@ -878,8 +1036,10 @@ internal class DanmakuSessionController(
     suspend fun resetManualClearAndRematch() {
         manualEpoch = 0L
         hintRescueDone = false
-        withContext(ioDispatcher) {
-            bindingStore.clearDomainExplicitEmpty(mediaCacheKey)
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.clearDomainExplicitEmpty(mediaCacheKey)
+            }
         }
         session.showToast(
             session.context.localizedStringOrFallback(R.string.dm_toast_reset_auto, "Restoring automatic danmaku match…"),
@@ -927,6 +1087,7 @@ internal class DanmakuSessionController(
 
     private fun setManualMatchVisible(visible: Boolean) {
         showManualMatch = visible
+        if (!visible) pendingManualSeries = null
         mutableHasActiveModal.value = showQuickSettings || showManualMatch
     }
 
@@ -937,6 +1098,7 @@ internal class DanmakuSessionController(
             return
         }
         val enabled = activeConfig.enabled
+        val highlightQuickSettings = matchStatus is DanmakuUiMatchStatus.LowConfidence
         mutableControlActions.value = listOf(
             ExtensionControlAction(
                 actionId = "danmaku_toggle",
@@ -962,6 +1124,7 @@ internal class DanmakuSessionController(
                 shortLabel = ctx.localizedStringOrFallback(R.string.dm_action_settings, "Danmaku Settings"),
                 icon = ExtensionActionIcon.Tune,
                 active = true,
+                highlighted = highlightQuickSettings,
                 priority = 20,
                 placement = ExtensionActionPlacement.PRIMARY,
                 onClick = { setQuickSettingsVisible(true) },
@@ -1013,6 +1176,7 @@ internal class DanmakuSessionController(
         val activeSource = activeSourceId?.let { sourceRegistry.find(it)?.source }
 
         val renderQuick: @Composable (Modifier) -> Unit = { panelMod ->
+            val currentSuggested = suggestedCandidates
             DanmakuQuickSettingsDialog(
                 config = activeConfig,
                 matchStatus = matchStatus,
@@ -1024,6 +1188,10 @@ internal class DanmakuSessionController(
                 loadedCount = entries.size,
                 isTv = session.isTvDevice,
                 isChinese = isChineseLocale(),
+                suggestedSeries = currentSuggested?.series.orEmpty(),
+                suggestedItems = currentSuggested?.items.orEmpty(),
+                onSelectSuggestedSeries = ::bindSuggestedSeries,
+                onSelectSuggestedItem = ::bindSuggestedItem,
                 modifier = panelMod,
                 onConfigChange = ::updateConfig,
                 onSelectSource = ::switchSource,
@@ -1063,15 +1231,23 @@ internal class DanmakuSessionController(
         if (showManualMatch && manualSources.isNotEmpty()) {
             val initialKeyword = currentSignals.queryCandidates.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?: MediaIdentityParser.cleanSearchKeyword(cleanedFileName)
+            val currentSuggested = suggestedCandidates
+            val preferredInitSource = currentSuggested?.sourceId?.takeIf { id -> manualSources.any { it.sourceId == id } }
+                ?: activeSourceId?.takeIf { id -> manualSources.any { it.sourceId == id } }
+                ?: manualSources.first().sourceId
             DanmakuManualMatchDialog(
                 sources = manualSources,
-                initialSourceId = activeSourceId?.takeIf { id -> manualSources.any { it.sourceId == id } } ?: manualSources.first().sourceId,
+                initialSourceId = preferredInitSource,
                 initialKeyword = initialKeyword,
                 isManuallyCleared = isManuallyCleared,
                 queryCandidates = currentSignals.queryCandidates,
                 episodeHint = session.media.metadataBag.episodeNumber ?: currentSignals.episodeHint,
                 isTv = session.isTvDevice,
                 isChinese = isChineseLocale(),
+                initialSuggestedSourceId = currentSuggested?.sourceId,
+                initialSuggestedSeries = currentSuggested?.series.orEmpty(),
+                initialSuggestedItems = currentSuggested?.items.orEmpty(),
+                initialPreselectedSeries = pendingManualSeries,
                 onConfirm = { src, cand ->
                     setManualMatchVisible(false)
                     scope.launch { applyManualSelection(src, cand) }

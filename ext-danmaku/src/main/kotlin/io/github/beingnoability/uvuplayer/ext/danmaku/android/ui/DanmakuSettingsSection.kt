@@ -112,13 +112,6 @@ internal fun DanmakuSettingsSection(
                 checked = settings.defaultShow,
                 onCheckedChange = { v -> scope.launch { settingsStore.update { it.copy(defaultShow = v) } } },
             )
-            if (!isTv) {
-                UvUSwitchRow(
-                    title = stringResource(R.string.dm_settings_auto_manual),
-                    checked = settings.autoManualMatch,
-                    onCheckedChange = { v -> scope.launch { settingsStore.update { it.copy(autoManualMatch = v) } } },
-                )
-            }
             UvUSwitchRow(
                 title = stringResource(R.string.dm_settings_show_toast),
                 checked = settings.showMatchToast,

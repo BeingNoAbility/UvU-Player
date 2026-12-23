@@ -1,6 +1,9 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
+import io.github.beingnoability.uvuplayer.domain.StartupHome
+import io.github.beingnoability.uvuplayer.ui.HomeTab
+import io.github.beingnoability.uvuplayer.ui.resolveStartupHomeTab
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -37,5 +40,13 @@ class SettingsLogicTest {
         assertEquals("日语优先", resolveAudioTrackPresetLabel(DEFAULT_AUDIO_TRACK_PATTERN))
         assertEquals("跟随文件默认", resolveAudioTrackPresetLabel(""))
         assertEquals("自定义规则", resolveAudioTrackPresetLabel("custom-track-regex"))
+    }
+
+    @Test
+    fun `resolveStartupHomeTab falls back to MEDIA_SOURCE whenever recordPlaybackHistory is disabled`() {
+        assertEquals(HomeTab.RECENT, resolveStartupHomeTab(StartupHome.RECENT, recordPlaybackHistory = true))
+        assertEquals(HomeTab.MEDIA_SOURCE, resolveStartupHomeTab(StartupHome.MEDIA_SOURCE, recordPlaybackHistory = true))
+        assertEquals(HomeTab.MEDIA_SOURCE, resolveStartupHomeTab(StartupHome.RECENT, recordPlaybackHistory = false))
+        assertEquals(HomeTab.MEDIA_SOURCE, resolveStartupHomeTab(StartupHome.MEDIA_SOURCE, recordPlaybackHistory = false))
     }
 }

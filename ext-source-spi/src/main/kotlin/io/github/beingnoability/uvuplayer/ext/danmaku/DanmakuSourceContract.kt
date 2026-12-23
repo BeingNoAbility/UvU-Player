@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.danmaku
 
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.MediaFormHint
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
@@ -182,6 +183,7 @@ data class DanmakuMatchHit(
     val shiftSec: Int = 0,
     val origin: DanmakuMatchOrigin = DanmakuMatchOrigin(MatchOriginKind.NONE),
     val ambiguous: Boolean = false,
+    val confidence: MatchConfidence = if (ambiguous) MatchConfidence.LOW else MatchConfidence.HIGH,
     val episodeOrdinal: Int? = null,
     /** 本地旁挂/直出源可直接附带已解析弹幕，消除二次读盘。 */
     val preloadedItems: List<DanmakuItem>? = null,
@@ -192,6 +194,11 @@ data class DanmakuMatchHit(
 data class DanmakuMatchOutcome(
     val hit: DanmakuMatchHit? = null,
     val error: DanmakuSourceError? = null,
+    /** 低置信静音时透传的疑似作品候选（供抽屉内联芯片与手动弹窗预填，免二次搜索）。 */
+    val suggestedCandidates: List<DanmakuSeriesCandidate> = emptyList(),
+    /** 单步条目源在低置信静音时透传的疑似分集/条目候选。 */
+    val suggestedItems: List<DanmakuItemCandidate> = emptyList(),
+    val lowConfidenceSkipped: Boolean = false,
 )
 
 /**

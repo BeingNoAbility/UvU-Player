@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.comment
 
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
@@ -178,11 +179,15 @@ data class CommentAttributionResult(
     val subjectTitle: String?,
     val origin: CommentAttributionOrigin,
     val conflict: Boolean = false,
+    val confidence: MatchConfidence = if (conflict || subjectId.isNullOrBlank()) MatchConfidence.LOW else MatchConfidence.HIGH,
     val candidates: List<CommentSubjectCandidate> = emptyList(),
     val publishedHints: Map<String, String> = emptyMap(),
 ) {
     val isExplicitlyEmpty: Boolean
         get() = origin == CommentAttributionOrigin.MANUAL_EMPTY
+
+    val isLowConfidence: Boolean
+        get() = !isExplicitlyEmpty && confidence == MatchConfidence.LOW
 }
 
 enum class CommentImageUrlDecision {

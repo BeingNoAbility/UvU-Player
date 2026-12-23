@@ -190,6 +190,67 @@ class SmbSource(
             }
         }
 
+    override suspend fun loadFolderCover(
+        folderPath: String,
+        candidateNames: List<String>,
+        maxBytes: Int,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        if (candidateNames.isEmpty() || maxBytes <= 0) return@withContext null
+        val trimmedDir = folderPath.trim('/', '\\')
+        client().use { smb ->
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) smb.abort()
+            }
+            try {
+                for (cand in candidateNames) {
+                    currentCoroutineContext().ensureActive()
+                    val childPath = if (trimmedDir.isEmpty()) cand else "$trimmedDir/$cand"
+                    val bytes = readSmbBytesBounded(smb, childPath, maxBytes)
+                    if (bytes != null) return@withContext bytes
+                }
+                null
+            } finally {
+                cancelHandle?.dispose()
+            }
+        }
+    }
+
+    /** 仅对明确不存在/无权限/超限返回 null；连接超时与传输异常向上抛出，避免误写入 24h 封面负缓存。 */
+    private suspend fun readSmbBytesBounded(smb: AndroidSmbClient, path: String, maxBytes: Int): ByteArray? =
+        try {
+            smb.openRead(path).use { source ->
+                if (source.size !in 1L..maxBytes.toLong()) return null
+                val out = ByteArrayOutputStream(source.size.toInt().coerceAtMost(256 * 1024))
+                val buffer = ByteArray(IO_BUFFER_BYTES)
+                var offset = 0L
+                while (offset < source.size) {
+                    currentCoroutineContext().ensureActive()
+                    val count = source.read(
+                        offset,
+                        buffer,
+                        (source.size - offset).coerceAtMost(buffer.size.toLong()).toInt(),
+                    )
+                    if (count <= 0) return null
+                    if (offset > maxBytes.toLong() - count.toLong()) return null
+                    out.write(buffer, 0, count)
+                    offset += count
+                }
+                out.toByteArray().takeIf { it.isNotEmpty() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (api: SMBApiException) {
+            if (isDefinitiveSmbMissing(api)) null else throw api
+        }
+
+    private fun isDefinitiveSmbMissing(api: SMBApiException): Boolean {
+        val st = api.status
+        return st == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND ||
+            st == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND ||
+            st == NtStatus.STATUS_NO_SUCH_FILE ||
+            st == NtStatus.STATUS_ACCESS_DENIED
+    }
+
     override fun close() = Unit
 
     private companion object {

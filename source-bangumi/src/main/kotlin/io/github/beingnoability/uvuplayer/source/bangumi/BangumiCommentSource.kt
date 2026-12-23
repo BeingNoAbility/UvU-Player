@@ -20,6 +20,7 @@ import io.github.beingnoability.uvuplayer.ext.comment.CommentSourceFactory
 import io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate
 import io.github.beingnoability.uvuplayer.ext.comment.CommentTarget
 import io.github.beingnoability.uvuplayer.ext.comment.CommentThread
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
@@ -347,19 +348,26 @@ class BangumiCommentSource(
                 folderCacheKey = context.folderCacheKey,
             ),
         )
-        val hints = buildMap {
-            raw.subjectId?.takeIf { it > 0L }?.let { put(StandardHintKeys.externalId("bangumi"), it.toString()) }
-            raw.animeTitle?.takeIf { it.isNotBlank() }?.let { put(StandardHintKeys.SERIES_TITLE, it) }
+        // 仅当条目本身歧义/低分或未命中时才判定整条低置信静音；确定性条目仅分集重号冲突（episodeConflict）时保留条目供用户选集纠偏
+        val isLowConfidence = raw.subjectConflict || raw.subjectId == null || raw.subjectId <= 0L
+        val hints = if (isLowConfidence) {
+            emptyMap()
+        } else {
+            buildMap {
+                raw.subjectId?.takeIf { it > 0L }?.let { put(StandardHintKeys.externalId("bangumi"), it.toString()) }
+                raw.animeTitle?.takeIf { it.isNotBlank() }?.let { put(StandardHintKeys.SERIES_TITLE, it) }
+            }
         }
         return CommentAttributionResult(
             sourceId = sourceId,
-            subjectId = raw.subjectId?.takeIf { it > 0L }?.toString(),
-            episodeId = raw.episodeId?.takeIf { it > 0L }?.toString(),
-            episodeSort = raw.episodeSort,
-            episodeTitle = raw.episodeTitle,
-            subjectTitle = raw.animeTitle,
+            subjectId = if (isLowConfidence) null else raw.subjectId?.takeIf { it > 0L }?.toString(),
+            episodeId = if (isLowConfidence) null else raw.episodeId?.takeIf { it > 0L }?.toString(),
+            episodeSort = if (isLowConfidence) null else raw.episodeSort,
+            episodeTitle = if (isLowConfidence) null else raw.episodeTitle,
+            subjectTitle = if (isLowConfidence) null else raw.animeTitle,
             origin = raw.source.toAttributionOrigin(),
             conflict = raw.conflict,
+            confidence = if (isLowConfidence) MatchConfidence.LOW else MatchConfidence.HIGH,
             candidates = raw.candidates.map(BangumiCandidate::toCommentCandidate),
             publishedHints = hints,
         )

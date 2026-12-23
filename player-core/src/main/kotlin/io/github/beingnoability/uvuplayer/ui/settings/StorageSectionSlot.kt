@@ -44,6 +44,7 @@ import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.DatabaseLocationStore
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.playback.UvuDatabaseProvider
+import io.github.beingnoability.uvuplayer.ui.browser.FolderCoverRepositoryProvider
 import io.github.beingnoability.uvuplayer.ui.components.UvUActionRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUAdvancedFoldout
 import io.github.beingnoability.uvuplayer.ui.components.UvUOptionPickerSheetOrDialog
@@ -168,6 +169,27 @@ fun StorageSectionSlot(
                         ),
                     )
                 }
+                add(
+                    StorageBucketUiEntry(
+                        id = "folder_covers",
+                        title = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_folder_covers_title,
+                            "Folder cover cache",
+                        ),
+                        subtitle = context.localizedStringOrFallback(
+                            R.string.ui_storage_bucket_folder_covers_subtitle,
+                            "Cached folder thumbnails for grid view",
+                        ),
+                        sizeBytes = FolderCoverRepositoryProvider.get(context).diskCacheBytes(),
+                        includeInClearAll = true,
+                        requiresConfirm = false,
+                        clearAction = {
+                            withContext(Dispatchers.IO) {
+                                FolderCoverRepositoryProvider.get(context).clearAllCaches()
+                            }
+                        },
+                    ),
+                )
                 add(
                     StorageBucketUiEntry(
                         id = "playback_thumbnails",

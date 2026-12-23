@@ -15,8 +15,12 @@ import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 /**
  * 本地文件来源：同时支持 SAF tree URI (content://) 与直接目录 (file:// / 绝对路径)。
@@ -203,6 +207,101 @@ class LocalSource(
                 DocumentFile.fromTreeUri(context, Uri.parse(path))?.delete() == true
             }
         }.getOrDefault(false)
+    }
+
+    override suspend fun loadFolderCover(
+        folderPath: String,
+        candidateNames: List<String>,
+        maxBytes: Int,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        if (candidateNames.isEmpty() || maxBytes <= 0) return@withContext null
+        if (isDirectFilesystem) {
+            val dir = when {
+                folderPath.isEmpty() -> directRootDir
+                folderPath.startsWith("file://", ignoreCase = true) -> Uri.parse(folderPath).path?.let(::File)
+                else -> File(folderPath)
+            } ?: return@withContext null
+            if (!dir.isDirectory || !dir.canRead()) return@withContext null
+            // 先按精确文件名 O(1) 探测，避免大目录 listFiles 开销
+            for (name in candidateNames) {
+                currentCoroutineContext().ensureActive()
+                val direct = File(dir, name)
+                if (direct.isFile && direct.canRead()) {
+                    val len = direct.length()
+                    if (len in 1L..maxBytes.toLong()) {
+                        val bytes = runCatching { direct.inputStream().use { it.readBytesBounded(maxBytes) } }.getOrNull()
+                        if (bytes != null) return@withContext bytes
+                    }
+                    continue
+                }
+            }
+            // 回退大小写不敏感查找（兼容 Folder.JPG / POSTER.JPG）
+            val children = dir.listFiles() ?: return@withContext null
+            for (cand in candidateNames) {
+                currentCoroutineContext().ensureActive()
+                val matched = children.firstOrNull { it.isFile && it.canRead() && it.name.equals(cand, ignoreCase = true) }
+                if (matched != null) {
+                    val len = matched.length()
+                    if (len !in 1L..maxBytes.toLong()) continue
+                    val bytes = runCatching { matched.inputStream().use { it.readBytesBounded(maxBytes) } }.getOrNull()
+                    if (bytes != null) return@withContext bytes
+                }
+            }
+            null
+        } else {
+            val parentUri = if (folderPath.isEmpty()) treeUri else Uri.parse(folderPath)
+            val parentDocId = runCatching { DocumentsContract.getDocumentId(parentUri) }
+                .recoverCatching { DocumentsContract.getTreeDocumentId(parentUri) }
+                .getOrNull() ?: return@withContext null
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val cursor = runCatching {
+                context.contentResolver.query(childrenUri, CHILD_PROJECTION, null, null, null)
+            }.getOrNull() ?: return@withContext null
+            val matchedByName = HashMap<String, Pair<Uri, Long>>()
+            val targetLower = candidateNames.map { it.lowercase() }.toSet()
+            cursor.use { c ->
+                val idIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                if (idIndex < 0 || nameIndex < 0) return@use
+                while (c.moveToNext()) {
+                    val name = c.getString(nameIndex) ?: continue
+                    val lower = name.lowercase()
+                    if (lower !in targetLower) continue
+                    val mime = if (mimeIndex >= 0) c.getString(mimeIndex) else null
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val docId = c.getString(idIndex) ?: continue
+                    val size = c.longValueOrZero(sizeIndex)
+                    matchedByName.putIfAbsent(lower, DocumentsContract.buildDocumentUriUsingTree(treeUri, docId) to size)
+                }
+            }
+            for (cand in candidateNames) {
+                currentCoroutineContext().ensureActive()
+                val hit = matchedByName[cand.lowercase()] ?: continue
+                val (uri, size) = hit
+                if (size > maxBytes.toLong()) continue
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytesBounded(maxBytes) }
+                }.getOrNull()
+                if (bytes != null) return@withContext bytes
+            }
+            null
+        }
+    }
+
+    private fun InputStream.readBytesBounded(maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+        val buf = ByteArray(32 * 1024)
+        var total = 0
+        while (true) {
+            val read = read(buf)
+            if (read <= 0) break
+            if (total > maxBytes - read) return null
+            out.write(buf, 0, read)
+            total += read
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     override fun close() = Unit

@@ -12,9 +12,11 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchHit
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOutcome
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMode
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceCapabilities
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
@@ -244,6 +246,243 @@ class DanmakuHostAndThirdPartySourceTest {
                 assertEquals("from beta", ctrl.entries.single().text)
                 assertEquals("BV1xx_cid999", bindingStore.loadEpisode("fake_alpha", fakeSession.media.mediaKey)?.itemId)
                 assertEquals("beta:42", bindingStore.loadEpisode("fake_beta", fakeSession.media.mediaKey)?.itemId)
+            } finally {
+                ctrl.release()
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `low-confidence danmaku stays silent with zero fetch, zero disk write, zero bus poison, no MANUAL_EMPTY, highlights settings, and allows fallback or rescue`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-dm-lowconf").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val signalBus = DefaultSessionSignalBus()
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "smb:s1:/Misc/AmbiguousShow_01.mkv",
+                    fileName = "AmbiguousShow_01.mkv",
+                    urlOrPath = "smb://host/Misc/AmbiguousShow_01.mkv",
+                    stableRemoteKey = "smb:s1:/Misc/AmbiguousShow_01.mkv",
+                    sourceKind = ExtensionSourceKind.SMB,
+                    logicalPath = "Misc/AmbiguousShow_01.mkv",
+                )
+                override val signalBus: SessionSignalBus = signalBus
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+
+            var lowConfFetchCalls = 0
+            val lowConfSource = object : DanmakuSource {
+                override val sourceId: String = "low_conf_src"
+                override val displayName: LocalizedText = LocalizedText("LowConf", "低置信源")
+                override val defaultPriority: Int = 10
+                override val capabilities = DanmakuSourceCapabilities(
+                    manualMatchMode = DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE,
+                )
+
+                override suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome =
+                    DanmakuMatchOutcome(
+                        hit = DanmakuMatchHit(
+                            sourceId = sourceId,
+                            itemId = "ep1",
+                            seriesId = "s1",
+                            seriesTitle = "Suspect A",
+                            itemTitle = "Ep 1",
+                            ambiguous = true,
+                            confidence = MatchConfidence.LOW,
+                            publishedHints = mapOf("series_title" to "PoisonTitle"),
+                        ),
+                        suggestedCandidates = listOf(
+                            DanmakuSeriesCandidate("s1", "Suspect A", "TV"),
+                            DanmakuSeriesCandidate("s2", "Suspect B", "OVA"),
+                        ),
+                        lowConfidenceSkipped = true,
+                    )
+
+                override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> {
+                    lowConfFetchCalls++
+                    return Result.success(listOf(DanmakuItem(1.0, DanmakuMode.SCROLL, 0xFFFFFF, "fetched-$itemId", sourceId)))
+                }
+
+                override suspend fun matchFromHints(context: DanmakuMatchContext): DanmakuMatchOutcome {
+                    if (context.externalHints["series_title"] == "RescuedShow") {
+                        return DanmakuMatchOutcome(
+                            hit = DanmakuMatchHit(
+                                sourceId = sourceId,
+                                itemId = "rescued-ep1",
+                                seriesId = "s_rescued",
+                                seriesTitle = "RescuedShow",
+                                itemTitle = "Ep 1",
+                                origin = DanmakuMatchOrigin(MatchOriginKind.HINT_RESCUE),
+                                confidence = MatchConfidence.HIGH,
+                            ),
+                        )
+                    }
+                    return DanmakuMatchOutcome()
+                }
+            }
+
+            val fallbackEmptySource = FakeThirdPartyDanmakuSource(
+                sourceId = "fallback_empty",
+                defaultPriority = 20,
+                autoMatchItemId = null,
+                itemsById = emptyMap(),
+            )
+
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = DummyHttpProvider,
+            )
+            val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val kvStore = InMemorySourceKeyValueStore()
+            val bindingStore = DanmakuBindingStore(kvStore)
+            val registry = DanmakuSourceRegistry(
+                services,
+                settingsStore.sharedProxyFlow,
+                extraSources = listOf(lowConfSource, fallbackEmptySource),
+            )
+
+            val ctrl = DanmakuSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = bindingStore,
+                sourceRegistry = registry,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                // Low-confidence source must NOT fetch danmaku, NOT persist, NOT publish hints, NOT write MANUAL_EMPTY
+                assertEquals(0, lowConfFetchCalls)
+                assertTrue(ctrl.entries.isEmpty())
+                assertFalse(ctrl.isManuallyCleared)
+                assertFalse(bindingStore.isDomainExplicitlyEmpty(fakeSession.media.mediaKey))
+                assertEquals(null, bindingStore.loadEpisode("low_conf_src", fakeSession.media.mediaKey))
+                assertTrue(signalBus.hints.value.isEmpty())
+                // FALLBACK_CHAIN continued to priority-2 source
+                assertEquals(1, fallbackEmptySource.autoMatchCalls)
+                // Low-confidence status + suggested candidates + highlighted settings button + NO auto modal!
+                assertEquals(DanmakuUiMatchStatus.LowConfidence(2), ctrl.matchStatus)
+                assertEquals("low_conf_src", ctrl.suggestedCandidates?.sourceId)
+                assertEquals(listOf("s1", "s2"), ctrl.suggestedCandidates?.series?.map { it.seriesId })
+                assertFalse(ctrl.hasActiveModal.value)
+                val settingsAction = ctrl.controlActions.value.first { it.actionId == "danmaku_quick_settings" }
+                assertTrue(settingsAction.highlighted)
+
+                // Subsequent high-confidence hint on SignalBus can still rescue because MANUAL_EMPTY was NOT persisted
+                signalBus.publish("ext_comment", mapOf("series_title" to "RescuedShow"))
+                assertEquals(1, ctrl.entries.size)
+                assertEquals("fetched-rescued-ep1", ctrl.entries.single().text)
+                assertEquals(null, ctrl.suggestedCandidates)
+                val settingsAfterRescue = ctrl.controlActions.value.first { it.actionId == "danmaku_quick_settings" }
+                assertFalse(settingsAfterRescue.highlighted)
+            } finally {
+                ctrl.release()
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `persistHistory=false keeps danmaku auto, manual, and clear strictly in-memory with zero disk writes`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-dm-nohist").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val backingKv = InMemorySourceKeyValueStore()
+            // Pre-populate a persisted MANUAL_EMPTY sentinel BEFORE incognito session starts to verify read+write isolation
+            DanmakuBindingStore(backingKv).saveDomainExplicitEmpty("smb:s1:/Private/SecretShow_01.mkv")
+            var writeCount = 0
+            val kvStore = object : io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore by backingKv {
+                override suspend fun putString(key: String, value: String) {
+                    writeCount++
+                    backingKv.putString(key, value)
+                }
+                override suspend fun remove(key: String) {
+                    writeCount++
+                    backingKv.remove(key)
+                }
+                override suspend fun edit(block: io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueBatch.() -> Unit) {
+                    writeCount++
+                    backingKv.edit(block)
+                }
+            }
+            val bindingStore = DanmakuBindingStore(kvStore)
+            val signalBus = DefaultSessionSignalBus()
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "smb:s1:/Private/SecretShow_01.mkv",
+                    fileName = "SecretShow_01.mkv",
+                    urlOrPath = "smb://host/Private/SecretShow_01.mkv",
+                    stableRemoteKey = "smb:s1:/Private/SecretShow_01.mkv",
+                    sourceKind = ExtensionSourceKind.SMB,
+                    logicalPath = "Private/SecretShow_01.mkv",
+                    persistHistory = false,
+                )
+                override val signalBus: SessionSignalBus = signalBus
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+            val src = FakeThirdPartyDanmakuSource(
+                sourceId = "fake_priv",
+                defaultPriority = 10,
+                autoMatchItemId = "ep_1",
+                itemsById = mapOf(
+                    "ep_1" to listOf(DanmakuItem(1.0, DanmakuMode.SCROLL, 0xFFFFFF, "auto", "fake_priv")),
+                    "ep_2" to listOf(DanmakuItem(2.0, DanmakuMode.SCROLL, 0xFFFFFF, "manual", "fake_priv")),
+                ),
+            )
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = DummyHttpProvider,
+            )
+            val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val registry = DanmakuSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(src))
+            val ctrl = DanmakuSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = bindingStore,
+                sourceRegistry = registry,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                assertEquals(1, ctrl.entries.size)
+                assertEquals(0, writeCount, "auto-match must not persist any key when persistHistory=false")
+                ctrl.applyManualSelection(src, DanmakuItemCandidate(itemId = "ep_2", seriesId = "s9", seriesTitle = "ManualShow", title = "Ep 2", episodeNumber = "2"))
+                assertEquals("manual", ctrl.entries.single().text)
+                assertEquals(0, writeCount, "manual selection must not persist any key when persistHistory=false")
+                ctrl.applyManualClear()
+                assertTrue(ctrl.isManuallyCleared)
+                assertEquals(0, writeCount, "manual clear must not persist any key when persistHistory=false")
+                ctrl.resetManualClearAndRematch()
+                assertFalse(ctrl.isManuallyCleared, "resetManualClearAndRematch must not deadlock on pre-existing disk MANUAL_EMPTY when persistHistory=false")
+                assertEquals(1, ctrl.entries.size)
+                assertEquals(0, writeCount, "reset rematch must not write disk when persistHistory=false")
             } finally {
                 ctrl.release()
             }

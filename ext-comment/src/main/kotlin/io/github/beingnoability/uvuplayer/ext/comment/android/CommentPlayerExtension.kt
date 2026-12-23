@@ -482,8 +482,12 @@ internal class CommentSessionController(
         startEpoch: Long,
         waitForColdStartSignals: Boolean,
     ): CommentAttributionResult? {
-        // Tier 1: 域级 MANUAL_EMPTY 哨兵零 HTTP 短路
-        val domainEmpty = withContext(ioDispatcher) { bindingStore.isDomainExplicitlyEmpty(mediaCacheKey) }
+        // Tier 1: 域级 MANUAL_EMPTY 哨兵零 HTTP 短路（无痕态 persistHistory=false 读写双隔离）
+        val domainEmpty = if (session.media.persistHistory) {
+            withContext(ioDispatcher) { bindingStore.isDomainExplicitlyEmpty(mediaCacheKey) }
+        } else {
+            false
+        }
         if (domainEmpty) {
             val emptyRes = CommentAttributionResult(
                 sourceId = source.sourceId,
@@ -503,8 +507,12 @@ internal class CommentSessionController(
         val epHint = resolveEpisodeHint(signals)
         val seasonHint = resolveSeasonHint(signals)
 
-        // Tier 2: 单源本地持久化绑定缓存（手动绑定优先；自动缓存受 TTL 保护）
-        val cached = withContext(ioDispatcher) { bindingStore.load(source.sourceId, mediaCacheKey) }
+        // Tier 2: 单源本地持久化绑定缓存（手动绑定优先；自动缓存受 TTL 保护；无痕态跳过读盘）
+        val cached = if (session.media.persistHistory) {
+            withContext(ioDispatcher) { bindingStore.load(source.sourceId, mediaCacheKey) }
+        } else {
+            null
+        }
         if (cached != null && !cached.explicitlyEmpty && cached.subjectId.isNotBlank() && (cached.manual || !bag.hasStructuredIdentifiers)) {
             val cachedRes = CommentAttributionResult(
                 sourceId = source.sourceId,
@@ -550,7 +558,22 @@ internal class CommentSessionController(
         }
         if (attributionEpoch != startEpoch) return attributionResult
 
-        if (resolved != null && !resolved.subjectId.isNullOrBlank() && !resolved.conflict) {
+        // 低置信度/冲突严格按未命中静音处理：不拉评论、不落盘、不广播 SessionSignalBus、不写 MANUAL_EMPTY，保留候选供面板内联一键确认
+        if (resolved != null && resolved.isLowConfidence) {
+            val muted = resolved.copy(
+                subjectId = null,
+                episodeId = null,
+                episodeSort = null,
+                episodeTitle = null,
+                subjectTitle = null,
+                confidence = io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence.LOW,
+                publishedHints = emptyMap(),
+            )
+            applyAttributionResult(muted, startEpoch, fallbackEpisode = null)
+            return muted
+        }
+
+        if (session.media.persistHistory && resolved != null && !resolved.subjectId.isNullOrBlank()) {
             withContext(ioDispatcher) {
                 bindingStore.save(
                     sourceId = source.sourceId,
@@ -618,23 +641,25 @@ internal class CommentSessionController(
             )
             return
         }
-        withContext(ioDispatcher) {
-            bindingStore.save(
-                sourceId = source.sourceId,
-                mediaCacheKey = mediaCacheKey,
-                binding = CommentEpisodeBinding(
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.save(
                     sourceId = source.sourceId,
-                    subjectId = updated.subjectId ?: candidate.subjectId,
-                    subjectTitle = updated.subjectTitle ?: candidate.title,
-                    episodeId = updated.episodeId,
-                    episodeSort = updated.episodeSort,
-                    episodeTitle = updated.episodeTitle,
-                    manual = true,
-                    explicitlyEmpty = false,
-                    updatedAtMs = System.currentTimeMillis(),
-                ),
-                mediaKeyForIndex = session.media.mediaKey,
-            )
+                    mediaCacheKey = mediaCacheKey,
+                    binding = CommentEpisodeBinding(
+                        sourceId = source.sourceId,
+                        subjectId = updated.subjectId ?: candidate.subjectId,
+                        subjectTitle = updated.subjectTitle ?: candidate.title,
+                        episodeId = updated.episodeId,
+                        episodeSort = updated.episodeSort,
+                        episodeTitle = updated.episodeTitle,
+                        manual = true,
+                        explicitlyEmpty = false,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
+                    mediaKeyForIndex = session.media.mediaKey,
+                )
+            }
         }
         if (updated.publishedHints.isNotEmpty()) {
             session.signalBus.publish(source.sourceId, updated.publishedHints)
@@ -658,8 +683,10 @@ internal class CommentSessionController(
         val source = activeSource ?: return
         val clearEpoch = ++attributionEpoch
         manualEpoch++
-        withContext(ioDispatcher) {
-            bindingStore.saveDomainExplicitEmpty(mediaCacheKey, mediaKeyForIndex = session.media.mediaKey)
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.saveDomainExplicitEmpty(mediaCacheKey, mediaKeyForIndex = session.media.mediaKey)
+            }
         }
         if (attributionEpoch != clearEpoch) return
         attributionResult = CommentAttributionResult(
@@ -687,9 +714,11 @@ internal class CommentSessionController(
             inFlightAttribution?.deferred?.complete(null)
             inFlightAttribution = null
         }
-        withContext(ioDispatcher) {
-            bindingStore.clearDomainExplicitEmpty(mediaCacheKey)
-            bindingStore.clear(source.sourceId, mediaCacheKey)
+        if (session.media.persistHistory) {
+            withContext(ioDispatcher) {
+                bindingStore.clearDomainExplicitEmpty(mediaCacheKey)
+                bindingStore.clear(source.sourceId, mediaCacheKey)
+            }
         }
         if (attributionEpoch != resetEpoch) return
         attributionResult = null
@@ -718,7 +747,7 @@ internal class CommentSessionController(
                 conflict = false,
             )
         }
-        if (!subjectId.isNullOrBlank()) {
+        if (session.media.persistHistory && !subjectId.isNullOrBlank()) {
             val title = cur?.subjectTitle.orEmpty()
             scope.launch(ioDispatcher) {
                 bindingStore.save(
@@ -841,6 +870,9 @@ internal class CommentSessionController(
             modifier = modifier,
             attributionSummary = summary,
             isManuallyCleared = isManuallyCleared,
+            isLowConfidence = attributionResult?.isLowConfidence == true && !isManuallyCleared,
+            suggestedCandidates = if (isManuallyCleared) emptyList() else attributionResult?.candidates.orEmpty(),
+            onSelectSuggestedCandidate = { cand -> scope.launch { applyManualSubjectSelection(cand) } },
             isDrawer = false,
             isTv = false,
             collapsible = true,
@@ -892,6 +924,9 @@ internal class CommentSessionController(
             modifier = modifier,
             attributionSummary = summary,
             isManuallyCleared = isManuallyCleared,
+            isLowConfidence = attributionResult?.isLowConfidence == true && !isManuallyCleared,
+            suggestedCandidates = if (isManuallyCleared) emptyList() else attributionResult?.candidates.orEmpty(),
+            onSelectSuggestedCandidate = { cand -> scope.launch { applyManualSubjectSelection(cand) } },
             isDrawer = true,
             isTv = isTv,
             onChangeSubject = ::openSubjectPicker,
@@ -945,6 +980,9 @@ internal class CommentSessionController(
     private fun buildAttributionSummary(result: CommentAttributionResult?): String? {
         if (result == null) return null
         if (result.isExplicitlyEmpty) return stringResource(R.string.cm_cleared_summary)
+        if (result.isLowConfidence && result.subjectId.isNullOrBlank()) {
+            return if (result.candidates.isNotEmpty()) stringResource(R.string.cm_low_confidence_summary) else null
+        }
         val base = result.subjectTitle?.takeIf { it.isNotBlank() } ?: return null
         val epText = result.episodeSort?.let {
             val formatted = if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
