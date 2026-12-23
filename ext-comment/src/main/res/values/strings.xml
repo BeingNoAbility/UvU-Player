@@ -37,6 +37,9 @@
     <string name="cm_sort_top_rated">Top</string>
     <string name="cm_load_index_failed">Failed to load episode index</string>
     <string name="cm_load_comments_failed">Failed to load comments</string>
+    <string name="cm_error_service_unavailable">Service temporarily unavailable. Check your network, proxy, or server line and retry.</string>
+    <string name="cm_error_timeout">Request timed out. Check your network or proxy and retry.</string>
+    <string name="cm_error_rate_limited">Rate-limited. Please wait a moment and retry.</string>
     <string name="cm_likes">Likes %1$d</string>
     <string name="cm_reply_to">Reply @%1$s</string>
     <string name="cm_collapse_replies">Hide replies</string>

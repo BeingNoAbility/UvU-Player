@@ -161,7 +161,10 @@ internal fun DanmakuManualMatchDialog(
             error = null
             when (mode) {
                 DanmakuManualMatchMode.TWO_STEP_SERIES_EPISODE -> {
-                    val res = withContext(Dispatchers.IO) { activeSource.searchSeries(q) }
+                    val res = withContext(Dispatchers.IO) {
+                        io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching { activeSource.resetTransientHealth() }
+                        activeSource.searchSeries(q)
+                    }
                     res.onSuccess {
                         seriesResults = it
                         if (it.isEmpty()) error = context.localizedStringOrFallback(R.string.dm_manual_no_results, "No matching results found")
@@ -171,7 +174,10 @@ internal fun DanmakuManualMatchDialog(
                     }
                 }
                 DanmakuManualMatchMode.SINGLE_STEP_ITEM_SEARCH -> {
-                    val res = withContext(Dispatchers.IO) { activeSource.searchItems(q) }
+                    val res = withContext(Dispatchers.IO) {
+                        io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching { activeSource.resetTransientHealth() }
+                        activeSource.searchItems(q)
+                    }
                     res.onSuccess {
                         itemResults = it
                         if (it.isEmpty()) error = context.localizedStringOrFallback(R.string.dm_manual_no_results, "No matching results found")
@@ -181,7 +187,10 @@ internal fun DanmakuManualMatchDialog(
                     }
                 }
                 DanmakuManualMatchMode.DIRECT_ID_OR_URL -> {
-                    val res = withContext(Dispatchers.IO) { activeSource.resolveDirectId(q) }
+                    val res = withContext(Dispatchers.IO) {
+                        io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching { activeSource.resetTransientHealth() }
+                        activeSource.resolveDirectId(q)
+                    }
                     res.onSuccess { cand ->
                         if (cand != null) {
                             onConfirm(activeSource, cand)

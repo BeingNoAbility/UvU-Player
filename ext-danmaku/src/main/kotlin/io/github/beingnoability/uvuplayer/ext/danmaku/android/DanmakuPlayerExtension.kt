@@ -1098,10 +1098,15 @@ internal class DanmakuSessionController(
         )
     }
 
-    /** 解除域级置空并立即重新执行多源自动回落匹配。 */
+    /** 解除域级置空、清除源瞬时熔断状态并立即重新执行多源自动回落匹配。 */
     suspend fun resetManualClearAndRematch() {
         manualEpoch = 0L
         hintRescueDone = false
+        withContext(ioDispatcher) {
+            sourceRegistry.enabledSourcesOrdered(activeSettings).forEach { source ->
+                runSuspendCatching { source.resetTransientHealth() }
+            }
+        }
         if (session.media.persistHistory) {
             withContext(ioDispatcher) {
                 bindingStore.clearDomainExplicitEmpty(mediaCacheKey)

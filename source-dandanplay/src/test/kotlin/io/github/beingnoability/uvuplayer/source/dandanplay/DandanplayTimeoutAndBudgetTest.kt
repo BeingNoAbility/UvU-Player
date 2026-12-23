@@ -103,6 +103,16 @@ class DandanplayTimeoutAndBudgetTest {
             assertEquals(1, recovered.animes.size)
             assertEquals(1001L, recovered.animes.single().animeId)
             assertFalse(DandanplaySourceCircuitGate.isCircuitOpenForTest(baseUrl))
+
+            // Manual reset clears open circuit immediately without waiting 60s
+            shouldStall = true
+            assertFailsWith<DandanplayTimeoutException> { api.searchAnime("frieren") }
+            assertFailsWith<DandanplayTimeoutException> { api.searchAnime("frieren") }
+            assertTrue(DandanplaySourceCircuitGate.isCircuitOpenForTest(baseUrl))
+            DandanplaySourceCircuitGate.resetAll()
+            assertFalse(DandanplaySourceCircuitGate.isCircuitOpenForTest(baseUrl))
+            shouldStall = false
+            assertEquals(1, api.searchAnime("frieren").animes.size)
         } finally {
             http.close()
             server.stop(0)

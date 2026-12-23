@@ -43,6 +43,7 @@ class BangumiCatalogApi(
     private val officialFallbackBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
     private val officialBridgeTimeoutMs: Long = DEFAULT_OFFICIAL_BRIDGE_TIMEOUT_MS,
     private val requestTimeoutMs: Long = DEFAULT_JSON_API_TIMEOUT_MS,
+    private val nextApiFallbackBaseUrl: String? = null,
 ) : BangumiCatalog {
     /** 仅当 `gatewayEndpoint != null`（即 `preset == GATEWAY`）时启用官方回落与短超时官方桥接；`CUSTOM` 镜像绝不触发。 */
     private val allowGatewayFallback: Boolean
@@ -74,46 +75,44 @@ class BangumiCatalogApi(
         val clampedLimit = limit.coerceIn(1, MAX_SEARCH_LIMIT)
 
         val gw = gatewayEndpoint
-        val body = if (gw != null) {
+        return if (gw != null) {
             if (BANGUMI_ANIME_TYPE !in allowedTypes) {
                 // 网关 POST /q 仅支持 type=2；对纯 type=6 真人剧按需走短超时官方桥接（失败冷却 5 分钟）
-                executeOfficialBridgeSearch(normalized, clampedLimit, allowedTypes) ?: return emptyList()
+                executeOfficialBridgeSearch(normalized, clampedLimit, allowedTypes)
             } else {
                 executeWithGatewayFailover(
-                    gatewayCall = { wasHalfOpen -> gw.searchSubjects(normalized, clampedLimit, wasHalfOpenProbe = wasHalfOpen) },
-                    officialFallbackCall = { executeOfficialSearch(normalized, clampedLimit, allowedTypes) },
-                ) ?: return emptyList()
+                    gatewayCall = { wasHalfOpen ->
+                        decodeV0SearchCandidates(
+                            gw.searchSubjects(normalized, clampedLimit, wasHalfOpenProbe = wasHalfOpen),
+                            allowedTypes,
+                        )
+                    },
+                    officialFallbackCall = {
+                        executeSearchOfficialWithNextFallback(officialFallbackBaseUrl, normalized, clampedLimit, allowedTypes)
+                    },
+                )
             }
         } else {
-            executeSearchOnBase(baseUrl, normalized, clampedLimit, allowedTypes) ?: return emptyList()
+            executeSearchOfficialWithNextFallback(baseUrl, normalized, clampedLimit, allowedTypes)
         }
-        return json.decodeFromString(BangumiSearchResponse.serializer(), body).data
-            .asSequence()
-            .filter { it.type in allowedTypes }
-            .map { it.toCandidate(BangumiCandidateSource.TITLE_SEARCH) }
-            .toList()
     }
 
     override suspend fun getSubject(subjectId: Long): BangumiCandidate? {
         if (subjectId <= 0) return null
         val gw = gatewayEndpoint
-        val body = if (gw != null) {
+        return if (gw != null) {
             executeWithGatewayFailover(
-                gatewayCall = { wasHalfOpen -> gw.subject(subjectId, allowNotFound = true, wasHalfOpenProbe = wasHalfOpen) },
+                gatewayCall = { wasHalfOpen ->
+                    gw.subject(subjectId, allowNotFound = true, wasHalfOpenProbe = wasHalfOpen)
+                        ?.let(::decodeV0SubjectCandidate)
+                },
                 officialFallbackCall = {
-                    executeJson(
-                        targetBaseUrl = officialFallbackBaseUrl,
-                        path = "/v0/subjects/$subjectId",
-                        allowNotFound = true,
-                    )
+                    executeSubjectOfficialWithNextFallback(officialFallbackBaseUrl, subjectId)
                 },
             )
         } else {
-            executeJson(targetBaseUrl = baseUrl, path = "/v0/subjects/$subjectId", allowNotFound = true)
-        } ?: return null
-        val subject = json.decodeFromString(BangumiSubjectDto.serializer(), body)
-        return subject.takeIf { it.type in SUPPORTED_SUBJECT_TYPES }
-            ?.toCandidate(BangumiCandidateSource.ID_LOOKUP)
+            executeSubjectOfficialWithNextFallback(baseUrl, subjectId)
+        }
     }
 
     override suspend fun getRelatedSubjects(subjectId: Long): List<BangumiRelatedSubject> {
@@ -171,25 +170,25 @@ class BangumiCatalogApi(
         keyword: String,
         limit: Int,
         allowedTypes: List<Int>,
-    ): String? {
+    ): List<BangumiCandidate> {
         if (BangumiGatewayRequestGate.isOfficialBridgeOnCooldown() || BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()) {
-            return null
+            return emptyList()
         }
         return try {
             val res = withTimeoutOrNull(officialBridgeTimeoutMs) {
-                JsonResponse(executeSearchOnBase(officialFallbackBaseUrl, keyword, limit, allowedTypes))
+                executeSearchOfficialWithNextFallback(officialFallbackBaseUrl, keyword, limit, allowedTypes)
             }
             if (res == null) {
                 BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-                null
+                emptyList()
             } else {
-                res.body
+                res
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-            null
+            emptyList()
         }
     }
 
@@ -242,17 +241,143 @@ class BangumiCatalogApi(
         throw fallbackErr
     }
 
-    private suspend fun executeOfficialSearch(
+    private suspend fun executeSearchOfficialWithNextFallback(
+        v0BaseUrl: String,
         keyword: String,
         limit: Int,
         allowedTypes: List<Int>,
-    ): String? = executeSearchOnBase(officialFallbackBaseUrl, keyword, limit, allowedTypes)
+    ): List<BangumiCandidate> {
+        val nextBase = nextApiFallbackBaseUrl
+        if (nextBase == null) {
+            val body = executeSearchOnBase(v0BaseUrl, keyword, limit, allowedTypes) ?: return emptyList()
+            return decodeV0SearchCandidates(body, allowedTypes)
+        }
+        if (BangumiGatewayRequestGate.isOfficialV0OnCooldown()) {
+            return executeNextSearch(nextBase, keyword, limit, allowedTypes)
+        }
+        return try {
+            val body = executeSearchOnBase(
+                targetBaseUrl = v0BaseUrl,
+                keyword = keyword,
+                limit = limit,
+                allowedTypes = allowedTypes,
+                timeoutOverrideMs = minOf(requestTimeoutMs, OFFICIAL_V0_PRIMARY_TIMEOUT_MS),
+            ) ?: return emptyList()
+            BangumiGatewayRequestGate.recordOfficialV0Success()
+            decodeV0SearchCandidates(body, allowedTypes)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: kotlinx.serialization.SerializationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (err is BangumiApiException &&
+                err !is BangumiRateLimitException &&
+                (err.statusCode ?: 0) in 400..499
+            ) {
+                throw err
+            }
+            BangumiGatewayRequestGate.recordOfficialV0Failure()
+            executeNextSearch(nextBase, keyword, limit, allowedTypes)
+        }
+    }
+
+    private suspend fun executeSubjectOfficialWithNextFallback(
+        v0BaseUrl: String,
+        subjectId: Long,
+    ): BangumiCandidate? {
+        val nextBase = nextApiFallbackBaseUrl
+        if (nextBase == null) {
+            val body = executeJson(targetBaseUrl = v0BaseUrl, path = "/v0/subjects/$subjectId", allowNotFound = true) ?: return null
+            return decodeV0SubjectCandidate(body)
+        }
+        if (BangumiGatewayRequestGate.isOfficialV0OnCooldown()) {
+            return executeNextSubject(nextBase, subjectId)
+        }
+        return try {
+            val body = executeJson(
+                targetBaseUrl = v0BaseUrl,
+                path = "/v0/subjects/$subjectId",
+                allowNotFound = true,
+                timeoutOverrideMs = minOf(requestTimeoutMs, OFFICIAL_V0_PRIMARY_TIMEOUT_MS),
+            )
+            BangumiGatewayRequestGate.recordOfficialV0Success()
+            body?.let(::decodeV0SubjectCandidate)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: kotlinx.serialization.SerializationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (err is BangumiApiException &&
+                err !is BangumiRateLimitException &&
+                (err.statusCode ?: 0) in 400..499
+            ) {
+                throw err
+            }
+            BangumiGatewayRequestGate.recordOfficialV0Failure()
+            executeNextSubject(nextBase, subjectId)
+        }
+    }
+
+    private fun decodeV0SearchCandidates(body: String, allowedTypes: List<Int>): List<BangumiCandidate> =
+        json.decodeFromString(BangumiSearchResponse.serializer(), body).data
+            .asSequence()
+            .filter { it.type in allowedTypes }
+            .map { it.toCandidate(BangumiCandidateSource.TITLE_SEARCH) }
+            .toList()
+
+    private fun decodeV0SubjectCandidate(body: String): BangumiCandidate? {
+        val subject = json.decodeFromString(BangumiSubjectDto.serializer(), body)
+        return subject.takeIf { it.type in SUPPORTED_SUBJECT_TYPES }
+            ?.toCandidate(BangumiCandidateSource.ID_LOOKUP)
+    }
+
+    private suspend fun executeNextSearch(
+        nextBaseUrl: String,
+        keyword: String,
+        limit: Int,
+        allowedTypes: List<Int>,
+    ): List<BangumiCandidate> {
+        val body = executeJson(
+            targetBaseUrl = nextBaseUrl,
+            path = "/search/subjects",
+            method = HttpMethod.Post,
+            parameters = mapOf("limit" to limit.toString(), "offset" to "0"),
+            requestBody = json.encodeToString(
+                BangumiSearchRequest.serializer(),
+                BangumiSearchRequest(
+                    keyword = keyword,
+                    sort = "match",
+                    filter = BangumiSearchFilter(type = allowedTypes),
+                ),
+            ),
+        ) ?: return emptyList()
+        return json.decodeFromString(BangumiNextSearchResponse.serializer(), body).data
+            .asSequence()
+            .filter { it.type in allowedTypes }
+            .map { it.toCandidate(BangumiCandidateSource.TITLE_SEARCH) }
+            .toList()
+    }
+
+    private suspend fun executeNextSubject(
+        nextBaseUrl: String,
+        subjectId: Long,
+    ): BangumiCandidate? {
+        val body = executeJson(
+            targetBaseUrl = nextBaseUrl,
+            path = "/subjects/$subjectId",
+            allowNotFound = true,
+        ) ?: return null
+        val subject = json.decodeFromString(BangumiNextSubjectDto.serializer(), body)
+        return subject.takeIf { it.type in SUPPORTED_SUBJECT_TYPES }
+            ?.toCandidate(BangumiCandidateSource.ID_LOOKUP)
+    }
 
     private suspend fun executeSearchOnBase(
         targetBaseUrl: String,
         keyword: String,
         limit: Int,
         allowedTypes: List<Int>,
+        timeoutOverrideMs: Long = requestTimeoutMs,
     ): String? = executeJson(
         targetBaseUrl = targetBaseUrl,
         path = "/v0/search/subjects",
@@ -266,6 +391,7 @@ class BangumiCatalogApi(
                 filter = BangumiSearchFilter(type = allowedTypes),
             ),
         ),
+        timeoutOverrideMs = timeoutOverrideMs,
     )
 
     private data class JsonResponse(val body: String?)
@@ -277,8 +403,9 @@ class BangumiCatalogApi(
         parameters: Map<String, String> = emptyMap(),
         requestBody: String? = null,
         allowNotFound: Boolean = false,
+        timeoutOverrideMs: Long = requestTimeoutMs,
     ): String? {
-        val result = withTimeoutOrNull(requestTimeoutMs) {
+        val result = withTimeoutOrNull(timeoutOverrideMs) {
             httpClient.prepareRequest(targetBaseUrl.trimEnd('/') + path) {
                 this.method = method
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
@@ -305,7 +432,7 @@ class BangumiCatalogApi(
                 }
                 JsonResponse(readLimitedJson(response.bodyAsChannel()))
             }
-        } ?: throw BangumiRequestTimeoutException(requestTimeoutMs)
+        } ?: throw BangumiRequestTimeoutException(timeoutOverrideMs)
         return result.body
     }
 
@@ -339,6 +466,25 @@ class BangumiCatalogApi(
             ratingTotal = rating?.total?.takeIf { it >= 0 },
         )
 
+    private fun BangumiNextSubjectDto.toCandidate(source: BangumiCandidateSource): BangumiCandidate {
+        val resolvedNameCn = nameCN.ifBlank { name_cn }
+        val resolvedDate = airtime?.date?.takeIf { it.isNotBlank() } ?: extractDateFromNextInfo(info)
+        val resolvedEps = eps?.takeIf { it > 0 } ?: extractEpisodeCountFromNextInfo(info)
+        val resolvedPlatform = platform?.type?.takeIf { it.isNotBlank() }
+            ?: platform?.typeCN?.takeIf { it.isNotBlank() }
+        return BangumiCandidate(
+            subjectId = id,
+            title = resolvedNameCn.takeIf { it.isNotBlank() } ?: name,
+            originalTitle = name.takeIf { it.isNotBlank() && it != resolvedNameCn },
+            date = resolvedDate,
+            type = type,
+            episodeCount = resolvedEps,
+            sources = setOf(source),
+            platform = resolvedPlatform,
+            ratingTotal = rating?.total?.takeIf { it >= 0 },
+        )
+    }
+
     private companion object {
         const val USER_AGENT = UVU_PLUGIN_USER_AGENT
         const val MAX_SEARCH_LIMIT = 20
@@ -346,9 +492,28 @@ class BangumiCatalogApi(
         const val MAX_RELATED_CACHE_ENTRIES = 64
         const val DEFAULT_OFFICIAL_BRIDGE_TIMEOUT_MS = 3_000L
         const val DEFAULT_JSON_API_TIMEOUT_MS = 12_000L
+        const val OFFICIAL_V0_PRIMARY_TIMEOUT_MS = 5_000L
         const val BANGUMI_ANIME_TYPE = 2
         const val BANGUMI_REAL_TYPE = 6
         val SUPPORTED_SUBJECT_TYPES = setOf(BANGUMI_ANIME_TYPE, BANGUMI_REAL_TYPE)
+        val NEXT_INFO_ISO_DATE_REGEX = Regex("""\b(\d{4}-\d{2}-\d{2})\b""")
+        val NEXT_INFO_CN_DATE_REGEX = Regex("""(\d{4})年(\d{1,2})月(\d{1,2})日""")
+        val NEXT_INFO_EPS_REGEX = Regex("""(?:^|/\s*)(\d{1,4})\s*话""")
+
+        fun extractDateFromNextInfo(info: String?): String? {
+            if (info.isNullOrBlank()) return null
+            NEXT_INFO_ISO_DATE_REGEX.find(info)?.groupValues?.getOrNull(1)?.let { return it }
+            val cn = NEXT_INFO_CN_DATE_REGEX.find(info) ?: return null
+            val y = cn.groupValues[1]
+            val m = cn.groupValues[2].padStart(2, '0')
+            val d = cn.groupValues[3].padStart(2, '0')
+            return "$y-$m-$d"
+        }
+
+        fun extractEpisodeCountFromNextInfo(info: String?): Int? {
+            if (info.isNullOrBlank()) return null
+            return NEXT_INFO_EPS_REGEX.find(info)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        }
     }
 }
 
@@ -406,6 +571,36 @@ private data class BangumiRelatedSubjectDto(
     val name_cn: String = "",
     val relation: String = "",
     val date: String? = null,
+)
+
+@Serializable
+private data class BangumiNextSearchResponse(
+    val data: List<BangumiNextSubjectDto> = emptyList(),
+)
+
+@Serializable
+private data class BangumiNextAirtimeDto(
+    val date: String? = null,
+)
+
+@Serializable
+private data class BangumiNextPlatformDto(
+    val type: String? = null,
+    val typeCN: String? = null,
+)
+
+@Serializable
+private data class BangumiNextSubjectDto(
+    val id: Long,
+    val type: Int,
+    val name: String = "",
+    val nameCN: String = "",
+    val name_cn: String = "",
+    val airtime: BangumiNextAirtimeDto? = null,
+    val info: String? = null,
+    val eps: Int? = null,
+    val platform: BangumiNextPlatformDto? = null,
+    val rating: BangumiRatingDto? = null,
 )
 
 internal suspend fun readLimitedJson(

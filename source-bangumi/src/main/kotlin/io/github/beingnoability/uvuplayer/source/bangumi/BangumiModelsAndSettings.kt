@@ -268,6 +268,20 @@ fun mapBangumiEpisode(
         emptyList()
     }
     if (matches.isEmpty()) matches = matchesByEp(localEpisodeNumber)
+    // next.bgm.tv/p1 剧集接口省略 ep 字段仅返回 sort：当所有正片均无 ep 时安全按 sort 及相对集号映射
+    if (matches.isEmpty() && regularEpisodes.isNotEmpty() && regularEpisodes.all { it.episodeNumber == null }) {
+        if (bangumiOffset < 0L) {
+            val shifted = localEpisodeNumber + bangumiOffset
+            if (shifted > 0L) matches = matchesBySort(shifted)
+        }
+        if (matches.isEmpty()) matches = matchesBySort(localEpisodeNumber)
+        if (matches.isEmpty()) {
+            val minSort = regularEpisodes.mapNotNull { it.sort.toExactPositiveLong() }.minOrNull()
+            if (minSort != null && minSort > 1L) {
+                matches = matchesBySort(minSort + localEpisodeNumber - 1L)
+            }
+        }
+    }
     if (matches.isEmpty() && allowCumulativeSortFallback) matches = matchesBySort(localEpisodeNumber)
     if (matches.isEmpty() && allowCumulativeSortFallback && siblingMinEpisode != null && siblingMinEpisode > 1) {
         val relative = localEpisodeNumber - siblingMinEpisode.toLong() + 1L

@@ -749,6 +749,7 @@ internal class CommentSessionController(
                 bindingStore.clear(source.sourceId, mediaCacheKey)
             }
         }
+        withContext(ioDispatcher) { runSuspendCatching { source.resetTransientHealth() } }
         if (attributionEpoch != resetEpoch) return
         attributionTimedOut = false
         attributionResult = null
@@ -760,14 +761,16 @@ internal class CommentSessionController(
         ensureAttribution(waitForColdStartSignals = false)
     }
 
-    /** 识别超时或网络恢复后手动重新触发当前评论源自动归属（不清除域级置空锁）。 */
+    /** 识别超时或网络恢复后手动重新触发当前评论源自动归属（不清除域级置空锁，并重置源瞬时熔断状态）。 */
     suspend fun retryAttribution() {
-        if (activeSource == null || isManuallyCleared) return
+        val source = activeSource ?: return
+        if (isManuallyCleared) return
         val retryEpoch = ++attributionEpoch
         inFlightMutex.withLock {
             inFlightAttribution?.deferred?.complete(null)
             inFlightAttribution = null
         }
+        withContext(ioDispatcher) { runSuspendCatching { source.resetTransientHealth() } }
         if (attributionEpoch != retryEpoch) return
         attributionTimedOut = false
         attributionResult = null

@@ -230,8 +230,9 @@ class BangumiCommentSource(
         return errors
     }
 
-    private fun rebuildStack(values: Map<String, String>, proxyUrl: String) {
+    private suspend fun rebuildStack(values: Map<String, String>, proxyUrl: String) {
         val prevInsecure = lastInsecureOrigins
+        BangumiGatewayRequestGate.resetHealthState(clearRateLimit = true)
         val next = buildStack(values, proxyUrl)
         stack = next
         attachFallbackObserver(next)
@@ -269,16 +270,19 @@ class BangumiCommentSource(
         } else {
             null
         }
+        val allowNextFallback = preset != BangumiSourcePreset.CUSTOM
         val catalog = BangumiCatalogApi(
             httpClient = http,
             baseUrl = endpoints.apiBaseUrl,
             gatewayEndpoint = gwEndpoint,
+            nextApiFallbackBaseUrl = if (allowNextFallback) OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl else null,
         )
         val commentApi = BangumiCommentApi(
             httpClient = http,
             officialBaseUrl = endpoints.apiBaseUrl,
             nextBaseUrl = endpoints.nextApiBaseUrl,
             gatewayEndpoint = gwEndpoint,
+            allowNextEpisodesFallback = allowNextFallback,
         )
         val commentProvider = BangumiCommentProvider(
             api = commentApi,
@@ -391,6 +395,7 @@ class BangumiCommentSource(
 
     override suspend fun resolveEpisodes(subjectId: String, refresh: Boolean): List<CommentEpisodeRef> {
         val numericId = subjectId.toLongOrNull()?.takeIf { it > 0L } ?: return emptyList()
+        if (refresh) BangumiGatewayRequestGate.resetHealthState(clearRateLimit = false)
         return stack.commentProvider.resolveEpisodes(numericId, refresh)
             .filter { it.type == 0 || it.type == 1 }
             .map(BangumiEpisodeRef::toCommentEpisodeRef)
@@ -407,6 +412,7 @@ class BangumiCommentSource(
             is CommentTarget.Episode -> target.episodeId.toLongOrNull()?.takeIf { it > 0L }
             is CommentTarget.Subject -> null
         } ?: return CommentPage(emptyList())
+        if (refresh) BangumiGatewayRequestGate.resetHealthState(clearRateLimit = false)
         val threads = active.commentProvider.getEpisodeComments(epId, refresh)
         publishMediaPolicy(active, active.commentProvider.usedOfficialFallbackFlow.value)
         return CommentPage(
@@ -443,6 +449,10 @@ class BangumiCommentSource(
     override suspend fun clearMemoryCache() {
         stack.commentProvider.clear()
         cacheRepository.clearAll()
+    }
+
+    override suspend fun resetTransientHealth() {
+        BangumiGatewayRequestGate.resetHealthState(clearRateLimit = false)
     }
 
     override fun close() {

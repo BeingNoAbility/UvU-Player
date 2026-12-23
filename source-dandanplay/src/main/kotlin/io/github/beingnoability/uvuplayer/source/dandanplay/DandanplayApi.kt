@@ -120,6 +120,19 @@ object DandanplaySourceCircuitGate {
         }
     }
 
+    /** 用户主动重试、切换线路或变更扩展代理后立即重置熔断冷却。 */
+    suspend fun resetAll() {
+        mutex.withLock {
+            states.clear()
+        }
+    }
+
+    suspend fun reset(baseUrl: String) {
+        mutex.withLock {
+            states.remove(normalizeKey(baseUrl))
+        }
+    }
+
     internal fun isCircuitOpenForTest(baseUrl: String): Boolean {
         val st = states[normalizeKey(baseUrl)] ?: return false
         return clock() < st.openUntilMs

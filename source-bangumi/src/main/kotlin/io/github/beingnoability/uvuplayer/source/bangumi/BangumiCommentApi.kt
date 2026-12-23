@@ -36,6 +36,7 @@ class BangumiCommentApi(
     private val fallbackOfficialApiUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
     private val fallbackOfficialNextUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
     private val requestTimeoutMs: Long = DEFAULT_JSON_API_TIMEOUT_MS,
+    private val allowNextEpisodesFallback: Boolean = false,
 ) : BangumiCommentTransport {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -78,7 +79,15 @@ class BangumiCommentApi(
                     throw BangumiBothPathsUnavailableException()
                 }
                 return runOfficialFallback(
-                    officialCall = { fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset) },
+                    officialCall = {
+                        fetchEpisodesOfficialWithNextFallback(
+                            v0Base = fallbackOfficialApiUrl,
+                            nextBase = fallbackOfficialNextUrl,
+                            subjectId = subjectId,
+                            limit = limit,
+                            offset = offset,
+                        )
+                    },
                     markGatewayDegradedOnSuccess = false,
                 )
             }
@@ -98,7 +107,15 @@ class BangumiCommentApi(
                 val circuitOpen = BangumiGatewayRequestGate.isGatewayCircuitOpen()
                 if ((e.statusCode >= 500 || (e.statusCode == 429 && circuitOpen)) && canInlineOfficialFallback(circuitOpen)) {
                     return runOfficialFallback(
-                        officialCall = { fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset) },
+                        officialCall = {
+                            fetchEpisodesOfficialWithNextFallback(
+                                v0Base = fallbackOfficialApiUrl,
+                                nextBase = fallbackOfficialNextUrl,
+                                subjectId = subjectId,
+                                limit = limit,
+                                offset = offset,
+                            )
+                        },
                         markGatewayDegradedOnSuccess = true,
                     )
                 }
@@ -111,7 +128,15 @@ class BangumiCommentApi(
             } catch (e: BangumiRateLimitException) {
                 if (BangumiGatewayRequestGate.isGatewayCircuitOpen() && !BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()) {
                     return runOfficialFallback(
-                        officialCall = { fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset) },
+                        officialCall = {
+                            fetchEpisodesOfficialWithNextFallback(
+                                v0Base = fallbackOfficialApiUrl,
+                                nextBase = fallbackOfficialNextUrl,
+                                subjectId = subjectId,
+                                limit = limit,
+                                offset = offset,
+                            )
+                        },
                         markGatewayDegradedOnSuccess = false,
                     )
                 }
@@ -124,7 +149,15 @@ class BangumiCommentApi(
                 val circuitOpen = BangumiGatewayRequestGate.isGatewayCircuitOpen()
                 if (canInlineOfficialFallback(circuitOpen)) {
                     return runOfficialFallback(
-                        officialCall = { fetchEpisodesDirect(fallbackOfficialApiUrl, subjectId, limit, offset) },
+                        officialCall = {
+                            fetchEpisodesOfficialWithNextFallback(
+                                v0Base = fallbackOfficialApiUrl,
+                                nextBase = fallbackOfficialNextUrl,
+                                subjectId = subjectId,
+                                limit = limit,
+                                offset = offset,
+                            )
+                        },
                         markGatewayDegradedOnSuccess = true,
                     )
                 }
@@ -135,7 +168,49 @@ class BangumiCommentApi(
             }
             return json.decodeFromString(BangumiEpisodesDto.serializer(), body)
         }
-        return fetchEpisodesDirect(officialBaseUrl, subjectId, limit, offset)
+        return fetchEpisodesOfficialWithNextFallback(
+            v0Base = officialBaseUrl,
+            nextBase = nextBaseUrl,
+            subjectId = subjectId,
+            limit = limit,
+            offset = offset,
+        )
+    }
+
+    private suspend fun fetchEpisodesOfficialWithNextFallback(
+        v0Base: String,
+        nextBase: String,
+        subjectId: Long,
+        limit: Int,
+        offset: Int,
+    ): BangumiEpisodesDto {
+        if (!allowNextEpisodesFallback) {
+            return fetchEpisodesDirect(v0Base, subjectId, limit, offset)
+        }
+        if (BangumiGatewayRequestGate.isOfficialV0OnCooldown()) {
+            return fetchEpisodesNext(nextBase, subjectId, limit, offset)
+        }
+        return try {
+            val res = fetchEpisodesDirect(
+                base = v0Base,
+                subjectId = subjectId,
+                limit = limit,
+                offset = offset,
+                timeoutOverrideMs = minOf(requestTimeoutMs, OFFICIAL_V0_PRIMARY_TIMEOUT_MS),
+            )
+            BangumiGatewayRequestGate.recordOfficialV0Success()
+            res
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: kotlinx.serialization.SerializationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (err is BangumiCommentApiException && err.statusCode in 400..499 && err.statusCode != 429) {
+                throw err
+            }
+            BangumiGatewayRequestGate.recordOfficialV0Failure()
+            fetchEpisodesNext(nextBase, subjectId, limit, offset)
+        }
     }
 
     private suspend fun fetchEpisodesDirect(
@@ -143,6 +218,7 @@ class BangumiCommentApi(
         subjectId: Long,
         limit: Int,
         offset: Int,
+        timeoutOverrideMs: Long = requestTimeoutMs,
     ): BangumiEpisodesDto {
         val lim = limit.coerceIn(1, MAX_EPISODE_PAGE_SIZE)
         val body = execute(
@@ -154,8 +230,46 @@ class BangumiCommentApi(
                 "offset" to offset.coerceAtLeast(0).toString(),
             ),
             maxBytes = limits.episodeIndexBytes,
+            timeoutOverrideMs = timeoutOverrideMs,
         )
         return json.decodeFromString(BangumiEpisodesDto.serializer(), body)
+    }
+
+    private suspend fun fetchEpisodesNext(
+        base: String,
+        subjectId: Long,
+        limit: Int,
+        offset: Int,
+    ): BangumiEpisodesDto {
+        val lim = limit.coerceIn(1, NEXT_MAX_EPISODE_PAGE_SIZE)
+        val safeOffset = offset.coerceAtLeast(0)
+        val body = execute(
+            baseUrl = base,
+            path = "/subjects/$subjectId/episodes",
+            parameters = mapOf(
+                "limit" to lim.toString(),
+                "offset" to safeOffset.toString(),
+            ),
+            maxBytes = limits.episodeIndexBytes,
+        )
+        val next = json.decodeFromString(BangumiNextEpisodesDto.serializer(), body)
+        return BangumiEpisodesDto(
+            data = next.data.map { ep ->
+                BangumiEpisodeDto(
+                    id = ep.id,
+                    subject_id = ep.subjectID.takeIf { it > 0L } ?: ep.subject_id.takeIf { it > 0L } ?: subjectId,
+                    type = ep.type,
+                    ep = ep.ep,
+                    sort = ep.sort,
+                    name = ep.name,
+                    name_cn = ep.nameCN.ifBlank { ep.name_cn },
+                    comment = ep.comment,
+                )
+            },
+            total = next.total.coerceAtLeast(next.data.size),
+            limit = lim,
+            offset = safeOffset,
+        )
     }
 
     override suspend fun getEpisodeComments(episodeId: Long): List<BangumiEpisodeCommentDto> =
@@ -259,7 +373,8 @@ class BangumiCommentApi(
         path: String,
         parameters: Map<String, String> = emptyMap(),
         maxBytes: Int,
-    ): String = withTimeoutOrNull(requestTimeoutMs) {
+        timeoutOverrideMs: Long = requestTimeoutMs,
+    ): String = withTimeoutOrNull(timeoutOverrideMs) {
         httpClient.prepareGet(baseUrl.trimEnd('/') + path) {
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
             header(HttpHeaders.UserAgent, USER_AGENT)
@@ -277,13 +392,15 @@ class BangumiCommentApi(
             }
             readLimitedJson(response.bodyAsChannel(), maxBytes)
         }
-    } ?: throw BangumiRequestTimeoutException(requestTimeoutMs)
+    } ?: throw BangumiRequestTimeoutException(timeoutOverrideMs)
 
     private companion object {
         const val USER_AGENT = UVU_PLUGIN_USER_AGENT
         const val MAX_EPISODE_PAGE_SIZE = 200
         const val GATEWAY_MAX_EPISODE_PAGE_SIZE = 100
+        const val NEXT_MAX_EPISODE_PAGE_SIZE = 100
         const val DEFAULT_JSON_API_TIMEOUT_MS = 12_000L
+        const val OFFICIAL_V0_PRIMARY_TIMEOUT_MS = 5_000L
     }
 }
 
@@ -313,6 +430,26 @@ data class BangumiEpisodeDto(
     val ep: Double? = null,
     val sort: Double = Double.NaN,
     val name: String = "",
+    val name_cn: String = "",
+    val comment: Int = 0,
+)
+
+@Serializable
+private data class BangumiNextEpisodesDto(
+    val data: List<BangumiNextEpisodeDto> = emptyList(),
+    val total: Int = 0,
+)
+
+@Serializable
+private data class BangumiNextEpisodeDto(
+    val id: Long,
+    val subjectID: Long = 0L,
+    val subject_id: Long = 0L,
+    val type: Int = 0,
+    val ep: Double? = null,
+    val sort: Double = Double.NaN,
+    val name: String = "",
+    val nameCN: String = "",
     val name_cn: String = "",
     val comment: Int = 0,
 )

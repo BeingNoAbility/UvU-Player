@@ -114,6 +114,8 @@ object BangumiGatewayRequestGate {
     private var officialBridgeCooldownUntil = 0L
     @Volatile
     private var officialFallbackCooldownUntil = 0L
+    @Volatile
+    private var officialV0CooldownUntil = 0L
 
     private val monotonicOrigin = TimeSource.Monotonic.markNow()
     private var clock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }
@@ -273,6 +275,36 @@ object BangumiGatewayRequestGate {
 
     fun isOfficialFallbackOnCooldown(): Boolean = clock() < officialFallbackCooldownUntil
 
+    suspend fun recordOfficialV0Failure() {
+        mutex.withLock {
+            val now = clock()
+            officialV0CooldownUntil = maxOf(officialV0CooldownUntil, now + OFFICIAL_V0_COOLDOWN_MS)
+        }
+    }
+
+    suspend fun recordOfficialV0Success() {
+        mutex.withLock {
+            officialV0CooldownUntil = 0L
+        }
+    }
+
+    fun isOfficialV0OnCooldown(): Boolean = clock() < officialV0CooldownUntil
+
+    /** 用户手动点刷新/重试或切换线路/代理后立即解除瞬时熔断与冷却锁。 */
+    suspend fun resetHealthState(clearRateLimit: Boolean = false) {
+        mutex.withLock {
+            if (clearRateLimit) rateLimitDeadline = 0L
+            consecutiveGatewayFailures = 0
+            gatewayCircuitStrikes = 0
+            halfOpenProbeInFlight = false
+            doubleDeadProbeNotBefore = 0L
+            gatewayCircuitOpenUntil = 0L
+            officialBridgeCooldownUntil = 0L
+            officialFallbackCooldownUntil = 0L
+            officialV0CooldownUntil = 0L
+        }
+    }
+
     internal fun resetForTest(
         newClock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds },
         newSleeper: (suspend (Long) -> Unit)? = null,
@@ -288,6 +320,7 @@ object BangumiGatewayRequestGate {
         gatewayCircuitOpenUntil = 0L
         officialBridgeCooldownUntil = 0L
         officialFallbackCooldownUntil = 0L
+        officialV0CooldownUntil = 0L
     }
 
     private const val REQUEST_INTERVAL_MS = 275L
@@ -297,6 +330,7 @@ object BangumiGatewayRequestGate {
     private const val GATEWAY_CIRCUIT_FAILURE_THRESHOLD = 2
     val GATEWAY_BACKOFF_SCHEDULE_MS = longArrayOf(90_000L, 180_000L, 300_000L)
     const val OFFICIAL_FALLBACK_COOLDOWN_MS = 90_000L
+    const val OFFICIAL_V0_COOLDOWN_MS = 120_000L
     const val DOUBLE_DEAD_PROBE_INTERVAL_MS = 15_000L
     const val CIRCUIT_OPEN_MS = 5L * 60L * 1_000L
 }

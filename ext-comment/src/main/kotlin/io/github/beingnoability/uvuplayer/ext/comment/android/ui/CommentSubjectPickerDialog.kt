@@ -101,6 +101,7 @@ internal fun CommentSubjectPickerDialog(
             loading = true
             error = null
             val res = withContext(Dispatchers.IO) {
+                runSuspendCatching { source.resetTransientHealth() }
                 runSuspendCatching { source.searchSubjects(trimmed, limit = 20) }
             }
             res.onSuccess {

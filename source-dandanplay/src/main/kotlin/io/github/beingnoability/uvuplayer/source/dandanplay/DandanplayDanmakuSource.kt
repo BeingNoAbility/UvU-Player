@@ -178,6 +178,9 @@ class DandanplayDanmakuSource(
     @Volatile
     private var lastInsecureOrigin: String? = null
 
+    @Volatile
+    private var lastObservedProxyUrl: String = runtime.sharedProxyUrlFlow.value
+
     override val isConfigured: Boolean
         get() = when (config.mode) {
             MODE_BUILTIN_PROXY -> true
@@ -189,9 +192,14 @@ class DandanplayDanmakuSource(
     override suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {
         val prevInsecure = lastInsecureOrigin
         applyConfig(values, secrets)
+        DandanplaySourceCircuitGate.resetAll()
         if (!prevInsecure.isNullOrBlank() && prevInsecure != lastInsecureOrigin) {
             runtime.evictInsecureOrigin(prevInsecure)
         }
+    }
+
+    override suspend fun resetTransientHealth() {
+        DandanplaySourceCircuitGate.resetAll()
     }
 
     override fun validateSettings(
@@ -245,18 +253,37 @@ class DandanplayDanmakuSource(
         lastInsecureOrigin = if (mode == MODE_CUSTOM_SERVER && allowSelfSigned && customUrl.isNotBlank()) customUrl else null
     }
 
-    private fun createApiAndMatcher(): Pair<DandanplayApi, DandanplayMatcher> {
+    private suspend fun syncProxyChangeHealthReset() {
+        val currentProxy = runtime.sharedProxyUrlFlow.value
+        if (currentProxy != lastObservedProxyUrl) {
+            lastObservedProxyUrl = currentProxy
+            DandanplaySourceCircuitGate.resetAll()
+        }
+    }
+
+    private fun canFallbackToOfficial(cfg: EffectiveConfig): Boolean =
+        cfg.mode == MODE_BUILTIN_PROXY && cfg.appId.isNotBlank() && cfg.appSecret.isNotBlank()
+
+    private fun isGatewayFailoverError(err: Throwable?): Boolean = when (err) {
+        null -> false
+        is DandanplayTimeoutException, is DandanplayCircuitOpenException -> true
+        is DandanplayHttpException -> err.statusCode >= 500 || err.statusCode == 429
+        is kotlinx.serialization.SerializationException -> false
+        else -> true
+    }
+
+    private fun createApiAndMatcher(forceOfficialDirect: Boolean = false): Pair<DandanplayApi, DandanplayMatcher> {
         val cfg = config
         val baseUrl: String
         val proxyApiKey: String?
         val insecureOrigins: Set<String>
-        when (cfg.mode) {
-            MODE_OFFICIAL_DIRECT -> {
+        when {
+            forceOfficialDirect || cfg.mode == MODE_OFFICIAL_DIRECT -> {
                 baseUrl = DandanplayApi.OFFICIAL_BASE_URL
                 proxyApiKey = null
                 insecureOrigins = emptySet()
             }
-            MODE_CUSTOM_SERVER -> {
+            cfg.mode == MODE_CUSTOM_SERVER -> {
                 baseUrl = cfg.customBaseUrl.ifBlank { DandanplayApi.OFFICIAL_BASE_URL }
                 proxyApiKey = null
                 insecureOrigins = if (cfg.allowSelfSigned && cfg.customBaseUrl.isNotBlank()) setOf(cfg.customBaseUrl) else emptySet()
@@ -283,9 +310,22 @@ class DandanplayDanmakuSource(
         return api to DandanplayMatcher(api, fetcher)
     }
 
+    private suspend fun <T> runWithOptionalOfficialFallback(
+        block: suspend (DandanplayApi, DandanplayMatcher) -> T,
+    ): Result<T> {
+        syncProxyChangeHealthReset()
+        val cfg = config
+        val (primaryApi, primaryMatcher) = createApiAndMatcher(forceOfficialDirect = false)
+        val primaryAttempt = runSourceCatching { block(primaryApi, primaryMatcher) }
+        if (primaryAttempt.isSuccess || !canFallbackToOfficial(cfg) || !isGatewayFailoverError(primaryAttempt.exceptionOrNull())) {
+            return primaryAttempt
+        }
+        val (officialApi, officialMatcher) = createApiAndMatcher(forceOfficialDirect = true)
+        return runSourceCatching { block(officialApi, officialMatcher) }
+    }
+
     override suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome {
         if (!isConfigured) return DanmakuMatchOutcome()
-        val (_, matcher) = createApiAndMatcher()
         val cfg = config
         val databaseTmdbId = context.externalIds["tmdb"]?.toLongOrNull()?.takeIf { it > 0L }
         val databaseBangumiId = context.externalIds["bangumi"]?.toLongOrNull()?.takeIf { it > 0L }
@@ -300,7 +340,7 @@ class DandanplayDanmakuSource(
                 null
             }
         }
-        val attempt = runSourceCatching {
+        val attempt = runWithOptionalOfficialFallback { _, matcher ->
             matcher.match(
                 fileName = context.fileName,
                 urlOrPath = context.logicalPath.ifBlank { context.fileName },
@@ -353,9 +393,11 @@ class DandanplayDanmakuSource(
     ): DanmakuMatchOutcome {
         if (!isConfigured || binding.sourceId != sourceId) return DanmakuMatchOutcome()
         val animeId = binding.seriesId.toLongOrNull()?.takeIf { it > 0L } ?: return DanmakuMatchOutcome()
-        val (api, matcher) = createApiAndMatcher()
-        val bgmRes = runSourceCatching { api.bangumi(animeId).bangumi }
-        val bgm = bgmRes.getOrNull()
+        val bgmRes = runWithOptionalOfficialFallback { api, matcher ->
+            val bgm = api.bangumi(animeId).bangumi ?: return@runWithOptionalOfficialFallback null
+            bgm to matcher
+        }
+        val (bgm, matcher) = bgmRes.getOrNull()
             ?: return DanmakuMatchOutcome(error = bgmRes.exceptionOrNull()?.let(::classifyError))
         val sig = context.signals
         val located = matcher.locateEpisode(
@@ -392,9 +434,8 @@ class DandanplayDanmakuSource(
             ?.takeIf { it > 0L }
         val hintTitle = context.externalHints[StandardHintKeys.SERIES_TITLE]?.takeIf { it.isNotBlank() }
         if (bgmSubjectId == null && hintTitle == null) return DanmakuMatchOutcome()
-        val (_, matcher) = createApiAndMatcher()
         val sig = context.signals
-        val attempt = runSourceCatching {
+        val attempt = runWithOptionalOfficialFallback { _, matcher ->
             val bySubject = bgmSubjectId?.let { subjectId ->
                 matcher.matchByBangumiSubject(
                     subjectId = subjectId,
@@ -428,13 +469,11 @@ class DandanplayDanmakuSource(
 
     override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> {
         val numericId = itemId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
-        val (api, _) = createApiAndMatcher()
-        return runSourceCatching { DandanplayCommentFetcher(api).fetchOrThrow(numericId) }
+        return runWithOptionalOfficialFallback { api, _ -> DandanplayCommentFetcher(api).fetchOrThrow(numericId) }
     }
 
-    override suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> {
-        val (api, _) = createApiAndMatcher()
-        return runSourceCatching {
+    override suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> =
+        runWithOptionalOfficialFallback { api, _ ->
             api.searchAnime(keyword).animes.map { anime ->
                 DanmakuSeriesCandidate(
                     seriesId = anime.animeId.toString(),
@@ -443,12 +482,10 @@ class DandanplayDanmakuSource(
                 )
             }
         }
-    }
 
     override suspend fun listSeriesItems(seriesId: String): Result<List<DanmakuItemCandidate>> {
         val numericId = seriesId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
-        val (api, _) = createApiAndMatcher()
-        return runSourceCatching {
+        return runWithOptionalOfficialFallback { api, _ ->
             val bgm = api.bangumi(numericId).bangumi
             val seriesTitle = bgm?.animeTitle.orEmpty()
             bgm?.episodes.orEmpty().map { ep ->
@@ -465,8 +502,7 @@ class DandanplayDanmakuSource(
 
     override suspend fun resolveAdditionalHints(hit: DanmakuMatchHit): Map<String, String> {
         val numericId = hit.seriesId?.toLongOrNull()?.takeIf { it > 0L } ?: return emptyMap()
-        val (api, _) = createApiAndMatcher()
-        val bgm = runSourceCatching { api.bangumi(numericId).bangumi }.getOrNull() ?: return emptyMap()
+        val bgm = runWithOptionalOfficialFallback { api, _ -> api.bangumi(numericId).bangumi }.getOrNull() ?: return emptyMap()
         return buildPublishedHints(bgm.animeTitle, bgm.bangumiUrl)
     }
 

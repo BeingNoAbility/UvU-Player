@@ -406,6 +406,7 @@ internal class CommentUiState(
             var shouldLoadComments = false
             try {
                 val result = withContext(ioDispatcher) {
+                    if (refresh) runSuspendCatching { source.resetTransientHealth() }
                     runSuspendCatching { source.resolveEpisodes(subject, refresh) }
                 }
                 if (activeRequestToken != token) return@launch
@@ -468,6 +469,7 @@ internal class CommentUiState(
         activeJob = scope.launch {
             try {
                 val result = withContext(ioDispatcher) {
+                    if (refresh) runSuspendCatching { source.resetTransientHealth() }
                     runSuspendCatching {
                         source.fetchComments(target = target, sort = sortOrder, cursor = null, refresh = refresh)
                     }
@@ -1447,12 +1449,23 @@ private fun CommentEpisodePickerDialog(
 }
 
 @Composable
-private fun resolveCommentErrorMessage(state: CommentUiState): String =
-    state.loadErrorRawDetail ?: when (state.loadErrorKind) {
+private fun resolveCommentErrorMessage(state: CommentUiState): String {
+    val raw = state.loadErrorRawDetail
+    if (!raw.isNullOrBlank()) {
+        val lower = raw.lowercase(Locale.ROOT)
+        when {
+            "temporarily unavailable" in lower -> return stringResource(R.string.cm_error_service_unavailable)
+            "timed out" in lower || "timeout" in lower -> return stringResource(R.string.cm_error_timeout)
+            "429" in lower || "rate limit" in lower -> return stringResource(R.string.cm_error_rate_limited)
+        }
+        return raw
+    }
+    return when (state.loadErrorKind) {
         CommentLoadFailureKind.EPISODE_INDEX -> stringResource(R.string.cm_load_index_failed)
         CommentLoadFailureKind.COMMENTS -> stringResource(R.string.cm_load_comments_failed)
         null -> state.loadError.orEmpty()
     }
+}
 
 private fun formatEpisodeSortNumber(sort: Double): String {
     val intVal = sort.toInt()

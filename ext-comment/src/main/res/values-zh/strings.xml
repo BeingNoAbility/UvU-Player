@@ -35,6 +35,9 @@
     <string name="cm_sort_top_rated">高赞</string>
     <string name="cm_load_index_failed">加载剧集索引失败</string>
     <string name="cm_load_comments_failed">加载评论失败</string>
+    <string name="cm_error_service_unavailable">服务暂时不可用，请检查网络、代理或线路后重试</string>
+    <string name="cm_error_timeout">请求超时，请检查网络或代理后重试</string>
+    <string name="cm_error_rate_limited">请求过于频繁，请稍后重试</string>
     <string name="cm_likes">赞 %1$d</string>
     <string name="cm_reply_to">回复 @%1$s</string>
     <string name="cm_collapse_replies">收起回复</string>

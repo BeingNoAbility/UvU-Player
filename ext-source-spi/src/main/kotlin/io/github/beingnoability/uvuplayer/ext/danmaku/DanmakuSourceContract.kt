@@ -257,6 +257,9 @@ interface DanmakuSource {
     fun classifyError(t: Throwable?): DanmakuSourceError? =
         t?.let { DanmakuSourceError.Network(it.message ?: "Network error") }
 
+    /** 用户主动触发重试/手动匹配/重新匹配或切换网络时，通知源清除本地瞬时熔断/冷却状态以便立即重新探测。 */
+    suspend fun resetTransientHealth() {}
+
     fun close() {}
 }
 

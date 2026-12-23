@@ -373,4 +373,166 @@ class BangumiFailoverAndTimeoutTest {
         assertTrue(res.subjectConflict)
         assertEquals(3, res.candidates.size, "Query 1 candidates must be preserved when Query 2 exceeds remaining hard budget")
     }
+
+    @Test
+    fun `when gateway and api v0 episodes time out, BangumiCommentApi fails over to next p1 episodes, sets v0 cooldown, and maps S1 and S2 episodes without ep field`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(100_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val gwCalls = AtomicInteger(0)
+        val v0Calls = AtomicInteger(0)
+        val nextCalls = AtomicInteger(0)
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-next-ep").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/gw/e/656083") { ex ->
+                gwCalls.incrementAndGet()
+                Thread.sleep(2_500)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/v0/v0/episodes") { ex ->
+                v0Calls.incrementAndGet()
+                Thread.sleep(2_500)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/next/subjects/656083/episodes") { ex ->
+                nextCalls.incrementAndGet()
+                val body = """{"total":2,"data":[{"id":1743347,"subjectID":656083,"type":0,"sort":1,"name":"指輪","nameCN":"戒指","comment":24},{"id":1743348,"subjectID":656083,"type":0,"sort":2,"name":"雪女","nameCN":"雪女","comment":10}]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
+            val gw = BangumiGatewayEndpoint(httpClient = http, baseUrl = "$base/gw", apiKey = "k", requestTimeoutMs = 500L)
+            val api = BangumiCommentApi(
+                httpClient = http,
+                officialBaseUrl = "$base/v0",
+                nextBaseUrl = "$base/next",
+                gatewayEndpoint = gw,
+                fallbackOfficialApiUrl = "$base/v0",
+                fallbackOfficialNextUrl = "$base/next",
+                requestTimeoutMs = 500L,
+                allowNextEpisodesFallback = true,
+            )
+
+            // 1st call: GW times out -> v0 times out -> next.bgm.tv/p1 succeeds & trips both GW circuit + v0 cooldown
+            val first = api.getEpisodes(656083L, 100, 0)
+            assertEquals(2, first.data.size)
+            assertEquals(1743347L, first.data[0].id)
+            assertEquals(656083L, first.data[0].subject_id)
+            assertEquals("戒指", first.data[0].name_cn)
+            assertEquals(1, gwCalls.get())
+            assertEquals(1, v0Calls.get())
+            assertEquals(1, nextCalls.get())
+            assertTrue(BangumiGatewayRequestGate.isOfficialV0OnCooldown())
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // 2nd call: skips both stalled GW and stalled v0, hits next.bgm.tv/p1 directly!
+            val second = api.getEpisodes(656083L, 100, 0)
+            assertEquals(2, second.data.size)
+            assertEquals(1, gwCalls.get())
+            assertEquals(1, v0Calls.get())
+            assertEquals(2, nextCalls.get())
+
+            // Episode mapping works without ep field for both S1 (sort=1..2) and S2 cumulative sort (sort=26..27)
+            val refsS1 = first.data.map { it.toRef() }
+            val mappedS1 = mapBangumiEpisode(localEpisodeNumber = 1L, remoteEpisodes = refsS1)
+            assertTrue(mappedS1 is BangumiEpisodeMapping.Mapped && mappedS1.episode.id == 1743347L)
+
+            val refsS2 = listOf(
+                BangumiEpisodeRef(id = 709766L, type = 0, sort = 26.0, episodeNumber = null, title = "兽之巨人", commentCount = 50),
+                BangumiEpisodeRef(id = 709767L, type = 0, sort = 27.0, episodeNumber = null, title = "我回来了", commentCount = 40),
+            )
+            val mappedS2Relative = mapBangumiEpisode(localEpisodeNumber = 1L, remoteEpisodes = refsS2)
+            assertTrue(mappedS2Relative is BangumiEpisodeMapping.Mapped && mappedS2Relative.episode.id == 709766L)
+            val mappedS2Absolute = mapBangumiEpisode(localEpisodeNumber = 27L, remoteEpisodes = refsS2)
+            assertTrue(mappedS2Absolute is BangumiEpisodeMapping.Mapped && mappedS2Absolute.episode.id == 709767L)
+
+            // Manual retry reset clears all cooldowns immediately
+            BangumiGatewayRequestGate.resetHealthState(clearRateLimit = false)
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+            assertFalse(BangumiGatewayRequestGate.isOfficialFallbackOnCooldown())
+            assertFalse(BangumiGatewayRequestGate.isOfficialV0OnCooldown())
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `when api v0 search times out, BangumiCatalogApi falls back to next p1 search and parses metadata fields`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(200_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val v0SearchCalls = AtomicInteger(0)
+        val nextSearchCalls = AtomicInteger(0)
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-next-search").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/v0/v0/search/subjects") { ex ->
+                v0SearchCalls.incrementAndGet()
+                Thread.sleep(2_500)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/next/search/subjects") { ex ->
+                nextSearchCalls.incrementAndGet()
+                val body = """{"data":[{"id":656083,"type":2,"name":"人付き合いが苦手な未亡人の雪女さんと呪いの指輪","nameCN":"不擅交际的未亡人雪女与诅咒戒指","info":"9话 / 2026年10月4日 / TV","platform":{"type":"TV","typeCN":"TV"},"rating":{"total":606}}]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
+            val catalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/v0",
+                gatewayEndpoint = null,
+                requestTimeoutMs = 500L,
+                nextApiFallbackBaseUrl = "$base/next",
+            )
+            val found = catalog.search("不擅交际的未亡人雪女与诅咒戒指")
+            assertEquals(1, found.size)
+            val c = found.single()
+            assertEquals(656083L, c.subjectId)
+            assertEquals("不擅交际的未亡人雪女与诅咒戒指", c.title)
+            assertEquals("2026-10-04", c.date)
+            assertEquals(9, c.episodeCount)
+            assertEquals("TV", c.platform)
+            assertEquals(606, c.ratingTotal)
+            assertEquals(1, v0SearchCalls.get())
+            assertEquals(1, nextSearchCalls.get())
+            assertTrue(BangumiGatewayRequestGate.isOfficialV0OnCooldown())
+
+            // 2nd search skips stalled v0 directly
+            val found2 = catalog.search("雪女")
+            assertEquals(1, found2.size)
+            assertEquals(1, v0SearchCalls.get())
+            assertEquals(2, nextSearchCalls.get())
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
 }
