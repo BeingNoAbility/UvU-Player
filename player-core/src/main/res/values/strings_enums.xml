@@ -38,7 +38,6 @@
     <string name="enum_search_depth_current">Current only</string>
     <string name="enum_search_depth_levels">%1$d levels</string>
 
-    <string name="enum_hwdec_auto_copy">Auto safe HW (auto-copy)</string>
     <string name="enum_hwdec_mediacodec_copy">MediaCodec copy-back</string>
     <string name="enum_hwdec_mediacodec">MediaCodec zero-copy</string>
     <string name="enum_hwdec_no">Software decoding</string>

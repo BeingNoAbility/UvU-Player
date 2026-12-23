@@ -257,9 +257,6 @@ internal class SubtitleEngine(
     private val _contentVersion = MutableStateFlow(0L)
     val contentVersion: StateFlow<Long> = _contentVersion.asStateFlow()
 
-    val isAssActive: Boolean
-        get() = (subtitleEnabled && activeModeSnapshot == ActiveSubtitleMode.LIBASS) || secondaryAssActive
-
     val hasSecondaryAss: Boolean
         get() = secondaryAssActive
 

@@ -189,7 +189,6 @@ data class UvUSpacing(
     val md: Dp = 12.dp,
     val lg: Dp = 16.dp,
     val xl: Dp = 24.dp,
-    val xxl: Dp = 32.dp,
     val tvOverscanHorizontal: Dp = 48.dp,
     val tvOverscanVertical: Dp = 27.dp,
 )
@@ -204,7 +203,6 @@ val TvSpacing = UvUSpacing(
 @Immutable
 data class UvUOverlayTokens(
     val scrim: Color = Color(0x99000000),
-    val hudBarSurface: Color = Color(0x8C000000),
     val panelSurface: Color = Color(0xE014141A),
     val chipSurface: Color = Color(0xCC1E1E26),
     val primaryContent: Color = Color(0xFFF2F2F7),

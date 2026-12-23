@@ -40,7 +40,7 @@ import io.github.beingnoability.uvuplayer.ui.source.AddSmbConnectionDialog
 import io.github.beingnoability.uvuplayer.ui.source.SmbBrowserScreen
 import io.github.beingnoability.uvuplayer.util.Crypto
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -393,9 +393,9 @@ class SmbMediaSourceProvider internal constructor(
         val repo = testRepository ?: repositoryProvider(appContext)
         val resolved = resolveConnectionAndDir(repo, media.mediaKey) ?: return@withContext null
         val (conn, parentDir) = resolved
-        val settingsStore = WebDavSettingsStoreProvider.get(appContext)
-        settingsStore.awaitLoaded()
-        val sortPreset = settingsStore.state.value.webdavSortPreset
+        val settingsRepo = SettingsRepositoryProvider.get(appContext)
+        settingsRepo.awaitLoaded()
+        val sortPreset = settingsRepo.state.value.browser.sortPreset
         val rawEntries = runSuspendCatching {
             AndroidSmbClient(conn).use { smb ->
                 val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->

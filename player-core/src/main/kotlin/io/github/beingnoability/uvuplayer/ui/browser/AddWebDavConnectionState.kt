@@ -72,12 +72,6 @@ internal class AddWebDavConnectionState private constructor(
             else -> ""
         }
 
-    val effectiveAllowInsecureTls: Boolean
-        get() {
-            val normalized = urlValidation.normalizedUrl ?: return false
-            return normalized.startsWith("https://", ignoreCase = true) && allowInsecureTls
-        }
-
     val canTest: Boolean
         get() = urlValidation.isValid &&
             customHeadersError == null &&

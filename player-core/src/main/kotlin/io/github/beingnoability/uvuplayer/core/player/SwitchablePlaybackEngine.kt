@@ -102,9 +102,6 @@ class SwitchablePlaybackEngine internal constructor(
     override val kernelName: String
         get() = current?.kernelName ?: engineKind.displayName
 
-    /** 返回当前活跃实例（仅供媒体3字幕叠层等宿主机内部协作查询）。 */
-    fun activeDelegate(): PlaybackEngine? = current
-
     /**
      * 确保活跃引擎为 [targetKind]：
      * - 若相同且未释放，零开销直接复用；

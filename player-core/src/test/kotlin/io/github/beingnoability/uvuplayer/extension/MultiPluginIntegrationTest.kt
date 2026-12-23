@@ -246,8 +246,9 @@ class MultiPluginIntegrationTest {
             override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController = healthyCtrl
             @Composable override fun SettingsSectionContent(isTv: Boolean, showMessage: (String) -> Unit) {}
         }
-        assertEquals("弹幕与评论", resolveTvExtensionCategoryLabel(listOf(stubExt("a", "弹幕与评论"))))
-        assertEquals("Extensions", resolveTvExtensionCategoryLabel(listOf(stubExt("a", "弹幕与评论"), stubExt("b", "追番同步"))))
+        val dummyContext = android.content.ContextWrapper(null)
+        assertEquals("弹幕与评论", resolveTvExtensionCategoryLabel(dummyContext, listOf(stubExt("a", "弹幕与评论"))))
+        assertEquals("Extensions", resolveTvExtensionCategoryLabel(dummyContext, listOf(stubExt("a", "弹幕与评论"), stubExt("b", "追番同步"))))
     }
 
     @Test

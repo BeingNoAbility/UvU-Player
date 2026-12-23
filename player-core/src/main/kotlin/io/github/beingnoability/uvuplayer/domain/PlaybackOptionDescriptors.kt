@@ -13,9 +13,8 @@ data class PlaybackOptionDescriptor<T>(
 
 object PlaybackOptionDescriptors {
     val hwdecOptions: List<PlaybackOptionDescriptor<String>> = listOf(
-        PlaybackOptionDescriptor("auto-copy", R.string.enum_hwdec_auto_copy),
-        PlaybackOptionDescriptor("mediacodec-copy", R.string.enum_hwdec_mediacodec_copy),
         PlaybackOptionDescriptor("mediacodec", R.string.enum_hwdec_mediacodec),
+        PlaybackOptionDescriptor("mediacodec-copy", R.string.enum_hwdec_mediacodec_copy),
         PlaybackOptionDescriptor("no", R.string.enum_hwdec_no),
     )
 

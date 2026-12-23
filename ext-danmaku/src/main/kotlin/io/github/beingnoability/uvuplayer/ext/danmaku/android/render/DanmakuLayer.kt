@@ -50,9 +50,8 @@ fun DanmakuLayer(
         }
     }
 
-    val engine = remember(config.engineType, isTv, isConstrainedMemory) {
+    val engine = remember(isTv, isConstrainedMemory) {
         createDanmakuEngine(
-            type = config.engineType,
             isTv = isTv,
             isConstrainedMemory = isConstrainedMemory,
         )

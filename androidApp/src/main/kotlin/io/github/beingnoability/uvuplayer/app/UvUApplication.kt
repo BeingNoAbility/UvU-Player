@@ -36,8 +36,8 @@ class UvUApplication : Application() {
 
         appScope.launch {
             settingsRepo.awaitLoaded()
-            if (settingsRepo.state.value.appLanguage != systemSyncedLang) {
-                settingsRepo.update { it.copy(appLanguage = systemSyncedLang) }
+            if (settingsRepo.state.value.appearance.appLanguage != systemSyncedLang) {
+                settingsRepo.update { it.copy(appearance = it.appearance.copy(appLanguage = systemSyncedLang)) }
             }
         }
 
@@ -46,9 +46,10 @@ class UvUApplication : Application() {
 
         appScope.launch {
             settingsRepo.state.collect { settings ->
-                appLogger.setDirectory(if (settings.enableLogs) settings.logDirUri else null)
+                val logging = settings.logging
+                appLogger.setDirectory(if (logging.enableLogs) logging.logDirUri else null)
                 val level = runCatching {
-                    LogLevel.valueOf(settings.appLogLevel.uppercase())
+                    LogLevel.valueOf(logging.appLogLevel.uppercase())
                 }.getOrDefault(LogLevel.INFO)
                 appLogger.setAppLogLevel(level)
             }

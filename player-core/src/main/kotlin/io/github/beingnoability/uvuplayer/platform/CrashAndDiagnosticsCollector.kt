@@ -122,7 +122,7 @@ object DiagnosticsBundleBuilder {
             val logDirUri = runCatching {
                 val repo = SettingsRepositoryProvider.get(appContext)
                 repo.awaitLoaded()
-                repo.state.value.logDirUri
+                repo.state.value.logging.logDirUri
             }.getOrNull()
             if (!logDirUri.isNullOrBlank()) {
                 collectSafLogs(appContext, logDirUri, zip)

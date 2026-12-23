@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.settings
 
+import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.ui.HomeTab
@@ -36,10 +37,10 @@ class SettingsLogicTest {
     }
 
     @Test
-    fun `resolveAudioTrackPresetLabel identifies presets and custom regex`() {
-        assertEquals("日语优先", resolveAudioTrackPresetLabel(DEFAULT_AUDIO_TRACK_PATTERN))
-        assertEquals("跟随文件默认", resolveAudioTrackPresetLabel(""))
-        assertEquals("自定义规则", resolveAudioTrackPresetLabel("custom-track-regex"))
+    fun `resolveAudioTrackPresetLabelRes identifies presets and custom regex`() {
+        assertEquals(R.string.ui_settings_audio_preset_ja, resolveAudioTrackPresetLabelRes(DEFAULT_AUDIO_TRACK_PATTERN))
+        assertEquals(R.string.ui_settings_audio_preset_default, resolveAudioTrackPresetLabelRes(""))
+        assertEquals(R.string.ui_settings_audio_preset_custom, resolveAudioTrackPresetLabelRes("custom-track-regex"))
     }
 
     @Test

@@ -38,6 +38,13 @@ enum class WebDavSearchTarget(
     }
 }
 
+/** 跨协议目录搜索默认保护常量（WebDAV / SMB 共用）。 */
+object BrowserSearchDefaults {
+    const val DEFAULT_SEARCH_TIMEOUT_SECONDS: Int = 30
+    const val DEFAULT_SEARCH_REQUEST_INTERVAL_MS: Int = 100
+    const val DEFAULT_SEARCH_MAX_RESULTS: Int = 500
+}
+
 /** 合法目录搜索递归深度档位（0 = 仅当前目录，2 / 3 / 5 = 向下递归层级）。 */
 val ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS: List<Int> = listOf(0, 2, 3, 5)
 
@@ -56,9 +63,4 @@ fun formatBrowserSearchDepthLabel(context: Context, depth: Int): String {
     } else {
         context.localizedStringOrFallback(R.string.enum_search_depth_levels, "$snapped levels", snapped)
     }
-}
-
-fun formatBrowserSearchDepthLabel(depth: Int): String = when (val snapped = snapBrowserSearchDepthLimit(depth)) {
-    0 -> "Current only"
-    else -> "$snapped levels"
 }

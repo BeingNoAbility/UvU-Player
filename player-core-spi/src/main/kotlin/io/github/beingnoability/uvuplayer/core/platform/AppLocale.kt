@@ -135,10 +135,6 @@ object AppLocaleStore {
         }
     }
 
-    /** 仅测试用：重置内存缓存。 */
-    internal fun resetCacheForTest() {
-        cachedLanguage = null
-    }
 }
 
 /**

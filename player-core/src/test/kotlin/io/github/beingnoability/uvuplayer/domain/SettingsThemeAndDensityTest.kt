@@ -45,10 +45,10 @@ class SettingsThemeAndDensityTest {
         try {
             val phoneRepo = SettingsRepositoryImpl(phoneStorage, phoneScope, defaultThemeMode = ThemeMode.SYSTEM)
             phoneRepo.awaitLoaded()
-            assertEquals(ThemeMode.SYSTEM, phoneRepo.state.value.themeMode)
+            assertEquals(ThemeMode.SYSTEM, phoneRepo.state.value.appearance.themeMode)
 
-            phoneRepo.update { it.copy(themeMode = ThemeMode.LIGHT) }
-            assertEquals(ThemeMode.LIGHT, phoneRepo.state.value.themeMode)
+            phoneRepo.update { it.copy(appearance = it.appearance.copy(themeMode = ThemeMode.LIGHT)) }
+            assertEquals(ThemeMode.LIGHT, phoneRepo.state.value.appearance.themeMode)
             assertEquals("LIGHT", phoneStorage.getString("themeMode"))
         } finally {
             phoneScope.cancel()
@@ -60,13 +60,41 @@ class SettingsThemeAndDensityTest {
             val tvRepo = SettingsRepositoryImpl(failingStorage, tvScope, defaultThemeMode = ThemeMode.DARK)
             tvRepo.awaitLoaded()
             assertTrue(tvRepo.loadState.value is SettingsLoadState.Failed)
-            assertEquals(ThemeMode.DARK, tvRepo.state.value.themeMode)
+            assertEquals(ThemeMode.DARK, tvRepo.state.value.appearance.themeMode)
 
             tvRepo.useDefaultsAfterLoadFailure()
             assertEquals(SettingsLoadState.Loaded, tvRepo.loadState.value)
-            assertEquals(ThemeMode.DARK, tvRepo.state.value.themeMode)
+            assertEquals(ThemeMode.DARK, tvRepo.state.value.appearance.themeMode)
         } finally {
             tvScope.cancel()
+        }
+    }
+
+    @Test
+    fun `SettingsRepositoryImpl sanitizes removed hwdec auto-copy, clamps cacheSize, and normalizes shared extension proxy`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val storage = FakeStorage()
+        storage.putString("hwdec", "auto-copy")
+        storage.putInt("cacheSize", 999)
+        storage.putString("pluginNetworkProxyUrl", "http://127.0.0.1:7890/")
+        try {
+            val repo = SettingsRepositoryImpl(storage, scope)
+            repo.awaitLoaded()
+            assertEquals("mediacodec", repo.state.value.playback.hwdec)
+            assertEquals(SettingBounds.CACHE_SIZE_MAX_MIB, repo.state.value.playback.cacheSize)
+            assertEquals("http://127.0.0.1:7890", repo.state.value.appearance.pluginNetworkProxyUrl)
+
+            repo.update {
+                it.copy(
+                    playback = it.playback.copy(cacheSize = 4, audioVolumeBoostPercent = 999),
+                    appearance = it.appearance.copy(pluginNetworkProxyUrl = "not-a-valid-proxy"),
+                )
+            }
+            assertEquals(SettingBounds.CACHE_SIZE_MIN_MIB, repo.state.value.playback.cacheSize)
+            assertEquals(SettingBounds.VOLUME_BOOST_MAX_PERCENT, repo.state.value.playback.audioVolumeBoostPercent)
+            assertEquals("", repo.state.value.appearance.pluginNetworkProxyUrl)
+        } finally {
+            scope.cancel()
         }
     }
 

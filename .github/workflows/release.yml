@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to build and publish (e.g. v1.0.0)"
+        description: "Release tag to build and publish (e.g. v1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "v1.1.0"
 
 permissions:
   contents: write
@@ -221,20 +221,16 @@ jobs:
           ## UvU-Player __RELEASE_TAG__
 
           ### 中文亮点（Highlights）
-          - **双引擎终局播放与系统媒体体验**：Media3 (ExoPlayer 1.11.2) 主力硬解 + 瘦身版 `dev.jdtech.mpv:libmpv:1.1.0` 兼容核（DV5 `libplacebo` 重塑、Hi10P/Hi422P/Hi444P、RMVB/WMV/FLV、有序章节）；补齐系统原生 `MediaSession`（锁屏/蓝牙/HDMI-CEC）、手机画中画（PiP）、软件音量增益（100%–200%）、夜间响度平衡、定时关闭与双核无缝刷新率/HDR 字幕压暗对等。
-          - **主副双字幕与全格式字幕渲染**：Media3 双 `ASS_Renderer*` 共享字体库与 `libmpv` 原生副字幕（支持 PGS/VobSub 主轨叠挂外挂文本副轨）；补齐 `sub-pos` 垂直位置、配色预设、半透明底框（`BorderStyle=3`）、MP4 `tx3g`、多语言 VobSub `.idx`、字体热切换、动态 CJK 字体兜底与多编码可信度评分。
-          - **手机 / 平板 / Android TV 全端打磨**：平板与折叠屏响应侧栏与多列网格、跨源收藏目录、继续观看搜索、双击连按累加快进、TV 300ms 无 HUD 盲操累加快进（`BACK` 撤销）与进度条章节刻度。
-          - **网络与本地存储工业级加固**：WebDAV 302 签名直链过期无感续链、RFC 7616 HTTP Digest 认证与自定义连接头；SMB Guest/匿名访问、断网有界重连与局域网 `_smb._tcp` 零权限发现；Android TV USB OTG 外接存储自动识别。
-          - **纯净 SPI v1 与彻底解耦的 9 模块插件生态**：保留零领域依赖的 `:player-core-spi` 与 `:player-core-ui-kit`，将弹幕与评论彻底拆分为独立通用扩展宿主 `:ext-danmaku` / `:ext-comment` 与纯 JVM `ServiceLoader` 默认源 `:source-dandanplay` / `:source-bangumi`，第三方弹幕/评论源仅需依赖 `:ext-source-spi` 即可零耦合接入。
-          - **完整中英双语、加密备份与 TV 三合一扫码助手**：原生 `en` / `zh-CN` 应用内实时切换；冻结干净 `uvu_v1.db` 与 PBKDF2-HMAC-SHA256 + AES-256-GCM 口令加密 `.uvubak` 备份/恢复；Android TV 内置临时局域网扫码桥（6 位 PIN + 5 分钟 TTL，手机浏览器一键推送 NAS 配置 / 备份恢复 / 下载脱敏诊断包，0 遥控器输密码）。
+          - **竖屏全屏与媒体浏览体验升级**：竖屏视频默认占满全屏播放；新增「记录继续观看历史」独立开关与可切换的「大格子缩略图模式」（自动读取目录下 `folder.jpg` / `cover.*` / `poster.*` 等常见封面）。
+          - **弹幕与评论低置信度静默与统一代理**：低置信度自动匹配默认静默置空、减少误匹配干扰，并移除多余的自动失败弹窗；新增「全局扩展网络代理」在所有弹幕/评论源之间统一共享（同时保留各数据源独立覆写与按条件显隐的声明式配置表单）。
+          - **设置体系重整与核心播放链路加固**：统一收口全应用设置边界校验（32 位设备自动适配 24 MiB 解码缓存上限并明确提示）；修复加密备份字体恢复与导入回滚一致性、兼容核 `libmpv` 缓存/重试/色彩参数同步，以及单次播放关闭弹幕不影响全局默认开关等问题。
+          - **架构瘦身与双端实机验证**：清扫 54 项冗余开关与死代码，保留 Media3 主核 + 瘦身 `libmpv:1.1.0` 双核全格式播放、主副双字幕、WebDAV/SMB/OTG 与 9 模块零耦合插件生态；通过 64 位手机与 32 位 Android TV 双端 R8 Release 实机回归验证。
 
           ### English Highlights
-          - **Dual-Engine Playback & System Media Integration**: Media3 (ExoPlayer 1.11.2) hardware primary + slim `dev.jdtech.mpv:libmpv:1.1.0` compatibility fallback (DV5 `libplacebo`, Hi10P/4:2:2/4:4:4, RMVB/WMV/FLV, ordered chapters), plus native `MediaSession` (lockscreen/Bluetooth/HDMI-CEC), Mobile PiP, software volume boost (100%–200%), night DRC, sleep timer, and dual-engine refresh-rate & HDR subtitle dimming parity.
-          - **Dual Subtitles & Full-Format Rendering**: Dual `ASS_Renderer*` (zero duplicate font RAM) & native `libmpv` secondary subtitles (including PGS/VobSub primary + text secondary), `sub-pos`, color presets, translucent background box (`BorderStyle=3`), MP4 `tx3g`, multi-track VobSub `.idx`, live font hot-reload, OEM CJK fallback, and multi-charset scoring.
-          - **Phone, Tablet & 10-Foot Android TV UX**: Responsive tablet/foldable rail & multi-column grids, cross-source Pinned Folders, Continue Watching search, accumulating double-tap seek, and TV 300ms debounced blind seek (cancellable via `BACK`) with chapter markers.
-          - **WebDAV, SMB & TV USB OTG Hardening**: WebDAV 302 expiring-URL auto-renewal, RFC 7616 Digest auth, and per-connection custom headers; SMB Guest/anonymous access, bounded disconnect recovery, and `_smb._tcp` NSD discovery; automatic TV USB OTG volume discovery.
-          - **SPI v1 & Zero-Coupling 9-Module Extension Architecture**: Domain-agnostic `:player-core-spi` & `:player-core-ui-kit` plus independent generic hosts `:ext-danmaku` / `:ext-comment` and pure-JVM `ServiceLoader` default sources `:source-dandanplay` / `:source-bangumi`, allowing any third-party danmaku or comment source to plug in via `:ext-source-spi`.
-          - **Bilingual i18n, Encrypted Backup & TV QR Companion**: Instant in-app `English` / `简体中文` switching; frozen `uvu_v1.db`; PBKDF2-HMAC-SHA256 + AES-256-GCM encrypted `.uvubak` backup/restore; and a temporary LAN TV QR Companion (6-digit PIN, 5-min TTL) for pushing NAS configs, restoring backups, and downloading redacted diagnostics directly from a phone browser.
+          - **Portrait Fullscreen & Media Browser Enhancements**: Vertical videos default to portrait fullscreen playback; added an independent "Record Watch History" toggle and a toggleable large-grid thumbnail mode that automatically reads common folder covers (`folder.jpg`, `cover.*`, `poster.*`, etc.).
+          - **Silent Low-Confidence Matching & Unified Extension Proxy**: Low-confidence danmaku and comment auto-matches now stay cleanly unbound instead of showing noisy mismatch popups; added a shared "Global Extension Proxy" inherited by all danmaku/comment sources (with per-source overrides and conditional declarative settings dialogs).
+          - **Hardened Settings Bounds & Core Playback Fixes**: Centralized numeric/runtime bounds validation (including 32-bit 24 MiB decode cache cap awareness); fixed encrypted backup font restoration, `libmpv` compatibility-core buffering/retry/parameter handling, and session-only danmaku toggling without mutating global defaults.
+          - **Codebase Cleanup & Dual-Device Verification**: Swept 54 dead/redundant paths while preserving the dual-engine Media3 + slim `libmpv:1.1.0` pipeline, dual subtitles, WebDAV/SMB/OTG support, and 9-module zero-coupling extension SPI; verified on both 64-bit phone and 32-bit Android TV R8 Release builds.
 
           ### 下载选择指南 / Download Guide
           - **Android Phone / Modern 64-bit Android TV**: `UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk` (with Danmaku & Comments) or `pure-arm64-v8a.apk` (pure player).

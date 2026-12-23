@@ -7,7 +7,6 @@ import java.io.RandomAccessFile
 
 internal object StreamingPrefixHasher {
     const val STREAM_BUFFER_BYTES = 16 * 1024
-    const val DEFAULT_WINDOW_MAX_BYTES = 16L * 1024L * 1024L
 
     suspend fun streamInputStream(
         input: InputStream,

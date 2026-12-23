@@ -59,7 +59,7 @@ class LocalSource(
             url = entry.path,
             title = entry.name,
             sourceKind = MediaSourceKind.LOCAL,
-            contentUri = if (isLocalFile) entry.path else entry.path,
+            contentUri = if (isLocalFile) null else entry.path,
             mediaKey = MediaKeys.local(entry.path),
             fileSizeBytes = entry.size.takeIf { it > 0L },
         )

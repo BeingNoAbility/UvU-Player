@@ -230,10 +230,6 @@ private class TvFocusDrawNode(
     }
 }
 
-fun Modifier.tvSelectableItem(
-    shape: Shape = RoundedCornerShape(10.dp),
-): Modifier = this.tvFocusHighlight(shape).focusable()
-
 enum class TextFieldDpadAction {
     NONE,
     MOVE_DOWN_OR_NEXT,

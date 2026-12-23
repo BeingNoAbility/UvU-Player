@@ -13,6 +13,6 @@ class MediaSourceRegistryColdStartFlowTest {
         val coldProviders = store.providers.value
         assertEquals(listOf("WEBDAV", "SMB", "LOCAL", "EXTERNAL"), coldProviders.map { it.providerId })
         assertTrue(coldProviders.any { it.addChoices.isNotEmpty() })
-        assertTrue(coldProviders.any { !it.settingsCategoryTitle.isNullOrBlank() })
+        assertTrue(coldProviders.all { it.settingsCategoryTitle == null })
     }
 }

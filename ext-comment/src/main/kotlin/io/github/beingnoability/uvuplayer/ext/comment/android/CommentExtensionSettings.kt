@@ -14,16 +14,12 @@ import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsPersistence
 import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.SPI_VERSION
-import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,14 +31,10 @@ data class CommentExtensionSettings(
     val portraitCommentsDefaultExpanded: Boolean = true,
     val defaultSourceId: String = "",
     val disabledSourceIds: Set<String> = emptySet(),
-    val networkProxyUrl: String = "",
 ) {
-    fun normalizedProxyUrl(): String? = normalizePluginNetworkProxyUrl(networkProxyUrl)?.takeIf { it.isNotEmpty() }
-
     fun clamped(): CommentExtensionSettings = copy(
         defaultSourceId = defaultSourceId.trim(),
         disabledSourceIds = disabledSourceIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-        networkProxyUrl = normalizePluginNetworkProxyUrl(networkProxyUrl).orEmpty(),
     )
 }
 
@@ -52,10 +44,6 @@ internal class CommentExtensionSettingsStore(
 ) {
     private val mutableState = MutableStateFlow(CommentExtensionSettings())
     val state: StateFlow<CommentExtensionSettings> = mutableState.asStateFlow()
-
-    val sharedProxyFlow: StateFlow<String> = state
-        .map { it.normalizedProxyUrl().orEmpty() }
-        .stateIn(scope, SharingStarted.Eagerly, "")
 
     private val mutex = Mutex()
     private val loaded = CompletableDeferred<Unit>()
@@ -91,7 +79,6 @@ internal class CommentExtensionSettingsStore(
         KEY_PORTRAIT_EXPANDED to s.portraitCommentsDefaultExpanded.toString(),
         KEY_DEFAULT_SOURCE_ID to s.defaultSourceId,
         KEY_DISABLED_SOURCES to s.disabledSourceIds.sorted().joinToString(","),
-        KEY_PROXY_URL to s.networkProxyUrl,
     )
 
     suspend fun importGeneralSettingsMap(map: Map<String, String>) {
@@ -104,7 +91,6 @@ internal class CommentExtensionSettingsStore(
                 defaultSourceId = map[KEY_DEFAULT_SOURCE_ID]?.trim() ?: cur.defaultSourceId,
                 disabledSourceIds = map[KEY_DISABLED_SOURCES]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
                     ?: cur.disabledSourceIds,
-                networkProxyUrl = map[KEY_PROXY_URL]?.let { normalizePluginNetworkProxyUrl(it) } ?: cur.networkProxyUrl,
             )
         }
     }
@@ -118,7 +104,6 @@ internal class CommentExtensionSettingsStore(
             portraitCommentsDefaultExpanded = bool(KEY_PORTRAIT_EXPANDED, true),
             defaultSourceId = str(KEY_DEFAULT_SOURCE_ID),
             disabledSourceIds = str(KEY_DISABLED_SOURCES).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-            networkProxyUrl = str(KEY_PROXY_URL),
         ).clamped()
     }
 
@@ -128,7 +113,6 @@ internal class CommentExtensionSettingsStore(
             putBoolean(KEY_PORTRAIT_EXPANDED, s.portraitCommentsDefaultExpanded)
             putString(KEY_DEFAULT_SOURCE_ID, s.defaultSourceId)
             putString(KEY_DISABLED_SOURCES, s.disabledSourceIds.sorted().joinToString(","))
-            putString(KEY_PROXY_URL, s.networkProxyUrl)
         }
     }
 
@@ -137,7 +121,6 @@ internal class CommentExtensionSettingsStore(
         private const val KEY_PORTRAIT_EXPANDED = "cm_portrait_expanded"
         private const val KEY_DEFAULT_SOURCE_ID = "cm_default_source_id"
         private const val KEY_DISABLED_SOURCES = "cm_disabled_sources"
-        private const val KEY_PROXY_URL = "cm_proxy_url"
     }
 }
 
@@ -312,12 +295,6 @@ internal class CommentSourceRegistry(
     suspend fun clearAllSourceMemoryCaches() {
         registeredById.values.forEach { reg ->
             runCatching { reg.source.clearMemoryCache() }
-        }
-    }
-
-    fun closeAll() {
-        registeredById.values.forEach { reg ->
-            runCatching { reg.source.close() }
         }
     }
 

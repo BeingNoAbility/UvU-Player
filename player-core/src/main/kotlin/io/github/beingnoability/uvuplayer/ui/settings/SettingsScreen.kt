@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,6 +82,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
+import io.github.beingnoability.uvuplayer.domain.ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
@@ -92,12 +94,17 @@ import io.github.beingnoability.uvuplayer.core.platform.findActivity
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.PlaybackOptionDescriptors
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsState
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
+import io.github.beingnoability.uvuplayer.domain.formatBrowserSearchDepthLabel
+import io.github.beingnoability.uvuplayer.domain.snapBrowserSearchDepthLimit
 import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
+import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
+import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
@@ -122,6 +129,7 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingGroupHeader
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUTextEditDialog
+import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.UvUMotion
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
@@ -149,34 +157,23 @@ internal fun resolveTvExtensionCategoryLabel(
     else -> context.localizedStringOrFallback(R.string.ui_settings_cat_extensions, "Extensions")
 }
 
-internal fun resolveTvExtensionCategoryLabel(extensions: List<PlayerExtension>): String =
-    when (extensions.size) {
-        1 -> extensions.single().shortDisplayName.ifBlank { extensions.single().displayName }
-        else -> "Extensions"
-    }
-
 internal data class AudioTrackPreset(
     val id: String,
     @param:StringRes val labelRes: Int,
-    val label: String,
     val pattern: String,
 )
 
 internal val AUDIO_TRACK_PRESETS = listOf(
-    AudioTrackPreset("ja", R.string.ui_settings_audio_preset_ja, "日语优先", DEFAULT_AUDIO_TRACK_PATTERN),
-    AudioTrackPreset("zh", R.string.ui_settings_audio_preset_zh, "中文优先", "zh-Hans|zh-Hant|Chinese|中文|国语|普通话|粤语|\\bzh\\b|\\bchi\\b|\\bzho\\b"),
-    AudioTrackPreset("en", R.string.ui_settings_audio_preset_en, "英语优先", "English|英语|英文|\\ben\\b|\\beng\\b"),
-    AudioTrackPreset("default", R.string.ui_settings_audio_preset_default, "跟随文件默认", ""),
+    AudioTrackPreset("ja", R.string.ui_settings_audio_preset_ja, DEFAULT_AUDIO_TRACK_PATTERN),
+    AudioTrackPreset("zh", R.string.ui_settings_audio_preset_zh, "zh-Hans|zh-Hant|Chinese|中文|国语|普通话|粤语|\\bzh\\b|\\bchi\\b|\\bzho\\b"),
+    AudioTrackPreset("en", R.string.ui_settings_audio_preset_en, "English|英语|英文|\\ben\\b|\\beng\\b"),
+    AudioTrackPreset("default", R.string.ui_settings_audio_preset_default, ""),
 )
 
 @StringRes
 internal fun resolveAudioTrackPresetLabelRes(pattern: String): Int =
     AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == pattern }?.labelRes
         ?: R.string.ui_settings_audio_preset_custom
-
-// Pure-JVM overload retained for existing unit tests; UI always resolves via resolveAudioTrackPresetLabelRes().
-internal fun resolveAudioTrackPresetLabel(pattern: String): String =
-    AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == pattern }?.label ?: "自定义规则"
 
 private val LONG_PRESS_SPEED_CHOICES = listOf(1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
 
@@ -254,16 +251,21 @@ private fun PhoneCollapsibleSettings(
     var storageExpanded by rememberSaveable { mutableStateOf(false) }
     var storageTotalBytes by remember { mutableLongStateOf(-1L) }
 
-    val themeLabel = stringResource(state.themeMode.labelRes)
-    val languageLabel = when (state.appLanguage) {
+    val appearance = state.appearance
+    val playback = state.playback
+    val subtitle = state.subtitle
+    val logging = state.logging
+
+    val themeLabel = stringResource(appearance.themeMode.labelRes)
+    val languageLabel = when (appearance.appLanguage) {
         AppLanguage.SYSTEM -> {
             val activeLang = AppLocaleStore.resolveEffectiveLocale(AppLanguage.SYSTEM).language
             stringResource(if (activeLang.startsWith("zh", ignoreCase = true)) AppLanguage.ZH_CN.labelRes else AppLanguage.EN.labelRes)
         }
-        else -> stringResource(state.appLanguage.labelRes)
+        else -> stringResource(appearance.appLanguage.labelRes)
     }
     val homeLabel = stringResource(
-        if (state.recordPlaybackHistory) state.startupHome.labelRes else StartupHome.MEDIA_SOURCE.labelRes,
+        if (appearance.recordPlaybackHistory) appearance.startupHome.labelRes else StartupHome.MEDIA_SOURCE.labelRes,
     )
     val generalSummary = stringResource(
         R.string.ui_settings_summary_appearance,
@@ -273,14 +275,14 @@ private fun PhoneCollapsibleSettings(
     )
 
     val engineLabel = stringResource(
-        when (state.enginePreference) {
+        when (playback.enginePreference) {
             EnginePreference.AUTO -> R.string.ui_settings_engine_auto_short
             EnginePreference.MEDIA3 -> R.string.ui_settings_engine_media3_short
             EnginePreference.MPV -> R.string.ui_settings_engine_mpv_short
         },
     )
-    val endBehaviorLabel = stringResource(state.playbackEndBehavior.labelRes)
-    val audioPresetLabel = stringResource(resolveAudioTrackPresetLabelRes(state.defaultAudioTrackPattern))
+    val endBehaviorLabel = stringResource(playback.playbackEndBehavior.labelRes)
+    val audioPresetLabel = stringResource(resolveAudioTrackPresetLabelRes(playback.defaultAudioTrackPattern))
     val playbackSummary = stringResource(
         R.string.ui_settings_summary_playback,
         engineLabel,
@@ -288,15 +290,15 @@ private fun PhoneCollapsibleSettings(
         audioPresetLabel,
     )
 
-    val scalePct = "%.0f%%".format(state.subtitleScale * 100)
-    val fontLabel = state.subtitleFont.ifBlank {
+    val scalePct = "%.0f%%".format(subtitle.scale * 100)
+    val fontLabel = subtitle.font.ifBlank {
         stringResource(R.string.ui_settings_subtitle_font_system_default_long)
     }
-    val subAutoLabel = if (!state.autoLoadSiblingSubtitle) {
+    val subAutoLabel = if (!subtitle.autoLoadSiblingSubtitle) {
         stringResource(R.string.ui_settings_summary_sub_auto_off)
     } else {
         stringResource(
-            when (state.subtitleLanguagePreference) {
+            when (subtitle.languagePreference) {
                 "tc" -> R.string.ui_settings_sub_lang_tc
                 "none" -> R.string.ui_settings_sub_lang_none
                 else -> R.string.ui_settings_sub_lang_sc
@@ -316,7 +318,7 @@ private fun PhoneCollapsibleSettings(
         stringResource(R.string.ui_settings_summary_cache_cleanup)
     }
     val logPart = stringResource(
-        if (state.enableLogs) R.string.ui_settings_summary_logs_on else R.string.ui_settings_summary_diag_about,
+        if (logging.enableLogs) R.string.ui_settings_summary_logs_on else R.string.ui_settings_summary_diag_about,
     )
     val storageSummary = "$sizePart · $logPart"
 
@@ -390,7 +392,18 @@ private fun PhoneCollapsibleSettings(
                     }
                 }
 
-                // 扩展插件（如弹幕与评论）自行渲染整张折叠卡片，pureRelease 自动零痕迹隐藏
+                // 全局扩展网络代理 + 扩展插件卡片：pureRelease（extensions 为空）自动零痕迹隐藏
+                if (extensions.isNotEmpty()) {
+                    item(key = "cat_ext_proxy") {
+                        UvUSettingCard {
+                            ExtensionSharedProxyRow(
+                                state = state,
+                                repository = repository,
+                                showMessage = showMessage,
+                            )
+                        }
+                    }
+                }
                 extensions.forEach { ext ->
                     item(key = "cat_ext_${ext.id}") {
                         ext.SettingsSectionContent(isTv = false, showMessage = showMessage)
@@ -609,13 +622,20 @@ private fun TvMasterDetailSettings(
                                         }
                                     }
                                     ApplianceSettingsCategory.EXTENSIONS -> {
-                                        extensions.forEachIndexed { index, ext ->
+                                        item(key = "tv_ext_proxy") {
+                                            UvUSettingCard {
+                                                ExtensionSharedProxyRow(
+                                                    state = state,
+                                                    repository = repository,
+                                                    showMessage = showMessage,
+                                                    firstFocusRequester = rightPaneFirstRequester,
+                                                )
+                                            }
+                                        }
+                                        extensions.forEach { ext ->
                                             item(key = "tv_ext_${ext.id}") {
-                                                // 仅向首个扩展卡片传递首焦请求器，避免拆为多扩展后多个卡片争抢同一 FocusRequester
-                                                CompositionLocalProvider(
-                                                    LocalTvSettingsFirstFocusRequester provides
-                                                        if (index == 0) rightPaneFirstRequester else null,
-                                                ) {
+                                                // 顶栏扩展代理已持有 TV 右栏首焦点，清零 CompositionLocal 避免下方扩展卡片争抢
+                                                CompositionLocalProvider(LocalTvSettingsFirstFocusRequester provides null) {
                                                     ext.SettingsSectionContent(isTv = true, showMessage = showMessage)
                                                 }
                                             }
@@ -657,10 +677,17 @@ private fun GeneralAppearanceContent(
     val scope = rememberCoroutineScope()
     val localContext = LocalContext.current
     val appContext = localContext.applicationContext
+    val appearance = state.appearance
+    val browser = state.browser
     var showDisableHistoryDialog by remember { mutableStateOf(false) }
     val themeOptions = ThemeMode.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
     val languageOptions = AppLanguage.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
     val homeOptions = StartupHome.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
+    val searchDepthOptions = remember(localContext) {
+        ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS.map { depth ->
+            UvUSegmentedOption(depth, formatBrowserSearchDepthLabel(localContext, depth))
+        }
+    }
 
     UvUSettingGroupHeader(
         title = stringResource(R.string.ui_settings_group_appearance_lang),
@@ -669,8 +696,10 @@ private fun GeneralAppearanceContent(
     UvUSegmentedRow(
         title = stringResource(R.string.ui_settings_theme_mode),
         options = themeOptions,
-        selectedValue = state.themeMode,
-        onSelect = { mode -> scope.launch { repository.update { it.copy(themeMode = mode) } } },
+        selectedValue = appearance.themeMode,
+        onSelect = { mode ->
+            scope.launch { repository.update { it.copy(appearance = it.appearance.copy(themeMode = mode)) } }
+        },
         isTv = isTv,
         firstOptionFocusRequester = firstFocusRequester,
     )
@@ -680,8 +709,10 @@ private fun GeneralAppearanceContent(
         UvUSwitchRow(
             title = stringResource(R.string.ui_settings_dynamic_color_title),
             subtitle = stringResource(R.string.ui_settings_dynamic_color_subtitle),
-            checked = state.dynamicColor,
-            onCheckedChange = { v -> scope.launch { repository.update { it.copy(dynamicColor = v) } } },
+            checked = appearance.dynamicColor,
+            onCheckedChange = { v ->
+                scope.launch { repository.update { it.copy(appearance = it.appearance.copy(dynamicColor = v)) } }
+            },
         )
     }
 
@@ -689,12 +720,12 @@ private fun GeneralAppearanceContent(
     UvUSegmentedRow(
         title = stringResource(R.string.ui_settings_language),
         options = languageOptions,
-        selectedValue = state.appLanguage,
+        selectedValue = appearance.appLanguage,
         onSelect = { lang ->
-            if (lang != state.appLanguage) {
+            if (lang != appearance.appLanguage) {
                 scope.launch {
                     AppLocaleStore.set(localContext, lang)
-                    repository.update { it.copy(appLanguage = lang) }
+                    repository.update { it.copy(appearance = it.appearance.copy(appLanguage = lang)) }
                     localContext.findActivity()?.recreate()
                 }
             }
@@ -706,10 +737,12 @@ private fun GeneralAppearanceContent(
     UvUSwitchRow(
         title = stringResource(R.string.ui_settings_record_history_title),
         subtitle = stringResource(R.string.ui_settings_record_history_subtitle),
-        checked = state.recordPlaybackHistory,
+        checked = appearance.recordPlaybackHistory,
         onCheckedChange = { enabled ->
             if (enabled) {
-                scope.launch { repository.update { it.copy(recordPlaybackHistory = true) } }
+                scope.launch {
+                    repository.update { it.copy(appearance = it.appearance.copy(recordPlaybackHistory = true)) }
+                }
             } else {
                 scope.launch {
                     val hasExisting = withContext(Dispatchers.IO) {
@@ -721,22 +754,48 @@ private fun GeneralAppearanceContent(
                     if (hasExisting) {
                         showDisableHistoryDialog = true
                     } else {
-                        repository.update { it.copy(recordPlaybackHistory = false) }
+                        repository.update { it.copy(appearance = it.appearance.copy(recordPlaybackHistory = false)) }
                     }
                 }
             }
         },
     )
-    if (state.recordPlaybackHistory) {
+    if (appearance.recordPlaybackHistory) {
         UvUSettingDivider()
         UvUSegmentedRow(
             title = stringResource(R.string.ui_settings_startup_home),
             options = homeOptions,
-            selectedValue = state.startupHome,
-            onSelect = { home -> scope.launch { repository.update { it.copy(startupHome = home) } } },
+            selectedValue = appearance.startupHome,
+            onSelect = { home ->
+                scope.launch { repository.update { it.copy(appearance = it.appearance.copy(startupHome = home)) } }
+            },
             isTv = isTv,
         )
     }
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.player_settings_auto_season_title),
+        subtitle = stringResource(R.string.player_settings_auto_season_subtitle),
+        checked = browser.autoEnterSeasonFolder,
+        onCheckedChange = { enabled ->
+            scope.launch {
+                repository.update { it.copy(browser = it.browser.copy(autoEnterSeasonFolder = enabled)) }
+            }
+        },
+    )
+    UvUSettingDivider()
+    UvUSegmentedRow(
+        title = stringResource(R.string.player_settings_search_depth_title),
+        subtitle = stringResource(R.string.player_settings_search_depth_subtitle),
+        options = searchDepthOptions,
+        selectedValue = snapBrowserSearchDepthLimit(browser.searchDepthLimit),
+        onSelect = { depth ->
+            scope.launch {
+                repository.update { it.copy(browser = it.browser.copy(searchDepthLimit = depth)) }
+            }
+        },
+        isTv = isTv,
+    )
 
     if (showDisableHistoryDialog) {
         AlertDialog(
@@ -757,7 +816,7 @@ private fun GeneralAppearanceContent(
                                     PlayerExtensionHost.notifyMediaHistoryCleared()
                                 }
                             }
-                            repository.update { it.copy(recordPlaybackHistory = false) }
+                            repository.update { it.copy(appearance = it.appearance.copy(recordPlaybackHistory = false)) }
                             showMessage(
                                 localContext.localizedStringOrFallback(
                                     R.string.ui_settings_disable_history_cleared_toast,
@@ -785,7 +844,9 @@ private fun GeneralAppearanceContent(
                     TextButton(
                         onClick = {
                             showDisableHistoryDialog = false
-                            scope.launch { repository.update { it.copy(recordPlaybackHistory = false) } }
+                            scope.launch {
+                                repository.update { it.copy(appearance = it.appearance.copy(recordPlaybackHistory = false)) }
+                            }
                         },
                         modifier = Modifier.tvFocusHighlight(),
                     ) {
@@ -818,6 +879,9 @@ private fun PlaybackAudioContent(
     firstFocusRequester: FocusRequester? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val localContext = LocalContext.current
+    val playback = state.playback
+    val isConstrainedMemory = remember(localContext) { AndroidPlatformInfo(localContext).isConstrainedMemoryDevice }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var showAudioPresetPicker by remember { mutableStateOf(false) }
     var showHwdecPicker by remember { mutableStateOf(false) }
@@ -840,8 +904,10 @@ private fun PlaybackAudioContent(
     UvUSegmentedRow(
         title = stringResource(R.string.ui_settings_end_behavior),
         options = endOptions,
-        selectedValue = state.playbackEndBehavior,
-        onSelect = { behavior -> scope.launch { repository.update { it.copy(playbackEndBehavior = behavior) } } },
+        selectedValue = playback.playbackEndBehavior,
+        onSelect = { behavior ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) } }
+        },
         isTv = isTv,
         firstOptionFocusRequester = firstFocusRequester,
     )
@@ -851,8 +917,10 @@ private fun PlaybackAudioContent(
         UvUSwitchRow(
             title = stringResource(R.string.ui_settings_auto_landscape_title),
             subtitle = stringResource(R.string.ui_settings_auto_landscape_subtitle),
-            checked = state.autoLandscapeForWideVideo,
-            onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLandscapeForWideVideo = v) } } },
+            checked = playback.autoLandscapeForWideVideo,
+            onCheckedChange = { v ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(autoLandscapeForWideVideo = v)) } }
+            },
         )
         UvUSettingDivider()
         Column(
@@ -869,8 +937,10 @@ private fun PlaybackAudioContent(
                 LONG_PRESS_SPEED_CHOICES.forEach { speed ->
                     val label = if (speed == speed.toInt().toFloat()) "${speed.toInt()}x" else "${"%.1f".format(speed)}x"
                     FilterChip(
-                        selected = kotlin.math.abs(state.longPressSpeed - speed) < 0.05f,
-                        onClick = { scope.launch { repository.update { it.copy(longPressSpeed = speed) } } },
+                        selected = kotlin.math.abs(playback.longPressSpeed - speed) < 0.05f,
+                        onClick = {
+                            scope.launch { repository.update { it.copy(playback = it.playback.copy(longPressSpeed = speed)) } }
+                        },
                         label = { Text(label) },
                     )
                 }
@@ -886,15 +956,45 @@ private fun PlaybackAudioContent(
             UvUSegmentedOption(EnginePreference.MEDIA3, stringResource(R.string.ui_settings_engine_media3_short)),
             UvUSegmentedOption(EnginePreference.MPV, stringResource(R.string.ui_settings_engine_mpv_short)),
         ),
-        selectedValue = state.enginePreference,
-        onSelect = { pref -> scope.launch { repository.update { it.copy(enginePreference = pref) } } },
+        selectedValue = playback.enginePreference,
+        onSelect = { pref ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(enginePreference = pref)) } }
+        },
         isTv = isTv,
     )
     UvUSettingDivider()
     UvUPickerRow(
         title = stringResource(R.string.ui_settings_preferred_audio_lang),
-        valueLabel = stringResource(resolveAudioTrackPresetLabelRes(state.defaultAudioTrackPattern)),
+        valueLabel = stringResource(resolveAudioTrackPresetLabelRes(playback.defaultAudioTrackPattern)),
         onClick = { showAudioPresetPicker = true },
+    )
+    UvUSettingDivider()
+    UvUAdaptiveSliderRow(
+        title = stringResource(R.string.player_audio_volume_boost),
+        valueLabel = "${playback.audioVolumeBoostPercent}%",
+        value = playback.audioVolumeBoostPercent.toFloat().coerceIn(
+            SettingBounds.VOLUME_BOOST_MIN_PERCENT.toFloat(),
+            SettingBounds.VOLUME_BOOST_MAX_PERCENT.toFloat(),
+        ),
+        valueRange = SettingBounds.VOLUME_BOOST_MIN_PERCENT.toFloat()..SettingBounds.VOLUME_BOOST_MAX_PERCENT.toFloat(),
+        steps = 9,
+        onValueChange = { v ->
+            val snapped = ((v.roundToInt() + 5) / 10 * 10)
+                .coerceIn(SettingBounds.VOLUME_BOOST_MIN_PERCENT, SettingBounds.VOLUME_BOOST_MAX_PERCENT)
+            scope.launch {
+                repository.update { it.copy(playback = it.playback.copy(audioVolumeBoostPercent = snapped)) }
+            }
+        },
+        isTv = isTv,
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.player_audio_night_drc),
+        subtitle = stringResource(R.string.player_audio_night_drc_subtitle),
+        checked = playback.nightAudioDrc,
+        onCheckedChange = { enabled ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(nightAudioDrc = enabled)) } }
+        },
     )
     // TV 客厅高频直通与刷新率留主区；手机端 HDMI 直通下沉至高级区瘦身主卡片
     if (isTv) {
@@ -906,28 +1006,41 @@ private fun PlaybackAudioContent(
                 UvUSegmentedOption(TvRefreshRateMode.ALWAYS, stringResource(R.string.ui_settings_refresh_always_short)),
                 UvUSegmentedOption(TvRefreshRateMode.OFF, stringResource(R.string.ui_settings_refresh_off_short)),
             ),
-            selectedValue = state.tvRefreshRateMode,
-            onSelect = { mode -> scope.launch { repository.update { it.copy(tvRefreshRateMode = mode) } } },
+            selectedValue = playback.tvRefreshRateMode,
+            onSelect = { mode ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(tvRefreshRateMode = mode)) } }
+            },
             isTv = true,
         )
         UvUSettingDivider()
         UvUSegmentedRow(
             title = stringResource(R.string.ui_settings_hdmi_passthrough),
             options = passthroughOptions,
-            selectedValue = state.audioPassthroughMode,
-            onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
+            selectedValue = playback.audioPassthroughMode,
+            onSelect = { mode ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(audioPassthroughMode = mode)) } }
+            },
             isTv = true,
         )
     }
 
     val hwdecLabel = PlaybackOptionDescriptors.hwdecOptions
-        .firstOrNull { it.value == state.hwdec }
+        .firstOrNull { it.value == playback.hwdec }
         ?.let { stringResource(it.labelRes) }
-        ?: state.hwdec
+        ?: playback.hwdec
     val audioOutLabel = PlaybackOptionDescriptors.audioOutputOptions
-        .firstOrNull { it.value == state.audioOutput }
+        .firstOrNull { it.value == playback.audioOutput }
         ?.let { stringResource(it.labelRes) }
-        ?: state.audioOutput
+        ?: playback.audioOutput
+    val clampedCacheSize = playback.cacheSize.coerceIn(
+        SettingBounds.CACHE_SIZE_MIN_MIB,
+        SettingBounds.CACHE_SIZE_MAX_MIB,
+    )
+    val cacheSizeLabel = if (isConstrainedMemory && clampedCacheSize > SettingBounds.CONSTRAINED_MEMORY_CACHE_MAX_MIB) {
+        stringResource(R.string.ui_settings_cache_size_constrained_label, clampedCacheSize)
+    } else {
+        "$clampedCacheSize MiB"
+    }
 
     UvUAdvancedFoldout(
         title = stringResource(R.string.ui_settings_advanced_decode_title),
@@ -941,8 +1054,10 @@ private fun PlaybackAudioContent(
             UvUSegmentedRow(
                 title = stringResource(R.string.ui_settings_hdmi_passthrough),
                 options = passthroughOptions,
-                selectedValue = state.audioPassthroughMode,
-                onSelect = { mode -> scope.launch { repository.update { it.copy(audioPassthroughMode = mode) } } },
+                selectedValue = playback.audioPassthroughMode,
+                onSelect = { mode ->
+                    scope.launch { repository.update { it.copy(playback = it.playback.copy(audioPassthroughMode = mode)) } }
+                },
                 isTv = false,
             )
             UvUSettingDivider()
@@ -961,17 +1076,20 @@ private fun PlaybackAudioContent(
         UvUSettingDivider()
         UvUAdaptiveSliderRow(
             title = stringResource(R.string.ui_settings_cache_size),
-            valueLabel = "${state.cacheSize} MiB",
-            value = state.cacheSize.toFloat().coerceIn(16f, 256f),
-            valueRange = 16f..256f,
+            valueLabel = cacheSizeLabel,
+            value = clampedCacheSize.toFloat(),
+            valueRange = SettingBounds.CACHE_SIZE_MIN_MIB.toFloat()..SettingBounds.CACHE_SIZE_MAX_MIB.toFloat(),
             steps = 14,
-            onValueChange = { v -> scope.launch { repository.update { it.copy(cacheSize = v.roundToInt()) } } },
+            onValueChange = { v ->
+                val next = v.roundToInt().coerceIn(SettingBounds.CACHE_SIZE_MIN_MIB, SettingBounds.CACHE_SIZE_MAX_MIB)
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(cacheSize = next)) } }
+            },
             isTv = isTv,
         )
         UvUSettingDivider()
         UvUActionRow(
             title = stringResource(R.string.ui_settings_audio_regex_title),
-            subtitle = state.defaultAudioTrackPattern.ifBlank {
+            subtitle = playback.defaultAudioTrackPattern.ifBlank {
                 stringResource(R.string.ui_settings_audio_preset_default)
             },
             trailingText = stringResource(R.string.ui_action_edit),
@@ -980,14 +1098,16 @@ private fun PlaybackAudioContent(
     }
 
     if (showAudioPresetPicker) {
-        val currentPresetId = AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == state.defaultAudioTrackPattern }?.id ?: ""
+        val currentPresetId = AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == playback.defaultAudioTrackPattern }?.id ?: ""
         UvUOptionPickerSheetOrDialog(
             title = stringResource(R.string.ui_settings_preferred_audio_lang),
             options = AUDIO_TRACK_PRESETS.map { UvUPickerOption(it.id, stringResource(it.labelRes)) },
             selectedValue = currentPresetId,
             onSelect = { id ->
                 AUDIO_TRACK_PRESETS.firstOrNull { it.id == id }?.let { preset ->
-                    scope.launch { repository.update { it.copy(defaultAudioTrackPattern = preset.pattern) } }
+                    scope.launch {
+                        repository.update { it.copy(playback = it.playback.copy(defaultAudioTrackPattern = preset.pattern)) }
+                    }
                 }
             },
             onDismiss = { showAudioPresetPicker = false },
@@ -1001,8 +1121,10 @@ private fun PlaybackAudioContent(
             options = PlaybackOptionDescriptors.hwdecOptions.map {
                 UvUPickerOption(it.value, stringResource(it.labelRes))
             },
-            selectedValue = state.hwdec,
-            onSelect = { v -> scope.launch { repository.update { it.copy(hwdec = v) } } },
+            selectedValue = playback.hwdec,
+            onSelect = { v ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(hwdec = v)) } }
+            },
             onDismiss = { showHwdecPicker = false },
             isTv = isTv,
         )
@@ -1014,8 +1136,10 @@ private fun PlaybackAudioContent(
             options = PlaybackOptionDescriptors.audioOutputOptions.map {
                 UvUPickerOption(it.value, stringResource(it.labelRes))
             },
-            selectedValue = state.audioOutput,
-            onSelect = { v -> scope.launch { repository.update { it.copy(audioOutput = v) } } },
+            selectedValue = playback.audioOutput,
+            onSelect = { v ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(audioOutput = v)) } }
+            },
             onDismiss = { showAudioOutPicker = false },
             isTv = isTv,
         )
@@ -1024,11 +1148,13 @@ private fun PlaybackAudioContent(
     if (showAudioRegexDialog) {
         UvUTextEditDialog(
             title = stringResource(R.string.ui_settings_audio_regex_title),
-            initialValue = state.defaultAudioTrackPattern,
+            initialValue = playback.defaultAudioTrackPattern,
             label = stringResource(R.string.ui_settings_regex_label),
             defaultValue = DEFAULT_AUDIO_TRACK_PATTERN,
             helperText = stringResource(R.string.ui_settings_audio_regex_helper),
-            onSave = { v -> scope.launch { repository.update { it.copy(defaultAudioTrackPattern = v) } } },
+            onSave = { v ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(defaultAudioTrackPattern = v)) } }
+            },
             onDismiss = { showAudioRegexDialog = false },
         )
     }
@@ -1043,6 +1169,7 @@ private fun SubtitlesContent(
     firstFocusRequester: FocusRequester? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val subtitle = state.subtitle
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var showSubRegexDialog by remember { mutableStateOf(false) }
 
@@ -1057,12 +1184,14 @@ private fun SubtitlesContent(
     UvUSwitchRow(
         title = stringResource(R.string.ui_settings_auto_sibling_sub_title),
         subtitle = stringResource(R.string.ui_settings_auto_sibling_sub_subtitle),
-        checked = state.autoLoadSiblingSubtitle,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(autoLoadSiblingSubtitle = v) } } },
+        checked = subtitle.autoLoadSiblingSubtitle,
+        onCheckedChange = { v ->
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(autoLoadSiblingSubtitle = v)) } }
+        },
         modifier = if (firstFocusRequester != null) Modifier.focusRequester(firstFocusRequester) else Modifier,
     )
 
-    if (state.autoLoadSiblingSubtitle) {
+    if (subtitle.autoLoadSiblingSubtitle) {
         UvUSettingDivider()
         UvUSegmentedRow(
             title = stringResource(R.string.ui_settings_sub_lang_pref),
@@ -1071,69 +1200,86 @@ private fun SubtitlesContent(
                 UvUSegmentedOption("tc", stringResource(R.string.ui_settings_sub_lang_tc)),
                 UvUSegmentedOption("none", stringResource(R.string.ui_settings_sub_lang_none)),
             ),
-            selectedValue = state.subtitleLanguagePreference,
-            onSelect = { pref -> scope.launch { repository.update { it.copy(subtitleLanguagePreference = pref) } } },
+            selectedValue = subtitle.languagePreference,
+            onSelect = { pref ->
+                scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(languagePreference = pref)) } }
+            },
             isTv = isTv,
         )
     }
 
     UvUSettingGroupHeader(title = stringResource(R.string.ui_settings_group_sub_style))
     SubtitlePreviewStrip(
-        scale = state.subtitleScale,
-        colorHex = state.subtitleColor,
-        borderSize = state.subtitleBorderSize,
-        bold = state.subtitleBold,
-        backgroundBox = state.subtitleBackgroundBox,
+        scale = subtitle.scale,
+        colorHex = subtitle.color,
+        borderSize = subtitle.borderSize,
+        bold = subtitle.bold,
+        backgroundBox = subtitle.backgroundBox,
     )
     UvUAdaptiveSliderRow(
         title = stringResource(R.string.ui_settings_subtitle_size),
-        valueLabel = "${"%.0f%%".format(state.subtitleScale * 100)}",
-        value = state.subtitleScale,
-        valueRange = 0.5f..2.5f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleScale = v.coerceIn(0.5f, 2.5f)) } } },
+        valueLabel = "${"%.0f%%".format(subtitle.scale * 100)}",
+        value = subtitle.scale,
+        valueRange = SettingBounds.SUBTITLE_SCALE_MIN..SettingBounds.SUBTITLE_SCALE_MAX,
+        onValueChange = { v ->
+            val clamped = v.coerceIn(SettingBounds.SUBTITLE_SCALE_MIN, SettingBounds.SUBTITLE_SCALE_MAX)
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(scale = clamped)) } }
+        },
         isTv = isTv,
     )
     UvUSettingDivider()
     UvUAdaptiveSliderRow(
         title = stringResource(R.string.ui_settings_subtitle_position),
-        valueLabel = when (state.subtitlePosition.coerceIn(0, 100)) {
+        valueLabel = when (subtitle.position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX)) {
             100 -> stringResource(R.string.ui_settings_subtitle_pos_bottom)
             0 -> stringResource(R.string.ui_settings_subtitle_pos_top)
-            else -> "${state.subtitlePosition.coerceIn(0, 100)}%"
+            else -> "${subtitle.position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX)}%"
         },
-        value = state.subtitlePosition.coerceIn(0, 100).toFloat(),
-        valueRange = 0f..100f,
+        value = subtitle.position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX).toFloat(),
+        valueRange = SettingBounds.SUBTITLE_POSITION_MIN.toFloat()..SettingBounds.SUBTITLE_POSITION_MAX.toFloat(),
         steps = 19,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitlePosition = v.roundToInt().coerceIn(0, 100)) } } },
+        onValueChange = { v ->
+            val clamped = v.roundToInt().coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX)
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(position = clamped)) } }
+        },
         isTv = isTv,
     )
     UvUSettingDivider()
     io.github.beingnoability.uvuplayer.ui.player.SubtitleColorSwatchRow(
-        selectedHex = state.subtitleColor,
-        onSelectHex = { hex -> scope.launch { repository.update { it.copy(subtitleColor = hex) } } },
+        selectedHex = subtitle.color,
+        onSelectHex = { hex ->
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(color = hex)) } }
+        },
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     )
     UvUSettingDivider()
     UvUSwitchRow(
         title = stringResource(R.string.ui_settings_subtitle_bg_title),
         subtitle = stringResource(R.string.ui_settings_subtitle_bg_subtitle),
-        checked = state.subtitleBackgroundBox,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBackgroundBox = v) } } },
+        checked = subtitle.backgroundBox,
+        onCheckedChange = { v ->
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(backgroundBox = v)) } }
+        },
     )
     UvUSettingDivider()
     UvUAdaptiveSliderRow(
         title = stringResource(R.string.ui_settings_subtitle_border),
-        valueLabel = "${"%.1f".format(state.subtitleBorderSize)}",
-        value = state.subtitleBorderSize,
-        valueRange = 0f..5f,
-        onValueChange = { v -> scope.launch { repository.update { it.copy(subtitleBorderSize = v.coerceIn(0f, 5f)) } } },
+        valueLabel = "${"%.1f".format(subtitle.borderSize)}",
+        value = subtitle.borderSize,
+        valueRange = SettingBounds.SUBTITLE_BORDER_MIN..SettingBounds.SUBTITLE_BORDER_MAX,
+        onValueChange = { v ->
+            val clamped = v.coerceIn(SettingBounds.SUBTITLE_BORDER_MIN, SettingBounds.SUBTITLE_BORDER_MAX)
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(borderSize = clamped)) } }
+        },
         isTv = isTv,
     )
     UvUSettingDivider()
     UvUSwitchRow(
         title = stringResource(R.string.ui_settings_subtitle_bold),
-        checked = state.subtitleBold,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(subtitleBold = v) } } },
+        checked = subtitle.bold,
+        onCheckedChange = { v ->
+            scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(bold = v)) } }
+        },
     )
     UvUSettingDivider()
     SubtitleFontsSlot(repository = repository, isTv = isTv)
@@ -1149,8 +1295,10 @@ private fun SubtitlesContent(
         UvUSegmentedRow(
             title = stringResource(R.string.ui_settings_ass_style_override),
             options = assStyleOptions,
-            selectedValue = state.subtitleStyleOverride,
-            onSelect = { mode -> scope.launch { repository.update { it.copy(subtitleStyleOverride = mode) } } },
+            selectedValue = subtitle.styleOverride,
+            onSelect = { mode ->
+                scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(styleOverride = mode)) } }
+            },
             isTv = isTv,
         )
         UvUSettingDivider()
@@ -1158,25 +1306,38 @@ private fun SubtitlesContent(
             title = stringResource(
                 if (hasExtensions) R.string.ui_settings_hdr_brightness_with_ext else R.string.ui_settings_hdr_brightness,
             ),
-            valueLabel = "${"%.0f%%".format(state.hdrOverlayBrightness * 100)}",
-            value = state.hdrOverlayBrightness,
-            valueRange = 0.4f..1.0f,
-            onValueChange = { v -> scope.launch { repository.update { it.copy(hdrOverlayBrightness = v.coerceIn(0.4f, 1.0f)) } } },
+            valueLabel = "${"%.0f%%".format(subtitle.hdrOverlayBrightness * 100)}",
+            value = subtitle.hdrOverlayBrightness,
+            valueRange = SettingBounds.HDR_OVERLAY_BRIGHTNESS_MIN..SettingBounds.HDR_OVERLAY_BRIGHTNESS_MAX,
+            onValueChange = { v ->
+                val clamped = v.coerceIn(SettingBounds.HDR_OVERLAY_BRIGHTNESS_MIN, SettingBounds.HDR_OVERLAY_BRIGHTNESS_MAX)
+                scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(hdrOverlayBrightness = clamped)) } }
+            },
             isTv = isTv,
         )
         if (hasExtensions) {
+            Text(
+                text = stringResource(R.string.ui_settings_hdr_brightness_mpv_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+            )
             UvUSettingDivider()
             UvUSwitchRow(
                 title = stringResource(R.string.ui_settings_ext_above_sub_title),
                 subtitle = stringResource(R.string.ui_settings_ext_above_sub_subtitle),
-                checked = state.extensionOverlayAboveSubtitles,
-                onCheckedChange = { v -> scope.launch { repository.update { it.copy(extensionOverlayAboveSubtitles = v) } } },
+                checked = subtitle.extensionOverlayAboveSubtitles,
+                onCheckedChange = { v ->
+                    scope.launch {
+                        repository.update { it.copy(subtitle = it.subtitle.copy(extensionOverlayAboveSubtitles = v)) }
+                    }
+                },
             )
         }
         UvUSettingDivider()
         UvUActionRow(
             title = stringResource(R.string.ui_settings_sub_regex_title),
-            subtitle = state.defaultSubtitleTrackPattern.ifBlank { stringResource(R.string.ui_settings_unset) },
+            subtitle = subtitle.defaultTrackPattern.ifBlank { stringResource(R.string.ui_settings_unset) },
             trailingText = stringResource(R.string.ui_action_edit),
             onClick = { showSubRegexDialog = true },
         )
@@ -1185,11 +1346,13 @@ private fun SubtitlesContent(
     if (showSubRegexDialog) {
         UvUTextEditDialog(
             title = stringResource(R.string.ui_settings_sub_regex_title),
-            initialValue = state.defaultSubtitleTrackPattern,
+            initialValue = subtitle.defaultTrackPattern,
             label = stringResource(R.string.ui_settings_regex_label),
             defaultValue = DEFAULT_SUBTITLE_TRACK_PATTERN,
             helperText = stringResource(R.string.ui_settings_sub_regex_helper),
-            onSave = { v -> scope.launch { repository.update { it.copy(defaultSubtitleTrackPattern = v) } } },
+            onSave = { v ->
+                scope.launch { repository.update { it.copy(subtitle = it.subtitle.copy(defaultTrackPattern = v)) } }
+            },
             onDismiss = { showSubRegexDialog = false },
         )
     }
@@ -1316,8 +1479,10 @@ private fun StorageDiagnosticsAboutContent(
         UvUSwitchRow(
             title = stringResource(R.string.ui_settings_perf_overlay_title),
             subtitle = stringResource(R.string.ui_settings_perf_overlay_subtitle),
-            checked = state.perfMonitorOverlay,
-            onCheckedChange = { v -> scope.launch { repository.update { it.copy(perfMonitorOverlay = v) } } },
+            checked = state.logging.perfMonitorOverlay,
+            onCheckedChange = { v ->
+                scope.launch { repository.update { it.copy(logging = it.logging.copy(perfMonitorOverlay = v)) } }
+            },
         )
         UvUSettingDivider()
         LogSettingsSlot(repository = repository, isTv = isTv)
@@ -1329,4 +1494,113 @@ private fun StorageDiagnosticsAboutContent(
         subtitle = stringResource(R.string.ui_settings_about_row_subtitle),
         onClick = onOpenAbout,
     )
+}
+
+@Composable
+private fun ExtensionSharedProxyRow(
+    state: SettingsState,
+    repository: SettingsRepository,
+    showMessage: (String) -> Unit,
+    firstFocusRequester: FocusRequester? = null,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val configuredProxy = state.appearance.normalizedPluginProxyUrl()
+    var showProxyDialog by rememberSaveable { mutableStateOf(false) }
+    var proxyDraft by rememberSaveable { mutableStateOf("") }
+    var proxyInvalid by rememberSaveable { mutableStateOf(false) }
+
+    UvUActionRow(
+        title = stringResource(R.string.ui_settings_ext_proxy_title),
+        subtitle = configuredProxy ?: stringResource(R.string.ui_settings_ext_proxy_direct_subtitle),
+        trailingText = stringResource(
+            if (configuredProxy != null) R.string.ui_settings_ext_proxy_enabled else R.string.ui_settings_ext_proxy_direct,
+        ),
+        onClick = {
+            proxyDraft = configuredProxy.orEmpty()
+            proxyInvalid = false
+            showProxyDialog = true
+        },
+        modifier = if (firstFocusRequester != null) Modifier.focusRequester(firstFocusRequester) else Modifier,
+    )
+
+    if (showProxyDialog) {
+        AlertDialog(
+            onDismissRequest = { showProxyDialog = false },
+            title = { Text(stringResource(R.string.ui_settings_ext_proxy_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ui_settings_ext_proxy_dialog_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TvFriendlyOutlinedTextField(
+                        value = proxyDraft,
+                        onValueChange = {
+                            proxyDraft = it
+                            proxyInvalid = false
+                        },
+                        label = { Text(stringResource(R.string.ui_settings_ext_proxy_dialog_label)) },
+                        placeholder = { Text(stringResource(R.string.ui_settings_ext_proxy_dialog_placeholder)) },
+                        singleLine = true,
+                        isError = proxyInvalid,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (proxyInvalid) {
+                        Text(
+                            text = stringResource(R.string.ui_settings_ext_proxy_invalid),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val normalized = normalizePluginNetworkProxyUrl(proxyDraft)
+                        if (normalized == null) {
+                            proxyInvalid = true
+                            return@TextButton
+                        }
+                        showProxyDialog = false
+                        scope.launch {
+                            repository.update {
+                                it.copy(appearance = it.appearance.copy(pluginNetworkProxyUrl = normalized))
+                            }
+                            showMessage(
+                                if (normalized.isEmpty()) {
+                                    context.localizedStringOrFallback(
+                                        R.string.ui_settings_ext_proxy_cleared,
+                                        "Extension proxy cleared",
+                                    )
+                                } else {
+                                    context.localizedStringOrFallback(
+                                        R.string.ui_settings_ext_proxy_saved,
+                                        "Extension proxy enabled: $normalized",
+                                        normalized,
+                                    )
+                                },
+                            )
+                        }
+                    },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text(stringResource(io.github.beingnoability.uvuplayer.uikit.R.string.uikit_save))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showProxyDialog = false },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
+                    Text(stringResource(R.string.ui_action_cancel))
+                }
+            },
+        )
+    }
 }

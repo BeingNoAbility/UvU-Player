@@ -26,11 +26,23 @@ data class DanmakuItem(
     val fontSize: Int? = null,
 )
 
-enum class DanmakuEngineType { COMPOSE, ATLAS }
-
-fun String?.toSupportedDanmakuEngineType(): DanmakuEngineType = when (this) {
-    DanmakuEngineType.COMPOSE.name -> DanmakuEngineType.COMPOSE
-    else -> DanmakuEngineType.ATLAS
+/** 弹幕显示与过滤数值范围单一真相源（供设置 UI、持久化校验与运行时引擎统一消费）。 */
+object DanmakuBounds {
+    const val OPACITY_MIN: Float = 0.2f
+    const val OPACITY_MAX: Float = 1.0f
+    const val FONT_SIZE_MIN: Float = 0f
+    const val FONT_SIZE_MAX: Float = 48f
+    const val DISPLAY_AREA_MIN: Float = 0.25f
+    const val DISPLAY_AREA_MAX: Float = 1.0f
+    const val SPEED_MIN: Float = 0.5f
+    const val SPEED_MAX: Float = 2.0f
+    const val STROKE_MIN: Float = 0f
+    const val STROKE_MAX: Float = 5f
+    const val MAX_ON_SCREEN_MIN: Int = 0
+    const val MAX_ON_SCREEN_MAX: Int = 120
+    const val TIME_OFFSET_MIN: Double = -60.0
+    const val TIME_OFFSET_MAX: Double = 60.0
+    const val MAX_BLOCKED_KEYWORDS: Int = 64
 }
 
 data class DanmakuConfig(
@@ -48,17 +60,16 @@ data class DanmakuConfig(
     val bold: Boolean = false,
     val blockedKeywords: List<String> = emptyList(),
     val timeOffsetSec: Double = 0.0,
-    val engineType: DanmakuEngineType = DanmakuEngineType.ATLAS,
     val maxOnScreen: Int = 0,
 ) {
     fun clamped(): DanmakuConfig = copy(
-        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(0.1f, 1.0f) ?: 1.0f,
-        fontSize = fontSize.takeIf { it.isFinite() }?.coerceIn(0f, 72f) ?: 0f,
-        displayArea = displayArea.takeIf { it.isFinite() }?.coerceIn(0.15f, 1.0f) ?: 0.75f,
-        speedMultiplier = speedMultiplier.takeIf { it.isFinite() }?.coerceIn(0.4f, 2.5f) ?: 1.0f,
-        strokeWidth = strokeWidth.takeIf { it.isFinite() }?.coerceIn(0f, 8f) ?: 2.0f,
-        timeOffsetSec = timeOffsetSec.takeIf { it.isFinite() }?.coerceIn(-300.0, 300.0) ?: 0.0,
-        maxOnScreen = maxOnScreen.coerceIn(0, 500),
+        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.OPACITY_MIN, DanmakuBounds.OPACITY_MAX) ?: 1.0f,
+        fontSize = fontSize.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.FONT_SIZE_MIN, DanmakuBounds.FONT_SIZE_MAX) ?: 0f,
+        displayArea = displayArea.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.DISPLAY_AREA_MIN, DanmakuBounds.DISPLAY_AREA_MAX) ?: 0.75f,
+        speedMultiplier = speedMultiplier.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.SPEED_MIN, DanmakuBounds.SPEED_MAX) ?: 1.0f,
+        strokeWidth = strokeWidth.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.STROKE_MIN, DanmakuBounds.STROKE_MAX) ?: 2.0f,
+        timeOffsetSec = timeOffsetSec.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX) ?: 0.0,
+        maxOnScreen = maxOnScreen.coerceIn(DanmakuBounds.MAX_ON_SCREEN_MIN, DanmakuBounds.MAX_ON_SCREEN_MAX),
     )
 }
 

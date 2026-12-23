@@ -311,7 +311,7 @@ class CommentHostAndThirdPartySourceTest {
             val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
             settingsStore.ensureLoaded()
             val bindingStore = CommentBindingStore(InMemorySourceKeyValueStore())
-            val registry = CommentSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(movieSource, forumSource))
+            val registry = CommentSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(movieSource, forumSource))
             val pipeline = SafeCommentImagePipeline(httpProvider)
 
             val ctrl = CommentSessionController(
@@ -475,7 +475,7 @@ class CommentHostAndThirdPartySourceTest {
             val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
             settingsStore.ensureLoaded()
             val bindingStore = CommentBindingStore(InMemorySourceKeyValueStore())
-            val registry = CommentSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(lowConfSource))
+            val registry = CommentSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(lowConfSource))
             val pipeline = SafeCommentImagePipeline(httpProvider)
 
             val ctrl = CommentSessionController(
@@ -639,7 +639,7 @@ class CommentHostAndThirdPartySourceTest {
             )
             val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
             settingsStore.ensureLoaded()
-            val registry = CommentSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(movieSource))
+            val registry = CommentSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(movieSource))
             val pipeline = SafeCommentImagePipeline(httpProvider)
             val ctrl = CommentSessionController(
                 session = fakeSession,

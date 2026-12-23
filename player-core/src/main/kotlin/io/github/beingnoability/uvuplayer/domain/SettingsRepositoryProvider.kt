@@ -15,6 +15,10 @@ import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 object SettingsRepositoryProvider {
 
@@ -24,8 +28,10 @@ object SettingsRepositoryProvider {
     private var sharedStorage: Storage? = null
     @Volatile
     private var sharedSecretStorage: SecretStorage? = null
+    @Volatile
+    private var sharedProxyFlow: StateFlow<String>? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     init {
         PlayerExtensionHost.configureDefaultServicesProvider { ctx -> extensionHostServices(ctx) }
@@ -60,6 +66,20 @@ object SettingsRepositoryProvider {
             }.also { instance = it }
         }
 
+    private fun sharedPluginProxyFlow(context: Context): StateFlow<String> {
+        val existing = sharedProxyFlow
+        if (existing != null) return existing
+        return synchronized(this) {
+            sharedProxyFlow ?: run {
+                val repo = get(context)
+                val initial = repo.state.value.appearance.normalizedPluginProxyUrl().orEmpty()
+                repo.state
+                    .map { it.appearance.normalizedPluginProxyUrl().orEmpty() }
+                    .stateIn(scope, SharingStarted.Eagerly, initial)
+            }.also { sharedProxyFlow = it }
+        }
+    }
+
     fun extensionHostServices(context: Context): ExtensionHostServices {
         val app = context.applicationContext
         return ExtensionHostServices(
@@ -73,6 +93,7 @@ object SettingsRepositoryProvider {
             publishImage = { displayName, mimeType, openInput ->
                 publishAndroidImage(app, displayName, mimeType, openInput)
             },
+            sharedProxyUrlFlow = sharedPluginProxyFlow(app),
         )
     }
 }

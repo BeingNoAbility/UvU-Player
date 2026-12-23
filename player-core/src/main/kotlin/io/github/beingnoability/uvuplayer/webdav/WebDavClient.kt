@@ -21,6 +21,7 @@ import io.github.beingnoability.uvuplayer.core.network.HttpDigestSession
 import io.github.beingnoability.uvuplayer.core.network.NegotiatedAuthScheme
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
+import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavCustomHeaders
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
@@ -197,8 +198,8 @@ class WebDavClient(
         startPath: String,
         depthLimit: Int,
         searchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
-        timeoutSeconds: Int = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS,
-        requestIntervalMs: Int = WebDavSettingsStore.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
+        timeoutSeconds: Int = BrowserSearchDefaults.DEFAULT_SEARCH_TIMEOUT_SECONDS,
+        requestIntervalMs: Int = BrowserSearchDefaults.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
         connectionId: String,
         onProgress: ((searched: Int, found: Int) -> Unit)? = null,
         onResultFound: ((WebDavSearchResult) -> Unit)? = null,
@@ -725,11 +726,6 @@ class WebDavClient(
     }
 }
 
-private data class PlaybackProbeResponse(
-    val statusCode: Int,
-    val location: String?,
-)
-
 data class WebDavPlaybackRequest(
     val url: String,
     val headers: Map<String, String>,
@@ -739,8 +735,6 @@ data class WebDavPlaybackRequest(
 
 private const val DEFAULT_FALLBACK_REQUEST_INTERVAL_MS = 75L
 private const val MAX_PROPFIND_CANDIDATES = 15
-private const val MAX_PLAYBACK_REDIRECTS = 5
-private val PLAYBACK_REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
 /** readLimitedText 起始缓冲: 小目录响应无需一次性分配 8MiB+1, 按需倍增到上限。 */
 private const val INITIAL_LIMITED_READ_BUFFER_SIZE = 64 * 1024
@@ -1148,7 +1142,3 @@ class WebDavException(
     cause: Throwable? = null,
     val statusCode: Int? = null,
 ) : Exception(message, cause)
-
-/** 从 WebDavConnection 构造客户端的便捷工厂。 */
-fun WebDavConnection.toClient(httpClient: HttpClient): WebDavClient =
-    WebDavClient(httpClient, baseUrl, username, password, customHeaders = customHeaders)

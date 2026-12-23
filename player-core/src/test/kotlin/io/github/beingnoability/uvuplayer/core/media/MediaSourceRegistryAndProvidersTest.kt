@@ -5,6 +5,7 @@ import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.PROTECTED_CREDENTIAL_PREFIX
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryImpl
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
@@ -21,7 +22,6 @@ import io.github.beingnoability.uvuplayer.ui.recent.resolveSourceBadgePresentati
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepository
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionStore
 import io.github.beingnoability.uvuplayer.webdav.WebDavMediaSourceProvider
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,30 +70,30 @@ class MediaSourceRegistryAndProvidersTest {
     }
 
     @Test
-    fun `WebDavSettingsStore 读写共享文件浏览设置并将历史深度自动吸附至合法档位`() = runBlocking {
+    fun `SettingsRepositoryImpl 读写共享文件浏览设置并将历史深度自动吸附至合法档位`() = runBlocking {
         val storage = InMemoryStorage()
-        storage.putString(WebDavSettingsStore.KEY_SORT_PRESET, WebDavSortPreset.SIZE_DESC.value)
-        storage.putBoolean(WebDavSettingsStore.KEY_AUTO_ENTER_SEASON_FOLDER, true)
-        storage.putInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT, 6)
+        storage.putString("webdavSortPreset", WebDavSortPreset.SIZE_DESC.value)
+        storage.putBoolean("webdavAutoEnterSeasonFolder", true)
+        storage.putInt("webdavSearchDepthLimit", 6)
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = WebDavSettingsStore(storage, scope)
-            store.awaitLoaded()
-            val loaded = store.state.value
-            assertEquals(WebDavSortPreset.SIZE_DESC, loaded.webdavSortPreset)
-            assertTrue(loaded.webdavAutoEnterSeasonFolder)
+            val repo = SettingsRepositoryImpl(storage, scope)
+            repo.awaitLoaded()
+            val loaded = repo.state.value.browser
+            assertEquals(WebDavSortPreset.SIZE_DESC, loaded.sortPreset)
+            assertTrue(loaded.autoEnterSeasonFolder)
             // 历史超界深度 6 自动吸附至合法档位 {0, 2, 3, 5} 中的 5
-            assertEquals(5, loaded.webdavSearchDepthLimit)
+            assertEquals(5, loaded.searchDepthLimit)
 
-            store.update { it.copy(webdavAutoEnterSeasonFolder = false, webdavSearchDepthLimit = 1) }
-            assertFalse(storage.getBoolean(WebDavSettingsStore.KEY_AUTO_ENTER_SEASON_FOLDER))
-            assertEquals(2, store.state.value.webdavSearchDepthLimit)
-            assertEquals(2, storage.getInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT))
+            repo.update { it.copy(browser = it.browser.copy(autoEnterSeasonFolder = false, searchDepthLimit = 1)) }
+            assertFalse(storage.getBoolean("webdavAutoEnterSeasonFolder"))
+            assertEquals(2, repo.state.value.browser.searchDepthLimit)
+            assertEquals(2, storage.getInt("webdavSearchDepthLimit"))
 
-            store.update { it.copy(webdavSearchDepthLimit = -3) }
-            assertEquals(0, store.state.value.webdavSearchDepthLimit)
-            assertEquals(0, storage.getInt(WebDavSettingsStore.KEY_SEARCH_DEPTH_LIMIT))
+            repo.update { it.copy(browser = it.browser.copy(searchDepthLimit = -3)) }
+            assertEquals(0, repo.state.value.browser.searchDepthLimit)
+            assertEquals(0, storage.getInt("webdavSearchDepthLimit"))
         } finally {
             scope.cancel()
         }
@@ -416,7 +416,8 @@ class MediaSourceRegistryAndProvidersTest {
         assertEquals("https://dav.example.test/Anime/01.mkv", webdav.resolveRecordKey(webdavTarget))
         assertEquals("https://dav.example.test/Anime/01.mkv", webdav.stableRemoteKey(webdavTarget))
         assertEquals(MediaSourceKind.WEBDAV, webdav.defaultSourceKind)
-        assertTrue(webdav.settingsIcon != smb.settingsIcon)
+        assertNull(webdav.settingsCategoryTitle)
+        assertNotNull(webdav.settingsIcon)
 
         val smbTarget = PreparedPlaybackTarget(
             url = "smbfd://c1/Anime/01.mkv",

@@ -130,23 +130,6 @@ object NaturalMediaNameComparator {
 
     fun compare(a: String, b: String): Int = comparePrepared(prepareName(a), prepareName(b))
 
-    fun sortEntriesByName(entries: List<MediaEntry>): List<MediaEntry> {
-        if (entries.size < 2) return entries
-        val icu = resolveIcuCollatorOrNull()
-        val jvm = if (icu == null) newJvmCollator() else null
-        return entries
-            .map { entry ->
-                val prepared: PreparedName = if (icu != null) {
-                    IcuPreparedName(entry.name, icu.getCollationKey(entry.name))
-                } else {
-                    prepareJvmName(entry.name, jvm!!)
-                }
-                entry to prepared
-            }
-            .sortedWith { a, b -> comparePrepared(a.second, b.second) }
-            .map { it.first }
-    }
-
     fun sortEntriesDirectoriesFirst(entries: List<MediaEntry>): List<MediaEntry> {
         if (entries.size < 2) return entries
         val icu = resolveIcuCollatorOrNull()

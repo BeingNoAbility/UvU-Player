@@ -24,6 +24,7 @@ import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
@@ -114,18 +115,21 @@ class BangumiCommentSource(
                 label = LocalizedText("Custom Site URL", "自定义站点地址"),
                 defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl,
                 placeholder = LocalizedText("https://bgm.tv", "https://bgm.tv"),
+                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
             ),
             SourceSettingField.HttpsEndpoint(
                 key = KEY_CUSTOM_API_URL,
                 label = LocalizedText("Custom v0 API URL", "自定义 v0 API 地址"),
                 defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
                 placeholder = LocalizedText("https://api.bgm.tv", "https://api.bgm.tv"),
+                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
             ),
             SourceSettingField.HttpsEndpoint(
                 key = KEY_CUSTOM_NEXT_API_URL,
                 label = LocalizedText("Custom Next API URL", "自定义 Next API 地址"),
                 defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
                 placeholder = LocalizedText("https://next.bgm.tv/p1", "https://next.bgm.tv/p1"),
+                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
             ),
             SourceSettingField.HttpsEndpoint(
                 key = KEY_CUSTOM_IMAGE_URL,
@@ -138,6 +142,7 @@ class BangumiCommentSource(
                     "允许此自定义 Bangumi 镜像使用自签 HTTPS 证书",
                 ),
                 allowSelfSignedDefault = false,
+                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
             ),
         ),
     )
@@ -335,8 +340,6 @@ class BangumiCommentSource(
 
         val raw = active.resolver.resolve(
             StandaloneAttributionRequest(
-                // 单集绑定与缓存由宿主 CommentBindingStore 唯一托管，避免源内缓存导致重置自动匹配/删历史失效
-                cacheKey = null,
                 fileName = context.fileName,
                 dandanAnimeTitle = hintTitle,
                 dandanBangumiUrl = hintBangumiUrl,
@@ -354,13 +357,13 @@ class BangumiCommentSource(
             emptyMap()
         } else {
             buildMap {
-                raw.subjectId?.takeIf { it > 0L }?.let { put(StandardHintKeys.externalId("bangumi"), it.toString()) }
+                raw.subjectId.takeIf { it > 0L }?.let { put(StandardHintKeys.externalId("bangumi"), it.toString()) }
                 raw.animeTitle?.takeIf { it.isNotBlank() }?.let { put(StandardHintKeys.SERIES_TITLE, it) }
             }
         }
         return CommentAttributionResult(
             sourceId = sourceId,
-            subjectId = if (isLowConfidence) null else raw.subjectId?.takeIf { it > 0L }?.toString(),
+            subjectId = if (isLowConfidence) null else raw.subjectId.takeIf { it > 0L }?.toString(),
             episodeId = if (isLowConfidence) null else raw.episodeId?.takeIf { it > 0L }?.toString(),
             episodeSort = if (isLowConfidence) null else raw.episodeSort,
             episodeTitle = if (isLowConfidence) null else raw.episodeTitle,

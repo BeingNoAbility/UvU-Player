@@ -40,18 +40,13 @@ import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
-import io.github.beingnoability.uvuplayer.domain.ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
-import io.github.beingnoability.uvuplayer.domain.formatBrowserSearchDepthLabel
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.ui.browser.AddWebDavConnectionDialog
 import io.github.beingnoability.uvuplayer.ui.browser.WebDavBrowserScreen
-import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
-import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedOption
-import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedRow
-import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
-import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -62,7 +57,7 @@ import okhttp3.Request
 
 class WebDavMediaSourceProvider(
     private val repositoryProvider: (Context) -> WebDavConnectionRepository = WebDavConnectionRepositoryProvider::get,
-    private val settingsStoreProvider: (Context) -> WebDavSettingsStore = WebDavSettingsStoreProvider::get,
+    private val settingsRepositoryProvider: (Context) -> SettingsRepository = SettingsRepositoryProvider::get,
     private val okHttpClientProvider: (url: String, allowInsecureTls: Boolean) -> OkHttpClient = AppHttpTlsRuntime::okHttpClientForOrigin,
 ) : MediaSourceProvider {
 
@@ -71,9 +66,6 @@ class WebDavMediaSourceProvider(
     override val addChoices: List<AddSourceChoice> = listOf(
         AddSourceChoice(CHOICE_ADD_WEBDAV, "WebDAV Server"),
     )
-    override val settingsCategoryTitle: String = "File Browsing"
-    override val settingsCategorySubtitle: String = "Auto-enter season folders & cross-protocol search"
-    override val settingsIcon: ImageVector get() = Icons.Rounded.Cloud
     override val defaultSourceKind: MediaSourceKind = MediaSourceKind.WEBDAV
 
     override fun resolveAddChoices(context: Context): List<AddSourceChoice> = listOf(
@@ -82,12 +74,6 @@ class WebDavMediaSourceProvider(
             context.localizedStringOrFallback(R.string.player_source_webdav_choice, "WebDAV Server"),
         ),
     )
-
-    override fun resolveSettingsCategoryTitle(context: Context): String =
-        context.localizedStringOrFallback(R.string.player_settings_browsing_title, settingsCategoryTitle)
-
-    override fun resolveSettingsCategorySubtitle(context: Context): String =
-        context.localizedStringOrFallback(R.string.player_settings_browsing_subtitle, settingsCategorySubtitle)
 
     override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
         mediaKey?.startsWith("webdav:") == true
@@ -444,9 +430,9 @@ class WebDavMediaSourceProvider(
         val repo = repositoryProvider(appContext)
         val resolved = resolveConnectionAndDir(repo, media.mediaKey) ?: return@withContext null
         val (conn, dirPath) = resolved
-        val settingsStore = settingsStoreProvider(appContext)
-        settingsStore.awaitLoaded()
-        val sortPreset = settingsStore.state.value.webdavSortPreset
+        val settingsRepo = settingsRepositoryProvider(appContext)
+        settingsRepo.awaitLoaded()
+        val sortPreset = settingsRepo.state.value.browser.sortPreset
         val source = WebDavSource(conn)
         val entries = runSuspendCatching { source.listFolder(dirPath) }.getOrNull() ?: return@withContext null
         val sorted = WebDavFileSorter.sortInBackground(entries, sortPreset)
@@ -693,54 +679,16 @@ class WebDavMediaSourceProvider(
     ) {
         val context = LocalContext.current.applicationContext
         val repo = remember(context) { repositoryProvider(context) }
-        val store = remember(context) { settingsStoreProvider(context) }
+        val settingsRepo = remember(context) { settingsRepositoryProvider(context) }
         val playbackRepo = remember(context) { PlaybackRecordRepositoryImpl.get(context) }
         WebDavBrowserScreen(
             onPlay = onPlay,
             repository = repo,
-            settingsStore = store,
+            settingsRepository = settingsRepo,
             playbackRepository = playbackRepo,
             initialConnectionId = itemId,
             initialPath = initialPath,
             onExit = onExit,
-        )
-    }
-
-    @Composable
-    override fun SettingsSectionContent(
-        isTv: Boolean,
-        showMessage: (String) -> Unit,
-    ) {
-        val uiContext = LocalContext.current
-        val context = uiContext.applicationContext
-        val store = remember(context) { settingsStoreProvider(context) }
-        val state by store.state.collectAsStateWithLifecycle()
-        val scope = rememberCoroutineScope()
-
-        LaunchedEffect(store) {
-            store.awaitLoaded()
-        }
-
-        val firstRequester = LocalTvSettingsFirstFocusRequester.current
-        val depthOptions = ALLOWED_BROWSER_SEARCH_DEPTH_LIMITS.map { depth ->
-            UvUSegmentedOption(value = depth, label = formatBrowserSearchDepthLabel(uiContext, depth))
-        }
-        // 跨协议文件浏览设置收敛为 2 项：自动进季与统一搜索递归深度（WebDAV / SMB 共享生效）
-        UvUSwitchRow(
-            title = stringResource(R.string.player_settings_auto_season_title),
-            subtitle = stringResource(R.string.player_settings_auto_season_subtitle),
-            checked = state.webdavAutoEnterSeasonFolder,
-            onCheckedChange = { v -> scope.launch { store.update { it.copy(webdavAutoEnterSeasonFolder = v) } } },
-            modifier = if (firstRequester != null) Modifier.focusRequester(firstRequester) else Modifier,
-        )
-        UvUSettingDivider()
-        UvUSegmentedRow(
-            title = stringResource(R.string.player_settings_search_depth_title),
-            subtitle = stringResource(R.string.player_settings_search_depth_subtitle),
-            options = depthOptions,
-            selectedValue = state.webdavSearchDepthLimit,
-            onSelect = { depth -> scope.launch { store.update { it.copy(webdavSearchDepthLimit = depth) } } },
-            isTv = isTv,
         )
     }
 

@@ -107,11 +107,11 @@ class CommentPlayerExtension : PlayerExtension {
             if (imagePipeline == null) {
                 imagePipeline = SafeCommentImagePipeline(
                     httpClientProvider = services.httpClientProvider,
-                    sharedProxyProvider = { store.sharedProxyFlow.value.takeIf { it.isNotBlank() } },
+                    sharedProxyProvider = { services.sharedProxyUrlFlow.value.takeIf { it.isNotBlank() } },
                 )
             }
             if (sourceRegistry == null) {
-                val reg = CommentSourceRegistry(services, store.sharedProxyFlow)
+                val reg = CommentSourceRegistry(services, services.sharedProxyUrlFlow)
                 reg.hydrateAllSourceSettings()
                 sourceRegistry = reg
             }

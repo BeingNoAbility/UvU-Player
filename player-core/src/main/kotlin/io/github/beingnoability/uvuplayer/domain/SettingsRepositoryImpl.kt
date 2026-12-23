@@ -3,10 +3,10 @@ package io.github.beingnoability.uvuplayer.domain
 import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.platform.StorageBatch
-import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
+import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +22,9 @@ class SettingsRepositoryImpl(
     private val defaultThemeMode: ThemeMode = ThemeMode.SYSTEM,
 ) : SettingsRepository {
 
-    private fun defaultSettingsState(): SettingsState = SettingsState(themeMode = defaultThemeMode)
+    private fun defaultSettingsState(): SettingsState = SettingsState(
+        appearance = AppearancePrefs(themeMode = defaultThemeMode),
+    )
 
     private val _state = MutableStateFlow(defaultSettingsState())
     override val state = _state.asStateFlow()
@@ -51,7 +53,7 @@ class SettingsRepositoryImpl(
         updateMutex.withLock {
             if (_loadState.value != SettingsLoadState.Loaded) return@withLock
             val old = _state.value
-            val new = transform(old)
+            val new = sanitizeState(transform(old))
             try {
                 storage.edit { writeSettingsToBatch(new) }
                 _state.value = new
@@ -119,7 +121,7 @@ class SettingsRepositoryImpl(
                 val previousLoadState = _loadState.value
                 _loadState.value = SettingsLoadState.Loading
                 try {
-                    _state.value = loadSettings()
+                    _state.value = sanitizeState(loadSettings())
                     _loadState.value = SettingsLoadState.Loaded
                 } catch (error: CancellationException) {
                     _loadState.value = previousLoadState
@@ -133,6 +135,97 @@ class SettingsRepositoryImpl(
         }
     }
 
+    private fun sanitizeState(s: SettingsState): SettingsState = s.copy(
+        playback = s.playback.copy(
+            audioVolumeBoostPercent = s.playback.audioVolumeBoostPercent.coerceIn(
+                SettingBounds.VOLUME_BOOST_MIN_PERCENT,
+                SettingBounds.VOLUME_BOOST_MAX_PERCENT,
+            ),
+            hwdec = SettingBounds.sanitizeWhitelisted(s.playback.hwdec, SettingBounds.ALLOWED_HWDEC, defaultHwdec()),
+            audioOutput = SettingBounds.sanitizeWhitelisted(
+                s.playback.audioOutput,
+                SettingBounds.ALLOWED_AUDIO_OUTPUT,
+                defaultAudioOutput(),
+            ),
+            cacheSize = s.playback.cacheSize.coerceIn(SettingBounds.CACHE_SIZE_MIN_MIB, SettingBounds.CACHE_SIZE_MAX_MIB),
+            longPressSpeed = SettingBounds.sanitizeFiniteFloat(
+                s.playback.longPressSpeed,
+                SettingBounds.LONG_PRESS_SPEED_MIN,
+                SettingBounds.LONG_PRESS_SPEED_MAX,
+                2f,
+            ),
+            defaultAudioTrackPattern = SettingBounds.sanitizeTrackPattern(
+                s.playback.defaultAudioTrackPattern,
+                DEFAULT_AUDIO_TRACK_PATTERN,
+            ),
+        ),
+        subtitle = s.subtitle.copy(
+            font = s.subtitle.font.take(SettingBounds.MAX_SUBTITLE_FONT_LEN),
+            scale = SettingBounds.sanitizeFiniteFloat(
+                s.subtitle.scale,
+                SettingBounds.SUBTITLE_SCALE_MIN,
+                SettingBounds.SUBTITLE_SCALE_MAX,
+                1.0f,
+            ),
+            color = s.subtitle.color.takeIf { SettingBounds.HEX_COLOR_REGEX.matches(it) } ?: "#FFFFFFFF",
+            borderSize = SettingBounds.sanitizeFiniteFloat(
+                s.subtitle.borderSize,
+                SettingBounds.SUBTITLE_BORDER_MIN,
+                SettingBounds.SUBTITLE_BORDER_MAX,
+                2.0f,
+            ),
+            styleOverride = SettingBounds.sanitizeWhitelisted(
+                s.subtitle.styleOverride,
+                SettingBounds.ALLOWED_SUBTITLE_STYLE_OVERRIDE,
+                "no",
+            ),
+            position = s.subtitle.position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX),
+            secondaryPosition = s.subtitle.secondaryPosition.coerceIn(
+                SettingBounds.SUBTITLE_POSITION_MIN,
+                SettingBounds.SUBTITLE_POSITION_MAX,
+            ),
+            secondaryScale = SettingBounds.sanitizeFiniteFloat(
+                s.subtitle.secondaryScale,
+                SettingBounds.SECONDARY_SUBTITLE_SCALE_MIN,
+                SettingBounds.SECONDARY_SUBTITLE_SCALE_MAX,
+                0.85f,
+            ),
+            hdrOverlayBrightness = SettingBounds.sanitizeFiniteFloat(
+                s.subtitle.hdrOverlayBrightness,
+                SettingBounds.HDR_OVERLAY_BRIGHTNESS_MIN,
+                SettingBounds.HDR_OVERLAY_BRIGHTNESS_MAX,
+                0.72f,
+            ),
+            languagePreference = SettingBounds.sanitizeWhitelisted(
+                s.subtitle.languagePreference,
+                SettingBounds.ALLOWED_SUBTITLE_LANG_PREFS,
+                "sc",
+            ),
+            defaultTrackPattern = SettingBounds.sanitizeTrackPattern(
+                s.subtitle.defaultTrackPattern,
+                DEFAULT_SUBTITLE_TRACK_PATTERN,
+            ),
+        ),
+        browser = s.browser.copy(
+            searchDepthLimit = snapBrowserSearchDepthLimit(s.browser.searchDepthLimit),
+        ),
+        appearance = s.appearance.copy(
+            pluginNetworkProxyUrl = normalizePluginNetworkProxyUrl(s.appearance.pluginNetworkProxyUrl).orEmpty(),
+        ),
+        logging = s.logging.copy(
+            logLevel = SettingBounds.sanitizeLowercaseWhitelisted(
+                s.logging.logLevel,
+                SettingBounds.ALLOWED_MPV_LOG_LEVELS,
+                "info",
+            ),
+            appLogLevel = SettingBounds.sanitizeLowercaseWhitelisted(
+                s.logging.appLogLevel,
+                SettingBounds.ALLOWED_APP_LOG_LEVELS,
+                "info",
+            ),
+        ),
+    )
+
     private suspend fun loadSettings(): SettingsState {
         val snapshot = storage.readSnapshot()
         suspend fun readString(key: String, default: String? = null): String? =
@@ -143,105 +236,127 @@ class SettingsRepositoryImpl(
             if (snapshot != null) snapshot.getInt(key, default) else storage.getInt(key, default)
 
         return SettingsState(
-            enginePreference = readString("enginePreference", EnginePreference.AUTO.name)
-                ?.let { runCatching { EnginePreference.valueOf(it) }.getOrNull() }
-                ?: EnginePreference.AUTO,
-            audioPassthroughMode = readString("audioPassthroughMode", AudioPassthroughMode.AUTO.name)
-                ?.let { runCatching { AudioPassthroughMode.valueOf(it) }.getOrNull() }
-                ?: AudioPassthroughMode.AUTO,
-            audioVolumeBoostPercent = readInt("audioVolumeBoostPercent", 100).coerceIn(100, 200),
-            nightAudioDrc = readBoolean("nightAudioDrc", false),
-            tvRefreshRateMode = readString("tvRefreshRateMode", TvRefreshRateMode.SEAMLESS_ONLY.name)
-                ?.let { runCatching { TvRefreshRateMode.valueOf(it) }.getOrNull() }
-                ?: TvRefreshRateMode.SEAMLESS_ONLY,
-            hwdec = readString("hwdec", defaultHwdec()) ?: defaultHwdec(),
-            audioOutput = readString("audioOutput", defaultAudioOutput()) ?: defaultAudioOutput(),
-            cacheSize = readInt("cacheSize", 64),
-            cacheSecs = readInt("cacheSecs", 20),
-            perfMonitorOverlay = readBoolean("perfMonitorOverlay", false),
-            longPressSpeed = readString("longPressSpeed", "2")?.toFloatOrNull() ?: 2f,
-            subtitleFont = readString("subtitleFont", "") ?: "",
-            subtitleFontDir = readString("subtitleFontDir", null),
-            subtitleScale = (readString("subtitleScale", "1.0")?.toFloatOrNull() ?: 1.0f).coerceIn(0.5f, 2.5f),
-            subtitleColor = readString("subtitleColor", "#FFFFFFFF") ?: "#FFFFFFFF",
-            subtitleBorderSize = (readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f).coerceIn(0f, 5f),
-            subtitleBold = readBoolean("subtitleBold", false),
-            subtitleStyleOverride = readString("subtitleStyleOverride", "no") ?: "no",
-            subtitlePosition = readInt("subtitlePosition", 100).coerceIn(0, 100),
-            subtitleBackgroundBox = readBoolean("subtitleBackgroundBox", false),
-            secondarySubtitlePosition = readInt("secondarySubtitlePosition", 0).coerceIn(0, 100),
-            secondarySubtitleScale = (readString("secondarySubtitleScale", "0.85")?.toFloatOrNull() ?: 0.85f)
-                .coerceIn(0.5f, 1.5f),
-            hdrOverlayBrightness = (readString("hdrOverlayBrightness", "0.72")?.toFloatOrNull() ?: 0.72f)
-                .coerceIn(0.4f, 1.0f),
-            extensionOverlayAboveSubtitles = readBoolean("extensionOverlayAboveSubtitles", true),
-            autoLoadSiblingSubtitle = readBoolean("autoLoadSiblingSubtitle", true),
-            subtitleLanguagePreference = readString("subtitleLanguagePreference", "sc") ?: "sc",
-            defaultSubtitleTrackPattern = readString("defaultSubtitleTrackPattern", DEFAULT_SUBTITLE_TRACK_PATTERN)
-                ?: DEFAULT_SUBTITLE_TRACK_PATTERN,
-            defaultAudioTrackPattern = readString("defaultAudioTrackPattern", DEFAULT_AUDIO_TRACK_PATTERN)
-                ?: DEFAULT_AUDIO_TRACK_PATTERN,
-            appLanguage = AppLanguage.fromStored(readString("appLanguage", AppLanguage.SYSTEM.tag)),
-            playbackEndBehavior = readString("playbackEndBehavior", PlaybackEndBehavior.AUTO_NEXT.name)
-                ?.let { runCatching { PlaybackEndBehavior.valueOf(it) }.getOrNull() }
-                ?: PlaybackEndBehavior.AUTO_NEXT,
-            autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
-            dynamicColor = readBoolean("dynamicColor", true),
-            themeMode = ThemeMode.fromStored(readString("themeMode", null), defaultThemeMode),
-            recordPlaybackHistory = readBoolean("recordPlaybackHistory", true),
-            browserGridMode = readBoolean("browserGridMode", false),
-            startupHome = StartupHome.fromStored(readString("startupHome", StartupHome.MEDIA_SOURCE.name)),
-            enableLogs = readBoolean("enableLogs", false),
-            logLevel = readString("logLevel", "info") ?: "info",
-            appLogLevel = readString("appLogLevel", "info") ?: "info",
-            logDirUri = readString("logDirUri", null),
+            playback = PlaybackPrefs(
+                enginePreference = readString("enginePreference", EnginePreference.AUTO.name)
+                    ?.let { runCatching { EnginePreference.valueOf(it) }.getOrNull() }
+                    ?: EnginePreference.AUTO,
+                audioPassthroughMode = readString("audioPassthroughMode", AudioPassthroughMode.AUTO.name)
+                    ?.let { runCatching { AudioPassthroughMode.valueOf(it) }.getOrNull() }
+                    ?: AudioPassthroughMode.AUTO,
+                audioVolumeBoostPercent = readInt("audioVolumeBoostPercent", 100),
+                nightAudioDrc = readBoolean("nightAudioDrc", false),
+                tvRefreshRateMode = readString("tvRefreshRateMode", TvRefreshRateMode.SEAMLESS_ONLY.name)
+                    ?.let { runCatching { TvRefreshRateMode.valueOf(it) }.getOrNull() }
+                    ?: TvRefreshRateMode.SEAMLESS_ONLY,
+                hwdec = readString("hwdec", defaultHwdec()) ?: defaultHwdec(),
+                audioOutput = readString("audioOutput", defaultAudioOutput()) ?: defaultAudioOutput(),
+                cacheSize = readInt("cacheSize", 64),
+                playbackEndBehavior = readString("playbackEndBehavior", PlaybackEndBehavior.AUTO_NEXT.name)
+                    ?.let { runCatching { PlaybackEndBehavior.valueOf(it) }.getOrNull() }
+                    ?: PlaybackEndBehavior.AUTO_NEXT,
+                autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
+                longPressSpeed = readString("longPressSpeed", "2")?.toFloatOrNull() ?: 2f,
+                defaultAudioTrackPattern = readString("defaultAudioTrackPattern", DEFAULT_AUDIO_TRACK_PATTERN)
+                    ?: DEFAULT_AUDIO_TRACK_PATTERN,
+            ),
+            subtitle = SubtitlePrefs(
+                font = readString("subtitleFont", "") ?: "",
+                fontDir = readString("subtitleFontDir", null),
+                scale = readString("subtitleScale", "1.0")?.toFloatOrNull() ?: 1.0f,
+                color = readString("subtitleColor", "#FFFFFFFF") ?: "#FFFFFFFF",
+                borderSize = readString("subtitleBorderSize", "2.0")?.toFloatOrNull() ?: 2.0f,
+                bold = readBoolean("subtitleBold", false),
+                styleOverride = readString("subtitleStyleOverride", "no") ?: "no",
+                position = readInt("subtitlePosition", 100),
+                backgroundBox = readBoolean("subtitleBackgroundBox", false),
+                secondaryPosition = readInt("secondarySubtitlePosition", 0),
+                secondaryScale = readString("secondarySubtitleScale", "0.85")?.toFloatOrNull() ?: 0.85f,
+                hdrOverlayBrightness = readString("hdrOverlayBrightness", "0.72")?.toFloatOrNull() ?: 0.72f,
+                extensionOverlayAboveSubtitles = readBoolean("extensionOverlayAboveSubtitles", true),
+                autoLoadSiblingSubtitle = readBoolean("autoLoadSiblingSubtitle", true),
+                languagePreference = readString("subtitleLanguagePreference", "sc") ?: "sc",
+                defaultTrackPattern = readString("defaultSubtitleTrackPattern", DEFAULT_SUBTITLE_TRACK_PATTERN)
+                    ?: DEFAULT_SUBTITLE_TRACK_PATTERN,
+            ),
+            browser = BrowserPrefs(
+                gridMode = readBoolean("browserGridMode", false),
+                sortPreset = WebDavSortPreset.fromValue(readString("webdavSortPreset", "default")),
+                autoEnterSeasonFolder = readBoolean("webdavAutoEnterSeasonFolder", false),
+                searchDepthLimit = readInt("webdavSearchDepthLimit", 3),
+            ),
+            appearance = AppearancePrefs(
+                appLanguage = AppLanguage.fromStored(readString("appLanguage", AppLanguage.SYSTEM.tag)),
+                dynamicColor = readBoolean("dynamicColor", true),
+                themeMode = ThemeMode.fromStored(readString("themeMode", null), defaultThemeMode),
+                recordPlaybackHistory = readBoolean("recordPlaybackHistory", true),
+                startupHome = StartupHome.fromStored(readString("startupHome", StartupHome.MEDIA_SOURCE.name)),
+                pluginNetworkProxyUrl = readString("pluginNetworkProxyUrl", "") ?: "",
+            ),
+            logging = LoggingPrefs(
+                perfMonitorOverlay = readBoolean("perfMonitorOverlay", false),
+                enableLogs = readBoolean("enableLogs", false),
+                logLevel = readString("logLevel", "info") ?: "info",
+                appLogLevel = readString("appLogLevel", "info") ?: "info",
+                logDirUri = readString("logDirUri", null),
+            ),
             disclaimerAccepted = readBoolean("disclaimerAccepted", false),
         )
     }
 
     private fun StorageBatch.writeSettingsToBatch(s: SettingsState) {
-        putString("enginePreference", s.enginePreference.name)
-        putString("audioPassthroughMode", s.audioPassthroughMode.name)
-        putInt("audioVolumeBoostPercent", s.audioVolumeBoostPercent.coerceIn(100, 200))
-        putBoolean("nightAudioDrc", s.nightAudioDrc)
-        putString("tvRefreshRateMode", s.tvRefreshRateMode.name)
-        putString("hwdec", s.hwdec)
-        putString("audioOutput", s.audioOutput)
-        putInt("cacheSize", s.cacheSize)
-        putInt("cacheSecs", s.cacheSecs)
-        putBoolean("perfMonitorOverlay", s.perfMonitorOverlay)
-        putString("longPressSpeed", s.longPressSpeed.toString())
-        putString("subtitleFont", s.subtitleFont)
-        val fontDir = s.subtitleFontDir
-        if (fontDir != null) putString("subtitleFontDir", fontDir) else remove("subtitleFontDir")
-        putString("subtitleScale", s.subtitleScale.toString())
-        putString("subtitleColor", s.subtitleColor)
-        putString("subtitleBorderSize", s.subtitleBorderSize.toString())
-        putBoolean("subtitleBold", s.subtitleBold)
-        putString("subtitleStyleOverride", s.subtitleStyleOverride)
-        putInt("subtitlePosition", s.subtitlePosition.coerceIn(0, 100))
-        putBoolean("subtitleBackgroundBox", s.subtitleBackgroundBox)
-        putInt("secondarySubtitlePosition", s.secondarySubtitlePosition.coerceIn(0, 100))
-        putString("secondarySubtitleScale", s.secondarySubtitleScale.coerceIn(0.5f, 1.5f).toString())
-        putString("hdrOverlayBrightness", s.hdrOverlayBrightness.toString())
-        putBoolean("extensionOverlayAboveSubtitles", s.extensionOverlayAboveSubtitles)
-        putBoolean("autoLoadSiblingSubtitle", s.autoLoadSiblingSubtitle)
-        putString("subtitleLanguagePreference", s.subtitleLanguagePreference)
-        putString("defaultSubtitleTrackPattern", s.defaultSubtitleTrackPattern)
-        putString("defaultAudioTrackPattern", s.defaultAudioTrackPattern)
-        putString("appLanguage", s.appLanguage.tag)
-        putString("playbackEndBehavior", s.playbackEndBehavior.name)
-        putBoolean("autoLandscapeForWideVideo", s.autoLandscapeForWideVideo)
-        putBoolean("dynamicColor", s.dynamicColor)
-        putString("themeMode", s.themeMode.name)
-        putBoolean("recordPlaybackHistory", s.recordPlaybackHistory)
-        putBoolean("browserGridMode", s.browserGridMode)
-        putString("startupHome", s.startupHome.name)
-        putBoolean("enableLogs", s.enableLogs)
-        putString("logLevel", s.logLevel)
-        putString("appLogLevel", s.appLogLevel)
-        val dir = s.logDirUri
-        if (dir != null) putString("logDirUri", dir) else remove("logDirUri")
+        val p = s.playback
+        putString("enginePreference", p.enginePreference.name)
+        putString("audioPassthroughMode", p.audioPassthroughMode.name)
+        putInt("audioVolumeBoostPercent", p.audioVolumeBoostPercent)
+        putBoolean("nightAudioDrc", p.nightAudioDrc)
+        putString("tvRefreshRateMode", p.tvRefreshRateMode.name)
+        putString("hwdec", p.hwdec)
+        putString("audioOutput", p.audioOutput)
+        putInt("cacheSize", p.cacheSize)
+        putString("playbackEndBehavior", p.playbackEndBehavior.name)
+        putBoolean("autoLandscapeForWideVideo", p.autoLandscapeForWideVideo)
+        putString("longPressSpeed", p.longPressSpeed.toString())
+        putString("defaultAudioTrackPattern", p.defaultAudioTrackPattern)
+
+        val sub = s.subtitle
+        putString("subtitleFont", sub.font)
+        if (sub.fontDir != null) putString("subtitleFontDir", sub.fontDir) else remove("subtitleFontDir")
+        putString("subtitleScale", sub.scale.toString())
+        putString("subtitleColor", sub.color)
+        putString("subtitleBorderSize", sub.borderSize.toString())
+        putBoolean("subtitleBold", sub.bold)
+        putString("subtitleStyleOverride", sub.styleOverride)
+        putInt("subtitlePosition", sub.position)
+        putBoolean("subtitleBackgroundBox", sub.backgroundBox)
+        putInt("secondarySubtitlePosition", sub.secondaryPosition)
+        putString("secondarySubtitleScale", sub.secondaryScale.toString())
+        putString("hdrOverlayBrightness", sub.hdrOverlayBrightness.toString())
+        putBoolean("extensionOverlayAboveSubtitles", sub.extensionOverlayAboveSubtitles)
+        putBoolean("autoLoadSiblingSubtitle", sub.autoLoadSiblingSubtitle)
+        putString("subtitleLanguagePreference", sub.languagePreference)
+        putString("defaultSubtitleTrackPattern", sub.defaultTrackPattern)
+
+        val b = s.browser
+        putBoolean("browserGridMode", b.gridMode)
+        putString("webdavSortPreset", b.sortPreset.value)
+        putBoolean("webdavAutoEnterSeasonFolder", b.autoEnterSeasonFolder)
+        putInt("webdavSearchDepthLimit", b.searchDepthLimit)
+
+        val a = s.appearance
+        putString("appLanguage", a.appLanguage.tag)
+        putBoolean("dynamicColor", a.dynamicColor)
+        putString("themeMode", a.themeMode.name)
+        putBoolean("recordPlaybackHistory", a.recordPlaybackHistory)
+        putString("startupHome", a.startupHome.name)
+        putString("pluginNetworkProxyUrl", a.pluginNetworkProxyUrl)
+
+        val l = s.logging
+        putBoolean("perfMonitorOverlay", l.perfMonitorOverlay)
+        putBoolean("enableLogs", l.enableLogs)
+        putString("logLevel", l.logLevel)
+        putString("appLogLevel", l.appLogLevel)
+        if (l.logDirUri != null) putString("logDirUri", l.logDirUri) else remove("logDirUri")
+
         putBoolean("disclaimerAccepted", s.disclaimerAccepted)
     }
 }

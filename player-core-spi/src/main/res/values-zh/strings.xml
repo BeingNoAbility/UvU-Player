@@ -7,5 +7,4 @@
     <string name="spi_conn_test_auth_failed">认证失败：请检查用户名、密码或共享权限</string>
     <string name="spi_conn_test_unreachable_detail">连接失败：%1$s</string>
     <string name="spi_conn_test_unreachable">连接失败：请检查网络、主机地址或端口</string>
-    <string name="spi_error_invalid_playback_url">播放地址无效</string>
 </resources>

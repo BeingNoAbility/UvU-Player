@@ -16,18 +16,15 @@ enum class DandanplayMatchMethod {
     BANGUMI_DATABASE,
     TMDB_DATABASE,
     TMDB_PATH,
-    TMDB_QUICK,
     HASH,
-    DANDANPLAY_DATABASE,
     FILENAME_SEARCH,
     MANUAL,
     NONE,
     ;
 
     fun toOriginKind(): MatchOriginKind = when (this) {
-        BANGUMI_DATABASE, TMDB_DATABASE, TMDB_PATH, TMDB_QUICK -> MatchOriginKind.EXTERNAL_ID
+        BANGUMI_DATABASE, TMDB_DATABASE, TMDB_PATH -> MatchOriginKind.EXTERNAL_ID
         HASH -> MatchOriginKind.FINGERPRINT
-        DANDANPLAY_DATABASE -> MatchOriginKind.FOLDER_CACHE
         FILENAME_SEARCH -> MatchOriginKind.METADATA_SEARCH
         MANUAL -> MatchOriginKind.MANUAL
         NONE -> MatchOriginKind.NONE
@@ -114,18 +111,6 @@ data class DandanplayMatchConfig(
 
 fun parseDandanplayMatchOrder(names: List<String>): List<DandanplayMatchMethod> =
     names.mapNotNull { name -> runCatching { DandanplayMatchMethod.valueOf(name) }.getOrNull() }
-
-/** 脱离 scraped/library 耦合的偏移忽略集判断：正漂移的前 bangumiOffset 集为先行篇/第 0 话。 */
-fun isOffsetIgnoredEpisode(bangumiOffset: Long, localEpisodeNumber: Long): Boolean =
-    bangumiOffset > 0L && localEpisodeNumber in 1L..bangumiOffset
-
-fun shiftedDanmakuEpisodeNumber(episodeNumber: Int, bangumiOffset: Long): Int? {
-    if (bangumiOffset <= 0L) return episodeNumber
-    if (isOffsetIgnoredEpisode(bangumiOffset, episodeNumber.toLong())) {
-        return null
-    }
-    return (episodeNumber - bangumiOffset.toInt()).takeIf { it > 0 }
-}
 
 class DandanplayMatcher(
     private val api: DandanplayApi,
@@ -289,7 +274,7 @@ class DandanplayMatcher(
         episodeHint: Int? = null,
         episodeOrdinalHint: Int? = null,
         bangumiEpisodeOffset: Long = 0L,
-        matchMethod: DandanplayMatchMethod = DandanplayMatchMethod.TMDB_QUICK,
+        matchMethod: DandanplayMatchMethod = DandanplayMatchMethod.TMDB_DATABASE,
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
         episodeDecimalHint: Double? = null,
@@ -446,7 +431,7 @@ class DandanplayMatcher(
         episodeHint: Int? = null,
         episodeOrdinalHint: Int? = null,
         bangumiEpisodeOffset: Long = 0L,
-        matchMethod: DandanplayMatchMethod = DandanplayMatchMethod.DANDANPLAY_DATABASE,
+        matchMethod: DandanplayMatchMethod = DandanplayMatchMethod.BANGUMI_DATABASE,
         siblingMinEpisode: Int? = null,
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
@@ -744,22 +729,6 @@ class DandanplayMatcher(
             val common = setA.count { it in setB }
             return common.toDouble() / minOf(setA.size, setB.size).coerceAtLeast(1).toDouble() >= 0.34
         }
-
-        fun selectAnimeForFileNameSearch(
-            animes: List<DandanplayAnimeSummary>,
-            seasonHint: Int?,
-            arcSubtitle: String? = null,
-            mediaFormHint: MediaFormHint = MediaFormHint.UNKNOWN,
-            queryTitle: String? = null,
-            partHint: Int? = null,
-        ): DandanplayAnimeSummary? = selectAnimeForFileNameSearchDetailed(
-            animes = animes,
-            seasonHint = seasonHint,
-            arcSubtitle = arcSubtitle,
-            mediaFormHint = mediaFormHint,
-            queryTitle = queryTitle,
-            partHint = partHint,
-        )?.anime
 
         fun selectAnimeForFileNameSearchDetailed(
             animes: List<DandanplayAnimeSummary>,

@@ -40,7 +40,6 @@ internal class StreamingPgsRenderer : AutoCloseable {
         private const val SEG_WDS = 0x17
         private const val SEG_END = 0x80
 
-        private const val COMP_STATE_NORMAL = 0x00
         private const val COMP_STATE_ACQUISITION = 0x40
         private const val COMP_STATE_EPOCH_START = 0x80
 

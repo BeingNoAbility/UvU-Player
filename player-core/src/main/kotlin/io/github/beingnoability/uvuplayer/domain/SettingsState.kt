@@ -5,7 +5,9 @@ import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
+import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
+import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import kotlinx.coroutines.flow.StateFlow
 
 internal const val DEFAULT_AUDIO_TRACK_PATTERN = "ja-Jpan-JP|Japanese|日本語|日语|日文|\\bja\\b|\\bjpn\\b"
@@ -30,11 +32,8 @@ enum class PlaybackEndBehavior(@param:StringRes val labelRes: Int) {
     PAUSE(R.string.enum_end_behavior_pause),
 }
 
-/**
- * 纯净播放器设置状态（剥离刮削、时间表、海报墙、媒体服务器与同步，以及扩展插件专属配置）。
- */
-data class SettingsState(
-    // === 播放 ===
+/** 播放内核、音频与手势子模型。 */
+data class PlaybackPrefs(
     val enginePreference: EnginePreference = EnginePreference.AUTO,
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
     val audioVolumeBoostPercent: Int = 100,
@@ -43,51 +42,86 @@ data class SettingsState(
     val hwdec: String = defaultHwdec(),
     val audioOutput: String = defaultAudioOutput(),
     val cacheSize: Int = 64,
-    val cacheSecs: Int = 20,
-
-    // === 性能监测 ===
-    val perfMonitorOverlay: Boolean = false,
-
-    // === 倍速 ===
-    val speedPresets: List<Float> = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f),
+    val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    val autoLandscapeForWideVideo: Boolean = true,
     val longPressSpeed: Float = 2f,
+    val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,
+)
 
-    // === 字幕与 HDR 叠层 ===
-    val subtitleFont: String = "",
-    val subtitleFontDir: String? = null,
-    val subtitleScale: Float = 1.0f,
-    val subtitleColor: String = "#FFFFFFFF",
-    val subtitleBorderSize: Float = 2.0f,
-    val subtitleBold: Boolean = false,
-    val subtitleStyleOverride: String = "no",
-    val subtitlePosition: Int = 100,
-    val subtitleBackgroundBox: Boolean = false,
-    val secondarySubtitlePosition: Int = 0,
-    val secondarySubtitleScale: Float = 0.85f,
+/** 字幕样式、自动加载与 HDR 叠层子模型。 */
+data class SubtitlePrefs(
+    val font: String = "",
+    val fontDir: String? = null,
+    val scale: Float = 1.0f,
+    val color: String = "#FFFFFFFF",
+    val borderSize: Float = 2.0f,
+    val bold: Boolean = false,
+    val styleOverride: String = "no",
+    val position: Int = 100,
+    val backgroundBox: Boolean = false,
+    val secondaryPosition: Int = 0,
+    val secondaryScale: Float = 0.85f,
     val hdrOverlayBrightness: Float = 0.72f,
     val extensionOverlayAboveSubtitles: Boolean = true,
     val autoLoadSiblingSubtitle: Boolean = true,
-    val subtitleLanguagePreference: String = "sc",
-    val defaultSubtitleTrackPattern: String = DEFAULT_SUBTITLE_TRACK_PATTERN,
-    val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,
+    val languagePreference: String = "sc",
+    val defaultTrackPattern: String = DEFAULT_SUBTITLE_TRACK_PATTERN,
+) {
+    fun toSubtitleStyleConfig(): SubtitleStyleConfig = SubtitleStyleConfig(
+        font = font,
+        fontDir = fontDir,
+        scale = scale,
+        color = color,
+        borderSize = borderSize,
+        bold = bold,
+        styleOverride = styleOverride,
+        hdrBrightness = hdrOverlayBrightness,
+        position = position,
+        backgroundBox = backgroundBox,
+        secondaryPosition = secondaryPosition,
+        secondaryScale = secondaryScale,
+    )
+}
 
-    // === 界面 ===
+/** 跨协议文件浏览子模型（Local / WebDAV / SMB 共享消费）。 */
+data class BrowserPrefs(
+    val gridMode: Boolean = false,
+    val sortPreset: WebDavSortPreset = WebDavSortPreset.DEFAULT,
+    val autoEnterSeasonFolder: Boolean = false,
+    val searchDepthLimit: Int = 3,
+)
+
+/** 外观、语言、历史隐私与全局扩展代理子模型。 */
+data class AppearancePrefs(
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
-    val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
-    val autoLandscapeForWideVideo: Boolean = true,
     val dynamicColor: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val recordPlaybackHistory: Boolean = true,
-    val browserGridMode: Boolean = false,
     val startupHome: StartupHome = StartupHome.MEDIA_SOURCE,
+    val pluginNetworkProxyUrl: String = "",
+) {
+    fun normalizedPluginProxyUrl(): String? =
+        normalizePluginNetworkProxyUrl(pluginNetworkProxyUrl)?.takeIf { it.isNotEmpty() }
+}
 
-    // === 日志 ===
+/** 诊断与性能监测子模型。 */
+data class LoggingPrefs(
+    val perfMonitorOverlay: Boolean = false,
     val enableLogs: Boolean = false,
     val logLevel: String = "info",
     val appLogLevel: String = "info",
     val logDirUri: String? = null,
+)
 
-    // === 首次启动免责声明 ===
+/**
+ * 纯净播放器设置状态（按领域拆分为 5 个不可变嵌套子模型，统一持久化与备份边界）。
+ */
+data class SettingsState(
+    val playback: PlaybackPrefs = PlaybackPrefs(),
+    val subtitle: SubtitlePrefs = SubtitlePrefs(),
+    val browser: BrowserPrefs = BrowserPrefs(),
+    val appearance: AppearancePrefs = AppearancePrefs(),
+    val logging: LoggingPrefs = LoggingPrefs(),
     val disclaimerAccepted: Boolean = false,
 )
 

@@ -85,8 +85,8 @@ fun App(
 
     UvUTheme(
         isTv = isTv,
-        dynamicColor = settings.dynamicColor,
-        themeMode = settings.themeMode,
+        dynamicColor = settings.appearance.dynamicColor,
+        themeMode = settings.appearance.themeMode,
     ) {
         when (val currentLoadState = loadState) {
             SettingsLoadState.Loading -> SettingsLoadingScreen()
@@ -188,14 +188,19 @@ fun App(
                                 },
                             )
                             var selectedTab by rememberSaveable {
-                                mutableStateOf(resolveStartupHomeTab(settings.startupHome, settings.recordPlaybackHistory))
+                                mutableStateOf(
+                                    resolveStartupHomeTab(
+                                        settings.appearance.startupHome,
+                                        settings.appearance.recordPlaybackHistory,
+                                    ),
+                                )
                             }
-                            LaunchedEffect(settings.recordPlaybackHistory) {
-                                if (!settings.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
+                            LaunchedEffect(settings.appearance.recordPlaybackHistory) {
+                                if (!settings.appearance.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
                                     selectedTab = HomeTab.MEDIA_SOURCE
                                 }
                             }
-                            val effectiveTab = if (!settings.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
+                            val effectiveTab = if (!settings.appearance.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
                                 HomeTab.MEDIA_SOURCE
                             } else {
                                 selectedTab
@@ -205,7 +210,7 @@ fun App(
                                 selectedTab = effectiveTab,
                                 onSelectTab = { selectedTab = it },
                                 isTv = isTv,
-                                showRecentTab = settings.recordPlaybackHistory,
+                                showRecentTab = settings.appearance.recordPlaybackHistory,
                             ) { padding ->
                                 val holder = rememberSaveableStateHolder()
                                 Box(Modifier.fillMaxSize().padding(padding)) {

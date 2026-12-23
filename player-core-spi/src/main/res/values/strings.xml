@@ -9,5 +9,4 @@
     <string name="spi_conn_test_auth_failed">Authentication failed: check username, password, or share permissions</string>
     <string name="spi_conn_test_unreachable_detail">Connection failed: %1$s</string>
     <string name="spi_conn_test_unreachable">Connection failed: check network, host address, or port</string>
-    <string name="spi_error_invalid_playback_url">Invalid playback URL</string>
 </resources>

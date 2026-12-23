@@ -14,9 +14,6 @@ class SiblingSubtitleLoader(
     private val context: Context?,
     private val registry: MediaSourceRegistryStore? = null,
 ) {
-    /** 字幕后缀 + 优先级(索引越小越优先)。 */
-    val subExtensions: List<String> = SiblingSubtitleMatcher.extensions
-
     typealias Candidate = SiblingSubtitleCandidate
 
     suspend fun listCandidates(

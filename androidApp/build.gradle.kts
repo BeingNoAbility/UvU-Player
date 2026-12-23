@@ -38,8 +38,8 @@ android {
         applicationId = "io.github.beingnoability.uvuplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.0.0"
+        versionCode = 17
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -134,7 +134,7 @@ androidComponents {
                 .find { it.filterType == FilterConfiguration.FilterType.ABI }
                 ?.identifier
             val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
-            val base = output.versionCode.orNull ?: 16
+            val base = output.versionCode.orNull ?: 17
             output.versionCode.set(base * 10 + offset)
         }
     }

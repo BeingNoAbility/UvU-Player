@@ -167,7 +167,7 @@ internal object MpvConfigSpec {
         val effectiveCacheMb = if (isConstrainedMemory) config.cacheSize.coerceAtMost(24) else config.cacheSize
         add("demuxer-max-bytes" to "${effectiveCacheMb}MiB")
         add("demuxer-max-back-bytes" to "${(effectiveCacheMb / 2).coerceIn(8, 32)}MiB")
-        add("cache-secs" to "${config.cacheSecs}")
+        add("cache-secs" to "${PlayerConfig.DEFAULT_CACHE_SECS}")
 
         val effectiveHwdec = resolveEffectiveHwdec(config.hwdec, profile)
         add("hwdec" to effectiveHwdec)
@@ -175,7 +175,8 @@ internal object MpvConfigSpec {
         add("target-colorspace-hint" to "no")
         add("tone-mapping" to "auto")
         add("hdr-compute-peak" to "auto")
-        add("sub-auto" to config.subAuto)
+        // 统一关闭 mpv 内置 sub-auto，完全交由 App 同目录外挂字幕加载器受控挂载（防开关为关时绕过或重复挂轨）
+        add("sub-auto" to "no")
         add("sub-codepage" to config.subCodepage)
         appendSubtitleStyleStringProperties(this, config, previousConfig = null)
     }
@@ -193,8 +194,7 @@ internal object MpvConfigSpec {
         profile == MpvLaunchProfile.DV5_TONEMAP -> "no"
         requestedHwdec == "no" -> "no"
         requestedHwdec == "mediacodec-copy" -> "mediacodec-copy"
-        requestedHwdec == "mediacodec" -> "mediacodec"
-        else -> "mediacodec" // auto-copy / auto 在瘦身 COMPAT_SW 下默认零拷贝 mediacodec（低端 32 位电视免拷回内存）
+        else -> "mediacodec" // 默认零拷贝 mediacodec（低端 32 位电视免拷回内存）
     }
 
     fun runtimeProperties(
@@ -216,9 +216,6 @@ internal object MpvConfigSpec {
             val effectiveCacheMb = if (isConstrainedMemory) config.cacheSize.coerceAtMost(24) else config.cacheSize
             add("demuxer-max-bytes" to "${effectiveCacheMb}MiB")
             add("demuxer-max-back-bytes" to "${(effectiveCacheMb / 2).coerceIn(8, 32)}MiB")
-        }
-        if (previousConfig == null || previousConfig.cacheSecs != config.cacheSecs) {
-            add("cache-secs" to "${config.cacheSecs}")
         }
         appendSubtitleStyleStringProperties(this, config, previousConfig)
     }
@@ -285,7 +282,6 @@ internal sealed interface EngineCmd {
             val completion: CompletableDeferred<Boolean>,
         ) : User
         data class ReadLiveStats(val completion: CompletableDeferred<LivePlaybackStats>) : User
-        data class Destroy(val completion: CompletableDeferred<Unit>) : User
         data object Release : User
     }
 }
@@ -471,17 +467,6 @@ internal class MpvEngineActor(
 
     suspend fun awaitCurrentLoadTerminal(): PlaybackStatus = loadReadyGate.awaitCurrentTerminal()
 
-    suspend fun destroyAndAwait() {
-        if (releaseRequested.get()) {
-            releaseDone.await()
-            return
-        }
-        val done = CompletableDeferred<Unit>()
-        if (commands.trySend(EngineCmd.User.Destroy(done)).isSuccess) {
-            done.await()
-        }
-    }
-
     fun releaseAsync(): Deferred<Unit> {
         if (releaseRequested.compareAndSet(false, true)) {
             released = true
@@ -544,10 +529,6 @@ internal class MpvEngineActor(
                     }
                     is EngineCmd.User.StartPlaybackAt -> handleStartPlaybackAt(cmd)
                     is EngineCmd.User.ReadLiveStats -> cmd.completion.complete(readLiveStatsOnActor())
-                    is EngineCmd.User.Destroy -> {
-                        destroyNativeOnActor()
-                        cmd.completion.complete(Unit)
-                    }
                     EngineCmd.User.Release -> {
                         destroyNativeOnActor()
                         phase = EnginePhase.Released
@@ -567,7 +548,6 @@ internal class MpvEngineActor(
                     is EngineCmd.User.BeginSourceSwitch -> pending.completion.complete(Unit)
                     is EngineCmd.User.StartPlaybackAt -> pending.completion.complete(false)
                     is EngineCmd.User.ReadLiveStats -> pending.completion.complete(LivePlaybackStats())
-                    is EngineCmd.User.Destroy -> pending.completion.complete(Unit)
                     else -> Unit
                 }
             }
@@ -1201,11 +1181,6 @@ internal class MpvEngineActor(
         val formatted = "%.3f".format(java.util.Locale.US, log2Zoom)
         ready.activeLoad?.videoZoom = formatted
         runCatching { ready.mpv.setPropertyString("video-zoom", formatted) }
-    }
-
-    fun setPropertyStringOnActor(name: String, value: String) {
-        val ready = phase as? EnginePhase.Ready ?: return
-        runCatching { ready.mpv.setPropertyString(name, value) }
     }
 
     private fun readLiveStatsOnActor(): LivePlaybackStats {

@@ -266,6 +266,7 @@ data class ExtensionHostServices(
         mimeType: String,
         openInput: () -> InputStream,
     ) -> String = { _, _, _ -> throw UnsupportedOperationException("宿主未提供图片发布能力") },
+    val sharedProxyUrlFlow: StateFlow<String> = DEFAULT_EMPTY_STRING_FLOW,
 ) {
     /**
      * 为指定扩展生成严格命名空间隔离的服务视图：
@@ -330,6 +331,7 @@ data class ExtensionControlAction(
     val onClick: () -> Unit,
 )
 
+private val DEFAULT_EMPTY_STRING_FLOW: StateFlow<String> = MutableStateFlow("").asStateFlow()
 private val DEFAULT_FALSE_STATE_FLOW: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 private val DEFAULT_EMPTY_CONTROL_ACTIONS_FLOW: StateFlow<List<ExtensionControlAction>> =
     MutableStateFlow<List<ExtensionControlAction>>(emptyList()).asStateFlow()

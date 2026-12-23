@@ -14,4 +14,8 @@
     <string name="uikit_increase">增加</string>
     <string name="uikit_reset_default">恢复默认</string>
     <string name="uikit_save">保存</string>
+    <string name="uikit_move_up">上移</string>
+    <string name="uikit_move_down">下移</string>
+    <string name="uikit_secret_show">显示</string>
+    <string name="uikit_secret_hide">隐藏</string>
 </resources>

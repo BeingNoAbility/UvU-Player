@@ -294,8 +294,6 @@
     <string name="player_err_local_invalid_url">本地播放地址无效</string>
     <string name="player_err_saf_open_subtitle">无法打开 SAF 字幕文件</string>
     <string name="player_source_webdav_choice">WebDAV 服务器</string>
-    <string name="player_settings_browsing_title">文件浏览</string>
-    <string name="player_settings_browsing_subtitle">自动进季目录与跨协议目录搜索</string>
     <string name="player_settings_auto_season_title">自动进入季度子目录</string>
     <string name="player_settings_auto_season_subtitle">在 WebDAV 与 SMB 中识别 Season / S01 / 第X季 自动深入</string>
     <string name="player_settings_search_depth_title">目录搜索递归深度</string>

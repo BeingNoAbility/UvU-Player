@@ -70,19 +70,6 @@ data class HdrInfo(
     val isDolbyVision: Boolean
         get() = colormatrix.equals("dolbyvision", ignoreCase = true) || dolbyVisionProfile != null
 
-    val isDolbyVisionProfile5: Boolean
-        get() = dolbyVisionProfile == 5 ||
-            (colormatrix.equals("dolbyvision", ignoreCase = true) && dolbyVisionProfile == null)
-
-    val displayBadgeLabel: String
-        get() = when {
-            isDolbyVision && dolbyVisionProfile != null -> "Dolby Vision (Profile $dolbyVisionProfile)"
-            isDolbyVision -> "Dolby Vision"
-            gamma.equals("pq", ignoreCase = true) -> "HDR10"
-            gamma.equals("hlg", ignoreCase = true) -> "HLG"
-            else -> "HDR"
-        }
-
     fun resolveDisplayBadgeLabel(context: Context): String = when {
         isDolbyVision && dolbyVisionProfile != null -> context.localizedStringOrFallback(
             R.string.player_hdr_dv_profile,

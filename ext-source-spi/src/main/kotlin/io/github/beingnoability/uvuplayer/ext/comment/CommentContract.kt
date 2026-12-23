@@ -31,6 +31,7 @@ enum class CommentPaginationMode {
 enum class CommentReplyMode {
     NONE,
     INLINE,
+    /** Reserved for v2 lazy-loaded nested reply threads (`CommentThread.hasMoreReplies` + `CommentSource.fetchReplies`); current UI renders inline replies only. */
     LAZY_LOAD,
 }
 
@@ -279,6 +280,7 @@ interface CommentSource {
         refresh: Boolean = false,
     ): CommentPage
 
+    /** Reserved for v2 `CommentReplyMode.LAZY_LOAD` nested reply pagination; not yet invoked by the v1 comment panel UI. */
     suspend fun fetchReplies(
         threadId: String,
         cursor: String? = null,

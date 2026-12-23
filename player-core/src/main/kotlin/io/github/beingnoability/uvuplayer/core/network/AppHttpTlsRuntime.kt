@@ -203,10 +203,6 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
             .build()
     }
 
-    /** 兼容旧调用方，默认严格 CA 校验。需要单源自签请调用 [okHttpClientForOrigin]。 */
-    val rawOkHttpClient: OkHttpClient
-        get() = rawStrictOkHttpClient
-
     /**
      * 获取面向指定 [url] 的 OkHttpClient：
      * - [allowInsecureTls] 为 false 或非 `https://` 时直接返回全局严格客户端；

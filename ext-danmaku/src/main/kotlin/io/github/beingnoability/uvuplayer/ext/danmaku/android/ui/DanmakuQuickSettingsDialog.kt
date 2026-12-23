@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuConfig
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItemCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
@@ -273,7 +274,7 @@ internal fun DanmakuQuickSettingsDialog(
                         title = stringResource(R.string.dm_quick_opacity),
                         valueLabel = { "%.0f%%".format(it * 100) },
                         value = config.opacity,
-                        valueRange = 0.2f..1f,
+                        valueRange = DanmakuBounds.OPACITY_MIN..DanmakuBounds.OPACITY_MAX,
                         onCommitValue = { onConfigChange(config.copy(opacity = it)) },
                         isTv = isTv,
                     )
@@ -283,8 +284,8 @@ internal fun DanmakuQuickSettingsDialog(
                     UvUDeferredSliderRow(
                         title = stringResource(R.string.dm_quick_font_size),
                         valueLabel = { if (it <= 0f) autoLabel else "%.0f".format(it) },
-                        value = config.fontSize.coerceIn(0f, 48f),
-                        valueRange = 0f..48f,
+                        value = config.fontSize.coerceIn(DanmakuBounds.FONT_SIZE_MIN, DanmakuBounds.FONT_SIZE_MAX),
+                        valueRange = DanmakuBounds.FONT_SIZE_MIN..DanmakuBounds.FONT_SIZE_MAX,
                         onCommitValue = { onConfigChange(config.copy(fontSize = it)) },
                         isTv = isTv,
                     )
@@ -294,7 +295,7 @@ internal fun DanmakuQuickSettingsDialog(
                         title = stringResource(R.string.dm_quick_scroll_speed),
                         valueLabel = { "%.1fx".format(it) },
                         value = config.speedMultiplier,
-                        valueRange = 0.5f..2f,
+                        valueRange = DanmakuBounds.SPEED_MIN..DanmakuBounds.SPEED_MAX,
                         onCommitValue = { onConfigChange(config.copy(speedMultiplier = it)) },
                         isTv = isTv,
                     )
@@ -316,14 +317,16 @@ internal fun DanmakuQuickSettingsDialog(
                     }
                 }
                 item(key = "stepper-offset") {
-                    val off = config.timeOffsetSec.coerceIn(-60.0, 60.0)
+                    val off = config.timeOffsetSec.coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX)
                     val syncLabel = stringResource(R.string.dm_quick_offset_sync)
                     val offsetText = when {
                         abs(off) < 0.05 -> syncLabel
                         off > 0 -> "+%.1fs".format(off)
                         else -> "%.1fs".format(off)
                     }
-                    fun nudge(delta: Double) = onConfigChange(config.copy(timeOffsetSec = (off + delta).coerceIn(-60.0, 60.0)))
+                    fun nudge(delta: Double) = onConfigChange(
+                        config.copy(timeOffsetSec = (off + delta).coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX)),
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.dm_quick_time_offset), style = MaterialTheme.typography.bodyMedium)

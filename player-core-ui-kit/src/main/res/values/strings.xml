@@ -14,4 +14,8 @@
     <string name="uikit_increase">Increase</string>
     <string name="uikit_reset_default">Reset default</string>
     <string name="uikit_save">Save</string>
+    <string name="uikit_move_up">Move up</string>
+    <string name="uikit_move_down">Move down</string>
+    <string name="uikit_secret_show">Show</string>
+    <string name="uikit_secret_hide">Hide</string>
 </resources>

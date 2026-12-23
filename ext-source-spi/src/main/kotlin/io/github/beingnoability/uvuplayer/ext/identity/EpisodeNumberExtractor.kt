@@ -192,7 +192,4 @@ object EpisodeNumberExtractor {
         }
         return null
     }
-
-    fun formatSxxExx(name: String): String? =
-        sxxexx.find(name)?.let { "S${it.groupValues[1]}E${it.groupValues[2]}" }
 }

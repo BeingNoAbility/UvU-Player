@@ -205,7 +205,7 @@ class DanmakuHostAndThirdPartySourceTest {
             val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
             settingsStore.ensureLoaded()
             val bindingStore = DanmakuBindingStore(InMemorySourceKeyValueStore())
-            val registry = DanmakuSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(srcA, srcB))
+            val registry = DanmakuSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(srcA, srcB))
 
             val ctrl = DanmakuSessionController(
                 session = fakeSession,
@@ -352,7 +352,7 @@ class DanmakuHostAndThirdPartySourceTest {
             val bindingStore = DanmakuBindingStore(kvStore)
             val registry = DanmakuSourceRegistry(
                 services,
-                settingsStore.sharedProxyFlow,
+                services.sharedProxyUrlFlow,
                 extraSources = listOf(lowConfSource, fallbackEmptySource),
             )
 
@@ -461,7 +461,7 @@ class DanmakuHostAndThirdPartySourceTest {
             )
             val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
             settingsStore.ensureLoaded()
-            val registry = DanmakuSourceRegistry(services, settingsStore.sharedProxyFlow, extraSources = listOf(src))
+            val registry = DanmakuSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(src))
             val ctrl = DanmakuSessionController(
                 session = fakeSession,
                 settingsStore = settingsStore,
@@ -507,8 +507,7 @@ class DanmakuHostAndThirdPartySourceTest {
             "opacity": ${defaults.opacity},
             "displayArea": ${defaults.displayArea},
             "speedMultiplier": ${defaults.speedMultiplier},
-            "mergeDuplicates": ${defaults.mergeDuplicates},
-            "engineType": "${defaults.engineType.name}"
+            "mergeDuplicates": ${defaults.mergeDuplicates}
           },
           "builtInSources": ["$LOCAL_DANMAKU_SOURCE_ID"],
           "bindingIsolation": "COMPOSITE_SOURCE_MEDIA_KEY",
@@ -517,5 +516,104 @@ class DanmakuHostAndThirdPartySourceTest {
         """.trimIndent()
         File(outDir, "canonical-ext-danmaku-android.json").writeText(json, Charsets.UTF_8)
         assertTrue(File(outDir, "canonical-ext-danmaku-android.json").isFile)
+    }
+
+    @Test
+    fun `DanmakuBoldMode 3-way AUTO-ON-OFF, JSON blockedKeywords with commas, and session-only visibility toggle preserve global defaultShow`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-dm-settings").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val storage = FakeStorage()
+            val store = DanmakuExtensionSettingsStore(storage, scope)
+            store.ensureLoaded()
+
+            // 1. DanmakuBoldMode AUTO follows device (phone=false, TV=true), ON/OFF override, returning to AUTO restores follow-device
+            assertEquals(DanmakuBoldMode.AUTO, store.state.value.boldMode)
+            assertFalse(store.state.value.toDanmakuConfig(isTv = false).bold)
+            assertTrue(store.state.value.toDanmakuConfig(isTv = true).bold)
+
+            store.update { it.copy(boldMode = DanmakuBoldMode.ON) }
+            assertTrue(store.state.value.toDanmakuConfig(isTv = false).bold)
+            store.update { it.copy(boldMode = DanmakuBoldMode.OFF) }
+            assertFalse(store.state.value.toDanmakuConfig(isTv = true).bold)
+            store.update { it.copy(boldMode = DanmakuBoldMode.AUTO) }
+            assertFalse(store.state.value.toDanmakuConfig(isTv = false).bold)
+            assertTrue(store.state.value.toDanmakuConfig(isTv = true).bold)
+
+            // 2. JSON array encoding preserves keywords containing commas without splitting
+            val keywordsWithComma = listOf("剧透,慎入", "hello, world", "spoiler")
+            store.update { it.copy(blockedKeywords = keywordsWithComma) }
+            val reloaded = DanmakuExtensionSettingsStore(storage, scope)
+            reloaded.ensureLoaded()
+            assertEquals(keywordsWithComma, reloaded.state.value.blockedKeywords)
+
+            // 3. Session-only toggleOverlay & updateConfig(show=...) NEVER overwrite persisted defaultShow
+            val hostProxyFlow = MutableStateFlow("http://127.0.0.1:7890")
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = storage,
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = DummyHttpProvider,
+                sharedProxyUrlFlow = hostProxyFlow,
+            )
+            val src = FakeThirdPartyDanmakuSource(
+                sourceId = "fake_session_toggle",
+                defaultPriority = 10,
+                autoMatchItemId = "ep1",
+                itemsById = mapOf("ep1" to listOf(DanmakuItem(1.0, DanmakuMode.SCROLL, 0xFFFFFF, "hi", "fake_session_toggle"))),
+            )
+            val registry = DanmakuSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(src))
+            val signalBus = DefaultSessionSignalBus()
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "local:/Anime/Test_01.mkv",
+                    fileName = "Test_01.mkv",
+                    urlOrPath = "/Anime/Test_01.mkv",
+                    stableRemoteKey = null,
+                    sourceKind = ExtensionSourceKind.LOCAL,
+                    logicalPath = "Anime/Test_01.mkv",
+                )
+                override val signalBus: SessionSignalBus = signalBus
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+            val ctrl = DanmakuSessionController(
+                session = fakeSession,
+                settingsStore = reloaded,
+                bindingStore = DanmakuBindingStore(InMemorySourceKeyValueStore()),
+                sourceRegistry = registry,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                assertTrue(reloaded.state.value.defaultShow)
+                assertTrue(ctrl.activeConfig.enabled)
+
+                ctrl.toggleOverlay()
+                assertFalse(ctrl.activeConfig.enabled)
+                assertTrue(reloaded.state.value.defaultShow, "Session toggleOverlay must NOT overwrite persisted defaultShow")
+
+                ctrl.updateConfig(ctrl.activeConfig.copy(enabled = true, opacity = 0.65f))
+                assertTrue(ctrl.activeConfig.enabled)
+                assertEquals(0.65f, reloaded.state.value.opacity)
+                assertTrue(reloaded.state.value.defaultShow)
+
+                ctrl.updateConfig(ctrl.activeConfig.copy(enabled = false))
+                assertFalse(ctrl.activeConfig.enabled)
+                assertTrue(reloaded.state.value.defaultShow, "Quick-drawer enabled=false must stay session-only")
+            } finally {
+                ctrl.release()
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

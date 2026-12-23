@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuConfig
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
@@ -112,16 +111,8 @@ fun DanmakuCanvas(
         }
     }
 
-    val alpha = config.opacity.coerceIn(0f, 1f)
-    // Atlas 引擎在 API 26+ 全程通过 0-saveLayer 顶点色/LightingColorFilter + drawPaint.alpha 合成；
-    // 仅非默认 ComposeDanmakuEngine 直绘在半透明时保留 graphicsLayer 避免内描边透色。
-    val canvasModifier = if (engine is ComposeDanmakuEngine && alpha < 1f) {
-        modifier.graphicsLayer { this.alpha = alpha }
-    } else {
-        modifier
-    }
-
-    Canvas(canvasModifier) {
+    // Atlas 引擎在 API 26+ 全程通过 0-saveLayer 顶点色/LightingColorFilter + drawPaint.alpha 合成，无需外层 graphicsLayer。
+    Canvas(modifier) {
         val frameNanos = tick.longValue
         if (frameNanos <= 0L) return@Canvas
 

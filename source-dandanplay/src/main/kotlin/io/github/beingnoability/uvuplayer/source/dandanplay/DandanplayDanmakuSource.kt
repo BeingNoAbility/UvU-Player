@@ -22,6 +22,7 @@ import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
 import io.github.beingnoability.uvuplayer.ext.runtime.computePrefixMd5
 import io.github.beingnoability.uvuplayer.ext.runtime.isLoopbackHostLiteral
 import io.github.beingnoability.uvuplayer.ext.runtime.runSourceCatching
+import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
@@ -109,6 +110,7 @@ class DandanplayDanmakuSource(
                     "允许此自定义服务器使用自签 HTTPS 证书",
                 ),
                 allowSelfSignedDefault = false,
+                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_CUSTOM_SERVER)),
             ),
             SourceSettingField.Text(
                 key = KEY_APP_ID,
@@ -117,7 +119,8 @@ class DandanplayDanmakuSource(
                     "Required for Official Direct or authenticated custom servers.",
                     "官方直连或需要签名的自定义服务器填写。",
                 ),
-                placeholder = LocalizedText("Optional in Built-in Gateway mode", "内置代理模式下可留空"),
+                placeholder = LocalizedText("Enter AppId", "输入 AppId"),
+                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
             ),
             SourceSettingField.Secret(
                 key = KEY_APP_SECRET,
@@ -127,6 +130,7 @@ class DandanplayDanmakuSource(
                     "使用系统密钥库加密存储。",
                 ),
                 placeholder = LocalizedText("Enter AppSecret", "输入 AppSecret"),
+                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
             ),
             SourceSettingField.ReorderableSet(
                 key = KEY_MATCH_ORDER,
@@ -138,12 +142,14 @@ class DandanplayDanmakuSource(
                     SettingChoiceOption(DandanplayMatchMethod.TMDB_PATH.name, LocalizedText("Path TMDB Regex", "路径正则提取 TMDB ID")),
                 ),
                 defaultOrder = DEFAULT_MATCH_ORDER,
+                advanced = true,
             ),
             SourceSettingField.Text(
                 key = KEY_TMDB_PATTERN,
                 label = LocalizedText("Path TMDB Regex", "路径 TMDB ID 提取正则"),
                 defaultValue = DANDANPLAY_DEFAULT_TMDB_PATTERN,
                 placeholder = LocalizedText(DANDANPLAY_DEFAULT_TMDB_PATTERN, DANDANPLAY_DEFAULT_TMDB_PATTERN),
+                advanced = true,
             ),
         ),
     )

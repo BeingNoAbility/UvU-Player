@@ -202,10 +202,10 @@ class PlayerActivity : ComponentActivity() {
             }
 
             val sessionSettings = settings.toPlayerSessionSettings()
-            LaunchedEffect(sessionSettings, settings.enableLogs) {
+            LaunchedEffect(sessionSettings, settings.logging.enableLogs) {
                 sessionViewModel.updateSettings(
                     settings = sessionSettings,
-                    logger = if (settings.enableLogs) appLogger else null,
+                    logger = if (settings.logging.enableLogs) appLogger else null,
                 )
             }
 
@@ -222,8 +222,8 @@ class PlayerActivity : ComponentActivity() {
 
             UvUTheme(
                 isTv = isTv,
-                dynamicColor = settings.dynamicColor,
-                themeMode = settings.themeMode,
+                dynamicColor = settings.appearance.dynamicColor,
+                themeMode = settings.appearance.themeMode,
             ) {
                 when (settingsLoadState) {
                     SettingsLoadState.Loading -> SettingsLoadingScreen()
@@ -243,14 +243,15 @@ class PlayerActivity : ComponentActivity() {
                         } else {
                             PlayerScreen(
                                 viewModel = sessionViewModel,
-                                playbackEndBehavior = settings.playbackEndBehavior,
+                                playbackEndBehavior = settings.playback.playbackEndBehavior,
                                 onPlaybackEndBehaviorChange = { behavior ->
-                                    scope.launch { settingsRepo.update { it.copy(playbackEndBehavior = behavior) } }
+                                    scope.launch {
+                                        settingsRepo.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) }
+                                    }
                                 },
-                                autoLandscapeForWideVideo = settings.autoLandscapeForWideVideo,
-                                longPressSpeed = settings.longPressSpeed,
-                                speedPresets = settings.speedPresets,
-                                perfMonitorOverlay = settings.perfMonitorOverlay,
+                                autoLandscapeForWideVideo = settings.playback.autoLandscapeForWideVideo,
+                                longPressSpeed = settings.playback.longPressSpeed,
+                                perfMonitorOverlay = settings.logging.perfMonitorOverlay,
                                 isInPipMode = isInPipMode,
                                 onVideoBoundsChanged = { rect ->
                                     videoSourceRectHint = rect
@@ -640,36 +641,10 @@ class PlayerActivity : ComponentActivity() {
 }
 
 private fun SettingsState.toPlayerSessionSettings(): PlayerSessionSettings = PlayerSessionSettings(
-    enginePreference = enginePreference,
-    audioPassthroughMode = audioPassthroughMode,
-    audioVolumeBoostPercent = audioVolumeBoostPercent,
-    nightAudioDrc = nightAudioDrc,
-    tvRefreshRateMode = tvRefreshRateMode,
-    hwdec = hwdec,
-    audioOutput = audioOutput,
-    cacheSize = cacheSize,
-    cacheSecs = cacheSecs,
-    logLevel = logLevel,
-    enableLogs = enableLogs,
-    subtitleFont = subtitleFont,
-    subtitleFontDir = subtitleFontDir,
-    subtitleScale = subtitleScale,
-    subtitleColor = subtitleColor,
-    subtitleBorderSize = subtitleBorderSize,
-    subtitleBold = subtitleBold,
-    subtitleStyleOverride = subtitleStyleOverride,
-    subtitlePosition = subtitlePosition,
-    subtitleBackgroundBox = subtitleBackgroundBox,
-    secondarySubtitlePosition = secondarySubtitlePosition,
-    secondarySubtitleScale = secondarySubtitleScale,
-    hdrOverlayBrightness = hdrOverlayBrightness,
-    extensionOverlayAboveSubtitles = extensionOverlayAboveSubtitles,
-    defaultSubtitleTrackPattern = defaultSubtitleTrackPattern,
-    defaultAudioTrackPattern = defaultAudioTrackPattern,
-    autoLoadSiblingSubtitle = autoLoadSiblingSubtitle,
-    subtitleLanguagePreference = subtitleLanguagePreference,
-    playbackEndBehavior = playbackEndBehavior,
-    recordPlaybackHistory = recordPlaybackHistory,
+    playback = playback,
+    subtitle = subtitle,
+    logging = logging,
+    recordPlaybackHistory = appearance.recordPlaybackHistory,
 )
 
 internal const val PLAYER_LAUNCH_INTENT_FLAGS: Int =

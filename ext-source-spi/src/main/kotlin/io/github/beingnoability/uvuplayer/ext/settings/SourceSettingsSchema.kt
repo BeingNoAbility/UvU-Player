@@ -16,6 +16,12 @@ data class SettingChoiceOption(
     val label: LocalizedText,
 )
 
+/** 声明式字段条件显隐规则：当 [fieldKey] 当前值命中 [expectedValues] 时展示本字段。 */
+data class FieldVisibilityCondition(
+    val fieldKey: String,
+    val expectedValues: Set<String>,
+)
+
 /**
  * 极简声明式源配置 Schema（仅 6 种原子字段）：
  * 宿主自动负责 Mobile / TV 10-foot 控件渲染、校验、命名空间持久化与加密备份导出/导入闭环。
@@ -24,12 +30,16 @@ sealed interface SourceSettingField {
     val key: String
     val label: LocalizedText
     val description: LocalizedText?
+    val visibleWhen: FieldVisibilityCondition?
+    val advanced: Boolean
 
     data class Toggle(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
         val defaultValue: Boolean = false,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
 
     data class Text(
@@ -40,6 +50,8 @@ sealed interface SourceSettingField {
         val placeholder: LocalizedText? = null,
         val maxLines: Int = 1,
         val multiline: Boolean = false,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
 
     data class Secret(
@@ -47,6 +59,8 @@ sealed interface SourceSettingField {
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
         val placeholder: LocalizedText? = null,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
 
     data class HttpsEndpoint(
@@ -58,6 +72,8 @@ sealed interface SourceSettingField {
         val allowSelfSignedToggleKey: String? = null,
         val allowSelfSignedLabel: LocalizedText? = null,
         val allowSelfSignedDefault: Boolean = false,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
 
     data class SingleChoice(
@@ -66,6 +82,8 @@ sealed interface SourceSettingField {
         override val description: LocalizedText? = null,
         val options: List<SettingChoiceOption>,
         val defaultValue: String,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
 
     data class ReorderableSet(
@@ -74,7 +92,18 @@ sealed interface SourceSettingField {
         override val description: LocalizedText? = null,
         val options: List<SettingChoiceOption>,
         val defaultOrder: List<String>,
+        override val visibleWhen: FieldVisibilityCondition? = null,
+        override val advanced: Boolean = false,
     ) : SourceSettingField
+}
+
+fun SourceSettingField.isVisibleFor(
+    values: Map<String, String>,
+    defaults: Map<String, String> = emptyMap(),
+): Boolean {
+    val cond = visibleWhen ?: return true
+    val current = values[cond.fieldKey] ?: defaults[cond.fieldKey].orEmpty()
+    return current in cond.expectedValues
 }
 
 data class SourceSettingsSchema(

@@ -134,7 +134,7 @@ class DandanplayGoldenAndSourceTest {
                     ?: EpisodeNumberExtractor.extractSeason(c["fileName"]!!.jsonPrimitive.content)
                 assertEquals(
                     c.longOrNull("expectedAnimeId"),
-                    DandanplayMatcher.selectAnimeForFileNameSearch(animes, effectiveSeason)?.animeId,
+                    DandanplayMatcher.selectAnimeForFileNameSearchDetailed(animes, effectiveSeason)?.anime?.animeId,
                     c["name"]!!.jsonPrimitive.content,
                 )
             }

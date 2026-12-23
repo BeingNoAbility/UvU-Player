@@ -3,6 +3,8 @@ package io.github.beingnoability.uvuplayer.ext
 import io.github.beingnoability.uvuplayer.ext.comment.CommentEpisodeMapping
 import io.github.beingnoability.uvuplayer.ext.comment.CommentEpisodeRef
 import io.github.beingnoability.uvuplayer.ext.comment.mapCommentEpisode
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuConfig
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMode
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuPreprocessOptions
@@ -20,10 +22,12 @@ import io.github.beingnoability.uvuplayer.ext.runtime.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.ext.runtime.MediaWindowStreamer
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceCrypto
 import io.github.beingnoability.uvuplayer.ext.runtime.computePrefixMd5
+import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsPersistence
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
+import io.github.beingnoability.uvuplayer.ext.settings.isVisibleFor
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -70,7 +74,6 @@ class ExtSourceSpiGoldenAndContractTest {
             val input = c["input"]!!.jsonPrimitive.content
             assertEquals(c.intOrNull("episode"), EpisodeNumberExtractor.extractEpisode(input), "$name episode")
             assertEquals(c.intOrNull("season"), EpisodeNumberExtractor.extractSeason(input), "$name season")
-            assertEquals(c.strOrNull("sxxExx"), EpisodeNumberExtractor.formatSxxExx(input), "$name sxxExx")
             assertEquals(c["cleanKeyword"]!!.jsonPrimitive.content, MediaIdentityParser.cleanSearchKeyword(input), "$name cleanKeyword")
             if ("isSpecial" in c) {
                 val sp = EpisodeNumberExtractor.extractSpecialInfo(input)
@@ -288,5 +291,40 @@ class ExtSourceSpiGoldenAndContractTest {
         assertNotNull(validateSafeRegexPattern("[unclosed"))
         assertEquals("12", SafeRegex("ep(\\d+)", ignoreCase = true).find("EP12.mkv")?.groupValues?.get(1))
         assertNotNull(buildScopedFolderCacheKey("WEBDAV:c1", "Anime/Show"))
+    }
+
+    @Test
+    fun `FieldVisibilityCondition and DanmakuBounds enforce conditional visibility and single-source clamping`() {
+        val conditionalField = SourceSettingField.Text(
+            key = "custom_url",
+            label = LocalizedText("Custom URL", "自定义地址"),
+            visibleWhen = FieldVisibilityCondition("mode", setOf("CUSTOM")),
+        )
+        assertTrue(conditionalField.isVisibleFor(mapOf("mode" to "CUSTOM")))
+        assertTrue(!conditionalField.isVisibleFor(mapOf("mode" to "BUILTIN")))
+        assertTrue(!conditionalField.isVisibleFor(emptyMap()))
+
+        val unconditionalField = SourceSettingField.Toggle(
+            key = "enabled",
+            label = LocalizedText("Enabled", "启用"),
+        )
+        assertTrue(unconditionalField.isVisibleFor(emptyMap()))
+
+        val clamped = DanmakuConfig(
+            opacity = 9.0f,
+            fontSize = 999f,
+            displayArea = -1.0f,
+            speedMultiplier = 99.0f,
+            strokeWidth = 99f,
+            maxOnScreen = 9999,
+            timeOffsetSec = -9999.0,
+        ).clamped()
+        assertEquals(DanmakuBounds.OPACITY_MAX, clamped.opacity)
+        assertEquals(DanmakuBounds.FONT_SIZE_MAX, clamped.fontSize)
+        assertEquals(DanmakuBounds.DISPLAY_AREA_MIN, clamped.displayArea)
+        assertEquals(DanmakuBounds.SPEED_MAX, clamped.speedMultiplier)
+        assertEquals(DanmakuBounds.STROKE_MAX, clamped.strokeWidth)
+        assertEquals(DanmakuBounds.MAX_ON_SCREEN_MAX, clamped.maxOnScreen)
+        assertEquals(DanmakuBounds.TIME_OFFSET_MIN, clamped.timeOffsetSec)
     }
 }

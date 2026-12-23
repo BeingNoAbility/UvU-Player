@@ -38,7 +38,6 @@
     <string name="enum_search_depth_current">仅当前</string>
     <string name="enum_search_depth_levels">%1$d 层</string>
 
-    <string name="enum_hwdec_auto_copy">自动安全硬解 (auto-copy)</string>
     <string name="enum_hwdec_mediacodec_copy">MediaCodec 拷回</string>
     <string name="enum_hwdec_mediacodec">MediaCodec 零拷贝直出</string>
     <string name="enum_hwdec_no">软件解码</string>

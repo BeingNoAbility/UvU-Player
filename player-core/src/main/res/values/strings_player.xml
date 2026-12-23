@@ -296,8 +296,6 @@
     <string name="player_err_local_invalid_url">Invalid local playback URL</string>
     <string name="player_err_saf_open_subtitle">Unable to open SAF subtitle file</string>
     <string name="player_source_webdav_choice">WebDAV Server</string>
-    <string name="player_settings_browsing_title">File Browsing</string>
-    <string name="player_settings_browsing_subtitle">Auto-enter season folders &amp; cross-protocol search</string>
     <string name="player_settings_auto_season_title">Auto-enter season folders</string>
     <string name="player_settings_auto_season_subtitle">Detect Season / S01 / 第X季 folders automatically in WebDAV &amp; SMB</string>
     <string name="player_settings_search_depth_title">Directory search depth</string>

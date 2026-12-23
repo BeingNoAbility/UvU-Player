@@ -1,35 +1,24 @@
 package io.github.beingnoability.uvuplayer.core.player
 
 /**
- * 播放器配置。init() 前通过 setOptionString 应用(不可运行时改的项)。
- * 运行时可改的项(hwdec/ao/speed)通过 PlayerEngine 的 setter 热切换。
+ * MPV 播放器配置。`init()` 前通过 `setOptionString` 应用；运行时可改项通过 `PlayerEngine` 的 setter 热切换。
  */
 data class PlayerConfig(
-    val hwdec: String = "auto-copy",        // 见 11.1, 默认安全拷回硬解
-    val audioOutput: String = "audiotrack", // 见 11.2, 默认保留系统后处理
+    val hwdec: String = "mediacodec",
+    val audioOutput: String = "audiotrack",
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
-    val maxSpeed: Float = 16f,              // scaletempo2 max-speed
-    val minSpeed: Float = 0.1f,             // scaletempo2 min-speed
-    val cacheSize: Int = 64,                // MiB, demuxer-max-bytes(默认 64, 适配 4K Remux)
-    val cacheSecs: Int = 20,
-    val vo: String = "gpu-next",            // gpu-next(HDR/质量) 或 gpu
-    /** HTTP 头(init 前设 http-header-fields)。WebDAV basic auth 用 Authorization 头,
-     *  不再用 URL 内嵌 user:pass@host(mpv 对 percent-encoding 解码不可靠)。 */
-    val httpHeaders: Map<String, String> = emptyMap(),
-    /** HTTP 30x 策略。媒体服务器 token 头与 WebDAV Basic 头必须使用 DENY, 避免 FFmpeg 把
-     *  自定义认证头(Authorization: Basic / MediaBrowser token)转发到跨源重定向地址。 */
-    val httpRedirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
+    val maxSpeed: Float = 16f,
+    val minSpeed: Float = 0.1f,
+    val cacheSize: Int = 64,
     /** 是否启用诊断日志（默认 false -> libmpv 1.1.0 设为 requestLogMessages("no") 严守 CR-017）。 */
     val enableLogs: Boolean = false,
-    /** mpv log-level(error/warn/info/v/debug/trace), 仅 enableLogs=true 时生效。 */
+    /** mpv log-level（error/warn/info/v/debug/trace），仅 enableLogs=true 时生效。 */
     val logLevel: String = "info",
 
-    // === 字幕(init-only 默认) ===
-    /** sub-auto: 自动加载与视频同名字幕。no/fuzzy/exact/all。 */
-    val subAuto: String = "fuzzy",
-    /** sub-codepage: 字幕编码自动检测。 */
+    // === 字幕 ===
+    /** sub-codepage：字幕编码自动检测。 */
     val subCodepage: String = "auto",
-    /** 以下字幕样式不是 setOption init-only；Android native init 完成后、load 前应用，并由 HDR reinit 复用。 */
+    /** 以下字幕样式在 native init 完成后、load 前应用，并由 HDR reinit 复用。 */
     val subtitleFont: String = "",
     val subtitleFontDir: String? = null,
     val subtitleScale: Float = 1.0f,
@@ -42,27 +31,11 @@ data class PlayerConfig(
     val secondarySubtitlePosition: Int = 0,
     val secondarySubtitleScale: Float = 0.85f,
 ) {
-    /** 生效的重定向策略: 携带重定向敏感认证头(WebDAV Basic / 媒体服务器 token)时无条件 DENY——
-     *  FFmpeg http 协议重定向会原样重发自定义认证头且不做同源校验, FOLLOW 会把凭据转发给第三方。
-     *  无敏感头时按调用方显式策略(默认 FOLLOW, 兼容无认证的普通媒体源)。 */
-    internal val effectiveHttpRedirectPolicy: HttpRedirectPolicy
-        get() = if (httpHeaders.hasRedirectSensitiveCredentials()) HttpRedirectPolicy.DENY else httpRedirectPolicy
-
     override fun toString(): String =
         "PlayerConfig(hwdec=$hwdec, audioOutput=$audioOutput, cacheSize=$cacheSize, " +
-            "cacheSecs=$cacheSecs, vo=$vo, httpHeaders=<redacted>, httpRedirectPolicy=$httpRedirectPolicy, " +
             "enableLogs=$enableLogs, logLevel=$logLevel)"
-}
 
-/** 认证头是否属于"重定向敏感"(转发会给第三方泄密): WebDAV Basic 与媒体服务器 token 头。 */
-private fun Map<String, String>.hasRedirectSensitiveCredentials(): Boolean = entries.any { (name, value) ->
-    name.equals("X-Emby-Token", ignoreCase = true) ||
-        name.equals("X-MediaBrowser-Token", ignoreCase = true) ||
-        name.equals("X-Emby-Authorization", ignoreCase = true) ||
-        name.equals("X-MediaBrowser-Authorization", ignoreCase = true) ||
-        name.equals("Authorization", ignoreCase = true) && value.trimStart().let { authorization ->
-            authorization.startsWith("MediaBrowser ", ignoreCase = true) ||
-                authorization.startsWith("Emby ", ignoreCase = true) ||
-                authorization.startsWith("Basic ", ignoreCase = true) // WebDAV 明文口令, 跨源重定向不得转发
-        }
+    companion object {
+        const val DEFAULT_CACHE_SECS: Int = 20
+    }
 }

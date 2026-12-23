@@ -130,8 +130,7 @@ abstract class BaseDanmakuEngine(
             old.hideTop != new.hideTop ||
             old.hideBottom != new.hideBottom ||
             old.hideColored != new.hideColored ||
-            old.timeOffsetSec != new.timeOffsetSec ||
-            old.engineType != new.engineType
+            old.timeOffsetSec != new.timeOffsetSec
 
     override fun setPaused(paused: Boolean) {
         if (this.paused != paused) {

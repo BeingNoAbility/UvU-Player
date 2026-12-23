@@ -563,9 +563,15 @@ class AuditRemediationRegressionTest {
     fun `MpvConfigSpec hwdec, TV refresh-rate mode selection, diag privacy, filename extraction and loopback redaction`() {
         assertEquals("no", MpvConfigSpec.resolveEffectiveHwdec("mediacodec", MpvLaunchProfile.DV5_TONEMAP))
         assertEquals("mediacodec-copy", MpvConfigSpec.resolveEffectiveHwdec("mediacodec-copy", MpvLaunchProfile.COMPAT_SW))
-        assertEquals("mediacodec", MpvConfigSpec.resolveEffectiveHwdec("auto-copy", MpvLaunchProfile.COMPAT_SW))
         assertEquals("mediacodec", MpvConfigSpec.resolveEffectiveHwdec("mediacodec", MpvLaunchProfile.COMPAT_SW))
         assertEquals("no", MpvConfigSpec.resolveEffectiveHwdec("no", MpvLaunchProfile.COMPAT_SW))
+        // P1 regression: MPV must always initialize with sub-auto=no so sibling subtitle toggle is never bypassed
+        val initOpts = MpvConfigSpec.initOptions(
+            config = io.github.beingnoability.uvuplayer.core.player.PlayerConfig(),
+            profile = MpvLaunchProfile.COMPAT_SW,
+            isConstrainedMemory = false,
+        )
+        assertEquals("no", initOpts.find { it.first == "sub-auto" }?.second)
 
         val modes = listOf(
             1 to Triple(3840, 2160, 60.0f),

@@ -1,8 +1,9 @@
 package io.github.beingnoability.uvuplayer.ui.browser
 
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.media.NaturalMediaNameComparator
+import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
-import io.github.beingnoability.uvuplayer.ui.source.filterAndSortSmbEntries
 import io.github.beingnoability.uvuplayer.ui.source.joinSmbPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -130,13 +131,18 @@ class UnifiedMediaBrowserHelpersTest {
     }
 
     @Test
-    fun `filterAndSortSmbEntries 仅含非视频文件时返回空列表且目录优先排序`() {
+    fun `SMB 条目过滤仅视频并目录优先按自然数字顺序排列`() {
+        fun sortVideosAndDirs(raw: List<MediaEntry>): List<MediaEntry> =
+            NaturalMediaNameComparator.sortEntriesDirectoriesFirst(
+                raw.filter { it.isDirectory || isVideoFile(it.name) },
+            )
+
         val nonVideoOnly = listOf(
             MediaEntry("readme.txt", "/readme.txt", isDirectory = false),
             MediaEntry("cover.jpg", "/cover.jpg", isDirectory = false),
             MediaEntry("ep01.ass", "/ep01.ass", isDirectory = false),
         )
-        assertTrue(filterAndSortSmbEntries(nonVideoOnly).isEmpty())
+        assertTrue(sortVideosAndDirs(nonVideoOnly).isEmpty())
 
         val mixed = listOf(
             MediaEntry("b.mkv", "/b.mkv", isDirectory = false),
@@ -147,13 +153,10 @@ class UnifiedMediaBrowserHelpersTest {
         )
         assertEquals(
             listOf("subA", "SubB", "a.mp4", "b.mkv"),
-            filterAndSortSmbEntries(mixed).map { it.name },
+            sortVideosAndDirs(mixed).map { it.name },
         )
         assertEquals("/Anime/Season 1/", joinSmbPath("/Anime/", "Season 1"))
-    }
 
-    @Test
-    fun `filterAndSortSmbEntries 按自然数字顺序排列季目录与剧集文件`() {
         val natural = listOf(
             MediaEntry("10.第十季", "/10", isDirectory = true),
             MediaEntry("2.第二季", "/2", isDirectory = true),
@@ -164,7 +167,7 @@ class UnifiedMediaBrowserHelpersTest {
         )
         assertEquals(
             listOf("1.第一季", "2.第二季", "10.第十季", "Episode 1.mkv", "Episode 2.mkv", "Episode 10.mkv"),
-            filterAndSortSmbEntries(natural).map { it.name },
+            sortVideosAndDirs(natural).map { it.name },
         )
     }
 }

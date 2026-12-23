@@ -145,7 +145,7 @@ fun SubtitleFontsSlot(
                 }
                 result.onSuccess { (name, dir) ->
                     runSuspendCatching {
-                        repository.update { it.copy(subtitleFont = name, subtitleFontDir = dir) }
+                        repository.update { it.copy(subtitle = it.subtitle.copy(font = name, fontDir = dir)) }
                     }.onSuccess { refreshToken++ }
                         .onFailure { err ->
                             val detail = err.message ?: err.javaClass.simpleName
@@ -167,19 +167,20 @@ fun SubtitleFontsSlot(
         }
     }
 
-    val currentLabel = state.subtitleFont.ifBlank { stringResource(R.string.ui_fonts_system_default) }
+    val sub = state.subtitle
+    val currentLabel = sub.font.ifBlank { stringResource(R.string.ui_fonts_system_default) }
     UvUPickerRow(
         title = stringResource(R.string.ui_fonts_title),
         subtitle = stringResource(
-            if (state.subtitleFontDir != null) R.string.ui_fonts_using_imported else R.string.ui_fonts_using_system,
+            if (sub.fontDir != null) R.string.ui_fonts_using_imported else R.string.ui_fonts_using_system,
         ),
         valueLabel = currentLabel,
         onClick = { showPicker = true },
     )
 
     if (showPicker) {
-        val filteredSystem = remember(systemFonts, state.subtitleFont) {
-            filterUsableSubtitleFonts(systemFonts, state.subtitleFont)
+        val filteredSystem = remember(systemFonts, sub.font) {
+            filterUsableSubtitleFonts(systemFonts, sub.font)
         }
         val defaultOptionLabel = stringResource(R.string.ui_fonts_default_option_label)
         val defaultOptionSubtitle = stringResource(R.string.ui_fonts_default_option_subtitle)
@@ -220,7 +221,7 @@ fun SubtitleFontsSlot(
 
         val onSelectChoice: (FontChoiceItem) -> Unit = { item ->
             scope.launch {
-                repository.update { it.copy(subtitleFont = item.fontFamily, subtitleFontDir = item.fontDir) }
+                repository.update { it.copy(subtitle = it.subtitle.copy(font = item.fontFamily, fontDir = item.fontDir)) }
             }
             showPicker = false
         }
@@ -242,7 +243,7 @@ fun SubtitleFontsSlot(
             scope.launch {
                 val result = runSuspendCatching {
                     withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) }
-                    repository.update { it.copy(subtitleFont = "", subtitleFontDir = null) }
+                    repository.update { it.copy(subtitle = it.subtitle.copy(font = "", fontDir = null)) }
                 }
                 result.onSuccess { refreshToken++ }
                     .onFailure { err ->
@@ -256,8 +257,8 @@ fun SubtitleFontsSlot(
             }
         }
 
-        val selectedIndex = remember(choices, state.subtitleFont, state.subtitleFontDir) {
-            choices.indexOfFirst { state.subtitleFont == it.fontFamily && state.subtitleFontDir == it.fontDir }
+        val selectedIndex = remember(choices, sub.font, sub.fontDir) {
+            choices.indexOfFirst { sub.font == it.fontFamily && sub.fontDir == it.fontDir }
                 .coerceAtLeast(0)
         }
         val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
@@ -278,7 +279,7 @@ fun SubtitleFontsSlot(
                         .heightIn(max = rememberWindowContainerHeightDp() * 0.50f),
                 ) {
                     itemsIndexed(choices, key = { _, it -> it.key }) { index, item ->
-                        val selected = state.subtitleFont == item.fontFamily && state.subtitleFontDir == item.fontDir
+                        val selected = sub.font == item.fontFamily && sub.fontDir == item.fontDir
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

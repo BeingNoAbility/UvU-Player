@@ -30,8 +30,6 @@ data class DisplayHdrCapabilities(
     val hasDolbyVisionDecoder: Boolean
         get() = supportedDvProfiles.isNotEmpty()
 
-    fun supportsDvProfile(profile: Int): Boolean = profile in supportedDvProfiles
-
     val canDecodeDv5Hardware: Boolean get() = supportsDolbyVisionDisplay && (5 in supportedDvProfiles)
     val canDecodeDv7Hardware: Boolean get() = supportsDolbyVisionDisplay && (7 in supportedDvProfiles)
     val canDecodeDv81Hardware: Boolean get() = supportsDolbyVisionDisplay && (8 in supportedDvProfiles)

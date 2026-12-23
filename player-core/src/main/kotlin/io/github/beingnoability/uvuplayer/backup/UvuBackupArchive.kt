@@ -7,16 +7,19 @@ import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
-import io.github.beingnoability.uvuplayer.domain.SettingsState
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
+import io.github.beingnoability.uvuplayer.domain.snapBrowserSearchDepthLimit
 import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
+import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
+import io.github.beingnoability.uvuplayer.platform.SystemFonts
 import io.github.beingnoability.uvuplayer.playback.PinnedFolder
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepository
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
@@ -27,8 +30,6 @@ import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepository
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepositoryProvider
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepository
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepositoryProvider
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -85,10 +86,9 @@ data class BackupSettingsV1(
     val audioVolumeBoostPercent: Int = 100,
     val nightAudioDrc: Boolean = false,
     val tvRefreshRateMode: String = TvRefreshRateMode.SEAMLESS_ONLY.name,
-    val hwdec: String = "auto-copy",
+    val hwdec: String = "mediacodec",
     val audioOutput: String = "audiotrack",
     val cacheSize: Int = 64,
-    val cacheSecs: Int = 20,
     val perfMonitorOverlay: Boolean = false,
     val longPressSpeed: Float = 2f,
     val subtitleFont: String = "",
@@ -115,6 +115,7 @@ data class BackupSettingsV1(
     val recordPlaybackHistory: Boolean = true,
     val browserGridMode: Boolean = false,
     val startupHome: String = StartupHome.MEDIA_SOURCE.name,
+    val pluginNetworkProxyUrl: String = "",
     val enableLogs: Boolean = false,
     val logLevel: String = "info",
     val appLogLevel: String = "info",
@@ -361,7 +362,6 @@ object UvuBackupCodec {
  */
 class UvuBackupManager(
     private val settingsRepository: SettingsRepository,
-    private val webDavSettingsStore: WebDavSettingsStore,
     private val webDavRepository: WebDavConnectionRepository,
     private val smbRepository: SmbConnectionRepository,
     private val pinnedFolderRepository: PinnedFolderRepository,
@@ -371,6 +371,8 @@ class UvuBackupManager(
     private val onLanguageApplied: (AppLanguage) -> Unit = {},
     private val progressWriter: io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter? =
         io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter.default,
+    private val availableSystemFonts: () -> Set<String> = { SystemFonts.listSystemFontNames().toSet() },
+    private val availableImportedFonts: () -> Pair<Set<String>, String?> = { emptySet<String>() to null },
 ) {
     suspend fun exportArchive(
         passphrase: String,
@@ -380,9 +382,12 @@ class UvuBackupManager(
         try {
             progressWriter?.flush()
             settingsRepository.awaitLoaded()
-            webDavSettingsStore.awaitLoaded()
             val s = settingsRepository.state.value
-            val ws = webDavSettingsStore.state.value
+            val p = s.playback
+            val sub = s.subtitle
+            val b = s.browser
+            val a = s.appearance
+            val l = s.logging
             val webDavs = webDavRepository.loadAll().map { conn ->
                 BackupWebDavConnectionV1(
                     id = conn.id,
@@ -416,7 +421,7 @@ class UvuBackupManager(
                     createdAt = pin.createdAt,
                 )
             }
-            val records = if (!s.recordPlaybackHistory) {
+            val records = if (!a.recordPlaybackHistory) {
                 emptyList()
             } else {
                 playbackRecordRepository.listAll().map { r ->
@@ -447,47 +452,47 @@ class UvuBackupManager(
                 exportedAtMs = System.currentTimeMillis(),
                 includeSecrets = includeSecrets,
                 settings = BackupSettingsV1(
-                    enginePreference = s.enginePreference.name,
-                    audioPassthroughMode = s.audioPassthroughMode.name,
-                    audioVolumeBoostPercent = s.audioVolumeBoostPercent,
-                    nightAudioDrc = s.nightAudioDrc,
-                    tvRefreshRateMode = s.tvRefreshRateMode.name,
-                    hwdec = s.hwdec,
-                    audioOutput = s.audioOutput,
-                    cacheSize = s.cacheSize,
-                    cacheSecs = s.cacheSecs,
-                    perfMonitorOverlay = s.perfMonitorOverlay,
-                    longPressSpeed = s.longPressSpeed,
-                    subtitleFont = s.subtitleFont,
-                    subtitleScale = s.subtitleScale,
-                    subtitleColor = s.subtitleColor,
-                    subtitleBorderSize = s.subtitleBorderSize,
-                    subtitleBold = s.subtitleBold,
-                    subtitleStyleOverride = s.subtitleStyleOverride,
-                    subtitlePosition = s.subtitlePosition,
-                    subtitleBackgroundBox = s.subtitleBackgroundBox,
-                    secondarySubtitlePosition = s.secondarySubtitlePosition,
-                    secondarySubtitleScale = s.secondarySubtitleScale,
-                    hdrOverlayBrightness = s.hdrOverlayBrightness,
-                    extensionOverlayAboveSubtitles = s.extensionOverlayAboveSubtitles,
-                    autoLoadSiblingSubtitle = s.autoLoadSiblingSubtitle,
-                    subtitleLanguagePreference = s.subtitleLanguagePreference,
-                    defaultSubtitleTrackPattern = s.defaultSubtitleTrackPattern,
-                    defaultAudioTrackPattern = s.defaultAudioTrackPattern,
-                    appLanguage = s.appLanguage.tag,
-                    playbackEndBehavior = s.playbackEndBehavior.name,
-                    autoLandscapeForWideVideo = s.autoLandscapeForWideVideo,
-                    dynamicColor = s.dynamicColor,
-                    themeMode = s.themeMode.name,
-                    recordPlaybackHistory = s.recordPlaybackHistory,
-                    browserGridMode = s.browserGridMode,
-                    startupHome = s.startupHome.name,
-                    enableLogs = s.enableLogs,
-                    logLevel = s.logLevel,
-                    appLogLevel = s.appLogLevel,
-                    webdavSortPreset = ws.webdavSortPreset.value,
-                    webdavAutoEnterSeasonFolder = ws.webdavAutoEnterSeasonFolder,
-                    webdavSearchDepthLimit = ws.webdavSearchDepthLimit,
+                    enginePreference = p.enginePreference.name,
+                    audioPassthroughMode = p.audioPassthroughMode.name,
+                    audioVolumeBoostPercent = p.audioVolumeBoostPercent,
+                    nightAudioDrc = p.nightAudioDrc,
+                    tvRefreshRateMode = p.tvRefreshRateMode.name,
+                    hwdec = p.hwdec,
+                    audioOutput = p.audioOutput,
+                    cacheSize = p.cacheSize,
+                    perfMonitorOverlay = l.perfMonitorOverlay,
+                    longPressSpeed = p.longPressSpeed,
+                    subtitleFont = sub.font,
+                    subtitleScale = sub.scale,
+                    subtitleColor = sub.color,
+                    subtitleBorderSize = sub.borderSize,
+                    subtitleBold = sub.bold,
+                    subtitleStyleOverride = sub.styleOverride,
+                    subtitlePosition = sub.position,
+                    subtitleBackgroundBox = sub.backgroundBox,
+                    secondarySubtitlePosition = sub.secondaryPosition,
+                    secondarySubtitleScale = sub.secondaryScale,
+                    hdrOverlayBrightness = sub.hdrOverlayBrightness,
+                    extensionOverlayAboveSubtitles = sub.extensionOverlayAboveSubtitles,
+                    autoLoadSiblingSubtitle = sub.autoLoadSiblingSubtitle,
+                    subtitleLanguagePreference = sub.languagePreference,
+                    defaultSubtitleTrackPattern = sub.defaultTrackPattern,
+                    defaultAudioTrackPattern = p.defaultAudioTrackPattern,
+                    appLanguage = a.appLanguage.tag,
+                    playbackEndBehavior = p.playbackEndBehavior.name,
+                    autoLandscapeForWideVideo = p.autoLandscapeForWideVideo,
+                    dynamicColor = a.dynamicColor,
+                    themeMode = a.themeMode.name,
+                    recordPlaybackHistory = a.recordPlaybackHistory,
+                    browserGridMode = b.gridMode,
+                    startupHome = a.startupHome.name,
+                    pluginNetworkProxyUrl = a.pluginNetworkProxyUrl,
+                    enableLogs = l.enableLogs,
+                    logLevel = l.logLevel,
+                    appLogLevel = l.appLogLevel,
+                    webdavSortPreset = b.sortPreset.value,
+                    webdavAutoEnterSeasonFolder = b.autoEnterSeasonFolder,
+                    webdavSearchDepthLimit = b.searchDepthLimit,
                 ),
                 webDavConnections = webDavs,
                 smbConnections = smbs,
@@ -515,61 +520,137 @@ class UvuBackupManager(
         val effectiveRestoreSecrets = restoreSecrets && payload.includeSecrets
 
         settingsRepository.awaitLoaded()
-        webDavSettingsStore.awaitLoaded()
-        val prevLang = settingsRepository.state.value.appLanguage
+        val prevLang = settingsRepository.state.value.appearance.appLanguage
         val bs = payload.settings
         val restoredLang = AppLanguage.fromStored(bs.appLanguage)
+        val systemFonts = runCatching { availableSystemFonts() }.getOrDefault(emptySet())
+        val (importedFontNames, importedFontDir) = runCatching { availableImportedFonts() }
+            .getOrDefault(emptySet<String>() to null)
+        val rawFont = bs.subtitleFont.trim().take(SettingBounds.MAX_SUBTITLE_FONT_LEN)
         settingsRepository.update { cur ->
+            val curP = cur.playback
+            val curSub = cur.subtitle
+            val curB = cur.browser
+            val curA = cur.appearance
+            val curL = cur.logging
+            // 跨设备恢复时导入字体目录未随备份迁移：若目标设备存在同名已导入字体则保留并补齐目录，否则匹配系统字体，均无则回退系统默认防悬挂字体名
+            val (restoredFont, restoredFontDir) = when {
+                rawFont.isEmpty() -> "" to null
+                curSub.fontDir != null && rawFont.equals(curSub.font, ignoreCase = true) -> rawFont to curSub.fontDir
+                importedFontDir != null && importedFontNames.any { it.equals(rawFont, ignoreCase = true) } ->
+                    rawFont to importedFontDir
+                systemFonts.any { it.equals(rawFont, ignoreCase = true) } -> rawFont to null
+                else -> "" to null
+            }
             cur.copy(
-                enginePreference = runCatching { EnginePreference.valueOf(bs.enginePreference) }.getOrDefault(cur.enginePreference),
-                audioPassthroughMode = runCatching { AudioPassthroughMode.valueOf(bs.audioPassthroughMode) }.getOrDefault(cur.audioPassthroughMode),
-                audioVolumeBoostPercent = bs.audioVolumeBoostPercent.coerceIn(100, 200),
-                nightAudioDrc = bs.nightAudioDrc,
-                tvRefreshRateMode = runCatching { TvRefreshRateMode.valueOf(bs.tvRefreshRateMode) }.getOrDefault(cur.tvRefreshRateMode),
-                hwdec = sanitizeWhitelisted(bs.hwdec, ALLOWED_HWDEC, cur.hwdec),
-                audioOutput = sanitizeWhitelisted(bs.audioOutput, ALLOWED_AUDIO_OUTPUT, cur.audioOutput),
-                cacheSize = bs.cacheSize.coerceIn(16, 512),
-                cacheSecs = bs.cacheSecs.coerceIn(5, 120),
-                perfMonitorOverlay = bs.perfMonitorOverlay,
-                longPressSpeed = sanitizeFiniteFloat(bs.longPressSpeed, 1.25f, 4f, cur.longPressSpeed),
-                subtitleFont = bs.subtitleFont.take(128),
-                subtitleScale = sanitizeFiniteFloat(bs.subtitleScale, 0.5f, 2.5f, cur.subtitleScale),
-                subtitleColor = bs.subtitleColor.takeIf { HEX_COLOR_REGEX.matches(it) } ?: cur.subtitleColor,
-                subtitleBorderSize = sanitizeFiniteFloat(bs.subtitleBorderSize, 0f, 5f, cur.subtitleBorderSize),
-                subtitleBold = bs.subtitleBold,
-                subtitleStyleOverride = sanitizeWhitelisted(bs.subtitleStyleOverride, ALLOWED_SUB_OVERRIDE, cur.subtitleStyleOverride),
-                subtitlePosition = bs.subtitlePosition.coerceIn(0, 100),
-                subtitleBackgroundBox = bs.subtitleBackgroundBox,
-                secondarySubtitlePosition = bs.secondarySubtitlePosition.coerceIn(0, 100),
-                secondarySubtitleScale = sanitizeFiniteFloat(bs.secondarySubtitleScale, 0.5f, 1.5f, cur.secondarySubtitleScale),
-                hdrOverlayBrightness = sanitizeFiniteFloat(bs.hdrOverlayBrightness, 0.4f, 1.0f, cur.hdrOverlayBrightness),
-                extensionOverlayAboveSubtitles = bs.extensionOverlayAboveSubtitles,
-                autoLoadSiblingSubtitle = bs.autoLoadSiblingSubtitle,
-                subtitleLanguagePreference = sanitizeWhitelisted(bs.subtitleLanguagePreference, ALLOWED_SUB_LANG, cur.subtitleLanguagePreference),
-                defaultSubtitleTrackPattern = sanitizeTrackPattern(bs.defaultSubtitleTrackPattern, cur.defaultSubtitleTrackPattern),
-                defaultAudioTrackPattern = sanitizeTrackPattern(bs.defaultAudioTrackPattern, cur.defaultAudioTrackPattern),
-                appLanguage = restoredLang,
-                playbackEndBehavior = runCatching { PlaybackEndBehavior.valueOf(bs.playbackEndBehavior) }.getOrDefault(cur.playbackEndBehavior),
-                autoLandscapeForWideVideo = bs.autoLandscapeForWideVideo,
-                dynamicColor = bs.dynamicColor,
-                themeMode = ThemeMode.fromStored(bs.themeMode, cur.themeMode),
-                recordPlaybackHistory = bs.recordPlaybackHistory,
-                browserGridMode = bs.browserGridMode,
-                startupHome = StartupHome.fromStored(bs.startupHome),
-                enableLogs = bs.enableLogs,
-                logLevel = sanitizeWhitelisted(bs.logLevel, ALLOWED_MPV_LOG_LEVELS, cur.logLevel),
-                appLogLevel = sanitizeWhitelisted(bs.appLogLevel, ALLOWED_APP_LOG_LEVELS, cur.appLogLevel),
+                playback = curP.copy(
+                    enginePreference = runCatching { EnginePreference.valueOf(bs.enginePreference) }.getOrDefault(curP.enginePreference),
+                    audioPassthroughMode = runCatching { AudioPassthroughMode.valueOf(bs.audioPassthroughMode) }.getOrDefault(curP.audioPassthroughMode),
+                    audioVolumeBoostPercent = bs.audioVolumeBoostPercent.coerceIn(
+                        SettingBounds.VOLUME_BOOST_MIN_PERCENT,
+                        SettingBounds.VOLUME_BOOST_MAX_PERCENT,
+                    ),
+                    nightAudioDrc = bs.nightAudioDrc,
+                    tvRefreshRateMode = runCatching { TvRefreshRateMode.valueOf(bs.tvRefreshRateMode) }.getOrDefault(curP.tvRefreshRateMode),
+                    hwdec = SettingBounds.sanitizeWhitelisted(bs.hwdec, SettingBounds.ALLOWED_HWDEC, curP.hwdec),
+                    audioOutput = SettingBounds.sanitizeWhitelisted(bs.audioOutput, SettingBounds.ALLOWED_AUDIO_OUTPUT, curP.audioOutput),
+                    cacheSize = bs.cacheSize.coerceIn(SettingBounds.CACHE_SIZE_MIN_MIB, SettingBounds.CACHE_SIZE_MAX_MIB),
+                    playbackEndBehavior = runCatching { PlaybackEndBehavior.valueOf(bs.playbackEndBehavior) }.getOrDefault(curP.playbackEndBehavior),
+                    autoLandscapeForWideVideo = bs.autoLandscapeForWideVideo,
+                    longPressSpeed = SettingBounds.sanitizeFiniteFloat(
+                        bs.longPressSpeed,
+                        SettingBounds.LONG_PRESS_SPEED_MIN,
+                        SettingBounds.LONG_PRESS_SPEED_MAX,
+                        curP.longPressSpeed,
+                    ),
+                    defaultAudioTrackPattern = SettingBounds.sanitizeTrackPattern(
+                        bs.defaultAudioTrackPattern,
+                        curP.defaultAudioTrackPattern,
+                    ),
+                ),
+                subtitle = curSub.copy(
+                    font = restoredFont,
+                    fontDir = restoredFontDir,
+                    scale = SettingBounds.sanitizeFiniteFloat(
+                        bs.subtitleScale,
+                        SettingBounds.SUBTITLE_SCALE_MIN,
+                        SettingBounds.SUBTITLE_SCALE_MAX,
+                        curSub.scale,
+                    ),
+                    color = bs.subtitleColor.takeIf { SettingBounds.HEX_COLOR_REGEX.matches(it) } ?: curSub.color,
+                    borderSize = SettingBounds.sanitizeFiniteFloat(
+                        bs.subtitleBorderSize,
+                        SettingBounds.SUBTITLE_BORDER_MIN,
+                        SettingBounds.SUBTITLE_BORDER_MAX,
+                        curSub.borderSize,
+                    ),
+                    bold = bs.subtitleBold,
+                    styleOverride = SettingBounds.sanitizeWhitelisted(
+                        bs.subtitleStyleOverride,
+                        SettingBounds.ALLOWED_SUBTITLE_STYLE_OVERRIDE,
+                        curSub.styleOverride,
+                    ),
+                    position = bs.subtitlePosition.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX),
+                    backgroundBox = bs.subtitleBackgroundBox,
+                    secondaryPosition = bs.secondarySubtitlePosition.coerceIn(
+                        SettingBounds.SUBTITLE_POSITION_MIN,
+                        SettingBounds.SUBTITLE_POSITION_MAX,
+                    ),
+                    secondaryScale = SettingBounds.sanitizeFiniteFloat(
+                        bs.secondarySubtitleScale,
+                        SettingBounds.SECONDARY_SUBTITLE_SCALE_MIN,
+                        SettingBounds.SECONDARY_SUBTITLE_SCALE_MAX,
+                        curSub.secondaryScale,
+                    ),
+                    hdrOverlayBrightness = SettingBounds.sanitizeFiniteFloat(
+                        bs.hdrOverlayBrightness,
+                        SettingBounds.HDR_OVERLAY_BRIGHTNESS_MIN,
+                        SettingBounds.HDR_OVERLAY_BRIGHTNESS_MAX,
+                        curSub.hdrOverlayBrightness,
+                    ),
+                    extensionOverlayAboveSubtitles = bs.extensionOverlayAboveSubtitles,
+                    autoLoadSiblingSubtitle = bs.autoLoadSiblingSubtitle,
+                    languagePreference = SettingBounds.sanitizeWhitelisted(
+                        bs.subtitleLanguagePreference,
+                        SettingBounds.ALLOWED_SUBTITLE_LANG_PREFS,
+                        curSub.languagePreference,
+                    ),
+                    defaultTrackPattern = SettingBounds.sanitizeTrackPattern(
+                        bs.defaultSubtitleTrackPattern,
+                        curSub.defaultTrackPattern,
+                    ),
+                ),
+                browser = curB.copy(
+                    gridMode = bs.browserGridMode,
+                    sortPreset = WebDavSortPreset.fromValue(bs.webdavSortPreset),
+                    autoEnterSeasonFolder = bs.webdavAutoEnterSeasonFolder,
+                    searchDepthLimit = snapBrowserSearchDepthLimit(bs.webdavSearchDepthLimit),
+                ),
+                appearance = curA.copy(
+                    appLanguage = restoredLang,
+                    dynamicColor = bs.dynamicColor,
+                    themeMode = ThemeMode.fromStored(bs.themeMode, curA.themeMode),
+                    recordPlaybackHistory = bs.recordPlaybackHistory,
+                    startupHome = StartupHome.fromStored(bs.startupHome),
+                    pluginNetworkProxyUrl = normalizePluginNetworkProxyUrl(bs.pluginNetworkProxyUrl) ?: curA.pluginNetworkProxyUrl,
+                ),
+                logging = curL.copy(
+                    perfMonitorOverlay = bs.perfMonitorOverlay,
+                    enableLogs = bs.enableLogs,
+                    logLevel = SettingBounds.sanitizeLowercaseWhitelisted(
+                        bs.logLevel,
+                        SettingBounds.ALLOWED_MPV_LOG_LEVELS,
+                        curL.logLevel,
+                    ),
+                    appLogLevel = SettingBounds.sanitizeLowercaseWhitelisted(
+                        bs.appLogLevel,
+                        SettingBounds.ALLOWED_APP_LOG_LEVELS,
+                        curL.appLogLevel,
+                    ),
+                ),
             )
         }
         onLanguageApplied(restoredLang)
-
-        webDavSettingsStore.update { cur ->
-            cur.copy(
-                webdavSortPreset = WebDavSortPreset.fromValue(bs.webdavSortPreset),
-                webdavAutoEnterSeasonFolder = bs.webdavAutoEnterSeasonFolder,
-                webdavSearchDepthLimit = bs.webdavSearchDepthLimit.coerceIn(1, 10),
-            )
-        }
 
         // Merge WebDAV connections by id (never overwrite an intact local ciphertext marked credentialUnavailable when restoreSecrets=false)
         val existingWebDavs = webDavRepository.loadAll().associateBy { it.id }
@@ -711,32 +792,10 @@ class UvuBackupManager(
     }
 
     companion object {
-        private val ALLOWED_HWDEC = setOf("auto-copy", "mediacodec", "mediacodec-copy", "no")
-        private val ALLOWED_AUDIO_OUTPUT = setOf("audiotrack", "opensles")
-        private val ALLOWED_SUB_OVERRIDE = setOf("no", "scale", "force")
-        private val ALLOWED_SUB_LANG = setOf("sc", "tc", "ja", "en", "auto")
-        private val ALLOWED_MPV_LOG_LEVELS = setOf("no", "fatal", "error", "warn", "info", "v", "debug", "trace")
-        private val ALLOWED_APP_LOG_LEVELS = setOf("ERROR", "WARN", "INFO", "DEBUG")
-        private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
-        private const val MAX_TRACK_PATTERN_LEN = 256
-
-        private fun sanitizeWhitelisted(value: String, allowed: Set<String>, fallback: String): String =
-            value.trim().takeIf { it in allowed } ?: fallback
-
-        private fun sanitizeFiniteFloat(value: Float, min: Float, max: Float, fallback: Float): Float =
-            if (value.isFinite()) value.coerceIn(min, max) else fallback
-
-        private fun sanitizeTrackPattern(raw: String, fallback: String): String {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed.length > MAX_TRACK_PATTERN_LEN) return fallback
-            return if (runCatching { Regex(trimmed) }.isSuccess) trimmed else fallback
-        }
-
         fun forContext(context: Context): UvuBackupManager {
             val app = context.applicationContext
             return UvuBackupManager(
                 settingsRepository = SettingsRepositoryProvider.get(app),
-                webDavSettingsStore = WebDavSettingsStoreProvider.get(app),
                 webDavRepository = WebDavConnectionRepositoryProvider.get(app),
                 smbRepository = SmbConnectionRepositoryProvider.get(app),
                 pinnedFolderRepository = PinnedFolderRepositoryImpl.get(app),
@@ -744,6 +803,10 @@ class UvuBackupManager(
                 exportExtensions = { includeSecrets -> PlayerExtensionHost.exportAllBackupData(app, includeSecrets) },
                 importExtensions = { map, includeSecrets -> PlayerExtensionHost.importAllBackupData(app, map, includeSecrets) },
                 onLanguageApplied = { lang -> AppLocaleStore.set(app, lang) },
+                availableImportedFonts = {
+                    val imported = SystemFonts.listImportedFonts(app).map { it.family }.toSet()
+                    imported to SystemFonts.fontDirPath(app).takeIf { imported.isNotEmpty() }
+                },
             )
         }
     }

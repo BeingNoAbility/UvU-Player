@@ -31,11 +31,13 @@ import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
-import io.github.beingnoability.uvuplayer.core.media.NaturalMediaNameComparator
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
@@ -54,19 +56,12 @@ import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import io.github.beingnoability.uvuplayer.webdav.SeasonFolderMatcher
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-
-internal fun filterAndSortSmbEntries(raw: List<MediaEntry>): List<MediaEntry> =
-    NaturalMediaNameComparator.sortEntriesDirectoriesFirst(
-        raw.filter { it.isDirectory || isVideoFile(it.name) },
-    )
 
 internal fun smbPathToCrumbs(rootName: String, rawPath: String): List<BrowserCrumb> {
     val segments = rawPath.trim('/', '\\').split('/', '\\').filter { it.isNotEmpty() }
@@ -96,14 +91,15 @@ fun SmbBrowserScreen(
     onPlay: (PlayableMedia) -> Unit,
     connection: SmbConnection,
     playbackRepository: PlaybackRecordRepository? = null,
-    settingsStore: WebDavSettingsStore = WebDavSettingsStoreProvider.get(LocalContext.current.applicationContext),
+    settingsRepository: SettingsRepository = SettingsRepositoryProvider.get(LocalContext.current.applicationContext),
     initialPath: String? = null,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
-    val settings by settingsStore.state.collectAsStateWithLifecycle()
+    val settingsState by settingsRepository.state.collectAsStateWithLifecycle()
+    val browser = settingsState.browser
     val source = remember(connection) { SmbSource(connection) }
     var showSortPicker by remember { mutableStateOf(false) }
 
@@ -117,8 +113,8 @@ fun SmbBrowserScreen(
     var searchError by remember(connection.id) { mutableStateOf<String?>(null) }
     var searchJob by remember(connection.id) { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(settingsStore) {
-        settingsStore.awaitLoaded()
+    LaunchedEffect(settingsRepository) {
+        settingsRepository.awaitLoaded()
     }
 
     fun exitSearchMode() {
@@ -144,12 +140,12 @@ fun SmbBrowserScreen(
             try {
                 val foundCount = AtomicInteger(0)
                 val maxReachedFlag = AtomicBoolean(false)
-                val maxResults = WebDavSettingsStore.DEFAULT_SEARCH_MAX_RESULTS
+                val maxResults = BrowserSearchDefaults.DEFAULT_SEARCH_MAX_RESULTS
                 runSuspendCatching {
                     source.searchFiles(
                         keyword = kw,
                         startPath = startPath,
-                        depthLimit = settings.webdavSearchDepthLimit,
+                        depthLimit = browser.searchDepthLimit,
                         maxResults = maxResults,
                         onProgress = { s, _ ->
                             scope.launch(Dispatchers.Main) { searchedCount = s }
@@ -184,12 +180,12 @@ fun SmbBrowserScreen(
     }
 
     val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
-    val adapter = remember(connection, settings, normalizedInitialPath, context) {
+    val adapter = remember(connection, browser, normalizedInitialPath, context) {
         object : MediaBrowserAdapter {
             override val saveKey: String = "smb:${connection.id}:${normalizedInitialPath.orEmpty()}"
             override val loadKey: Any = Unit
-            override val sortKey: Any = settings.webdavSortPreset
-            override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
+            override val sortKey: Any = browser.sortPreset
+            override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(browser.sortPreset)
             override val initialStack: List<BrowserCrumb> =
                 smbPathToCrumbs(connection.name, normalizedInitialPath ?: "/")
             override val credentialUnavailable: Boolean get() = connection.credentialUnavailable
@@ -231,7 +227,7 @@ fun SmbBrowserScreen(
                     .filter { it.isDirectory || isVideoFile(it.name) }
 
             override suspend fun transformEntries(rawEntries: List<MediaEntry>): List<MediaEntry> =
-                WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
+                WebDavFileSorter.sortInBackground(rawEntries, browser.sortPreset)
 
             override fun formatLoadError(error: Throwable): String =
                 context.localizedStringOrFallback(
@@ -245,7 +241,7 @@ fun SmbBrowserScreen(
                 isForwardNavigation: Boolean,
                 navigator: BrowserNavigator,
             ) {
-                if (!isForwardNavigation || !settings.webdavAutoEnterSeasonFolder || entries.isEmpty()) return
+                if (!isForwardNavigation || !browser.autoEnterSeasonFolder || entries.isEmpty()) return
                 val depth = stack.size - 1
                 if (depth >= 15) return
                 val folders = entries.filter { it.isDirectory }.map { it.name }
@@ -339,7 +335,7 @@ fun SmbBrowserScreen(
                                             .filter { it.isDirectory || isVideoFile(it.name) }
                                         val siblings = WebDavFileSorter.sortInBackground(
                                             rawSiblings,
-                                            settings.webdavSortPreset,
+                                            browser.sortPreset,
                                         )
                                         source.resolvePlayMediaWithQueue(result.file, siblings)
                                     }
@@ -372,9 +368,11 @@ fun SmbBrowserScreen(
 
     if (showSortPicker) {
         BrowserSortPresetPicker(
-            selectedPreset = settings.webdavSortPreset,
+            selectedPreset = browser.sortPreset,
             onSelect = { preset ->
-                scope.launch { settingsStore.update { it.copy(webdavSortPreset = preset) } }
+                scope.launch {
+                    settingsRepository.update { it.copy(browser = it.browser.copy(sortPreset = preset)) }
+                }
             },
             onDismiss = { showSortPicker = false },
             isTv = isTv,

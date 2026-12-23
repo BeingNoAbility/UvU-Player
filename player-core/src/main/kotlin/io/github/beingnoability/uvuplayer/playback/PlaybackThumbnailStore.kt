@@ -206,8 +206,6 @@ class PlaybackThumbnailStore(
         return deleted
     }
 
-    internal fun putMemoryCacheForTest(mediaKey: String, image: ImageBitmap) = putMemoryCache(mediaKey, image)
-
     private fun putMemoryCache(mediaKey: String, image: ImageBitmap) {
         val bytes = (image.width.toLong() * image.height.toLong() * 4L).coerceAtLeast(1L)
         if (bytes > maxMemoryBytes) return

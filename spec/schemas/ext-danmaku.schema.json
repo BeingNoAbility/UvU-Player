@@ -26,8 +26,7 @@
         "opacity",
         "displayArea",
         "speedMultiplier",
-        "mergeDuplicates",
-        "engineType"
+        "mergeDuplicates"
       ],
       "additionalProperties": false,
       "properties": {
@@ -36,8 +35,7 @@
         "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0 },
         "displayArea": { "type": "number", "minimum": 0.25, "maximum": 1.0 },
         "speedMultiplier": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
-        "mergeDuplicates": { "type": "boolean" },
-        "engineType": { "type": "string", "enum": ["ATLAS", "COMPOSE"] }
+        "mergeDuplicates": { "type": "boolean" }
       }
     },
     "builtInSources": {

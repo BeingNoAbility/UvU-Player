@@ -39,31 +39,6 @@ internal fun applyHdrBrightnessToRgb(rgb: Int, brightness: Float): Int {
 }
 
 /**
- * 统一计算 API 26+ 0-saveLayer 合成参数：
- * - 顶点色 / LightingColorFilter 仅承载 HDR 压暗后的 RGB（Alpha 恒 0xFF）；
- * - opacity 唯一写入 drawPaint.alpha（0..255），确保 API 26–28 与 API 29+ 数学完全一致且零 α²。
- */
-internal data class CompositeColorParams(
-    val dimmedRgb: Int,
-    val opaqueVertexColor: Int,
-    val paintAlpha: Int,
-)
-
-internal fun computeCompositeColorParams(
-    rgb: Int,
-    overlayBrightness: Float,
-    opacity: Float,
-): CompositeColorParams {
-    val dimmedRgb = applyHdrBrightnessToRgb(rgb, overlayBrightness)
-    val paintAlpha = (opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-    return CompositeColorParams(
-        dimmedRgb = dimmedRgb,
-        opaqueVertexColor = (-0x1000000) or dimmedRgb,
-        paintAlpha = paintAlpha,
-    )
-}
-
-/**
  * 宽弹幕画布裁剪平移切片计划（纯函数，可用于 JVM 单测校验边界与 1px 内侧防缝重叠）。
  */
 internal data class AtlasTileSliceSpec(

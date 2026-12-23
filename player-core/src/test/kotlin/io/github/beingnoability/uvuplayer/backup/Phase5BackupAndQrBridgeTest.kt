@@ -30,7 +30,6 @@ import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.UvuPureDatabase
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepository
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepository
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -142,24 +141,31 @@ class Phase5BackupAndQrBridgeTest {
             val db1 = openInMemoryDb()
             val storage1 = InMemoryStorage()
             val settingsRepo1 = SettingsRepositoryImpl(storage1, scope)
-            val webDavSettings1 = WebDavSettingsStore(storage1, scope)
             val webDavRepo1 = WebDavConnectionRepository(db1, cipher)
             val smbRepo1 = SmbConnectionRepository(db1, cipher)
             val pinRepo1 = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db1))
             val recRepo1 = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db1))
 
             settingsRepo1.awaitLoaded()
-            webDavSettings1.awaitLoaded()
             settingsRepo1.update {
                 it.copy(
-                    appLanguage = AppLanguage.EN,
-                    themeMode = ThemeMode.DARK,
-                    audioVolumeBoostPercent = 160,
-                    subtitleBackgroundBox = true,
-                    secondarySubtitlePosition = 12,
+                    appearance = it.appearance.copy(
+                        appLanguage = AppLanguage.EN,
+                        themeMode = ThemeMode.DARK,
+                    ),
+                    playback = it.playback.copy(
+                        audioVolumeBoostPercent = 160,
+                    ),
+                    subtitle = it.subtitle.copy(
+                        backgroundBox = true,
+                        secondaryPosition = 12,
+                    ),
+                    browser = it.browser.copy(
+                        sortPreset = WebDavSortPreset.MODIFIED_DESC,
+                        searchDepthLimit = 5,
+                    ),
                 )
             }
-            webDavSettings1.update { it.copy(webdavSortPreset = WebDavSortPreset.MODIFIED_DESC, webdavSearchDepthLimit = 5) }
             webDavRepo1.add(
                 WebDavConnection(
                     id = "w1",
@@ -205,7 +211,6 @@ class Phase5BackupAndQrBridgeTest {
             )
             val manager1 = UvuBackupManager(
                 settingsRepository = settingsRepo1,
-                webDavSettingsStore = webDavSettings1,
                 webDavRepository = webDavRepo1,
                 smbRepository = smbRepo1,
                 pinnedFolderRepository = pinRepo1,
@@ -221,7 +226,6 @@ class Phase5BackupAndQrBridgeTest {
             val db2 = openInMemoryDb()
             val storage2 = InMemoryStorage()
             val settingsRepo2 = SettingsRepositoryImpl(storage2, scope)
-            val webDavSettings2 = WebDavSettingsStore(storage2, scope)
             val webDavRepo2 = WebDavConnectionRepository(db2, cipher)
             val smbRepo2 = SmbConnectionRepository(db2, cipher)
             val pinRepo2 = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db2))
@@ -246,7 +250,6 @@ class Phase5BackupAndQrBridgeTest {
             var appliedLang: AppLanguage? = null
             val manager2 = UvuBackupManager(
                 settingsRepository = settingsRepo2,
-                webDavSettingsStore = webDavSettings2,
                 webDavRepository = webDavRepo2,
                 smbRepository = smbRepo2,
                 pinnedFolderRepository = pinRepo2,
@@ -266,8 +269,8 @@ class Phase5BackupAndQrBridgeTest {
             assertEquals(1, summary.pinnedFolderCount)
             assertEquals(1, summary.extensionCount)
             assertEquals(0, summary.missingCredentialsCount)
-            assertEquals(160, settingsRepo2.state.value.audioVolumeBoostPercent)
-            assertEquals(WebDavSortPreset.MODIFIED_DESC, webDavSettings2.state.value.webdavSortPreset)
+            assertEquals(160, settingsRepo2.state.value.playback.audioVolumeBoostPercent)
+            assertEquals(WebDavSortPreset.MODIFIED_DESC, settingsRepo2.state.value.browser.sortPreset)
             assertEquals("pw1", webDavRepo2.loadAll().single().password)
             assertEquals("smbpw", smbRepo2.loadAll().single().password)
             assertEquals("ext-secret-123", importedExtSecrets["apiKey"])
@@ -291,7 +294,6 @@ class Phase5BackupAndQrBridgeTest {
             val storage3 = InMemoryStorage()
             val manager3 = UvuBackupManager(
                 settingsRepository = SettingsRepositoryImpl(storage3, scope),
-                webDavSettingsStore = WebDavSettingsStore(storage3, scope),
                 webDavRepository = WebDavConnectionRepository(db3, cipher),
                 smbRepository = SmbConnectionRepository(db3, cipher),
                 pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db3)),
@@ -480,10 +482,9 @@ class Phase5BackupAndQrBridgeTest {
             val dbSrc = openInMemoryDb()
             val storageSrc = InMemoryStorage()
             val settingsSrc = SettingsRepositoryImpl(storageSrc, scope)
-            val webDavSettingsSrc = WebDavSettingsStore(storageSrc, scope)
             val recSrc = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbSrc))
             settingsSrc.awaitLoaded()
-            settingsSrc.update { it.copy(recordPlaybackHistory = false) }
+            settingsSrc.update { it.copy(appearance = it.appearance.copy(recordPlaybackHistory = false)) }
             recSrc.upsert(
                 PlaybackRecord(
                     id = 0L,
@@ -501,7 +502,6 @@ class Phase5BackupAndQrBridgeTest {
             )
             val mgrSrc = UvuBackupManager(
                 settingsRepository = settingsSrc,
-                webDavSettingsStore = webDavSettingsSrc,
                 webDavRepository = WebDavConnectionRepository(dbSrc, cipher),
                 smbRepository = SmbConnectionRepository(dbSrc, cipher),
                 pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbSrc)),
@@ -536,11 +536,9 @@ class Phase5BackupAndQrBridgeTest {
             val dbDst = openInMemoryDb()
             val storageDst = InMemoryStorage()
             val settingsDst = SettingsRepositoryImpl(storageDst, scope)
-            val webDavSettingsDst = WebDavSettingsStore(storageDst, scope)
             val recDst = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbDst))
             val mgrDst = UvuBackupManager(
                 settingsRepository = settingsDst,
-                webDavSettingsStore = webDavSettingsDst,
                 webDavRepository = WebDavConnectionRepository(dbDst, cipher),
                 smbRepository = SmbConnectionRepository(dbDst, cipher),
                 pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbDst)),
@@ -548,9 +546,118 @@ class Phase5BackupAndQrBridgeTest {
                 progressWriter = null,
             )
             val summary = mgrDst.importArchive(archiveWithRecords, passphrase = "backup-pass-1234", restoreSecrets = false)
-            assertFalse(settingsDst.state.value.recordPlaybackHistory)
+            assertFalse(settingsDst.state.value.appearance.recordPlaybackHistory)
             assertEquals(0, summary.historyCount)
             assertTrue(recDst.listAll().isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `UvuBackupManager round-trips aaudio, sub lang none, appLogLevel trace, searchDepth 0, empty audio pattern, proxy, and clears missing cross-device font`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cipher = PassthroughCipher()
+            val db1 = openInMemoryDb()
+            val storage1 = InMemoryStorage()
+            val settings1 = SettingsRepositoryImpl(storage1, scope)
+            settings1.awaitLoaded()
+            settings1.update {
+                it.copy(
+                    playback = it.playback.copy(
+                        audioOutput = "aaudio",
+                        hwdec = "mediacodec-copy",
+                        cacheSize = 256,
+                        defaultAudioTrackPattern = "",
+                    ),
+                    subtitle = it.subtitle.copy(
+                        languagePreference = "none",
+                        font = "MissingCustomFont.ttf",
+                    ),
+                    browser = it.browser.copy(
+                        searchDepthLimit = 0,
+                        autoEnterSeasonFolder = true,
+                    ),
+                    appearance = it.appearance.copy(
+                        pluginNetworkProxyUrl = "http://127.0.0.1:7890",
+                    ),
+                    logging = it.logging.copy(
+                        appLogLevel = "trace",
+                        logLevel = "debug",
+                    ),
+                )
+            }
+            val mgr1 = UvuBackupManager(
+                settingsRepository = settings1,
+                webDavRepository = WebDavConnectionRepository(db1, cipher),
+                smbRepository = SmbConnectionRepository(db1, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db1)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db1)),
+                progressWriter = null,
+            )
+            val archive = mgr1.exportArchive("passphrase-1234", includeSecrets = false)
+
+            // Restore into a device that only has "Roboto-Regular" system font
+            val db2 = openInMemoryDb()
+            val storage2 = InMemoryStorage()
+            val settings2 = SettingsRepositoryImpl(storage2, scope)
+            val mgr2 = UvuBackupManager(
+                settingsRepository = settings2,
+                webDavRepository = WebDavConnectionRepository(db2, cipher),
+                smbRepository = SmbConnectionRepository(db2, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db2)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db2)),
+                progressWriter = null,
+                availableSystemFonts = { setOf("Roboto-Regular") },
+            )
+            mgr2.importArchive(archive, "passphrase-1234", restoreSecrets = false)
+            val restored = settings2.state.value
+            assertEquals("aaudio", restored.playback.audioOutput)
+            assertEquals("mediacodec-copy", restored.playback.hwdec)
+            assertEquals(256, restored.playback.cacheSize)
+            assertEquals("", restored.playback.defaultAudioTrackPattern)
+            assertEquals("none", restored.subtitle.languagePreference)
+            assertEquals("", restored.subtitle.font, "Missing imported font must reset to system default on cross-device restore")
+            assertEquals(0, restored.browser.searchDepthLimit)
+            assertTrue(restored.browser.autoEnterSeasonFolder)
+            assertEquals("http://127.0.0.1:7890", restored.appearance.pluginNetworkProxyUrl)
+            assertEquals("trace", restored.logging.appLogLevel)
+            assertEquals("debug", restored.logging.logLevel)
+
+            // Restore when the font IS present as a system font -> preserved
+            val db3 = openInMemoryDb()
+            val storage3 = InMemoryStorage()
+            val settings3 = SettingsRepositoryImpl(storage3, scope)
+            val mgr3 = UvuBackupManager(
+                settingsRepository = settings3,
+                webDavRepository = WebDavConnectionRepository(db3, cipher),
+                smbRepository = SmbConnectionRepository(db3, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db3)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db3)),
+                progressWriter = null,
+                availableSystemFonts = { setOf("MissingCustomFont.ttf", "Roboto-Regular") },
+            )
+            mgr3.importArchive(archive, "passphrase-1234", restoreSecrets = false)
+            assertEquals("MissingCustomFont.ttf", settings3.state.value.subtitle.font)
+
+            // Same-device restore when font exists in imported fonts dir (even if not currently selected) -> preserves font & fontDir
+            val db4 = openInMemoryDb()
+            val storage4 = InMemoryStorage()
+            val settings4 = SettingsRepositoryImpl(storage4, scope)
+            val mgr4 = UvuBackupManager(
+                settingsRepository = settings4,
+                webDavRepository = WebDavConnectionRepository(db4, cipher),
+                smbRepository = SmbConnectionRepository(db4, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(db4)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(db4)),
+                progressWriter = null,
+                availableSystemFonts = { setOf("Roboto-Regular") },
+                availableImportedFonts = { setOf("MissingCustomFont.ttf") to "/data/app/subtitle_fonts" },
+            )
+            mgr4.importArchive(archive, "passphrase-1234", restoreSecrets = false)
+            assertEquals("MissingCustomFont.ttf", settings4.state.value.subtitle.font)
+            assertEquals("/data/app/subtitle_fonts", settings4.state.value.subtitle.fontDir)
         } finally {
             scope.cancel()
         }

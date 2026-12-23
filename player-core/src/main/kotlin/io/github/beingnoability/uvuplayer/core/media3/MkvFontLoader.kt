@@ -1,6 +1,5 @@
 package io.github.beingnoability.uvuplayer.core.media3
 
-import android.content.Context
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -94,9 +93,6 @@ internal object MkvFontLoader {
         }
         return loadedCount
     }
-
-    fun diskCacheDir(context: Context): File =
-        File(context.cacheDir, "mkv_fonts").apply { mkdirs() }
 
     internal fun isFontAttachment(fileName: String?, mimeType: String?): Boolean {
         val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()

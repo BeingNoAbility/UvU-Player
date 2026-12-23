@@ -9,9 +9,9 @@ import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,8 +38,8 @@ class SmbSource(
         keyword: String,
         startPath: String,
         depthLimit: Int,
-        maxResults: Int = WebDavSettingsStore.DEFAULT_SEARCH_MAX_RESULTS,
-        timeoutMs: Long = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS * 1_000L,
+        maxResults: Int = BrowserSearchDefaults.DEFAULT_SEARCH_MAX_RESULTS,
+        timeoutMs: Long = BrowserSearchDefaults.DEFAULT_SEARCH_TIMEOUT_SECONDS * 1_000L,
         onProgress: ((searched: Int, found: Int) -> Unit)? = null,
         onResultFound: ((WebDavSearchResult) -> Unit)? = null,
         onStopRequested: (() -> Boolean)? = null,

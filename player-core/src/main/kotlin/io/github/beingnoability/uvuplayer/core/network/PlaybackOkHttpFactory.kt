@@ -3,8 +3,6 @@ package io.github.beingnoability.uvuplayer.core.network
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
-import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.webdav.webDavUrlsHaveSameOrigin
 import okhttp3.OkHttpClient
@@ -127,28 +125,5 @@ object PlaybackOkHttpFactory {
         return OkHttpDataSource.Factory(client)
             .setUserAgent(customUserAgent ?: PLAYBACK_USER_AGENT)
             .setDefaultRequestProperties(nonUaHeaders)
-    }
-
-    fun createRangeByteSource(
-        initialUrl: String,
-        headers: Map<String, String>,
-        knownLength: Long = -1L,
-        redirectPolicy: HttpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
-        allowInsecureTls: Boolean = false,
-        baseClient: OkHttpClient = AppHttpTlsRuntime.okHttpClientForOrigin(initialUrl, allowInsecureTls),
-    ): MediaByteSource {
-        val client = createPlaybackClient(
-            initialUrl = initialUrl,
-            redirectPolicy = redirectPolicy,
-            allowInsecureTls = allowInsecureTls,
-            baseClient = baseClient,
-            headers = headers,
-        )
-        return HttpRangeByteSource(
-            client = client,
-            url = initialUrl,
-            headers = headers,
-            knownLength = knownLength,
-        )
     }
 }

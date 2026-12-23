@@ -398,7 +398,6 @@ internal fun AddWebDavConnectionDialog(
                         WebDavAdvancedHeadersFoldout(
                             form = form,
                             busy = busy,
-                            isTv = true,
                             onResetTest = {
                                 testResult = null
                                 testHint = null
@@ -612,7 +611,6 @@ internal fun AddWebDavConnectionDialog(
                 WebDavAdvancedHeadersFoldout(
                     form = form,
                     busy = busy,
-                    isTv = false,
                     onResetTest = {
                         testResult = null
                         testHint = null
@@ -688,11 +686,8 @@ internal fun AddWebDavConnectionDialog(
 private fun WebDavAdvancedHeadersFoldout(
     form: AddWebDavConnectionState,
     busy: Boolean,
-    isTv: Boolean,
     onResetTest: () -> Unit,
 ) {
-    @Suppress("UNUSED_VARIABLE")
-    val unusedIsTv = isTv
     var expanded by remember(form) { mutableStateOf(form.hasCustomHeadersConfigured) }
     val summary = if (form.hasCustomHeadersConfigured) {
         stringResource(R.string.ui_webdav_headers_configured_summary, form.customHeadersParse.headers.size)

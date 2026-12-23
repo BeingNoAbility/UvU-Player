@@ -6,9 +6,9 @@ import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
+import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
-import io.github.beingnoability.uvuplayer.util.Crypto
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +44,8 @@ class WebDavSource(
         startPath: String,
         depthLimit: Int,
         searchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
-        timeoutSeconds: Int = WebDavSettingsStore.DEFAULT_SEARCH_TIMEOUT_SECONDS,
-        requestIntervalMs: Int = WebDavSettingsStore.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
+        timeoutSeconds: Int = BrowserSearchDefaults.DEFAULT_SEARCH_TIMEOUT_SECONDS,
+        requestIntervalMs: Int = BrowserSearchDefaults.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
         onProgress: ((searched: Int, found: Int) -> Unit)? = null,
         onResultFound: ((WebDavSearchResult) -> Unit)? = null,
         onStopRequested: (() -> Boolean)? = null,
@@ -105,6 +105,3 @@ class WebDavSource(
         // 共享 HttpClient，不在此关闭
     }
 }
-
-fun webDavCredentialsToken(connection: WebDavConnection): String =
-    Crypto.sha256Base64(connection.username + Char.MIN_VALUE + connection.password)

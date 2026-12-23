@@ -16,6 +16,7 @@ import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.AudioFocusController
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
+import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
@@ -28,6 +29,8 @@ import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
@@ -86,10 +89,10 @@ class PlayerSessionViewModel(
                 context = appContext.applicationContext,
                 platformInfo = platformInfo,
                 appLogger = appLogger,
-                passthroughModeProvider = { latestSettings.audioPassthroughMode },
-                tvRefreshRateModeProvider = { latestSettings.tvRefreshRateMode },
-                hdrOverlayBrightnessProvider = { latestSettings.hdrOverlayBrightness },
-                enginePreferenceProvider = { latestSettings.enginePreference },
+                passthroughModeProvider = { latestSettings.playback.audioPassthroughMode },
+                tvRefreshRateModeProvider = { latestSettings.playback.tvRefreshRateMode },
+                hdrOverlayBrightnessProvider = { latestSettings.subtitle.hdrOverlayBrightness },
+                enginePreferenceProvider = { latestSettings.playback.enginePreference },
                 suppressAutoFallbackProvider = { activeEngineOverride is SessionEngineOverride.ForceMedia3 },
                 onCompatibilityFallbackRequired = { _, profile, loadStillAwaitingTerminal ->
                     handleMedia3RuntimeFallback(profile, loadStillAwaitingTerminal)
@@ -122,7 +125,6 @@ class PlayerSessionViewModel(
     val engineGeneration: StateFlow<Long> = engine.engineGeneration
 
     private val _playbackIntent = MutableStateFlow(PlaybackIntent(foreground = true))
-    internal val playbackIntent: StateFlow<PlaybackIntent> = _playbackIntent.asStateFlow()
 
     private val _uiState = MutableStateFlow(PlayerSessionUiState())
     val uiState: StateFlow<PlayerSessionUiState> = _uiState.asStateFlow()
@@ -319,25 +321,27 @@ class PlayerSessionViewModel(
         appLogger = logger
         _uiState.update { it.syncFromSettings(previous, effective) }
         subtitleTrackCoordinator.applySubtitleStyleUpdates(previous, effective, engine)
-        if (previous.audioVolumeBoostPercent != effective.audioVolumeBoostPercent) {
-            targetVolumePercent = effective.audioVolumeBoostPercent.coerceIn(100, 200)
+        if (previous.playback.audioVolumeBoostPercent != effective.playback.audioVolumeBoostPercent) {
+            targetVolumePercent = effective.playback.audioVolumeBoostPercent.coerceIn(
+                SettingBounds.VOLUME_BOOST_MIN_PERCENT,
+                SettingBounds.VOLUME_BOOST_MAX_PERCENT,
+            )
             applyEffectiveEngineVolume()
         }
-        if (previous.nightAudioDrc != effective.nightAudioDrc) {
-            engine.setNightAudioDrc(effective.nightAudioDrc)
+        if (previous.playback.nightAudioDrc != effective.playback.nightAudioDrc) {
+            engine.setNightAudioDrc(effective.playback.nightAudioDrc)
         }
         if (!engine.needsInit() &&
-            (previous.enableLogs != effective.enableLogs ||
-                previous.logLevel != effective.logLevel ||
-                previous.cacheSize != effective.cacheSize ||
-                previous.cacheSecs != effective.cacheSecs ||
-                previous.audioOutput != effective.audioOutput ||
-                previous.audioPassthroughMode != effective.audioPassthroughMode ||
-                previous.hwdec != effective.hwdec)
+            (previous.logging.enableLogs != effective.logging.enableLogs ||
+                previous.logging.logLevel != effective.logging.logLevel ||
+                previous.playback.cacheSize != effective.playback.cacheSize ||
+                previous.playback.audioOutput != effective.playback.audioOutput ||
+                previous.playback.audioPassthroughMode != effective.playback.audioPassthroughMode ||
+                previous.playback.hwdec != effective.playback.hwdec)
         ) {
             engine.applyRuntimeConfig(episodeLoader.buildRuntimePlayerConfig(effective))
         }
-        if (effective.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
+        if (effective.playback.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
             cancelAutoNextCountdown()
         }
         applyDefaultTrackSelectionIfNeeded(engine.tracks.value)
@@ -446,9 +450,12 @@ class PlayerSessionViewModel(
                 skipExtensionAttach = keepActiveExtensions,
                 onPrepared = { prep ->
                     _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) }
-                    targetVolumePercent = latestSettings.audioVolumeBoostPercent.coerceIn(100, 200)
+                    targetVolumePercent = latestSettings.playback.audioVolumeBoostPercent.coerceIn(
+                        SettingBounds.VOLUME_BOOST_MIN_PERCENT,
+                        SettingBounds.VOLUME_BOOST_MAX_PERCENT,
+                    )
                     applyEffectiveEngineVolume()
-                    engine.setNightAudioDrc(latestSettings.nightAudioDrc)
+                    engine.setNightAudioDrc(latestSettings.playback.nightAudioDrc)
                     syncMediaSessionState(force = true)
                 },
                 onError = { msg -> _uiState.update { it.copy(isPreparing = false, credentialError = msg) } },
@@ -484,7 +491,7 @@ class PlayerSessionViewModel(
                 onReadActiveOrSiblingTextSubtitle = { prep, maxBytes ->
                     subtitleTrackCoordinator.readFirstSiblingTextSubtitle(
                         prepared = prep,
-                        preference = latestSettings.subtitleLanguagePreference,
+                        preference = latestSettings.subtitle.languagePreference,
                         maxBytes = maxBytes,
                     )
                 },
@@ -805,17 +812,20 @@ class PlayerSessionViewModel(
     }
 
     fun updateAudioVolumeBoostPercent(percent: Int) {
-        val clamped = percent.coerceIn(100, 200)
+        val clamped = percent.coerceIn(
+            SettingBounds.VOLUME_BOOST_MIN_PERCENT,
+            SettingBounds.VOLUME_BOOST_MAX_PERCENT,
+        )
         targetVolumePercent = clamped
         applyRuntimeSetting(
-            { it.copy(audioVolumeBoostPercent = clamped) },
+            { it.copy(playback = it.playback.copy(audioVolumeBoostPercent = clamped)) },
             { it.copy(audioVolumeBoostPercent = clamped) },
         ) {
             applyEffectiveEngineVolume()
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(audioVolumeBoostPercent = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(playback = it.playback.copy(audioVolumeBoostPercent = clamped)) }
                 }
             }
         }
@@ -823,14 +833,14 @@ class PlayerSessionViewModel(
 
     fun updateNightAudioDrc(enabled: Boolean) =
         applyRuntimeSetting(
-            { it.copy(nightAudioDrc = enabled) },
+            { it.copy(playback = it.playback.copy(nightAudioDrc = enabled)) },
             { it.copy(nightAudioDrc = enabled) },
         ) {
             engine.setNightAudioDrc(enabled)
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(nightAudioDrc = enabled) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(playback = it.playback.copy(nightAudioDrc = enabled)) }
                 }
             }
         }
@@ -869,7 +879,7 @@ class PlayerSessionViewModel(
     }
 
     private fun handleMedia3RuntimeFallback(profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) {
-        if (latestSettings.enginePreference != io.github.beingnoability.uvuplayer.core.player.EnginePreference.AUTO ||
+        if (latestSettings.playback.enginePreference != EnginePreference.AUTO ||
             activeEngineOverride is SessionEngineOverride.ForceMedia3
         ) {
             return
@@ -899,11 +909,14 @@ class PlayerSessionViewModel(
     }
 
     fun selectHwdec(mode: String) =
-        applyRuntimeSetting({ it.copy(hwdec = mode) }, { it.copy(currentHwdec = mode) }) {
+        applyRuntimeSetting(
+            { it.copy(playback = it.playback.copy(hwdec = mode)) },
+            { it.copy(currentHwdec = mode) },
+        ) {
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(hwdec = mode) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(playback = it.playback.copy(hwdec = mode)) }
                 }
             }
             if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
@@ -925,11 +938,14 @@ class PlayerSessionViewModel(
         }
 
     fun selectAudioOutput(ao: String) =
-        applyRuntimeSetting({ it.copy(audioOutput = ao) }, { it.copy(currentAudioOutput = ao) }) {
+        applyRuntimeSetting(
+            { it.copy(playback = it.playback.copy(audioOutput = ao)) },
+            { it.copy(currentAudioOutput = ao) },
+        ) {
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(audioOutput = ao) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(playback = it.playback.copy(audioOutput = ao)) }
                 }
             }
             if (activeEngineKind.value == PlaybackEngineKind.MPV && !engine.needsInit()) {
@@ -951,115 +967,139 @@ class PlayerSessionViewModel(
         }
 
     fun updateSubScale(value: Float) {
-        val clamped = value.coerceIn(0.5f, 2.5f)
-        applyRuntimeSetting({ it.copy(subtitleScale = clamped) }, { it.copy(subScale = clamped) }) {
+        val clamped = value.coerceIn(SettingBounds.SUBTITLE_SCALE_MIN, SettingBounds.SUBTITLE_SCALE_MAX)
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(scale = clamped)) },
+            { it.copy(subScale = clamped) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleScale = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(scale = clamped)) }
                 }
             }
         }
     }
 
     fun updateSubBorder(value: Float) {
-        val clamped = value.coerceIn(0f, 5f)
-        applyRuntimeSetting({ it.copy(subtitleBorderSize = clamped) }, { it.copy(subBorder = clamped) }) {
+        val clamped = value.coerceIn(SettingBounds.SUBTITLE_BORDER_MIN, SettingBounds.SUBTITLE_BORDER_MAX)
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(borderSize = clamped)) },
+            { it.copy(subBorder = clamped) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleBorderSize = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(borderSize = clamped)) }
                 }
             }
         }
     }
 
     fun updateSubBold(value: Boolean) =
-        applyRuntimeSetting({ it.copy(subtitleBold = value) }, { it.copy(subBold = value) }) {
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(bold = value)) },
+            { it.copy(subBold = value) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleBold = value) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(bold = value)) }
                 }
             }
         }
 
     fun updateSubStyleOverride(mode: String) =
-        applyRuntimeSetting({ it.copy(subtitleStyleOverride = mode) }, { it.copy(subStyleOverride = mode) }) {
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(styleOverride = mode)) },
+            { it.copy(subStyleOverride = mode) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleStyleOverride = mode) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(styleOverride = mode)) }
                 }
             }
         }
 
     fun updateSubColor(hexColor: String) =
-        applyRuntimeSetting({ it.copy(subtitleColor = hexColor) }, { it.copy(subColor = hexColor) }) {
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(color = hexColor)) },
+            { it.copy(subColor = hexColor) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleColor = hexColor) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(color = hexColor)) }
                 }
             }
         }
 
     fun updateSubPosition(position: Int) {
-        val clamped = position.coerceIn(0, 100)
-        applyRuntimeSetting({ it.copy(subtitlePosition = clamped) }, { it.copy(subPosition = clamped) }) {
+        val clamped = position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX)
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(position = clamped)) },
+            { it.copy(subPosition = clamped) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitlePosition = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(position = clamped)) }
                 }
             }
         }
     }
 
     fun updateSubBackgroundBox(enabled: Boolean) =
-        applyRuntimeSetting({ it.copy(subtitleBackgroundBox = enabled) }, { it.copy(subBackgroundBox = enabled) }) {
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(backgroundBox = enabled)) },
+            { it.copy(subBackgroundBox = enabled) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(subtitleBackgroundBox = enabled) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(backgroundBox = enabled)) }
                 }
             }
         }
 
     fun updateSecondarySubPosition(position: Int) {
-        val clamped = position.coerceIn(0, 100)
+        val clamped = position.coerceIn(SettingBounds.SUBTITLE_POSITION_MIN, SettingBounds.SUBTITLE_POSITION_MAX)
         applyRuntimeSetting(
-            { it.copy(secondarySubtitlePosition = clamped) },
+            { it.copy(subtitle = it.subtitle.copy(secondaryPosition = clamped)) },
             { it.copy(secondarySubPosition = clamped) },
         ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(secondarySubtitlePosition = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(secondaryPosition = clamped)) }
                 }
             }
         }
     }
 
     fun updateSecondarySubScale(scale: Float) {
-        val clamped = scale.coerceIn(0.5f, 1.5f)
+        val clamped = scale.coerceIn(
+            SettingBounds.SECONDARY_SUBTITLE_SCALE_MIN,
+            SettingBounds.SECONDARY_SUBTITLE_SCALE_MAX,
+        )
         applyRuntimeSetting(
-            { it.copy(secondarySubtitleScale = clamped) },
+            { it.copy(subtitle = it.subtitle.copy(secondaryScale = clamped)) },
             { it.copy(secondarySubScale = clamped) },
         ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(secondarySubtitleScale = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(secondaryScale = clamped)) }
                 }
             }
         }
@@ -1077,13 +1117,19 @@ class PlayerSessionViewModel(
     }
 
     fun updateHdrOverlayBrightness(value: Float) {
-        val clamped = value.coerceIn(0.4f, 1.0f)
-        applyRuntimeSetting({ it.copy(hdrOverlayBrightness = clamped) }, { it.copy(hdrOverlayBrightness = clamped) }) {
+        val clamped = value.coerceIn(
+            SettingBounds.HDR_OVERLAY_BRIGHTNESS_MIN,
+            SettingBounds.HDR_OVERLAY_BRIGHTNESS_MAX,
+        )
+        applyRuntimeSetting(
+            { it.copy(subtitle = it.subtitle.copy(hdrOverlayBrightness = clamped)) },
+            { it.copy(hdrOverlayBrightness = clamped) },
+        ) {
             engine.applySubtitleStyle(latestSettings.toSubtitleStyleConfig())
             viewModelScope.launch {
                 runCatching {
-                    io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider.get(appContext)
-                        .update { it.copy(hdrOverlayBrightness = clamped) }
+                    SettingsRepositoryProvider.get(appContext)
+                        .update { it.copy(subtitle = it.subtitle.copy(hdrOverlayBrightness = clamped)) }
                 }
             }
         }
@@ -1415,7 +1461,7 @@ class PlayerSessionViewModel(
         }
         val queue = _uiState.value.queue
         val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
-        if (latestSettings.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
+        if (latestSettings.playback.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
             val nextTitle = queue.items[nextIndex].title
             startAutoNextCountdown(currentLoadId, nextIndex, nextTitle)
         }
@@ -1425,7 +1471,7 @@ class PlayerSessionViewModel(
         autoNextCountdownJob?.cancel()
         autoNextCountdownJob = viewModelScope.launch {
             for (sec in AUTO_NEXT_COUNTDOWN_SECONDS downTo 1) {
-                if (activeLoadRequestId != loadId || latestSettings.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
+                if (activeLoadRequestId != loadId || latestSettings.playback.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
                     return@launch
                 }
                 _uiState.update {
@@ -1437,7 +1483,7 @@ class PlayerSessionViewModel(
                 }
                 delay(1_000L)
             }
-            if (activeLoadRequestId == loadId && latestSettings.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT) {
+            if (activeLoadRequestId == loadId && latestSettings.playback.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT) {
                 autoNextCountdownJob = null
                 _uiState.update {
                     it.copy(

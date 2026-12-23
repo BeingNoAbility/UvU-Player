@@ -1154,17 +1154,6 @@ private fun CompactPlaybackSlider(
     )
 }
 
-@Composable
-internal fun PlaybackTimeText(positionSeconds: Long, durationSeconds: Long, compact: Boolean = false) {
-    Text(
-        text = "${formatTimeMs(positionSeconds * 1000)} / ${formatTimeMs(durationSeconds * 1000)}",
-        color = UvUDesignTokens.overlay.primaryContent,
-        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-        maxLines = 1,
-        modifier = Modifier.padding(horizontal = 6.dp),
-    )
-}
-
 /** 统一横屏/TV 右侧半透明暗色抽屉宿主（非聚焦 `pointerInput` 遮罩，防 TV 焦点逃逸）。 */
 @Composable
 internal fun PlayerRightDrawerHost(
@@ -1999,7 +1988,6 @@ internal fun SubtitleColorSwatchRow(
 internal fun PlayerSettingsSheet(
     tracks: TrackList,
     currentSpeed: Float,
-    speedPresets: List<Float>,
     hwdec: String,
     audioOutput: String,
     onPickSubtitle: (() -> Unit)?,
@@ -2607,7 +2595,7 @@ internal fun PlayerSettingsSheet(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        speedPresets.chunked(4).forEachIndexed { rowIdx, rowPresets ->
+                        io.github.beingnoability.uvuplayer.domain.SettingBounds.DEFAULT_SPEED_PRESETS.chunked(4).forEachIndexed { rowIdx, rowPresets ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2997,7 +2985,7 @@ private fun titleContainsCodecBadge(title: String, badge: String): Boolean {
     return pattern.containsMatchIn(title)
 }
 
-private fun formatSpeed(speed: Float): String =
+internal fun formatSpeed(speed: Float): String =
     if (speed == 1f) "1x" else "${"%.2f".format(speed).trimEnd('0').trimEnd('.')}x"
 
 @Composable

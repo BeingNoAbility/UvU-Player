@@ -115,7 +115,6 @@ class BrowserNavigator internal constructor(
     private val updateStack: (List<BrowserCrumb>, Boolean) -> Unit,
     private val onExitRoot: () -> Unit,
 ) {
-    val currentStack: List<BrowserCrumb> get() = getStack()
     val currentPath: String get() = getStack().last().path
 
     fun push(crumb: BrowserCrumb) {
@@ -331,8 +330,8 @@ fun UnifiedMediaBrowserScreen(
     val playbackChangeVersion = playbackRepository?.changeVersion?.collectAsStateWithLifecycle()?.value ?: 0L
     val settingsRepo = remember(appContext) { SettingsRepositoryProvider.get(appContext) }
     val settingsState by settingsRepo.state.collectAsStateWithLifecycle()
-    val recordPlaybackHistory = settingsState.recordPlaybackHistory
-    val browserGridMode = settingsState.browserGridMode
+    val recordPlaybackHistory = settingsState.appearance.recordPlaybackHistory
+    val browserGridMode = settingsState.browser.gridMode
     val scrollController: BrowserScrollController = remember(browserGridMode, listState, gridState) {
         if (browserGridMode) LazyGridBrowserScrollController(gridState) else LazyListBrowserScrollController(listState)
     }
@@ -581,7 +580,9 @@ fun UnifiedMediaBrowserScreen(
                         IconButton(
                             onClick = {
                                 val nextMode = !browserGridMode
-                                scope.launch { settingsRepo.update { it.copy(browserGridMode = nextMode) } }
+                                scope.launch {
+                                    settingsRepo.update { it.copy(browser = it.browser.copy(gridMode = nextMode)) }
+                                }
                             },
                             modifier = Modifier.tvFocusHighlight(),
                         ) {

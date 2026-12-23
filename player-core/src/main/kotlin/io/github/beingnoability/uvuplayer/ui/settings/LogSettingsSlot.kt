@@ -82,7 +82,7 @@ fun LogSettingsSlot(
             if (granted) {
                 dirErrorMessage = null
                 scope.launch {
-                    repository.update { it.copy(logDirUri = uri.toString()) }
+                    repository.update { it.copy(logging = it.logging.copy(logDirUri = uri.toString())) }
                 }
             } else {
                 dirErrorMessage = context.localizedStringOrFallback(
@@ -98,29 +98,30 @@ fun LogSettingsSlot(
         }
     }
 
+    val logging = state.logging
     UvUSwitchRow(
         title = stringResource(R.string.ui_log_enable_title),
         subtitle = stringResource(R.string.ui_log_enable_subtitle),
-        checked = state.enableLogs,
-        onCheckedChange = { v -> scope.launch { repository.update { it.copy(enableLogs = v) } } },
+        checked = logging.enableLogs,
+        onCheckedChange = { v -> scope.launch { repository.update { it.copy(logging = it.logging.copy(enableLogs = v)) } } },
     )
 
-    if (state.enableLogs) {
+    if (logging.enableLogs) {
         UvUSettingDivider()
         UvUPickerRow(
             title = stringResource(R.string.ui_log_mpv_level_title),
-            valueLabel = state.logLevel,
+            valueLabel = logging.logLevel,
             onClick = { showMpvLevelPicker = true },
         )
         UvUSettingDivider()
         UvUPickerRow(
             title = stringResource(R.string.ui_log_app_level_title),
-            valueLabel = state.appLogLevel,
+            valueLabel = logging.appLogLevel,
             onClick = { showAppLevelPicker = true },
         )
         UvUSettingDivider()
         if (supportsSafTree) {
-            val dirDisplay = state.logDirUri?.let {
+            val dirDisplay = logging.logDirUri?.let {
                 runCatching { Uri.parse(it).lastPathSegment ?: it }.getOrDefault(it)
             } ?: stringResource(R.string.ui_log_dir_unset)
             UvUActionRow(
@@ -163,8 +164,8 @@ fun LogSettingsSlot(
             options = MPV_LOG_LEVEL_DESCRIPTORS.map {
                 UvUPickerOption(it.value, it.value, stringResource(it.subtitleRes))
             },
-            selectedValue = state.logLevel,
-            onSelect = { level -> scope.launch { repository.update { it.copy(logLevel = level) } } },
+            selectedValue = logging.logLevel,
+            onSelect = { level -> scope.launch { repository.update { it.copy(logging = it.logging.copy(logLevel = level)) } } },
             onDismiss = { showMpvLevelPicker = false },
             isTv = isTv,
         )
@@ -176,8 +177,8 @@ fun LogSettingsSlot(
             options = APP_LOG_LEVEL_DESCRIPTORS.map {
                 UvUPickerOption(it.value, it.value, stringResource(it.subtitleRes))
             },
-            selectedValue = state.appLogLevel,
-            onSelect = { level -> scope.launch { repository.update { it.copy(appLogLevel = level) } } },
+            selectedValue = logging.appLogLevel,
+            onSelect = { level -> scope.launch { repository.update { it.copy(logging = it.logging.copy(appLogLevel = level)) } } },
             onDismiss = { showAppLevelPicker = false },
             isTv = isTv,
         )

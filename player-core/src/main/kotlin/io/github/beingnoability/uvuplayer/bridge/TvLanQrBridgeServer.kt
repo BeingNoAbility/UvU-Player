@@ -212,14 +212,6 @@ class TvLanQrBridgeServer(
         }
     }
 
-    fun refreshInterfaces() {
-        val current = _state.value
-        val updated = interfacesOverride ?: enumerateLanIpv4Candidates()
-        val prevIp = current.activeInterface?.ipv4Address
-        val nextIdx = updated.indexOfFirst { it.ipv4Address == prevIp }.takeIf { it >= 0 } ?: 0
-        _state.value = current.copy(interfaces = updated, selectedInterfaceIndex = nextIdx)
-    }
-
     private fun acceptLoop() {
         while (!closed.get()) {
             val socket = try {

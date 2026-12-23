@@ -4,11 +4,10 @@ import io.github.beingnoability.uvuplayer.core.platform.NamespacedStorage
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.security.NamespacedSecretStorage
 import io.github.beingnoability.uvuplayer.core.security.SecretStorage
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuConfig
-import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuEngineType
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceFactory
-import io.github.beingnoability.uvuplayer.ext.danmaku.toSupportedDanmakuEngineType
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueBatch
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
@@ -17,21 +16,39 @@ import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsPersistence
 import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.SPI_VERSION
-import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.ServiceLoader
+
+/** 弹幕加粗三态策略：自动（TV 默认粗体 / 手机默认常规）、强制开启、强制关闭。 */
+enum class DanmakuBoldMode {
+    AUTO,
+    ON,
+    OFF,
+    ;
+
+    fun resolve(isTv: Boolean): Boolean = when (this) {
+        AUTO -> isTv
+        ON -> true
+        OFF -> false
+    }
+
+    companion object {
+        fun fromStored(raw: String?): DanmakuBoldMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
 
 data class DanmakuExtensionSettings(
     val featureEnabled: Boolean = true,
@@ -47,26 +64,20 @@ data class DanmakuExtensionSettings(
     val hideBottom: Boolean = false,
     val hideColored: Boolean = false,
     val mergeDuplicates: Boolean = true,
-    val bold: Boolean = false,
-    val boldExplicit: Boolean = false,
+    val boldMode: DanmakuBoldMode = DanmakuBoldMode.AUTO,
     val blockedKeywords: List<String> = emptyList(),
     val maxOnScreen: Int = 0,
-    val engineType: DanmakuEngineType = DanmakuEngineType.ATLAS,
-    val networkProxyUrl: String = "",
     val sourceOrder: List<String> = emptyList(),
     val disabledSourceIds: Set<String> = emptySet(),
 ) {
-    fun normalizedProxyUrl(): String? = normalizePluginNetworkProxyUrl(networkProxyUrl)?.takeIf { it.isNotEmpty() }
-
     fun clamped(): DanmakuExtensionSettings = copy(
-        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(0.2f, 1.0f) ?: 1.0f,
-        fontSize = fontSize.takeIf { it.isFinite() }?.coerceIn(0f, 48f) ?: 0f,
-        displayArea = displayArea.takeIf { it.isFinite() }?.coerceIn(0.25f, 1.0f) ?: 0.75f,
-        speedMultiplier = speedMultiplier.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f,
-        strokeWidth = strokeWidth.takeIf { it.isFinite() }?.coerceIn(0f, 6f) ?: 2.0f,
-        maxOnScreen = maxOnScreen.coerceIn(0, 200),
-        networkProxyUrl = normalizePluginNetworkProxyUrl(networkProxyUrl).orEmpty(),
-        blockedKeywords = blockedKeywords.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(64),
+        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.OPACITY_MIN, DanmakuBounds.OPACITY_MAX) ?: 1.0f,
+        fontSize = fontSize.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.FONT_SIZE_MIN, DanmakuBounds.FONT_SIZE_MAX) ?: 0f,
+        displayArea = displayArea.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.DISPLAY_AREA_MIN, DanmakuBounds.DISPLAY_AREA_MAX) ?: 0.75f,
+        speedMultiplier = speedMultiplier.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.SPEED_MIN, DanmakuBounds.SPEED_MAX) ?: 1.0f,
+        strokeWidth = strokeWidth.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.STROKE_MIN, DanmakuBounds.STROKE_MAX) ?: 2.0f,
+        maxOnScreen = maxOnScreen.coerceIn(DanmakuBounds.MAX_ON_SCREEN_MIN, DanmakuBounds.MAX_ON_SCREEN_MAX),
+        blockedKeywords = blockedKeywords.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(DanmakuBounds.MAX_BLOCKED_KEYWORDS),
         sourceOrder = sourceOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
         disabledSourceIds = disabledSourceIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
     )
@@ -83,17 +94,17 @@ data class DanmakuExtensionSettings(
         hideBottom = hideBottom,
         hideColored = hideColored,
         mergeDuplicates = mergeDuplicates,
-        bold = if (boldExplicit) bold else isTv,
+        bold = boldMode.resolve(isTv),
         blockedKeywords = blockedKeywords,
-        engineType = engineType,
         maxOnScreen = maxOnScreen,
     ).clamped()
 
-    fun withDanmakuConfig(config: DanmakuConfig, isTv: Boolean = false): DanmakuExtensionSettings {
+    /**
+     * 仅同步播放内样式/过滤调节至全局持久化偏好，保留 [defaultShow]（起播默认显示由主设置页独立管理）。
+     */
+    fun withDanmakuStyleConfig(config: DanmakuConfig): DanmakuExtensionSettings {
         val c = config.clamped()
-        val effectiveDefaultBold = if (boldExplicit) bold else isTv
         return copy(
-            defaultShow = c.enabled,
             opacity = c.opacity,
             fontSize = c.fontSize,
             displayArea = c.displayArea,
@@ -104,10 +115,7 @@ data class DanmakuExtensionSettings(
             hideBottom = c.hideBottom,
             hideColored = c.hideColored,
             mergeDuplicates = c.mergeDuplicates,
-            bold = c.bold,
-            boldExplicit = boldExplicit || c.bold != effectiveDefaultBold,
             blockedKeywords = c.blockedKeywords,
-            engineType = c.engineType,
             maxOnScreen = c.maxOnScreen,
         ).clamped()
     }
@@ -119,10 +127,6 @@ internal class DanmakuExtensionSettingsStore(
 ) {
     private val mutableState = MutableStateFlow(DanmakuExtensionSettings())
     val state: StateFlow<DanmakuExtensionSettings> = mutableState.asStateFlow()
-
-    val sharedProxyFlow: StateFlow<String> = state
-        .map { it.normalizedProxyUrl().orEmpty() }
-        .stateIn(scope, SharingStarted.Eagerly, "")
 
     private val mutex = Mutex()
     private val loaded = CompletableDeferred<Unit>()
@@ -167,12 +171,9 @@ internal class DanmakuExtensionSettingsStore(
         KEY_HIDE_BOTTOM to s.hideBottom.toString(),
         KEY_HIDE_COLORED to s.hideColored.toString(),
         KEY_MERGE_DUP to s.mergeDuplicates.toString(),
-        KEY_BOLD to s.bold.toString(),
-        KEY_BOLD_EXPLICIT to s.boldExplicit.toString(),
-        KEY_BLOCKED_KEYWORDS to s.blockedKeywords.joinToString(","),
+        KEY_BOLD_MODE to s.boldMode.name,
+        KEY_BLOCKED_KEYWORDS to encodeBlockedKeywords(s.blockedKeywords),
         KEY_MAX_ON_SCREEN to s.maxOnScreen.toString(),
-        KEY_ENGINE_TYPE to s.engineType.name,
-        KEY_PROXY_URL to s.networkProxyUrl,
         KEY_SOURCE_ORDER to s.sourceOrder.joinToString(","),
         KEY_DISABLED_SOURCES to s.disabledSourceIds.sorted().joinToString(","),
     )
@@ -194,13 +195,9 @@ internal class DanmakuExtensionSettingsStore(
                 hideBottom = map[KEY_HIDE_BOTTOM]?.toBooleanStrictOrNull() ?: cur.hideBottom,
                 hideColored = map[KEY_HIDE_COLORED]?.toBooleanStrictOrNull() ?: cur.hideColored,
                 mergeDuplicates = map[KEY_MERGE_DUP]?.toBooleanStrictOrNull() ?: cur.mergeDuplicates,
-                bold = map[KEY_BOLD]?.toBooleanStrictOrNull() ?: cur.bold,
-                boldExplicit = map[KEY_BOLD_EXPLICIT]?.toBooleanStrictOrNull() ?: cur.boldExplicit,
-                blockedKeywords = map[KEY_BLOCKED_KEYWORDS]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-                    ?: cur.blockedKeywords,
+                boldMode = map[KEY_BOLD_MODE]?.let(DanmakuBoldMode::fromStored) ?: cur.boldMode,
+                blockedKeywords = map[KEY_BLOCKED_KEYWORDS]?.let(::decodeBlockedKeywords) ?: cur.blockedKeywords,
                 maxOnScreen = map[KEY_MAX_ON_SCREEN]?.toIntOrNull() ?: cur.maxOnScreen,
-                engineType = map[KEY_ENGINE_TYPE]?.toSupportedDanmakuEngineType() ?: cur.engineType,
-                networkProxyUrl = map[KEY_PROXY_URL]?.let { normalizePluginNetworkProxyUrl(it) } ?: cur.networkProxyUrl,
                 sourceOrder = map[KEY_SOURCE_ORDER]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
                     ?: cur.sourceOrder,
                 disabledSourceIds = map[KEY_DISABLED_SOURCES]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
@@ -228,12 +225,9 @@ internal class DanmakuExtensionSettingsStore(
             hideBottom = bool(KEY_HIDE_BOTTOM, false),
             hideColored = bool(KEY_HIDE_COLORED, false),
             mergeDuplicates = bool(KEY_MERGE_DUP, true),
-            bold = bool(KEY_BOLD, false),
-            boldExplicit = bool(KEY_BOLD_EXPLICIT, false),
-            blockedKeywords = str(KEY_BLOCKED_KEYWORDS).split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            boldMode = DanmakuBoldMode.fromStored(str(KEY_BOLD_MODE, DanmakuBoldMode.AUTO.name)),
+            blockedKeywords = decodeBlockedKeywords(str(KEY_BLOCKED_KEYWORDS)),
             maxOnScreen = int(KEY_MAX_ON_SCREEN, 0),
-            engineType = str(KEY_ENGINE_TYPE).toSupportedDanmakuEngineType(),
-            networkProxyUrl = str(KEY_PROXY_URL),
             sourceOrder = str(KEY_SOURCE_ORDER).split(',').map { it.trim() }.filter { it.isNotEmpty() },
             disabledSourceIds = str(KEY_DISABLED_SOURCES).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
         ).clamped()
@@ -254,18 +248,34 @@ internal class DanmakuExtensionSettingsStore(
             putBoolean(KEY_HIDE_BOTTOM, s.hideBottom)
             putBoolean(KEY_HIDE_COLORED, s.hideColored)
             putBoolean(KEY_MERGE_DUP, s.mergeDuplicates)
-            putBoolean(KEY_BOLD, s.bold)
-            putBoolean(KEY_BOLD_EXPLICIT, s.boldExplicit)
-            putString(KEY_BLOCKED_KEYWORDS, s.blockedKeywords.joinToString(","))
+            putString(KEY_BOLD_MODE, s.boldMode.name)
+            putString(KEY_BLOCKED_KEYWORDS, encodeBlockedKeywords(s.blockedKeywords))
             putInt(KEY_MAX_ON_SCREEN, s.maxOnScreen)
-            putString(KEY_ENGINE_TYPE, s.engineType.name)
-            putString(KEY_PROXY_URL, s.networkProxyUrl)
             putString(KEY_SOURCE_ORDER, s.sourceOrder.joinToString(","))
             putString(KEY_DISABLED_SOURCES, s.disabledSourceIds.sorted().joinToString(","))
         }
     }
 
     companion object {
+        private val keywordJson = Json { ignoreUnknownKeys = true }
+        private val keywordListSerializer = ListSerializer(String.serializer())
+
+        internal fun encodeBlockedKeywords(keywords: List<String>): String =
+            if (keywords.isEmpty()) "" else keywordJson.encodeToString(keywordListSerializer, keywords)
+
+        internal fun decodeBlockedKeywords(raw: String): List<String> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            if (trimmed.startsWith("[")) {
+                runCatching {
+                    return keywordJson.decodeFromString(keywordListSerializer, trimmed)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                }
+            }
+            return trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        }
+
         private const val KEY_FEATURE_ENABLED = "dm_feature_enabled"
         private const val KEY_DEFAULT_SHOW = "dm_default_show"
         private const val KEY_SHOW_TOAST = "dm_show_toast"
@@ -279,12 +289,9 @@ internal class DanmakuExtensionSettingsStore(
         private const val KEY_HIDE_BOTTOM = "dm_hide_bottom"
         private const val KEY_HIDE_COLORED = "dm_hide_colored"
         private const val KEY_MERGE_DUP = "dm_merge_dup"
-        private const val KEY_BOLD = "dm_bold"
-        private const val KEY_BOLD_EXPLICIT = "dm_bold_explicit"
+        private const val KEY_BOLD_MODE = "dm_bold_mode"
         private const val KEY_BLOCKED_KEYWORDS = "dm_blocked_keywords"
         private const val KEY_MAX_ON_SCREEN = "dm_max_on_screen"
-        private const val KEY_ENGINE_TYPE = "dm_engine_type"
-        private const val KEY_PROXY_URL = "dm_proxy_url"
         private const val KEY_SOURCE_ORDER = "dm_source_order"
         private const val KEY_DISABLED_SOURCES = "dm_disabled_sources"
     }

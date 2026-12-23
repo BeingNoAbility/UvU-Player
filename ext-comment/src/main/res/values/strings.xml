@@ -3,18 +3,14 @@
     <string name="cm_ep_chip_sp" translatable="false">[SP] %1$s ▾</string>
 
     <!-- Common -->
-    <string name="cm_done">Done</string>
     <string name="cm_close">Close</string>
     <string name="cm_cancel">Cancel</string>
-    <string name="cm_save">Save</string>
     <string name="cm_search">Search</string>
     <string name="cm_retry">Retry</string>
     <string name="cm_edit">Edit</string>
     <string name="cm_expand">Expand</string>
     <string name="cm_collapse">Collapse</string>
     <string name="cm_unknown_error">Unknown error</string>
-    <string name="cm_secret_show">Show</string>
-    <string name="cm_secret_hide">Hide</string>
 
     <!-- Extension metadata & cache bucket -->
     <string name="cm_ext_display_name">Comments</string>
@@ -121,16 +117,6 @@
     <string name="cm_settings_default_badge">Default</string>
     <string name="cm_settings_set_default">Set Default</string>
     <string name="cm_settings_source_saved">Saved %1$s settings</string>
-    <string name="cm_settings_proxy_title">Optional Comment Network Proxy</string>
-    <string name="cm_settings_proxy_direct_subtitle">Direct (applies only to comment sources, not SMB/WebDAV)</string>
-    <string name="cm_settings_proxy_direct">Direct</string>
-    <string name="cm_settings_proxy_enabled">Enabled</string>
-    <string name="cm_settings_proxy_dialog_desc">Applies only to comment sources and images. Supports http://host:port or socks5://host:port (no user:pass@).</string>
-    <string name="cm_settings_proxy_dialog_label">Proxy URL</string>
-    <string name="cm_settings_proxy_dialog_placeholder">e.g. http://127.0.0.1:7890</string>
-    <string name="cm_settings_proxy_invalid">Invalid format: only credential-free http://host:port or socks5://host:port is supported</string>
-    <string name="cm_settings_proxy_cleared">Comment proxy cleared</string>
-    <string name="cm_settings_proxy_saved">Comment proxy enabled: %1$s</string>
     <string name="cm_low_confidence_summary">Low-confidence match skipped</string>
     <string name="cm_low_confidence_skipped">Skipped low-confidence match to avoid wrong comments. Pick a possible match below or search manually:</string>
 </resources>

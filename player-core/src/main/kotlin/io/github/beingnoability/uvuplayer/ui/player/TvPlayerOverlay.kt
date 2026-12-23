@@ -419,7 +419,7 @@ internal fun TvPlayerOverlay(
                     TvStatusBadge(label = stringResource(R.string.player_sleep_timer_chip, badge), accent = false)
                 }
                 if (abs(uiModel.state.rate - 1f) > 0.01f) {
-                    TvStatusBadge(label = formatSpeedLabel(uiModel.state.rate), accent = false)
+                    TvStatusBadge(label = formatSpeed(uiModel.state.rate), accent = false)
                 }
             }
         }
@@ -1047,9 +1047,6 @@ private fun TvHudCapsule(
         }
     }
 }
-
-private fun formatSpeedLabel(speed: Float): String =
-    if (speed == 1f) "1x" else "${"%.2f".format(speed).trimEnd('0').trimEnd('.')}x"
 
 /**
  * 右侧扩展抽屉容器：由外层 [PlayerGlobalOverlays] 的单层 `UvUPlayerOverlayTheme` 提供暗色语义主题，

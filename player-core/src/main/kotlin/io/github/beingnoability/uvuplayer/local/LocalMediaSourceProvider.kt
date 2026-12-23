@@ -48,7 +48,7 @@ import io.github.beingnoability.uvuplayer.ui.local.DirectLocalPathDialog
 import io.github.beingnoability.uvuplayer.ui.local.LocalBrowserScreen
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -522,9 +522,9 @@ class LocalMediaSourceProvider(
         }.filter { !it.isDirectory && isVideoFile(it.name) }
         if (rawEntries.size <= 1) return@withContext null
 
-        val settingsStore = WebDavSettingsStoreProvider.get(context.applicationContext)
-        settingsStore.awaitLoaded()
-        val sorted = WebDavFileSorter.sortInBackground(rawEntries, settingsStore.state.value.webdavSortPreset)
+        val settingsRepo = SettingsRepositoryProvider.get(context.applicationContext)
+        settingsRepo.awaitLoaded()
+        val sorted = WebDavFileSorter.sortInBackground(rawEntries, settingsRepo.state.value.browser.sortPreset)
         val currentIdx = sorted.indexOfFirst { entry ->
             if (isDirect) {
                 val targetPath = if (target.startsWith("file://", ignoreCase = true)) {

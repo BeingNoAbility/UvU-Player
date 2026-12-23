@@ -395,7 +395,6 @@ internal fun PlayerModalHost(
     state: PlayerState,
     tracks: TrackList,
     playTitle: String,
-    speedPresets: List<Float>,
     playbackEndBehavior: PlaybackEndBehavior,
     onPlaybackEndBehaviorChange: (PlaybackEndBehavior) -> Unit,
     showSettingsSheet: Boolean,
@@ -428,7 +427,6 @@ internal fun PlayerModalHost(
                 PlayerSettingsSheet(
                     tracks = tracks,
                     currentSpeed = state.rate,
-                    speedPresets = speedPresets,
                     hwdec = sessionState.currentHwdec,
                     audioOutput = sessionState.currentAudioOutput,
                     onPickSubtitle = onPickExternalSubtitle,
@@ -499,7 +497,6 @@ internal fun PlayerModalHost(
             PlayerSettingsSheet(
                 tracks = tracks,
                 currentSpeed = state.rate,
-                speedPresets = speedPresets,
                 hwdec = sessionState.currentHwdec,
                 audioOutput = sessionState.currentAudioOutput,
                 onPickSubtitle = onPickExternalSubtitle,

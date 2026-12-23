@@ -57,9 +57,9 @@ import io.github.beingnoability.uvuplayer.ui.browser.browserIndexOrderFor
 import io.github.beingnoability.uvuplayer.ui.components.UvUErrorPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvULoadingPlaceholder
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStoreProvider
 import kotlinx.coroutines.launch
 
 internal fun localPathToCrumbs(rootUri: String, rootName: String, initialPath: String?): List<BrowserCrumb> {
@@ -90,24 +90,25 @@ fun LocalBrowserScreen(
     playbackRepository: PlaybackRecordRepository? = null,
     initialUri: String,
     initialPath: String? = null,
-    settingsStore: WebDavSettingsStore = WebDavSettingsStoreProvider.get(LocalContext.current.applicationContext),
+    settingsRepository: SettingsRepository = SettingsRepositoryProvider.get(LocalContext.current.applicationContext),
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
-    val settings by settingsStore.state.collectAsStateWithLifecycle()
+    val settingsState by settingsRepository.state.collectAsStateWithLifecycle()
+    val browser = settingsState.browser
     var showSortPicker by remember { mutableStateOf(false) }
     var selectedDir by remember(initialUri) { mutableStateOf<LocalDirectory?>(null) }
     var dirLoading by remember(initialUri) { mutableStateOf(true) }
     var dirError by remember(initialUri) { mutableStateOf<String?>(null) }
     var dirRetryTrigger by remember(initialUri) { mutableIntStateOf(0) }
 
-    LaunchedEffect(repository, settingsStore, initialUri, dirRetryTrigger) {
+    LaunchedEffect(repository, settingsRepository, initialUri, dirRetryTrigger) {
         dirLoading = true
         dirError = null
         try {
-            settingsStore.awaitLoaded()
+            settingsRepository.awaitLoaded()
             runSuspendCatching { repository.loadAll() }.fold(
                 onSuccess = { loaded ->
                     val found = loaded.firstOrNull { it.uri == initialUri }
@@ -134,11 +135,11 @@ fun LocalBrowserScreen(
             dir.uri.startsWith("file://", ignoreCase = true) || dir.uri.startsWith("/")
         }
         val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
-        val adapter = remember(dir, isDirectPath, settings, normalizedInitialPath, context) {
+        val adapter = remember(dir, isDirectPath, browser, normalizedInitialPath, context) {
             object : MediaBrowserAdapter {
                 override val saveKey: String = "local:${dir.uri}:${normalizedInitialPath.orEmpty()}"
-                override val sortKey: Any = settings.webdavSortPreset
-                override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
+                override val sortKey: Any = browser.sortPreset
+                override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(browser.sortPreset)
                 override val initialStack: List<BrowserCrumb> =
                     localPathToCrumbs(dir.uri, dir.name, normalizedInitialPath)
                 override val emptyTitle: String
@@ -166,7 +167,7 @@ fun LocalBrowserScreen(
                 override fun mediaKeyFor(entry: MediaEntry): String = MediaKeys.local(entry.path)
 
                 override suspend fun transformEntries(rawEntries: List<MediaEntry>): List<MediaEntry> =
-                    WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
+                    WebDavFileSorter.sortInBackground(rawEntries, browser.sortPreset)
 
                 override fun formatLoadError(error: Throwable): String =
                     error.message ?: context.localizedStringOrFallback(
@@ -232,9 +233,11 @@ fun LocalBrowserScreen(
         )
         if (showSortPicker) {
             BrowserSortPresetPicker(
-                selectedPreset = settings.webdavSortPreset,
+                selectedPreset = browser.sortPreset,
                 onSelect = { preset ->
-                    scope.launch { settingsStore.update { it.copy(webdavSortPreset = preset) } }
+                    scope.launch {
+                        settingsRepository.update { it.copy(browser = it.browser.copy(sortPreset = preset)) }
+                    }
                 },
                 onDismiss = { showSortPicker = false },
                 isTv = isTv,

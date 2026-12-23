@@ -8,6 +8,7 @@ import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.player.TrackInfo
 import io.github.beingnoability.uvuplayer.core.player.TrackType
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
+import io.github.beingnoability.uvuplayer.domain.SubtitlePrefs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -50,7 +51,7 @@ class TrackAndSubtitlePhase3Test {
 
     @Test
     fun `仅含英文内封字幕时仍允许自动挂载同目录中文外挂字幕`() {
-        val settings = PlayerSessionSettings(autoLoadSiblingSubtitle = true)
+        val settings = PlayerSessionSettings(subtitle = SubtitlePrefs(autoLoadSiblingSubtitle = true))
         val englishOnly = listOf(
             TrackInfo(id = 1, type = TrackType.SUBTITLE, title = "English", lang = "eng", selected = true),
         )

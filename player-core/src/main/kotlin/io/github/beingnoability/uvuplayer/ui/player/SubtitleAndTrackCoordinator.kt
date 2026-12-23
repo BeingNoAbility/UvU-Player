@@ -74,8 +74,8 @@ internal fun shouldAutoLoadSiblingSubtitle(
     embeddedSubtitles: List<TrackInfo>,
     settings: PlayerSessionSettings,
 ): Boolean {
-    if (!settings.autoLoadSiblingSubtitle) return false
-    val pattern = settings.defaultSubtitleTrackPattern.trim()
+    if (!settings.subtitle.autoLoadSiblingSubtitle) return false
+    val pattern = settings.subtitle.defaultTrackPattern.trim()
     if (pattern.isEmpty()) return embeddedSubtitles.isEmpty()
     // 已有命中首选正则的非 forced 内封字幕时不再重复挂载同目录外挂字幕；
     // 若内封仅有英文字幕等非首选语言，仍自动扫描并挂载同目录中文 .ass/.srt/.sup。
@@ -155,7 +155,7 @@ internal class SubtitleAndTrackCoordinator(
         autoAudioAlreadyApplied: Boolean = false,
         autoSubtitleAlreadyApplied: Boolean = false,
     ): Pair<Int?, Int?> {
-        val audioPattern = settings.defaultAudioTrackPattern.trim()
+        val audioPattern = settings.playback.defaultAudioTrackPattern.trim()
         val selectedAudioId = if (!userPickedAudio &&
             !autoAudioAlreadyApplied &&
             audioPattern.isNotEmpty() &&
@@ -167,13 +167,13 @@ internal class SubtitleAndTrackCoordinator(
         } else {
             null
         }
-        val subPattern = settings.defaultSubtitleTrackPattern.trim()
+        val subPattern = settings.subtitle.defaultTrackPattern.trim()
         val selectedSubId = if (!userPickedSubtitle &&
             !autoSubtitleAlreadyApplied &&
             subPattern.isNotEmpty() &&
             trackList.subtitle.isNotEmpty()
         ) {
-            val preferSc = settings.subtitleLanguagePreference.equals("sc", ignoreCase = true) ||
+            val preferSc = settings.subtitle.languagePreference.equals("sc", ignoreCase = true) ||
                 subPattern == DEFAULT_SUBTITLE_TRACK_PATTERN
             pickPreferredSubtitleTrack(trackList.subtitle, subPattern, preferSc)
                 ?.takeIf { !it.selected }
@@ -220,20 +220,9 @@ internal class SubtitleAndTrackCoordinator(
         engine: PlaybackEngine,
     ) {
         if (engine.needsInit()) return
-        if (previous.subtitleFont != effective.subtitleFont ||
-            previous.subtitleFontDir != effective.subtitleFontDir ||
-            previous.subtitleScale != effective.subtitleScale ||
-            previous.subtitleColor != effective.subtitleColor ||
-            previous.subtitleBorderSize != effective.subtitleBorderSize ||
-            previous.subtitleBold != effective.subtitleBold ||
-            previous.subtitleStyleOverride != effective.subtitleStyleOverride ||
-            previous.subtitlePosition != effective.subtitlePosition ||
-            previous.subtitleBackgroundBox != effective.subtitleBackgroundBox ||
-            previous.secondarySubtitlePosition != effective.secondarySubtitlePosition ||
-            previous.secondarySubtitleScale != effective.secondarySubtitleScale ||
-            previous.hdrOverlayBrightness != effective.hdrOverlayBrightness
-        ) {
-            engine.applySubtitleStyle(effective.toSubtitleStyleConfig())
+        val nextConfig = effective.toSubtitleStyleConfig()
+        if (previous.toSubtitleStyleConfig() != nextConfig) {
+            engine.applySubtitleStyle(nextConfig)
         }
     }
 
@@ -244,7 +233,7 @@ internal class SubtitleAndTrackCoordinator(
         isRequestActive: () -> Boolean,
         engine: PlaybackEngine,
     ) {
-        if (!settings.autoLoadSiblingSubtitle) return
+        if (!settings.subtitle.autoLoadSiblingSubtitle) return
         awaitMediaMetadataReady(
             stateFlow = engine.state,
             mediaInfoFlow = engine.mediaInfo,
@@ -259,7 +248,7 @@ internal class SubtitleAndTrackCoordinator(
                     mediaKey = prepared.mediaKey,
                     contentUri = prepared.contentUri,
                     videoTitle = prepared.playTitle,
-                    preference = settings.subtitleLanguagePreference,
+                    preference = settings.subtitle.languagePreference,
                     providerId = prepared.providerId,
                 )
             }.getOrDefault(emptyList())

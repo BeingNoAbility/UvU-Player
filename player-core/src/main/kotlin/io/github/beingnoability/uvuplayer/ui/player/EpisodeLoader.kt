@@ -24,7 +24,6 @@ import io.github.beingnoability.uvuplayer.core.media3.ProbedContainerKind
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
-import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
@@ -39,10 +38,11 @@ import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
 import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
-import io.github.beingnoability.uvuplayer.domain.DEFAULT_AUDIO_TRACK_PATTERN
-import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
-import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.domain.LoggingPrefs
+import io.github.beingnoability.uvuplayer.domain.PlaybackPrefs
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
+import io.github.beingnoability.uvuplayer.domain.SubtitlePrefs
 import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
@@ -107,91 +107,65 @@ data class PlayerLaunchRequest(
 }
 
 data class PlayerSessionSettings(
-    val enginePreference: EnginePreference = EnginePreference.AUTO,
-    val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
-    val audioVolumeBoostPercent: Int = 100,
-    val nightAudioDrc: Boolean = false,
-    val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
-    val hwdec: String = "auto-copy",
-    val audioOutput: String = "audiotrack",
-    val cacheSize: Int = 64,
-    val cacheSecs: Int = 20,
-    val logLevel: String = "info",
-    val enableLogs: Boolean = false,
-    val subtitleFont: String = "",
-    val subtitleFontDir: String? = null,
-    val subtitleScale: Float = 1.0f,
-    val subtitleColor: String = "#FFFFFFFF",
-    val subtitleBorderSize: Float = 2.0f,
-    val subtitleBold: Boolean = false,
-    val subtitleStyleOverride: String = "no",
-    val subtitlePosition: Int = 100,
-    val subtitleBackgroundBox: Boolean = false,
-    val secondarySubtitlePosition: Int = 0,
-    val secondarySubtitleScale: Float = 0.85f,
-    val hdrOverlayBrightness: Float = 0.72f,
-    val extensionOverlayAboveSubtitles: Boolean = true,
-    val defaultSubtitleTrackPattern: String = DEFAULT_SUBTITLE_TRACK_PATTERN,
-    val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,
-    val autoLoadSiblingSubtitle: Boolean = true,
-    val subtitleLanguagePreference: String = "sc",
-    val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    val playback: PlaybackPrefs = PlaybackPrefs(),
+    val subtitle: SubtitlePrefs = SubtitlePrefs(),
+    val logging: LoggingPrefs = LoggingPrefs(),
     val recordPlaybackHistory: Boolean = true,
 ) {
-    fun toSubtitleStyleConfig(): SubtitleStyleConfig = SubtitleStyleConfig(
-        font = subtitleFont,
-        fontDir = subtitleFontDir,
-        scale = subtitleScale,
-        color = subtitleColor,
-        borderSize = subtitleBorderSize,
-        bold = subtitleBold,
-        styleOverride = subtitleStyleOverride,
-        hdrBrightness = hdrOverlayBrightness,
-        position = subtitlePosition,
-        backgroundBox = subtitleBackgroundBox,
-        secondaryPosition = secondarySubtitlePosition,
-        secondaryScale = secondarySubtitleScale,
-    )
+    fun toSubtitleStyleConfig(): SubtitleStyleConfig = subtitle.toSubtitleStyleConfig()
 
     /** 将全局设置更新合并到当前会话设置中，保留会话内临时覆盖项直到对应全局项真正变更。 */
     fun mergeGlobalUpdate(
         previousGlobal: PlayerSessionSettings?,
         incoming: PlayerSessionSettings,
-    ): PlayerSessionSettings = if (previousGlobal == null) {
-        incoming
-    } else {
-        incoming.copy(
-            hwdec = if (incoming.hwdec != previousGlobal.hwdec) incoming.hwdec else hwdec,
-            audioOutput = if (incoming.audioOutput != previousGlobal.audioOutput) incoming.audioOutput else audioOutput,
-            audioVolumeBoostPercent = if (incoming.audioVolumeBoostPercent != previousGlobal.audioVolumeBoostPercent) {
-                incoming.audioVolumeBoostPercent
-            } else {
-                audioVolumeBoostPercent
-            },
-            nightAudioDrc = if (incoming.nightAudioDrc != previousGlobal.nightAudioDrc) {
-                incoming.nightAudioDrc
-            } else {
-                nightAudioDrc
-            },
-            subtitleScale = if (incoming.subtitleScale != previousGlobal.subtitleScale) incoming.subtitleScale else subtitleScale,
-            subtitleColor = if (incoming.subtitleColor != previousGlobal.subtitleColor) incoming.subtitleColor else subtitleColor,
-            subtitleBorderSize = if (incoming.subtitleBorderSize != previousGlobal.subtitleBorderSize) incoming.subtitleBorderSize else subtitleBorderSize,
-            subtitleBold = if (incoming.subtitleBold != previousGlobal.subtitleBold) incoming.subtitleBold else subtitleBold,
-            subtitleStyleOverride = if (incoming.subtitleStyleOverride != previousGlobal.subtitleStyleOverride) incoming.subtitleStyleOverride else subtitleStyleOverride,
-            subtitlePosition = if (incoming.subtitlePosition != previousGlobal.subtitlePosition) incoming.subtitlePosition else subtitlePosition,
-            subtitleBackgroundBox = if (incoming.subtitleBackgroundBox != previousGlobal.subtitleBackgroundBox) incoming.subtitleBackgroundBox else subtitleBackgroundBox,
-            secondarySubtitlePosition = if (incoming.secondarySubtitlePosition != previousGlobal.secondarySubtitlePosition) {
-                incoming.secondarySubtitlePosition
-            } else {
-                secondarySubtitlePosition
-            },
-            secondarySubtitleScale = if (incoming.secondarySubtitleScale != previousGlobal.secondarySubtitleScale) {
-                incoming.secondarySubtitleScale
-            } else {
-                secondarySubtitleScale
-            },
-            hdrOverlayBrightness = if (incoming.hdrOverlayBrightness != previousGlobal.hdrOverlayBrightness) incoming.hdrOverlayBrightness else hdrOverlayBrightness,
-            extensionOverlayAboveSubtitles = if (incoming.extensionOverlayAboveSubtitles != previousGlobal.extensionOverlayAboveSubtitles) incoming.extensionOverlayAboveSubtitles else extensionOverlayAboveSubtitles,
+    ): PlayerSessionSettings {
+        if (previousGlobal == null) return incoming
+        val prevP = previousGlobal.playback
+        val incP = incoming.playback
+        val curP = playback
+        val prevS = previousGlobal.subtitle
+        val incS = incoming.subtitle
+        val curS = subtitle
+        return incoming.copy(
+            playback = incP.copy(
+                hwdec = if (incP.hwdec != prevP.hwdec) incP.hwdec else curP.hwdec,
+                audioOutput = if (incP.audioOutput != prevP.audioOutput) incP.audioOutput else curP.audioOutput,
+                audioVolumeBoostPercent = if (incP.audioVolumeBoostPercent != prevP.audioVolumeBoostPercent) {
+                    incP.audioVolumeBoostPercent
+                } else {
+                    curP.audioVolumeBoostPercent
+                },
+                nightAudioDrc = if (incP.nightAudioDrc != prevP.nightAudioDrc) incP.nightAudioDrc else curP.nightAudioDrc,
+            ),
+            subtitle = incS.copy(
+                scale = if (incS.scale != prevS.scale) incS.scale else curS.scale,
+                color = if (incS.color != prevS.color) incS.color else curS.color,
+                borderSize = if (incS.borderSize != prevS.borderSize) incS.borderSize else curS.borderSize,
+                bold = if (incS.bold != prevS.bold) incS.bold else curS.bold,
+                styleOverride = if (incS.styleOverride != prevS.styleOverride) incS.styleOverride else curS.styleOverride,
+                position = if (incS.position != prevS.position) incS.position else curS.position,
+                backgroundBox = if (incS.backgroundBox != prevS.backgroundBox) incS.backgroundBox else curS.backgroundBox,
+                secondaryPosition = if (incS.secondaryPosition != prevS.secondaryPosition) {
+                    incS.secondaryPosition
+                } else {
+                    curS.secondaryPosition
+                },
+                secondaryScale = if (incS.secondaryScale != prevS.secondaryScale) {
+                    incS.secondaryScale
+                } else {
+                    curS.secondaryScale
+                },
+                hdrOverlayBrightness = if (incS.hdrOverlayBrightness != prevS.hdrOverlayBrightness) {
+                    incS.hdrOverlayBrightness
+                } else {
+                    curS.hdrOverlayBrightness
+                },
+                extensionOverlayAboveSubtitles = if (incS.extensionOverlayAboveSubtitles != prevS.extensionOverlayAboveSubtitles) {
+                    incS.extensionOverlayAboveSubtitles
+                } else {
+                    curS.extensionOverlayAboveSubtitles
+                },
+            ),
         )
     }
 }
@@ -248,7 +222,7 @@ data class PlayerSessionUiState(
     val showSiblingSubDialog: Boolean = false,
     val siblingSubDialogForSecondary: Boolean = false,
     val showEpisodeSheet: Boolean = false,
-    val currentHwdec: String = "auto-copy",
+    val currentHwdec: String = "mediacodec",
     val currentAudioOutput: String = "audiotrack",
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
     val subScale: Float = 1.0f,
@@ -282,47 +256,51 @@ data class PlayerSessionUiState(
 ) {
     fun syncFromSettings(previous: PlayerSessionSettings, effective: PlayerSessionSettings): PlayerSessionUiState {
         val initialized = currentRequest != null
+        val prevP = previous.playback
+        val effP = effective.playback
+        val prevS = previous.subtitle
+        val effS = effective.subtitle
         return copy(
-            currentHwdec = if (!initialized || previous.hwdec != effective.hwdec) effective.hwdec else currentHwdec,
-            currentAudioOutput = if (!initialized || previous.audioOutput != effective.audioOutput) effective.audioOutput else currentAudioOutput,
-            tvRefreshRateMode = effective.tvRefreshRateMode,
-            subScale = if (!initialized || previous.subtitleScale != effective.subtitleScale) effective.subtitleScale else subScale,
-            subColor = if (!initialized || previous.subtitleColor != effective.subtitleColor) effective.subtitleColor else subColor,
-            subBorder = if (!initialized || previous.subtitleBorderSize != effective.subtitleBorderSize) effective.subtitleBorderSize else subBorder,
-            subBold = if (!initialized || previous.subtitleBold != effective.subtitleBold) effective.subtitleBold else subBold,
-            subStyleOverride = if (!initialized || previous.subtitleStyleOverride != effective.subtitleStyleOverride) {
-                effective.subtitleStyleOverride
+            currentHwdec = if (!initialized || prevP.hwdec != effP.hwdec) effP.hwdec else currentHwdec,
+            currentAudioOutput = if (!initialized || prevP.audioOutput != effP.audioOutput) effP.audioOutput else currentAudioOutput,
+            tvRefreshRateMode = effP.tvRefreshRateMode,
+            subScale = if (!initialized || prevS.scale != effS.scale) effS.scale else subScale,
+            subColor = if (!initialized || prevS.color != effS.color) effS.color else subColor,
+            subBorder = if (!initialized || prevS.borderSize != effS.borderSize) effS.borderSize else subBorder,
+            subBold = if (!initialized || prevS.bold != effS.bold) effS.bold else subBold,
+            subStyleOverride = if (!initialized || prevS.styleOverride != effS.styleOverride) {
+                effS.styleOverride
             } else {
                 subStyleOverride
             },
-            subPosition = if (!initialized || previous.subtitlePosition != effective.subtitlePosition) effective.subtitlePosition else subPosition,
-            subBackgroundBox = if (!initialized || previous.subtitleBackgroundBox != effective.subtitleBackgroundBox) {
-                effective.subtitleBackgroundBox
+            subPosition = if (!initialized || prevS.position != effS.position) effS.position else subPosition,
+            subBackgroundBox = if (!initialized || prevS.backgroundBox != effS.backgroundBox) {
+                effS.backgroundBox
             } else {
                 subBackgroundBox
             },
-            secondarySubPosition = if (!initialized || previous.secondarySubtitlePosition != effective.secondarySubtitlePosition) {
-                effective.secondarySubtitlePosition
+            secondarySubPosition = if (!initialized || prevS.secondaryPosition != effS.secondaryPosition) {
+                effS.secondaryPosition
             } else {
                 secondarySubPosition
             },
-            secondarySubScale = if (!initialized || previous.secondarySubtitleScale != effective.secondarySubtitleScale) {
-                effective.secondarySubtitleScale
+            secondarySubScale = if (!initialized || prevS.secondaryScale != effS.secondaryScale) {
+                effS.secondaryScale
             } else {
                 secondarySubScale
             },
-            hdrOverlayBrightness = effective.hdrOverlayBrightness,
-            audioVolumeBoostPercent = if (!initialized || previous.audioVolumeBoostPercent != effective.audioVolumeBoostPercent) {
-                effective.audioVolumeBoostPercent
+            hdrOverlayBrightness = effS.hdrOverlayBrightness,
+            audioVolumeBoostPercent = if (!initialized || prevP.audioVolumeBoostPercent != effP.audioVolumeBoostPercent) {
+                effP.audioVolumeBoostPercent
             } else {
                 audioVolumeBoostPercent
             },
-            nightAudioDrc = if (!initialized || previous.nightAudioDrc != effective.nightAudioDrc) {
-                effective.nightAudioDrc
+            nightAudioDrc = if (!initialized || prevP.nightAudioDrc != effP.nightAudioDrc) {
+                effP.nightAudioDrc
             } else {
                 nightAudioDrc
             },
-            extensionOverlayAboveSubtitles = effective.extensionOverlayAboveSubtitles,
+            extensionOverlayAboveSubtitles = effS.extensionOverlayAboveSubtitles,
             recordPlaybackHistory = effective.recordPlaybackHistory,
         )
     }
@@ -339,23 +317,23 @@ data class PlayerSessionUiState(
             currentRequest = request,
             queue = request.queue,
             isPreparing = true,
-            currentHwdec = settings.hwdec,
-            currentAudioOutput = settings.audioOutput,
-            tvRefreshRateMode = settings.tvRefreshRateMode,
-            subScale = settings.subtitleScale,
-            subColor = settings.subtitleColor,
-            subBorder = settings.subtitleBorderSize,
-            subBold = settings.subtitleBold,
-            subStyleOverride = settings.subtitleStyleOverride,
-            subPosition = settings.subtitlePosition,
-            subBackgroundBox = settings.subtitleBackgroundBox,
+            currentHwdec = settings.playback.hwdec,
+            currentAudioOutput = settings.playback.audioOutput,
+            tvRefreshRateMode = settings.playback.tvRefreshRateMode,
+            subScale = settings.subtitle.scale,
+            subColor = settings.subtitle.color,
+            subBorder = settings.subtitle.borderSize,
+            subBold = settings.subtitle.bold,
+            subStyleOverride = settings.subtitle.styleOverride,
+            subPosition = settings.subtitle.position,
+            subBackgroundBox = settings.subtitle.backgroundBox,
             secondarySubName = null,
-            secondarySubPosition = settings.secondarySubtitlePosition,
-            secondarySubScale = settings.secondarySubtitleScale,
-            hdrOverlayBrightness = settings.hdrOverlayBrightness,
-            audioVolumeBoostPercent = settings.audioVolumeBoostPercent,
-            nightAudioDrc = settings.nightAudioDrc,
-            extensionOverlayAboveSubtitles = settings.extensionOverlayAboveSubtitles,
+            secondarySubPosition = settings.subtitle.secondaryPosition,
+            secondarySubScale = settings.subtitle.secondaryScale,
+            hdrOverlayBrightness = settings.subtitle.hdrOverlayBrightness,
+            audioVolumeBoostPercent = settings.playback.audioVolumeBoostPercent,
+            nightAudioDrc = settings.playback.nightAudioDrc,
+            extensionOverlayAboveSubtitles = settings.subtitle.extensionOverlayAboveSubtitles,
             recordPlaybackHistory = settings.recordPlaybackHistory,
             sleepTimerMode = sleepTimerMode,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
@@ -485,7 +463,7 @@ internal class EpisodeLoader(
         engineOverride: SessionEngineOverride? = null,
     ): Result<Pair<PlaybackEngineKind, PlaybackMediaSource>> {
         pendingRuntimeFallbackProfile = null
-        val playerConfig = buildPlayerConfig(settings, prepared)
+        val playerConfig = buildRuntimePlayerConfig(settings)
         val baseSource = buildMediaSource(prepared, queue, MpvLaunchProfile.COMPAT_SW)
 
         return runSuspendCatching {
@@ -543,7 +521,8 @@ internal class EpisodeLoader(
             }
 
             // 1. 仅在 AUTO 模式下执行 <50ms 容器轻探测决定主核或兼容核；超时取消时同步 abort 底层 SMB/HTTP 阻塞读
-            val probe = if (settings.enginePreference == EnginePreference.AUTO) {
+            val enginePref = settings.playback.enginePreference
+            val probe = if (enginePref == EnginePreference.AUTO) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) { probeMediaContainer(prepared) }
                 } ?: ContainerProbeResult()
@@ -552,7 +531,7 @@ internal class EpisodeLoader(
             }
 
             val decision = PlaybackEngineRouter.decide(
-                preference = settings.enginePreference,
+                preference = enginePref,
                 probe = probe,
                 hdrCaps = platformInfo.hdrCapabilities,
                 displayName = prepared.playTitle.ifBlank { prepared.recordTitle },
@@ -563,13 +542,13 @@ internal class EpisodeLoader(
                 mpvProfile = decision.mpvProfile,
                 container = resolveDiagContainerLabel(probe.containerKind, prepared.playTitle),
                 hdr = probe.dolbyVisionProfile?.let { "dv$it" } ?: "probe",
-                reasonCode = if (settings.enginePreference == EnginePreference.AUTO) "auto" else settings.enginePreference.name.lowercase(),
+                reasonCode = if (enginePref == EnginePreference.AUTO) "auto" else enginePref.name.lowercase(),
             )
 
             // 远端有序章节 / 片段链接 MKV：通过数据源无关 SPI 钩子扫描同目录真实 .mkv/.mka 兄弟片段
             val shouldScanSiblings = decision.engineKind == PlaybackEngineKind.MPV &&
                 (probe.hasOrderedChapters || probe.hasSegmentLinking ||
-                    (settings.enginePreference == EnginePreference.MPV && isMkvMediaCandidate(prepared)))
+                    (enginePref == EnginePreference.MPV && isMkvMediaCandidate(prepared)))
             val orderedSiblings = if (shouldScanSiblings) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
@@ -616,7 +595,7 @@ internal class EpisodeLoader(
         pendingRuntimeFallbackProfile = null
         val shouldFallbackToMpv = engineOverride !is SessionEngineOverride.ForceMedia3 &&
             loadedKind == PlaybackEngineKind.MEDIA3 &&
-            settings.enginePreference == EnginePreference.AUTO &&
+            settings.playback.enginePreference == EnginePreference.AUTO &&
             (runtimeFallbackProfile != null ||
                 (readyState == PlaybackStatus.ERROR && isFallbackEligibleError(engine.state.value.error)))
 
@@ -635,7 +614,7 @@ internal class EpisodeLoader(
                     "Switched automatically to Compatibility Engine",
                 ),
             )
-            val playerConfig = buildPlayerConfig(settings, prepared)
+            val playerConfig = buildRuntimePlayerConfig(settings)
             val fallbackSiblings = if (isMkvMediaCandidate(prepared)) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) { listProviderOrderedChapterSiblings(prepared) }
@@ -1119,32 +1098,27 @@ internal class EpisodeLoader(
     }
 
     internal fun buildRuntimePlayerConfig(settings: PlayerSessionSettings): PlayerConfig = PlayerConfig(
-        hwdec = settings.hwdec,
-        audioOutput = settings.audioOutput,
-        audioPassthroughMode = settings.audioPassthroughMode,
-        cacheSize = if (platformInfo.isConstrainedMemoryDevice) settings.cacheSize.coerceAtMost(24) else settings.cacheSize,
-        cacheSecs = settings.cacheSecs,
-        enableLogs = settings.enableLogs,
-        logLevel = settings.logLevel,
-        subtitleFont = settings.subtitleFont,
-        subtitleFontDir = settings.subtitleFontDir,
-        subtitleScale = settings.subtitleScale,
-        subtitleColor = settings.subtitleColor,
-        subtitleBorderSize = settings.subtitleBorderSize,
-        subtitleBold = settings.subtitleBold,
-        subtitleStyleOverride = settings.subtitleStyleOverride,
-        subtitlePosition = settings.subtitlePosition,
-        subtitleBackgroundBox = settings.subtitleBackgroundBox,
-        secondarySubtitlePosition = settings.secondarySubtitlePosition,
-        secondarySubtitleScale = settings.secondarySubtitleScale,
-    )
-
-    private fun buildPlayerConfig(
-        settings: PlayerSessionSettings,
-        prepared: PreparedEpisodeInfo,
-    ): PlayerConfig = buildRuntimePlayerConfig(settings).copy(
-        httpHeaders = prepared.headers,
-        httpRedirectPolicy = prepared.httpRedirectPolicy,
+        hwdec = settings.playback.hwdec,
+        audioOutput = settings.playback.audioOutput,
+        audioPassthroughMode = settings.playback.audioPassthroughMode,
+        cacheSize = if (platformInfo.isConstrainedMemoryDevice) {
+            settings.playback.cacheSize.coerceAtMost(SettingBounds.CONSTRAINED_MEMORY_CACHE_MAX_MIB)
+        } else {
+            settings.playback.cacheSize
+        },
+        enableLogs = settings.logging.enableLogs,
+        logLevel = settings.logging.logLevel,
+        subtitleFont = settings.subtitle.font,
+        subtitleFontDir = settings.subtitle.fontDir,
+        subtitleScale = settings.subtitle.scale,
+        subtitleColor = settings.subtitle.color,
+        subtitleBorderSize = settings.subtitle.borderSize,
+        subtitleBold = settings.subtitle.bold,
+        subtitleStyleOverride = settings.subtitle.styleOverride,
+        subtitlePosition = settings.subtitle.position,
+        subtitleBackgroundBox = settings.subtitle.backgroundBox,
+        secondarySubtitlePosition = settings.subtitle.secondaryPosition,
+        secondarySubtitleScale = settings.subtitle.secondaryScale,
     )
 
     internal companion object {

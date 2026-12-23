@@ -346,10 +346,10 @@ class MpvPlayerEngine internal constructor(
             }
         }
 
-        val bridge = ensureLoopbackBridgeForSeq(seq) ?: return if (seq == loadSeq.get() && !releaseRequested.get()) {
-            source.url to null
+        val bridge = ensureLoopbackBridgeForSeq(seq) ?: if (seq == loadSeq.get() && !releaseRequested.get()) {
+            throw java.io.IOException("Playback loopback bridge unavailable")
         } else {
-            null
+            return null
         }
         var createdSession: PlaybackByteSession? = null
         val factory: (() -> MediaByteSource)? = when {

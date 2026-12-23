@@ -44,6 +44,9 @@ import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.domain.BrowserPrefs
+import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
@@ -56,8 +59,6 @@ import io.github.beingnoability.uvuplayer.webdav.SeasonFolderMatcher
 import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepository
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsState
-import io.github.beingnoability.uvuplayer.webdav.WebDavSettingsStore
 import io.github.beingnoability.uvuplayer.webdav.WebDavSource
 import io.github.beingnoability.uvuplayer.webdav.stripWebDavBaseMountPath
 import kotlinx.coroutines.Dispatchers
@@ -98,13 +99,14 @@ internal fun resolveWebDavSearchNavigatePath(baseUrl: String, result: WebDavSear
 fun WebDavBrowserScreen(
     onPlay: (PlayableMedia) -> Unit,
     repository: WebDavConnectionRepository,
-    settingsStore: WebDavSettingsStore,
+    settingsRepository: SettingsRepository,
     playbackRepository: PlaybackRecordRepository? = null,
     initialConnectionId: String,
     initialPath: String? = null,
     onExit: () -> Unit,
 ) {
-    val settings by settingsStore.state.collectAsStateWithLifecycle()
+    val settingsState by settingsRepository.state.collectAsStateWithLifecycle()
+    val browser = settingsState.browser
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
@@ -113,11 +115,11 @@ fun WebDavBrowserScreen(
     var connError by remember(initialConnectionId) { mutableStateOf<String?>(null) }
     var connRetryTrigger by remember(initialConnectionId) { mutableIntStateOf(0) }
 
-    LaunchedEffect(repository, settingsStore, initialConnectionId, connRetryTrigger) {
+    LaunchedEffect(repository, settingsRepository, initialConnectionId, connRetryTrigger) {
         connLoading = true
         connError = null
         try {
-            settingsStore.awaitLoaded()
+            settingsRepository.awaitLoaded()
             runSuspendCatching { repository.loadAll() }.fold(
                 onSuccess = { loaded ->
                     val found = loaded.firstOrNull { it.id == initialConnectionId }
@@ -142,9 +144,11 @@ fun WebDavBrowserScreen(
             initialPath = initialPath,
             onExit = onExit,
             onPlay = onPlay,
-            settings = settings,
+            browser = browser,
             onSelectSortPreset = { preset ->
-                scope.launch { settingsStore.update { it.copy(webdavSortPreset = preset) } }
+                scope.launch {
+                    settingsRepository.update { it.copy(browser = it.browser.copy(sortPreset = preset)) }
+                }
             },
             playbackRepository = playbackRepository,
         )
@@ -186,7 +190,7 @@ private fun WebDavFileBrowser(
     initialPath: String? = null,
     onExit: () -> Unit,
     onPlay: (PlayableMedia) -> Unit,
-    settings: WebDavSettingsState,
+    browser: BrowserPrefs,
     onSelectSortPreset: (WebDavSortPreset) -> Unit,
     playbackRepository: PlaybackRecordRepository?,
 ) {
@@ -230,13 +234,13 @@ private fun WebDavFileBrowser(
             try {
                 val foundCount = AtomicInteger(0)
                 val maxReachedFlag = AtomicBoolean(false)
-                val maxResults = WebDavSettingsStore.DEFAULT_SEARCH_MAX_RESULTS
+                val maxResults = BrowserSearchDefaults.DEFAULT_SEARCH_MAX_RESULTS
                 runSuspendCatching {
                     withContext(Dispatchers.IO) {
                         webDavSource.searchFiles(
                             keyword = kw,
                             startPath = startPath,
-                            depthLimit = settings.webdavSearchDepthLimit,
+                            depthLimit = browser.searchDepthLimit,
                             onProgress = { s, _ ->
                                 scope.launch(Dispatchers.Main) { searchedCount = s }
                             },
@@ -271,13 +275,13 @@ private fun WebDavFileBrowser(
     }
 
     val normalizedInitialPath = initialPath?.takeIf { it.isNotBlank() }
-    val adapter = remember(conn, settings, normalizedInitialPath, context) {
+    val adapter = remember(conn, browser, normalizedInitialPath, context) {
         object : MediaBrowserAdapter {
             override val saveKey: String = "webdav:${conn.id}:${normalizedInitialPath.orEmpty()}"
-            // 排序与网络加载解耦：切换 webdavSortPreset 仅变化 sortKey，零 PROPFIND 原地重排
+            // 排序与网络加载解耦：切换 sortPreset 仅变化 sortKey，零 PROPFIND 原地重排
             override val loadKey: Any = Unit
-            override val sortKey: Any = settings.webdavSortPreset
-            override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(settings.webdavSortPreset)
+            override val sortKey: Any = browser.sortPreset
+            override val indexOrder: BrowserIndexOrder = browserIndexOrderFor(browser.sortPreset)
             override val initialStack: List<BrowserCrumb> =
                 webDavPathToCrumbs(conn.name, normalizedInitialPath ?: "/", conn.baseUrl)
             override val credentialUnavailable: Boolean get() = conn.credentialUnavailable
@@ -311,7 +315,7 @@ private fun WebDavFileBrowser(
                 source.listFolder(path)
 
             override suspend fun transformEntries(rawEntries: List<MediaEntry>): List<MediaEntry> =
-                WebDavFileSorter.sortInBackground(rawEntries, settings.webdavSortPreset)
+                WebDavFileSorter.sortInBackground(rawEntries, browser.sortPreset)
 
             override fun formatLoadError(error: Throwable): String {
                 val detail = error.message ?: error.toString()
@@ -329,7 +333,7 @@ private fun WebDavFileBrowser(
                 navigator: BrowserNavigator,
             ) {
                 // 仅前进导航时自动进入季度子目录，按返回退回父目录时不再重入避免死循环
-                if (!isForwardNavigation || !settings.webdavAutoEnterSeasonFolder || entries.isEmpty()) return
+                if (!isForwardNavigation || !browser.autoEnterSeasonFolder || entries.isEmpty()) return
                 val depth = stack.size - 1
                 if (depth >= 15) return
                 val folders = entries.filter { it.isDirectory }.map { it.name }
@@ -419,7 +423,7 @@ private fun WebDavFileBrowser(
                                         val parent = resolveWebDavSearchNavigatePath(conn.baseUrl, result)
                                         val siblings = WebDavFileSorter.sortInBackground(
                                             source.listFolder(parent),
-                                            settings.webdavSortPreset,
+                                            browser.sortPreset,
                                         )
                                         source.resolvePlayMediaWithQueue(result.file, siblings)
                                     }
@@ -452,7 +456,7 @@ private fun WebDavFileBrowser(
 
     if (showSortPicker) {
         BrowserSortPresetPicker(
-            selectedPreset = settings.webdavSortPreset,
+            selectedPreset = browser.sortPreset,
             onSelect = onSelectSortPreset,
             onDismiss = { showSortPicker = false },
             isTv = isTv,

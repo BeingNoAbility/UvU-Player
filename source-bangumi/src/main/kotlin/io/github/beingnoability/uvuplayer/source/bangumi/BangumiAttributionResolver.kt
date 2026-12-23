@@ -30,7 +30,6 @@ enum class BangumiAttributionSource {
 }
 
 data class StandaloneAttributionRequest(
-    val cacheKey: String?,
     val fileName: String,
     val dandanAnimeTitle: String? = null,
     val dandanAnimeId: Long? = null,
@@ -54,20 +53,6 @@ data class StandaloneAttributionResult(
     val candidates: List<BangumiCandidate>,
     val subjectConflict: Boolean = false,
     val episodeConflict: Boolean = false,
-)
-
-@Serializable
-data class BangumiAttributionCacheEntry(
-    val subjectId: Long,
-    val animeTitle: String = "",
-    val subjectType: Int? = null,
-    val manual: Boolean = false,
-    val explicitlyEmpty: Boolean = false,
-    val updatedAt: Long,
-    val expiresAt: Long? = null,
-    val episodeId: Long? = null,
-    val episodeSort: Double? = null,
-    val episodeTitle: String? = null,
 )
 
 @Serializable
@@ -96,93 +81,10 @@ class BangumiAttributionCacheRepository(
     private val storage: SourceKeyValueStore = InMemorySourceKeyValueStore(),
     private val nowMillis: () -> Long = ::currentTimeMillis,
 ) {
-    private val key = "bangumi_attribution_cache"
     private val folderKey = "bangumi_folder_consensus_cache"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val serializer = MapSerializer(String.serializer(), BangumiAttributionCacheEntry.serializer())
     private val folderSerializer = MapSerializer(String.serializer(), FolderConsensusCacheEntry.serializer())
     private val mutex = Mutex()
-
-    suspend fun load(cacheKey: String): BangumiAttributionCacheEntry? {
-        if (cacheKey.isBlank()) return null
-        val entry = loadAll()[cacheKey] ?: return null
-        if (isCacheExpired(entry.manual, entry.updatedAt, entry.expiresAt, nowMillis())) {
-            clear(cacheKey)
-            return null
-        }
-        return entry
-    }
-
-    suspend fun save(
-        cacheKey: String,
-        subjectId: Long,
-        animeTitle: String = "",
-        manual: Boolean = false,
-        subjectType: Int? = null,
-        ttlMillis: Long? = null,
-        episodeId: Long? = null,
-        episodeSort: Double? = null,
-        episodeTitle: String? = null,
-    ) {
-        if (cacheKey.isBlank() || subjectId <= 0L) return
-        mutex.withLock {
-            val map = loadAll().toMutableMap()
-            val existing = map[cacheKey]
-            if (existing != null && existing.manual && !manual) return
-            val now = nowMillis()
-            val effectiveExpiresAt = if (manual) null else now + (ttlMillis ?: DEFAULT_AUTO_TTL_MS)
-            map[cacheKey] = BangumiAttributionCacheEntry(
-                subjectId = subjectId,
-                animeTitle = animeTitle,
-                subjectType = subjectType?.takeIf { it > 0 },
-                manual = manual,
-                updatedAt = now,
-                expiresAt = effectiveExpiresAt,
-                episodeId = episodeId?.takeIf { it > 0L },
-                episodeSort = episodeSort,
-                episodeTitle = episodeTitle?.takeIf { it.isNotBlank() },
-            )
-            val trimmed = if (map.size > MAX_ENTRIES) {
-                map.entries.sortedByDescending { it.value.updatedAt }.take(MAX_ENTRIES).associate { it.key to it.value }
-            } else {
-                map
-            }
-            storage.putString(key, json.encodeToString(serializer, trimmed))
-        }
-    }
-
-    suspend fun saveExplicitEmpty(cacheKey: String) {
-        if (cacheKey.isBlank()) return
-        mutex.withLock {
-            val map = loadAll().toMutableMap()
-            val now = nowMillis()
-            map[cacheKey] = BangumiAttributionCacheEntry(
-                subjectId = 0L,
-                animeTitle = "",
-                subjectType = null,
-                manual = true,
-                explicitlyEmpty = true,
-                updatedAt = now,
-                expiresAt = null,
-            )
-            val trimmed = if (map.size > MAX_ENTRIES) {
-                map.entries.sortedByDescending { it.value.updatedAt }.take(MAX_ENTRIES).associate { it.key to it.value }
-            } else {
-                map
-            }
-            storage.putString(key, json.encodeToString(serializer, trimmed))
-        }
-    }
-
-    suspend fun clear(cacheKey: String) {
-        if (cacheKey.isBlank()) return
-        mutex.withLock {
-            val map = loadAll().toMutableMap()
-            if (map.remove(cacheKey) != null) {
-                storage.putString(key, json.encodeToString(serializer, map))
-            }
-        }
-    }
 
     suspend fun loadFolder(folderCacheKey: String): FolderConsensusCacheEntry? {
         if (folderCacheKey.isBlank()) return null
@@ -256,14 +158,8 @@ class BangumiAttributionCacheRepository(
 
     suspend fun clearAll() {
         mutex.withLock {
-            storage.remove(key)
             storage.remove(folderKey)
         }
-    }
-
-    private suspend fun loadAll(): Map<String, BangumiAttributionCacheEntry> {
-        val raw = storage.getString(key) ?: return emptyMap()
-        return runCatching { json.decodeFromString(serializer, raw) }.getOrDefault(emptyMap())
     }
 
     private suspend fun loadAllFolders(): Map<String, FolderConsensusCacheEntry> {
@@ -272,7 +168,6 @@ class BangumiAttributionCacheRepository(
     }
 
     companion object {
-        private const val MAX_ENTRIES = 300
         private const val MAX_FOLDER_ENTRIES = 200
         const val DEFAULT_AUTO_TTL_MS = 14L * 24L * 60L * 60L * 1_000L
         const val SHORT_AUTO_TTL_MS = 24L * 60L * 60L * 1_000L
@@ -370,9 +265,6 @@ class StandaloneBangumiAttributionResolver(
                 specialIndex = specialIndex,
                 episodeDecimalHint = episodeDecimalHint,
             )
-            request.cacheKey?.let { key ->
-                cacheRepository.save(key, manualId, subject?.title.orEmpty(), manual = true, subjectType = subject?.type)
-            }
             if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(subject, signals), manual = true)) {
                 cacheRepository.saveFolder(
                     folderCacheKey = request.folderCacheKey!!,
@@ -394,59 +286,6 @@ class StandaloneBangumiAttributionResolver(
                 source = BangumiAttributionSource.MANUAL_OVERRIDE,
                 conflict = epConflict,
                 candidates = listOfNotNull(subject),
-                subjectConflict = false,
-                episodeConflict = epConflict,
-            )
-        }
-
-        val cached = request.cacheKey?.takeIf { it.isNotBlank() }?.let { cacheRepository.load(it) }
-        // Tier 1（单集用户手动显式置空）最高优先级：零网络请求直接返回空归属，绝不被外部元数据或目录共识覆盖
-        if (cached != null && cached.manual && cached.explicitlyEmpty) {
-            return StandaloneAttributionResult(
-                subjectId = null,
-                episodeId = null,
-                episodeSort = null,
-                episodeTitle = null,
-                animeTitle = null,
-                source = BangumiAttributionSource.MANUAL_EMPTY,
-                conflict = false,
-                candidates = emptyList(),
-            )
-        }
-        // Tier 1（单集用户手动缓存绑定）优先于外部插件元数据
-        if (cached != null && cached.manual && cached.subjectId > 0L) {
-            val pinnedEpId = cached.episodeId?.takeIf { it > 0L }
-            if (pinnedEpId != null) {
-                return StandaloneAttributionResult(
-                    subjectId = cached.subjectId,
-                    episodeId = pinnedEpId,
-                    episodeSort = cached.episodeSort ?: fallbackSortValue,
-                    episodeTitle = cached.episodeTitle,
-                    animeTitle = cached.animeTitle.ifBlank { request.dandanAnimeTitle },
-                    source = BangumiAttributionSource.LOCAL_CACHE,
-                    conflict = false,
-                    candidates = emptyList(),
-                )
-            }
-            val (mapped, epConflict) = resolveEpisode(
-                subjectId = cached.subjectId,
-                episodeNumber = episodeQueryNumber,
-                siblingMinEpisode = siblingMinEp,
-                budget = budget,
-                allowZero = allowZero,
-                isSpecial = isSpecial,
-                specialIndex = specialIndex,
-                episodeDecimalHint = episodeDecimalHint,
-            )
-            return StandaloneAttributionResult(
-                subjectId = cached.subjectId,
-                episodeId = mapped?.id,
-                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
-                episodeTitle = mapped?.title,
-                animeTitle = cached.animeTitle.ifBlank { request.dandanAnimeTitle },
-                source = BangumiAttributionSource.LOCAL_CACHE,
-                conflict = epConflict,
-                candidates = emptyList(),
                 subjectConflict = false,
                 episodeConflict = epConflict,
             )
@@ -482,42 +321,6 @@ class StandaloneBangumiAttributionResolver(
         }
 
         val allowedTypes = signals?.categoryHint?.primaryBangumiTypes() ?: listOf(BANGUMI_ANIME_TYPE)
-
-        // Tier 3（单集本地自动缓存，零 HTTP 严格类型一致性检查）
-        if (cached != null && cached.subjectId > 0L) {
-            val cacheKey = request.cacheKey
-            val cacheCompatible = isAutoCacheTypeCompatible(
-                cachedSubjectType = cached.subjectType,
-                allowedTypes = allowedTypes,
-                onEvict = {
-                    if (!cacheKey.isNullOrBlank()) cacheRepository.clear(cacheKey)
-                },
-            )
-            if (cacheCompatible) {
-                val (mapped, epConflict) = resolveEpisode(
-                    subjectId = cached.subjectId,
-                    episodeNumber = episodeQueryNumber,
-                    siblingMinEpisode = siblingMinEp,
-                    budget = budget,
-                    allowZero = allowZero,
-                    isSpecial = isSpecial,
-                    specialIndex = specialIndex,
-                    episodeDecimalHint = episodeDecimalHint,
-                )
-                return StandaloneAttributionResult(
-                    subjectId = cached.subjectId,
-                    episodeId = mapped?.id,
-                    episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
-                    episodeTitle = mapped?.title,
-                    animeTitle = cached.animeTitle.ifBlank { request.dandanAnimeTitle },
-                    source = BangumiAttributionSource.LOCAL_CACHE,
-                    conflict = epConflict,
-                    candidates = emptyList(),
-                    subjectConflict = false,
-                    episodeConflict = epConflict,
-                )
-            }
-        }
 
         // Tier 4（安全作用域目录共识缓存：严格护栏防异构/形态冲突/跨季溢出/错类旧缓存）
         if (!request.folderCacheKey.isNullOrBlank() && signals != null && !signals.isGenericFolder && !signals.isHeterogeneousFolder) {
@@ -557,16 +360,6 @@ class StandaloneBangumiAttributionResolver(
                     val walked = walkSequelsForEpisode(folderCached.subjectId, episodeNumber, siblingMinEp, signals.mediaFormHint, budget)
                     if (walked != null) {
                         val (walkedSubject, walkedEp) = walked
-                        request.cacheKey?.let { key ->
-                            cacheRepository.save(
-                                key,
-                                walkedSubject.subjectId,
-                                walkedSubject.title,
-                                manual = false,
-                                subjectType = walkedSubject.type,
-                                ttlMillis = computeAutoCacheTtlMillis(walkedSubject.date, conflict = false),
-                            )
-                        }
                         return StandaloneAttributionResult(
                             subjectId = walkedSubject.subjectId,
                             episodeId = walkedEp.id,
@@ -611,9 +404,6 @@ class StandaloneBangumiAttributionResolver(
                 )
                 val resolvedTitle = subject?.title ?: dandanTitle
                 val autoTtl = computeAutoCacheTtlMillis(subject?.date, conflict = epConflict)
-                request.cacheKey?.let { key ->
-                    cacheRepository.save(key, bridgedSubjectId, resolvedTitle.orEmpty(), manual = false, subjectType = subject?.type, ttlMillis = autoTtl)
-                }
                 if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(subject, signals), manual = false)) {
                     cacheRepository.saveFolder(
                         folderCacheKey = request.folderCacheKey!!,
@@ -810,9 +600,6 @@ class StandaloneBangumiAttributionResolver(
         }
         if (chosen != null && !conflict) {
             val autoTtl = computeAutoCacheTtlMillis(chosen.date, conflict = conflict || epConflict)
-            request.cacheKey?.let { key ->
-                cacheRepository.save(key, chosen.subjectId, chosen.title, manual = false, subjectType = chosen.type, ttlMillis = autoTtl)
-            }
             if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(chosen, signals), manual = false)) {
                 cacheRepository.saveFolder(
                     folderCacheKey = request.folderCacheKey!!,
@@ -841,10 +628,6 @@ class StandaloneBangumiAttributionResolver(
         )
     }
 
-    suspend fun saveManualOverride(cacheKey: String, subjectId: Long, animeTitle: String = "") {
-        cacheRepository.save(cacheKey, subjectId, animeTitle, manual = true)
-    }
-
     /** 校验非手动自动缓存条目与当前目录 `allowedTypes` 的类型一致性（零网络回填，不匹配或缺失类型立即驱逐）。 */
     private suspend fun isAutoCacheTypeCompatible(
         cachedSubjectType: Int?,
@@ -856,10 +639,6 @@ class StandaloneBangumiAttributionResolver(
         }
         onEvict()
         return false
-    }
-
-    suspend fun clearCache(cacheKey: String) {
-        cacheRepository.clear(cacheKey)
     }
 
     private suspend fun resolveEpisode(

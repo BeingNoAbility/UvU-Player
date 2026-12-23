@@ -80,10 +80,6 @@ internal class FileSourceKeyValueStore(
         withContext(Dispatchers.IO) { file.takeIf { it.isFile }?.length() ?: 0L }
     }
 
-    suspend fun exportSnapshotJson(): String = mutex.withLock {
-        json.encodeToString(mapSerializer, ensureLoadedLocked())
-    }
-
     private suspend fun ensureLoadedLocked(): MutableMap<String, String> {
         loadedCache?.let { return it }
         val map = withContext(Dispatchers.IO) {

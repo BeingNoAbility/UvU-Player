@@ -78,7 +78,7 @@ class ExtensionRuntimeStage24Test {
         val (strictPool, customPool) = ExtensionHttpTlsRuntime.inspectIsolationSnapshot()
         assertNotSame(strictPool, customPool)
         assertEquals(strictPool to customPool, AppHttpTlsRuntime.inspectIsolationSnapshot())
-        assertEquals(strictPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
+        assertEquals(strictPool, AppHttpTlsRuntime.rawStrictOkHttpClient.connectionPool)
 
         val tmpDir = createTempDirectory("uvu-tls-test-").toFile()
         val keystoreFile = File(tmpDir, "selfsigned.p12")
@@ -301,7 +301,7 @@ class ExtensionRuntimeStage24Test {
         assertNotSame(proxyClient1, proxyClient2)
         // Host direct pools remain untouched
         val (strictPool, customPool) = AppHttpTlsRuntime.inspectIsolationSnapshot()
-        assertEquals(strictPool, AppHttpTlsRuntime.rawOkHttpClient.connectionPool)
+        assertEquals(strictPool, AppHttpTlsRuntime.rawStrictOkHttpClient.connectionPool)
         assertNotSame(strictPool, customPool)
     }
 

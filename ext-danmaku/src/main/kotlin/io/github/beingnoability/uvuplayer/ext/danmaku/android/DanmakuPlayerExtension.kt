@@ -143,7 +143,7 @@ class DanmakuPlayerExtension : PlayerExtension {
                 bindingStore = DanmakuBindingStore(kv)
             }
             if (sourceRegistry == null) {
-                val reg = DanmakuSourceRegistry(services, store.sharedProxyFlow)
+                val reg = DanmakuSourceRegistry(services, services.sharedProxyUrlFlow)
                 reg.hydrateAllSourceSettings()
                 sourceRegistry = reg
             }
@@ -286,6 +286,7 @@ internal class DanmakuSessionController(
     var officialShiftSec by mutableStateOf(0.0)
         private set
     private var sessionTimeOffsetSec: Double = 0.0
+    private var sessionShowOverride: Boolean? = null
 
     private var activeSettings = settingsStore.state.value
     private var showQuickSettings by mutableStateOf(false)
@@ -369,7 +370,10 @@ internal class DanmakuSessionController(
 
     private fun applySettings(settings: DanmakuExtensionSettings) {
         activeSettings = settings
-        activeConfig = settings.toDanmakuConfig(isTv = session.isTvDevice).copy(timeOffsetSec = sessionTimeOffsetSec)
+        activeConfig = settings.toDanmakuConfig(isTv = session.isTvDevice).copy(
+            enabled = sessionShowOverride ?: settings.defaultShow,
+            timeOffsetSec = sessionTimeOffsetSec,
+        )
         if (!settings.featureEnabled) {
             activeSourceJob?.cancel()
             entries = emptyList()
@@ -1049,10 +1053,11 @@ internal class DanmakuSessionController(
 
     fun toggleOverlay() {
         if (!activeSettings.featureEnabled) return
-        val next = activeConfig.copy(enabled = !activeConfig.enabled)
+        val nextEnabled = !activeConfig.enabled
+        sessionShowOverride = nextEnabled
+        val next = activeConfig.copy(enabled = nextEnabled)
         activeConfig = next
         syncControlActions()
-        scope.launch { settingsStore.update { it.withDanmakuConfig(next, isTv = session.isTvDevice) } }
         session.showToast(
             if (next.enabled) {
                 session.context.localizedStringOrFallback(R.string.dm_toast_enabled, "Danmaku enabled")
@@ -1063,12 +1068,18 @@ internal class DanmakuSessionController(
     }
 
     fun updateConfig(next: DanmakuConfig) {
-        val clampedOffset = next.timeOffsetSec.coerceIn(-60.0, 60.0)
+        val clampedOffset = next.timeOffsetSec.coerceIn(
+            io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds.TIME_OFFSET_MIN,
+            io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds.TIME_OFFSET_MAX,
+        )
         sessionTimeOffsetSec = clampedOffset
+        if (next.enabled != activeConfig.enabled) {
+            sessionShowOverride = next.enabled
+        }
         val normalized = next.copy(timeOffsetSec = clampedOffset).clamped()
         activeConfig = normalized
         syncControlActions()
-        scope.launch { settingsStore.update { it.withDanmakuConfig(normalized, isTv = session.isTvDevice) } }
+        scope.launch { settingsStore.update { it.withDanmakuStyleConfig(normalized) } }
     }
 
     private fun manualCapableSources(): List<DanmakuSource> =
