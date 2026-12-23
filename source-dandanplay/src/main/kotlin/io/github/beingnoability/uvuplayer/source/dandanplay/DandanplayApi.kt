@@ -15,10 +15,17 @@ import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.TimeSource
 
 open class DandanplayHttpException(
     val statusCode: Int,
@@ -26,12 +33,122 @@ open class DandanplayHttpException(
     message: String = "dandanplay HTTP $statusCode",
 ) : RuntimeException(message)
 
+/** 弹弹play 单次请求协程级超时（继承 IOException 而非 CancellationException，不误杀父协程且可准确归类网络超时）。 */
+class DandanplayTimeoutException(
+    val timeoutMs: Long,
+) : IOException("dandanplay request timed out after ${timeoutMs}ms")
+
+/** 弹弹play 源连续超时/5xx 触发短熔断冷却时的快速失败异常（避免多关键词或切集连续挂死）。 */
+class DandanplayCircuitOpenException(
+    message: String = "dandanplay server temporarily unavailable",
+) : IOException(message)
+
+/** 弹弹play 按 `baseUrl` 隔离的轻量熔断与 Half-Open 单探针门控（防代理/源站宕机时连续撞墙，断网恢复自动探测自愈）。 */
+object DandanplaySourceCircuitGate {
+    enum class Permit {
+        CLOSED_ALLOW,
+        HALF_OPEN_PROBE,
+        OPEN_SKIP,
+    }
+
+    private class EndpointState(
+        var consecutiveFailures: Int = 0,
+        var strikes: Int = 0,
+        @Volatile var openUntilMs: Long = 0L,
+        var halfOpenProbeInFlight: Boolean = false,
+    )
+
+    private val mutex = Mutex()
+    private val states = ConcurrentHashMap<String, EndpointState>()
+    private val monotonicOrigin = TimeSource.Monotonic.markNow()
+    private var clock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }
+
+    private fun normalizeKey(baseUrl: String): String = baseUrl.trim().trimEnd('/').lowercase()
+
+    private fun stateForLocked(key: String): EndpointState {
+        states[key]?.let { return it }
+        if (states.size >= MAX_TRACKED_ENDPOINTS) {
+            val now = clock()
+            val expired = states.entries.firstOrNull { (_, st) -> !st.halfOpenProbeInFlight && now >= st.openUntilMs }
+            val evictKey = expired?.key ?: states.keys.firstOrNull { states[it]?.halfOpenProbeInFlight != true }
+            if (evictKey != null) states.remove(evictKey)
+        }
+        return states.computeIfAbsent(key) { EndpointState() }
+    }
+
+    suspend fun acquirePermit(baseUrl: String): Permit = mutex.withLock {
+        val key = normalizeKey(baseUrl)
+        val st = stateForLocked(key)
+        val now = clock()
+        if (st.openUntilMs == 0L) return@withLock Permit.CLOSED_ALLOW
+        if (now < st.openUntilMs) return@withLock Permit.OPEN_SKIP
+        if (st.halfOpenProbeInFlight) return@withLock Permit.OPEN_SKIP
+        st.halfOpenProbeInFlight = true
+        Permit.HALF_OPEN_PROBE
+    }
+
+    suspend fun recordSuccess(baseUrl: String, wasHalfOpenProbe: Boolean) {
+        mutex.withLock {
+            val st = stateForLocked(normalizeKey(baseUrl))
+            if (wasHalfOpenProbe) st.halfOpenProbeInFlight = false
+            st.consecutiveFailures = 0
+            st.strikes = 0
+            st.openUntilMs = 0L
+        }
+    }
+
+    suspend fun recordFailure(baseUrl: String, wasHalfOpenProbe: Boolean): Boolean = mutex.withLock {
+        val st = stateForLocked(normalizeKey(baseUrl))
+        val now = clock()
+        if (wasHalfOpenProbe) {
+            st.halfOpenProbeInFlight = false
+            openCircuitLocked(st, now)
+            return@withLock true
+        }
+        st.consecutiveFailures++
+        if (st.consecutiveFailures >= FAILURE_THRESHOLD) {
+            openCircuitLocked(st, now)
+            true
+        } else {
+            false
+        }
+    }
+
+    suspend fun releaseHalfOpenProbe(baseUrl: String) {
+        mutex.withLock {
+            states[normalizeKey(baseUrl)]?.halfOpenProbeInFlight = false
+        }
+    }
+
+    internal fun isCircuitOpenForTest(baseUrl: String): Boolean {
+        val st = states[normalizeKey(baseUrl)] ?: return false
+        return clock() < st.openUntilMs
+    }
+
+    private fun openCircuitLocked(st: EndpointState, now: Long) {
+        val cooldown = BACKOFF_SCHEDULE_MS[st.strikes.coerceAtMost(BACKOFF_SCHEDULE_MS.lastIndex)]
+        st.openUntilMs = maxOf(st.openUntilMs, now + cooldown)
+        st.strikes = (st.strikes + 1).coerceAtMost(BACKOFF_SCHEDULE_MS.lastIndex)
+        st.consecutiveFailures = 0
+    }
+
+    internal fun resetForTest(newClock: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }) {
+        clock = newClock
+        states.clear()
+    }
+
+    private const val MAX_TRACKED_ENDPOINTS = 32
+    private const val FAILURE_THRESHOLD = 2
+    val BACKOFF_SCHEDULE_MS = longArrayOf(60_000L, 120_000L)
+}
+
 class DandanplayApi(
     private val httpClient: HttpClient,
     private val appId: String = "",
     private val appSecret: String = "",
     private val baseUrl: String = OFFICIAL_BASE_URL,
     private val proxyApiKey: String? = null,
+    private val requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -71,44 +188,84 @@ class DandanplayApi(
         execute(path, baseUrl.trimEnd('/') + path, HttpMethod.Post, body)
 
     private suspend fun execute(path: String, url: String, method: HttpMethod, body: String? = null): String {
-        val maxAttempts = if (useProxy) 2 else 1
+        val permit = DandanplaySourceCircuitGate.acquirePermit(baseUrl)
+        if (permit == DandanplaySourceCircuitGate.Permit.OPEN_SKIP) {
+            throw DandanplayCircuitOpenException()
+        }
+        val wasHalfOpen = permit == DandanplaySourceCircuitGate.Permit.HALF_OPEN_PROBE
+        var probeSettled = !wasHalfOpen
+        val maxAttempts = if (useProxy && !wasHalfOpen) 2 else 1
         var attempt = 0
-        while (true) {
-            attempt++
-            var retryDelayMs: Long? = null
-            val result = httpClient.prepareRequest(url) {
-                this.method = method
-                authHeaders(path).forEach { (key, value) -> header(key, value) }
-                body?.let {
-                    contentType(ContentType.Application.Json)
-                    setBody(it)
+        val callStartMark = TimeSource.Monotonic.markNow()
+        val totalCallCapMs = if (maxAttempts > 1) requestTimeoutMs + RETRY_EXTRA_BUDGET_MS else requestTimeoutMs
+        try {
+            while (true) {
+                attempt++
+                val remainingCallMs = (totalCallCapMs - callStartMark.elapsedNow().inWholeMilliseconds).coerceAtLeast(1L)
+                val attemptTimeoutMs = minOf(requestTimeoutMs, remainingCallMs)
+                val outcome = withTimeoutOrNull(attemptTimeoutMs) {
+                    httpClient.prepareRequest(url) {
+                        this.method = method
+                        authHeaders(path).forEach { (key, value) -> header(key, value) }
+                        body?.let {
+                            contentType(ContentType.Application.Json)
+                            setBody(it)
+                        }
+                    }.execute { response ->
+                        if (response.status.value == 429 && attempt < maxAttempts) {
+                            val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                            val errorBody = readLimitedBody(response.bodyAsChannel(), ERROR_RESPONSE_LIMIT_BYTES)
+                            val bodySec = Regex(""""retryAfterSeconds"\s*:\s*(\d+)""").find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            val sec = (headerSec ?: bodySec ?: 1L).coerceIn(1L, 3L)
+                            AttemptOutcome(body = null, retryDelayMs = sec * 1_000L)
+                        } else if (!response.status.isSuccess()) {
+                            val status = response.status.value
+                            val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                            val errorBody = readLimitedBody(response.bodyAsChannel(), ERROR_RESPONSE_LIMIT_BYTES)
+                            val bodySec = if (status == 429) {
+                                Regex(""""retryAfterSeconds"\s*:\s*(\d+)""").find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            } else null
+                            throw DandanplayHttpException(
+                                statusCode = status,
+                                retryAfterSeconds = headerSec ?: bodySec,
+                                message = "dandanplay HTTP $status: ${redactErrorBody(errorBody).take(300)}",
+                            )
+                        } else {
+                            AttemptOutcome(body = readLimitedBody(response.bodyAsChannel(), JSON_RESPONSE_LIMIT_BYTES), retryDelayMs = null)
+                        }
+                    }
+                } ?: throw DandanplayTimeoutException(requestTimeoutMs)
+                if (outcome.body != null) {
+                    DandanplaySourceCircuitGate.recordSuccess(baseUrl, wasHalfOpen)
+                    probeSettled = true
+                    return outcome.body
                 }
-            }.execute { response ->
-                if (response.status.value == 429 && attempt < maxAttempts) {
-                    val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                    val errorBody = readLimitedBody(response.bodyAsChannel(), ERROR_RESPONSE_LIMIT_BYTES)
-                    val bodySec = Regex(""""retryAfterSeconds"\s*:\s*(\d+)""").find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    val sec = (headerSec ?: bodySec ?: 1L).coerceIn(1L, 3L)
-                    retryDelayMs = sec * 1_000L
-                    null
-                } else if (!response.status.isSuccess()) {
-                    val status = response.status.value
-                    val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                    val errorBody = readLimitedBody(response.bodyAsChannel(), ERROR_RESPONSE_LIMIT_BYTES)
-                    val bodySec = if (status == 429) {
-                        Regex(""""retryAfterSeconds"\s*:\s*(\d+)""").find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    } else null
-                    throw DandanplayHttpException(
-                        statusCode = status,
-                        retryAfterSeconds = headerSec ?: bodySec,
-                        message = "dandanplay HTTP $status: ${redactErrorBody(errorBody).take(300)}",
-                    )
-                } else {
-                    readLimitedBody(response.bodyAsChannel(), JSON_RESPONSE_LIMIT_BYTES)
+                delay(outcome.retryDelayMs ?: 1_000L)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (httpErr: DandanplayHttpException) {
+            if (httpErr.statusCode >= 500) {
+                DandanplaySourceCircuitGate.recordFailure(baseUrl, wasHalfOpen)
+                probeSettled = true
+            }
+            throw httpErr
+        } catch (timeoutErr: DandanplayTimeoutException) {
+            DandanplaySourceCircuitGate.recordFailure(baseUrl, wasHalfOpen)
+            probeSettled = true
+            throw timeoutErr
+        } catch (serErr: kotlinx.serialization.SerializationException) {
+            throw serErr
+        } catch (ioErr: Throwable) {
+            DandanplaySourceCircuitGate.recordFailure(baseUrl, wasHalfOpen)
+            probeSettled = true
+            throw ioErr
+        } finally {
+            if (!probeSettled) {
+                withContext(NonCancellable) {
+                    DandanplaySourceCircuitGate.releaseHalfOpenProbe(baseUrl)
                 }
             }
-            if (result != null) return result
-            delay(retryDelayMs ?: 1_000L)
         }
     }
 
@@ -158,6 +315,11 @@ class DandanplayApi(
         return json.decodeFromString(DandanplaySearchAnimeResponse.serializer(), body)
     }
 
+    private data class AttemptOutcome(
+        val body: String?,
+        val retryDelayMs: Long?,
+    )
+
     private data class CachedBangumi(
         val response: DandanplayBangumiResponse,
         val expiresAtMs: Long,
@@ -185,6 +347,8 @@ class DandanplayApi(
 
     companion object {
         const val OFFICIAL_BASE_URL = "https://api.dandanplay.net"
+        const val DEFAULT_REQUEST_TIMEOUT_MS = 10_000L
+        private const val RETRY_EXTRA_BUDGET_MS = 5_000L
         private const val JSON_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024
         private const val ERROR_RESPONSE_LIMIT_BYTES = 16 * 1024
         private const val INITIAL_RESPONSE_BUFFER_BYTES = 32 * 1024

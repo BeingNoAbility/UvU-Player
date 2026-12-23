@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to build and publish (e.g. v1.1.0)"
+        description: "Release tag to build and publish (e.g. v1.1.1)"
         required: true
-        default: "v1.1.0"
+        default: "v1.1.1"
 
 permissions:
   contents: write
@@ -221,16 +221,14 @@ jobs:
           ## UvU-Player __RELEASE_TAG__
 
           ### 中文亮点（Highlights）
-          - **竖屏全屏与媒体浏览体验升级**：竖屏视频默认占满全屏播放；新增「记录继续观看历史」独立开关与可切换的「大格子缩略图模式」（自动读取目录下 `folder.jpg` / `cover.*` / `poster.*` 等常见封面）。
-          - **弹幕与评论低置信度静默与统一代理**：低置信度自动匹配默认静默置空、减少误匹配干扰，并移除多余的自动失败弹窗；新增「全局扩展网络代理」在所有弹幕/评论源之间统一共享（同时保留各数据源独立覆写与按条件显隐的声明式配置表单）。
-          - **设置体系重整与核心播放链路加固**：统一收口全应用设置边界校验（32 位设备自动适配 24 MiB 解码缓存上限并明确提示）；修复加密备份字体恢复与导入回滚一致性、兼容核 `libmpv` 缓存/重试/色彩参数同步，以及单次播放关闭弹幕不影响全局默认开关等问题。
-          - **架构瘦身与双端实机验证**：清扫 54 项冗余开关与死代码，保留 Media3 主核 + 瘦身 `libmpv:1.1.0` 双核全格式播放、主副双字幕、WebDAV/SMB/OTG 与 9 模块零耦合插件生态；通过 64 位手机与 32 位 Android TV 双端 R8 Release 实机回归验证。
+          - **评论识别超时彻底根治（Bangumi 四层有界超时与条件熔断）**：内置网关单请求限时 `8s`、官方/自定义 JSON 接口限时 `12s`（告别继承 60s 媒体读超时）；网关超时后若内联官方回落成功立即开启渐进短熔断（`90s → 180s → 300s`），避免同次多关键词归因反复撞墙；区分边缘缓存 `/s/{id}` 与动态回源 `/q`、`/e`、`/ec` 健康度，加入 Half-Open 单探针与双死窗口 15s 单飞探测自愈；源内引入 `12s` 软预算 / `18s` 硬预算，多赛段/歧义作品拿到候选后立即吐出低置信度一键绑定芯片，绝不被外层超时丢弃。
+          - **评论面板显式超时终态与一键重试**：评论宿主外层增加 `22s` 兜底硬超时，超时/网络异常时落显式终态并提示检查网络/代理或切换线路，附带一键「重试识别」按钮，不再无限停留在「正在识别作品…」。
+          - **弹幕全链路对等升级（Dandanplay + 多源回落）**：弹弹 play API 增加 `10s` 单请求协程超时与按源地址隔离的轻量熔断器（`60s → 120s` + Half-Open 单探针）；匹配引擎引入 `12s` 软预算 / `16s` 硬预算（保留已有疑似候选、准确上报超时/429/鉴权失败而不再静默报未匹配）；弹幕宿主将匹配阶段（`20s`）与弹幕正文拉取阶段（`12s`）独立限时，防止高优源挂死阻塞多源 `FALLBACK_CHAIN` 回落或误掐断已命中弹幕下载。
 
           ### English Highlights
-          - **Portrait Fullscreen & Media Browser Enhancements**: Vertical videos default to portrait fullscreen playback; added an independent "Record Watch History" toggle and a toggleable large-grid thumbnail mode that automatically reads common folder covers (`folder.jpg`, `cover.*`, `poster.*`, etc.).
-          - **Silent Low-Confidence Matching & Unified Extension Proxy**: Low-confidence danmaku and comment auto-matches now stay cleanly unbound instead of showing noisy mismatch popups; added a shared "Global Extension Proxy" inherited by all danmaku/comment sources (with per-source overrides and conditional declarative settings dialogs).
-          - **Hardened Settings Bounds & Core Playback Fixes**: Centralized numeric/runtime bounds validation (including 32-bit 24 MiB decode cache cap awareness); fixed encrypted backup font restoration, `libmpv` compatibility-core buffering/retry/parameter handling, and session-only danmaku toggling without mutating global defaults.
-          - **Codebase Cleanup & Dual-Device Verification**: Swept 54 dead/redundant paths while preserving the dual-engine Media3 + slim `libmpv:1.1.0` pipeline, dual subtitles, WebDAV/SMB/OTG support, and 9-module zero-coupling extension SPI; verified on both 64-bit phone and 32-bit Android TV R8 Release builds.
+          - **Comment Attribution Resilience (4-Layer Bounded Timeouts & Conditional Circuit Breaker)**: Bounded Bangumi built-in gateway requests to `8s` and official/custom JSON APIs to `12s` (no longer inheriting 60s media read timeouts); conditional progressive circuit breaker (`90s → 180s → 300s`) trips immediately when inline official fallback confirms gateway degradation while avoiding locking unreachable-official users into blackholes; edge-cached `/s/{id}` hits no longer reset dynamic origin failure counts; added single-flight Half-Open probing + 15s double-dead recovery probes; and added `12s` soft / `18s` hard in-resolver budgets so multi-candidate shows surface one-tap chips without being discarded by outer timeouts.
+          - **Explicit Comment Timeout Terminal State & One-Tap Retry**: Added a `22s` host safety cap in `:ext-comment` that cleanly exits "Identifying title…" into an explicit terminal state with a clear network/proxy hint and one-tap **Retry Match** button.
+          - **Full Parity Upgrade for Danmaku (`:source-dandanplay` & `:ext-danmaku`)**: Added `10s` coroutine request timeouts and per-endpoint `60s → 120s` Half-Open circuit gating to `DandanplayApi`, `12s` soft / `16s` hard budgets + accurate timeout/429/auth error propagation in `DandanplayMatcher`, and decoupled `20s` matching / `12s` download timeouts in `DanmakuSessionController` so hanging primary sources fail through cleanly in `FALLBACK_CHAIN`.
 
           ### 下载选择指南 / Download Guide
           - **Android Phone / Modern 64-bit Android TV**: `UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk` (with Danmaku & Comments) or `pure-arm64-v8a.apk` (pure player).

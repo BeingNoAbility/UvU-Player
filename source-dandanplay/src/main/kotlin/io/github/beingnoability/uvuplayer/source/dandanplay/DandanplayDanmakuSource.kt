@@ -478,6 +478,8 @@ class DandanplayDanmakuSource(
                 401, 403 -> DanmakuSourceError.AuthFailed("HTTP ${t.statusCode}")
                 else -> DanmakuSourceError.Network("HTTP ${t.statusCode}")
             }
+            is DandanplayTimeoutException -> DanmakuSourceError.Network("Request timed out")
+            is DandanplayCircuitOpenException -> DanmakuSourceError.Network("Service temporarily unavailable")
             else -> DanmakuSourceError.Network(t.message ?: "Network error")
         }
     }

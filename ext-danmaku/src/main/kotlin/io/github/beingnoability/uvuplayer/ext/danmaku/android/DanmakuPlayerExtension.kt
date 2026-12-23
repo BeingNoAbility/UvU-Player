@@ -75,6 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -232,6 +233,8 @@ internal class DanmakuSessionController(
     private val hasDocumentPicker: () -> Boolean = { false },
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val singleSourceTimeoutMs: Long = DEFAULT_SINGLE_SOURCE_TIMEOUT_MS,
+    private val fetchTimeoutMs: Long = DEFAULT_FETCH_TIMEOUT_MS,
 ) : ExtensionSessionController {
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -357,6 +360,11 @@ internal class DanmakuSessionController(
                 }
             }
         }
+    }
+
+    internal companion object {
+        const val DEFAULT_SINGLE_SOURCE_TIMEOUT_MS = 20_000L
+        const val DEFAULT_FETCH_TIMEOUT_MS = 12_000L
     }
 
     private fun isChineseLocale(): Boolean {
@@ -499,6 +507,7 @@ internal class DanmakuSessionController(
             for (source in orderedSources) {
                 if (matchEpoch != runEpoch) return@launch
                 if (!source.isConfigured) continue
+                // 匹配阶段（20s）与弹幕正文拉取阶段（12s）分别独立限时，避免已匹配成功却在下载弹幕时被误掐断
                 val attempt = tryMatchSingleSource(source, matchCtx)
                 if (matchEpoch != runEpoch) return@launch
                 if (attempt.hit != null) {
@@ -549,24 +558,30 @@ internal class DanmakuSessionController(
         // 1. 单源单集绑定缓存（无痕态跳过读盘）
         val cached = if (session.media.persistHistory) bindingStore.loadEpisode(source.sourceId, mediaCacheKey) else null
         if (cached != null && !cached.explicitlyEmpty && cached.itemId.isNotBlank() && (cached.manual || !bag.hasStructuredIdentifiers)) {
-            val fetchedRes = runSuspendCatching { source.fetchDanmaku(cached.itemId) }.getOrElse { Result.failure(it) }
-            val items = fetchedRes.getOrNull()
-            if (!items.isNullOrEmpty()) {
-                val originKind = runCatching { MatchOriginKind.valueOf(cached.originKind) }.getOrDefault(MatchOriginKind.FOLDER_CACHE)
-                val cachedHit = DanmakuMatchHit(
-                    sourceId = source.sourceId,
-                    itemId = cached.itemId,
-                    seriesId = cached.seriesId.takeIf { it.isNotBlank() },
-                    seriesTitle = cached.seriesTitle,
-                    itemTitle = cached.itemTitle,
-                    origin = io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin(originKind),
-                )
-                return SingleSourceAttempt(hit = cachedHit, items = items)
-            } else if (fetchedRes.isFailure) {
-                val err = source.classifyError(fetchedRes.exceptionOrNull())
-                singleError = err
-                if (err is DanmakuSourceError.RateLimited || err is DanmakuSourceError.AuthFailed) {
-                    return SingleSourceAttempt(error = err)
+            val fetchedRes = withTimeoutOrNull(fetchTimeoutMs) {
+                runSuspendCatching { source.fetchDanmaku(cached.itemId) }.getOrElse { Result.failure(it) }
+            }
+            if (fetchedRes == null) {
+                singleError = DanmakuSourceError.Network("Timeout")
+            } else {
+                val items = fetchedRes.getOrNull()
+                if (!items.isNullOrEmpty()) {
+                    val originKind = runCatching { MatchOriginKind.valueOf(cached.originKind) }.getOrDefault(MatchOriginKind.FOLDER_CACHE)
+                    val cachedHit = DanmakuMatchHit(
+                        sourceId = source.sourceId,
+                        itemId = cached.itemId,
+                        seriesId = cached.seriesId.takeIf { it.isNotBlank() },
+                        seriesTitle = cached.seriesTitle,
+                        itemTitle = cached.itemTitle,
+                        origin = io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin(originKind),
+                    )
+                    return SingleSourceAttempt(hit = cachedHit, items = items)
+                } else if (fetchedRes.isFailure) {
+                    val err = source.classifyError(fetchedRes.exceptionOrNull())
+                    singleError = err
+                    if (err is DanmakuSourceError.RateLimited || err is DanmakuSourceError.AuthFailed) {
+                        return SingleSourceAttempt(error = err)
+                    }
                 }
             }
         }
@@ -575,28 +590,38 @@ internal class DanmakuSessionController(
         if (session.media.persistHistory && source.capabilities.supportsFolderPropagation && !bag.hasStructuredIdentifiers && !folderCacheKey.isNullOrBlank()) {
             val folderBinding = bindingStore.loadFolder(source.sourceId, folderCacheKey)
             if (folderBinding != null && shouldUseFolderDanmakuBinding(folderBinding, matchCtx.signals)) {
-                val folderOutcome = runSuspendCatching { source.matchFromFolderBinding(folderBinding, matchCtx) }.getOrNull()
-                val hit = folderOutcome?.hit
-                if (hit != null && !hit.ambiguous && hit.confidence != MatchConfidence.LOW) {
-                    val items = hit.preloadedItems ?: source.fetchDanmaku(hit.itemId).getOrNull()
-                    if (!items.isNullOrEmpty()) {
-                        persistAutoHit(source, hit, matchCtx)
-                        return SingleSourceAttempt(hit = hit, items = items)
-                    }
-                } else if (folderOutcome?.error != null) {
-                    singleError = folderOutcome.error
-                    if (folderOutcome.error is DanmakuSourceError.RateLimited ||
-                        folderOutcome.error is DanmakuSourceError.AuthFailed
-                    ) {
-                        return SingleSourceAttempt(error = folderOutcome.error)
+                val folderOutcome = withTimeoutOrNull(singleSourceTimeoutMs) {
+                    runSuspendCatching { source.matchFromFolderBinding(folderBinding, matchCtx) }.getOrNull()
+                }
+                if (folderOutcome == null) {
+                    singleError = DanmakuSourceError.Network("Timeout")
+                } else {
+                    val hit = folderOutcome.hit
+                    if (hit != null && !hit.ambiguous && hit.confidence != MatchConfidence.LOW) {
+                        val items = hit.preloadedItems ?: withTimeoutOrNull(fetchTimeoutMs) {
+                            runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
+                        }
+                        if (!items.isNullOrEmpty()) {
+                            persistAutoHit(source, hit, matchCtx)
+                            return SingleSourceAttempt(hit = hit, items = items)
+                        }
+                    } else if (folderOutcome.error != null) {
+                        singleError = folderOutcome.error
+                        if (folderOutcome.error is DanmakuSourceError.RateLimited ||
+                            folderOutcome.error is DanmakuSourceError.AuthFailed
+                        ) {
+                            return SingleSourceAttempt(error = folderOutcome.error)
+                        }
                     }
                 }
             }
         }
 
-        // 3. 源自动匹配
-        val autoOutcome = runSuspendCatching { source.autoMatch(matchCtx) }
-            .getOrElse { DanmakuMatchOutcome(error = source.classifyError(it)) }
+        // 3. 源自动匹配（独立 20s 硬超时，绝不阻塞 FALLBACK_CHAIN 后续三方源）
+        val autoOutcome = withTimeoutOrNull(singleSourceTimeoutMs) {
+            runSuspendCatching { source.autoMatch(matchCtx) }
+                .getOrElse { DanmakuMatchOutcome(error = source.classifyError(it)) }
+        } ?: return SingleSourceAttempt(error = DanmakuSourceError.Network("Timeout"))
         if (autoOutcome.error != null) {
             singleError = autoOutcome.error
         }
@@ -640,7 +665,9 @@ internal class DanmakuSessionController(
         val items = if (hit.preloadedItems != null) {
             hit.preloadedItems!!
         } else {
-            val fetchRes = runSuspendCatching { source.fetchDanmaku(hit.itemId) }.getOrElse { Result.failure(it) }
+            val fetchRes = withTimeoutOrNull(fetchTimeoutMs) {
+                runSuspendCatching { source.fetchDanmaku(hit.itemId) }.getOrElse { Result.failure(it) }
+            } ?: return SingleSourceAttempt(error = DanmakuSourceError.Network("Timeout"))
             if (fetchRes.isFailure) {
                 return SingleSourceAttempt(error = source.classifyError(fetchRes.exceptionOrNull()))
             }
@@ -702,12 +729,16 @@ internal class DanmakuSessionController(
             .filter { it.sourceId != LOCAL_DANMAKU_SOURCE_ID && it.isConfigured }
         for (source in sources) {
             val outcome = withContext(ioDispatcher) {
-                runSuspendCatching { source.matchFromHints(matchCtx) }.getOrNull()
+                withTimeoutOrNull(singleSourceTimeoutMs) {
+                    runSuspendCatching { source.matchFromHints(matchCtx) }.getOrNull()
+                }
             } ?: continue
             val hit = outcome.hit ?: continue
             if (outcome.lowConfidenceSkipped || hit.ambiguous || hit.confidence == MatchConfidence.LOW) continue
             val items = hit.preloadedItems ?: withContext(ioDispatcher) {
-                runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
+                withTimeoutOrNull(fetchTimeoutMs) {
+                    runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
+                }
             }
             if (!items.isNullOrEmpty() && matchEpoch == runEpoch && !isManuallyCleared) {
                 applyHitOnMain(source, hit, items, runEpoch, showToast = activeSettings.showMatchToast)

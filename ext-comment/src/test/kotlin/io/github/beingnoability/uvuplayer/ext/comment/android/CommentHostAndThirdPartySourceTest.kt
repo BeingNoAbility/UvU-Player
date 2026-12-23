@@ -677,6 +677,109 @@ class CommentHostAndThirdPartySourceTest {
     }
 
     @Test
+    fun `host attribution hard timeout transitions to explicit terminal NONE state without syncVisibility loop and retryAttribution recovers`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-cm-timeout").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val httpProvider = RealOkHttpProvider()
+        try {
+            var shouldHang = true
+            var resolveCalls = 0
+            val flakySource = object : CommentSource {
+                override val sourceId: String = "flaky_comments"
+                override val displayName = LocalizedText("Flaky", "慢源")
+                override val defaultPriority: Int = 5
+                override val capabilities = CommentSourceCapabilities()
+                override suspend fun resolveAttribution(context: CommentAttributionContext): CommentAttributionResult {
+                    resolveCalls++
+                    if (shouldHang) {
+                        kotlinx.coroutines.delay(5_000L)
+                    }
+                    return CommentAttributionResult(
+                        sourceId = sourceId,
+                        subjectId = "subj_ok",
+                        episodeId = "ep_1",
+                        episodeSort = 1.0,
+                        episodeTitle = "Ep 1",
+                        subjectTitle = "Recovered Show",
+                        origin = CommentAttributionOrigin.CATALOG_SEARCH,
+                    )
+                }
+                override suspend fun searchSubjects(keyword: String, limit: Int): List<CommentSubjectCandidate> = emptyList()
+                override suspend fun resolveEpisodes(subjectId: String, refresh: Boolean): List<io.github.beingnoability.uvuplayer.ext.comment.CommentEpisodeRef> = emptyList()
+                override suspend fun fetchComments(target: CommentTarget, sort: CommentSortOrder, cursor: String?, refresh: Boolean) = CommentPage(emptyList())
+            }
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "local:/Anime/SlowShow_01.mkv",
+                    fileName = "SlowShow_01.mkv",
+                    urlOrPath = "/Anime/SlowShow_01.mkv",
+                    sourceKind = ExtensionSourceKind.LOCAL,
+                    logicalPath = "Anime/SlowShow_01.mkv",
+                )
+                override val signalBus: SessionSignalBus = DefaultSessionSignalBus()
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = httpProvider,
+            )
+            val settingsStore = CommentExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val registry = CommentSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(flakySource))
+            val pipeline = SafeCommentImagePipeline(httpProvider)
+            val ctrl = CommentSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = CommentBindingStore(InMemorySourceKeyValueStore()),
+                sourceRegistry = registry,
+                imagePipeline = pipeline,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Default,
+                coldStartSignalWaitMs = 0L,
+                attributionTimeoutMs = 100L,
+            )
+            try {
+                val res = ctrl.ensureAttribution(waitForColdStartSignals = false)
+                assertEquals(CommentAttributionOrigin.NONE, res?.origin)
+                assertEquals(null, res?.subjectId)
+                assertTrue(ctrl.commentConfigured, "UI must exit Identifying spinner after host timeout")
+                assertTrue(ctrl.attributionTimedOut, "Timeout flag must surface retry prompt")
+                assertEquals(CommentAttributionOrigin.NONE, ctrl.attributionResult?.origin)
+                val callsAfterTimeout = resolveCalls
+
+                // Toggling portrait collapse/expand must NOT re-trigger attribution because terminal result is non-null
+                ctrl.restorePortraitCompanionCollapsed(true)
+                ctrl.restorePortraitCompanionCollapsed(false)
+                assertEquals(callsAfterTimeout, resolveCalls)
+
+                // Explicit retry recovers cleanly when source stops hanging
+                shouldHang = false
+                ctrl.retryAttribution()
+                assertFalse(ctrl.attributionTimedOut)
+                assertEquals("subj_ok", ctrl.attributionResult?.subjectId)
+                assertTrue(ctrl.commentConfigured)
+            } finally {
+                ctrl.release()
+                pipeline.close()
+            }
+        } finally {
+            httpProvider.closeAll()
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `emits canonical ext-comment projection for schema validation`() {
         val outDir = File("build/spec-parity").apply { mkdirs() }
         val defaults = CommentExtensionSettings()

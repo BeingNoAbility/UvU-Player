@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.Json
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 enum class BangumiAttributionSource {
     MANUAL_OVERRIDE,
@@ -198,14 +200,35 @@ class StandaloneBangumiAttributionResolver(
     private val catalog: BangumiCatalog,
     private val commentProvider: BangumiCommentProviderContract? = null,
     private val cacheRepository: BangumiAttributionCacheRepository = BangumiAttributionCacheRepository(),
+    private val monotonicClockMs: () -> Long = defaultMonotonicClockMs,
+    private val softTimeBudgetMs: Long = DEFAULT_SOFT_TIME_BUDGET_MS,
+    private val hardTimeBudgetMs: Long = DEFAULT_HARD_TIME_BUDGET_MS,
 ) {
-    private class HttpBudget(private val maxCalls: Int = MAX_HTTP_BUDGET) {
+    private inner class HttpBudget(private val maxCalls: Int = MAX_HTTP_BUDGET) {
+        private val startedAtMs: Long = monotonicClockMs()
         var used: Int = 0
             private set
         var rateLimited: Boolean = false
             private set
+        var bothPathsUnavailable: Boolean = false
+            private set
 
-        fun canSpend(): Boolean = !rateLimited && used < maxCalls
+        fun elapsedMs(): Long = (monotonicClockMs() - startedAtMs).coerceAtLeast(0L)
+
+        fun isSoftTimeExhausted(): Boolean = elapsedMs() >= softTimeBudgetMs
+
+        fun isHardTimeExhausted(): Boolean = elapsedMs() >= hardTimeBudgetMs
+
+        fun remainingHardBudgetMs(): Long = (hardTimeBudgetMs - elapsedMs()).coerceAtLeast(0L)
+
+        /** 将在途网络调用限制在剩余硬墙钟预算内；返回 null 表示硬预算耗尽（绝不吞外层协程取消）。 */
+        suspend fun <T> bounded(block: suspend () -> T): T? {
+            val remaining = remainingHardBudgetMs()
+            if (remaining <= 0L) return null
+            return withTimeoutOrNull(remaining) { block() }
+        }
+
+        fun canSpend(): Boolean = !rateLimited && !bothPathsUnavailable && used < maxCalls && !isHardTimeExhausted()
 
         fun spend(): Boolean {
             if (!canSpend()) return false
@@ -219,6 +242,9 @@ class StandaloneBangumiAttributionResolver(
                 (t is BangumiCommentApiException && t.statusCode == 429)
             ) {
                 rateLimited = true
+            }
+            if (t is BangumiBothPathsUnavailableException) {
+                bothPathsUnavailable = true
             }
         }
     }
@@ -460,11 +486,26 @@ class StandaloneBangumiAttributionResolver(
         val mergedById = linkedMapOf<Long, BangumiCandidate>()
         val primaryQuery = searchQueries.first()
         var bestSelection = SelectionResult(null, conflict = false)
+        var hadSuccessfulSearch = false
+        var lastSearchError: Throwable? = null
 
         for (query in searchQueries) {
+            if (mergedById.isNotEmpty() && budget.isSoftTimeExhausted()) break
             if (!budget.spend()) break
-            val res = runSourceCatching { catalog.search(query, limit = 20, types = allowedTypes) }
-            budget.markRateLimitedIfNeeded(res.exceptionOrNull())
+            val boundedOutcome = if (mergedById.isNotEmpty()) {
+                // 已有候选后的追查严格受剩余硬预算约束，防止慢请求突破宿主 22s 上限导致已拿到的候选被整包丢弃
+                budget.bounded { runSourceCatching { catalog.search(query, limit = 20, types = allowedTypes) } }
+                    ?: break
+            } else {
+                runSourceCatching { catalog.search(query, limit = 20, types = allowedTypes) }
+            }
+            val res = boundedOutcome
+            if (res.isSuccess) {
+                hadSuccessfulSearch = true
+            } else {
+                lastSearchError = res.exceptionOrNull()
+                budget.markRateLimitedIfNeeded(lastSearchError)
+            }
             val found = res.getOrDefault(emptyList())
                 .filter { it.subjectId > 0L && (it.type == null || it.type in allowedTypes) }
             for (cand in found) {
@@ -483,16 +524,25 @@ class StandaloneBangumiAttributionResolver(
                 if (probe.chosen != null && !probe.conflict && probe.topScore >= EARLY_STOP_SCORE && probe.margin >= EARLY_STOP_MARGIN) {
                     break
                 }
+                // 软墙钟预算耗尽且已收集到疑似候选：立刻停止后续关键词串行检索，避免卡死在识别中
+                if (budget.isSoftTimeExhausted()) {
+                    break
+                }
             }
         }
 
         // AUTO 目录若动画无果且非网关模式，尝试 type=6 真人剧兜底 1 次
         if (mergedById.isEmpty() && signals != null && allowedTypes == listOf(BANGUMI_ANIME_TYPE) &&
             signals.categoryHint == io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint.AUTO &&
-            catalog.supportsRelatedSubjects && budget.spend()
+            catalog.supportsRelatedSubjects && !budget.isSoftTimeExhausted() && budget.spend()
         ) {
             val realRes = runSourceCatching { catalog.search(primaryQuery, limit = 10, types = listOf(BANGUMI_REAL_TYPE)) }
-            budget.markRateLimitedIfNeeded(realRes.exceptionOrNull())
+            if (realRes.isSuccess) {
+                hadSuccessfulSearch = true
+            } else {
+                lastSearchError = realRes.exceptionOrNull()
+                budget.markRateLimitedIfNeeded(lastSearchError)
+            }
             realRes.getOrDefault(emptyList())
                 .filter { it.subjectId > 0L && it.type == BANGUMI_REAL_TYPE }
                 .forEach { mergedById.putIfAbsent(it.subjectId, it) }
@@ -508,43 +558,52 @@ class StandaloneBangumiAttributionResolver(
             }
         }
 
+        if (mergedById.isEmpty() && !hadSuccessfulSearch && lastSearchError != null) {
+            throw lastSearchError
+        }
+
         val allCandidates = mergedById.values.toList()
         var chosen = bestSelection.chosen
         var conflict = bestSelection.conflict
 
-        // Top-2 并发 /episodes 集号核验（仅当分差 < 60 且 ep >= 15）
+        // Top-2 并发 /episodes 集号核验（仅当分差 < 60 且 ep >= 15，且软预算未耗尽）
         var preloadedEpisodes: Pair<Long, List<BangumiEpisodeRef>>? = null
         if (chosen != null && commentProvider != null && episodeNumber != null && episodeNumber >= 15 &&
-            bestSelection.rankedTopTwo.size == 2 && bestSelection.margin < 60 && budget.canSpend()
+            bestSelection.rankedTopTwo.size == 2 && bestSelection.margin < 60 && !budget.isSoftTimeExhausted() && budget.canSpend()
         ) {
             val c1 = bestSelection.rankedTopTwo[0]
             val c2 = bestSelection.rankedTopTwo[1]
             if (budget.spend() && budget.spend()) {
-                val (r1, r2) = coroutineScope {
-                    val d1 = async { runSourceCatching { commentProvider.resolveEpisodes(c1.subjectId) } }
-                    val d2 = async { runSourceCatching { commentProvider.resolveEpisodes(c2.subjectId) } }
-                    d1.await() to d2.await()
+                val pair = budget.bounded {
+                    coroutineScope {
+                        val d1 = async { runSourceCatching { commentProvider.resolveEpisodes(c1.subjectId) } }
+                        val d2 = async { runSourceCatching { commentProvider.resolveEpisodes(c2.subjectId) } }
+                        d1.await() to d2.await()
+                    }
                 }
-                budget.markRateLimitedIfNeeded(r1.exceptionOrNull())
-                budget.markRateLimitedIfNeeded(r2.exceptionOrNull())
-                val eps1 = r1.getOrDefault(emptyList())
-                val eps2 = r2.getOrDefault(emptyList())
-                val m1 = resolveEpisodeFromList(eps1, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
-                val m2 = resolveEpisodeFromList(eps2, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
-                if (m1 != null && m2 == null) {
-                    chosen = c1
-                    conflict = false
-                    preloadedEpisodes = c1.subjectId to eps1
-                } else if (m2 != null && m1 == null) {
-                    chosen = c2
-                    conflict = false
-                    preloadedEpisodes = c2.subjectId to eps2
+                if (pair != null) {
+                    val (r1, r2) = pair
+                    budget.markRateLimitedIfNeeded(r1.exceptionOrNull())
+                    budget.markRateLimitedIfNeeded(r2.exceptionOrNull())
+                    val eps1 = r1.getOrDefault(emptyList())
+                    val eps2 = r2.getOrDefault(emptyList())
+                    val m1 = resolveEpisodeFromList(eps1, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
+                    val m2 = resolveEpisodeFromList(eps2, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
+                    if (m1 != null && m2 == null) {
+                        chosen = c1
+                        conflict = false
+                        preloadedEpisodes = c1.subjectId to eps1
+                    } else if (m2 != null && m1 == null) {
+                        chosen = c2
+                        conflict = false
+                        preloadedEpisodes = c2.subjectId to eps2
+                    }
                 }
             }
         }
 
         // 场景 A：季号 > 1 仍落回 S1 时沿 /v0/subjects/{id}/subjects 续集游走
-        if (chosen != null && catalog.supportsRelatedSubjects && targetSeason != null && targetSeason > 1) {
+        if (chosen != null && catalog.supportsRelatedSubjects && targetSeason != null && targetSeason > 1 && !budget.isSoftTimeExhausted()) {
             val chosenSeason = extractCandidateSeason(chosen) ?: 1
             if (chosenSeason < targetSeason) {
                 val hops = (targetSeason - chosenSeason).coerceAtMost(MAX_SEQUEL_HOPS)
@@ -583,7 +642,7 @@ class StandaloneBangumiAttributionResolver(
         }
 
         // 场景 B：集号溢出当前季条目时沿 /v0/subjects/{id}/subjects 续集游走并核验 /episodes
-        if (chosen != null && !conflict && mapped == null && episodeNumber != null && episodeNumber > 1 && !isSpecial && episodeDecimalHint == null && catalog.supportsRelatedSubjects) {
+        if (chosen != null && !conflict && mapped == null && episodeNumber != null && episodeNumber > 1 && !isSpecial && episodeDecimalHint == null && catalog.supportsRelatedSubjects && !budget.isSoftTimeExhausted()) {
             val walked = walkSequelsForEpisode(chosen.subjectId, episodeNumber, siblingMinEp, signals?.mediaFormHint ?: MediaFormHint.UNKNOWN, budget)
             if (walked != null) {
                 chosen = walked.first
@@ -653,7 +712,8 @@ class StandaloneBangumiAttributionResolver(
     ): Pair<BangumiEpisodeRef?, Boolean> {
         if (commentProvider == null) return null to false
         if (!budget.spend()) return null to false
-        val res = runSourceCatching { commentProvider.resolveEpisodes(subjectId) }
+        val res = budget.bounded { runSourceCatching { commentProvider.resolveEpisodes(subjectId) } }
+            ?: return null to false
         budget.markRateLimitedIfNeeded(res.exceptionOrNull())
         val episodes = res.getOrNull().orEmpty()
         return resolveEpisodeFromList(
@@ -831,11 +891,15 @@ class StandaloneBangumiAttributionResolver(
     }
 
     companion object {
+        private val monotonicOrigin = TimeSource.Monotonic.markNow()
+        private val defaultMonotonicClockMs: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }
         private const val BANGUMI_ANIME_TYPE = 2
         private const val BANGUMI_REAL_TYPE = 6
         private const val MAX_HTTP_BUDGET = 8
         private const val MAX_SEARCH_QUERIES = 3
         private const val MAX_SEQUEL_HOPS = 4
+        const val DEFAULT_SOFT_TIME_BUDGET_MS = 12_000L
+        const val DEFAULT_HARD_TIME_BUDGET_MS = 18_000L
         private const val EARLY_STOP_SCORE = 130
         private const val EARLY_STOP_MARGIN = 40
 

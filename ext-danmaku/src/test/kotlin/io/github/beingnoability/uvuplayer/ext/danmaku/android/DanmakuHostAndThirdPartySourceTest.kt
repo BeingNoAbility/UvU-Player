@@ -493,6 +493,89 @@ class DanmakuHostAndThirdPartySourceTest {
     }
 
     @Test
+    fun `per-source hard timeout unblocks FALLBACK_CHAIN so hanging primary source falls through to healthy secondary source`() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("uvu-ext-dm-timeout").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val hangingPrimary = object : DanmakuSource {
+                override val sourceId: String = "hanging_primary"
+                override val displayName = LocalizedText("Hanging Primary", "卡死主源")
+                override val defaultPriority: Int = 5
+                override val capabilities = DanmakuSourceCapabilities()
+                override suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome {
+                    kotlinx.coroutines.delay(5_000L)
+                    return DanmakuMatchOutcome()
+                }
+                override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> = Result.success(emptyList())
+            }
+            val healthyFallback = FakeThirdPartyDanmakuSource(
+                sourceId = "healthy_fallback",
+                defaultPriority = 20,
+                autoMatchItemId = "ep_fallback",
+                itemsById = mapOf(
+                    "ep_fallback" to listOf(DanmakuItem(1.0, DanmakuMode.SCROLL, 0xFFFFFF, "fallback-ok", "healthy_fallback")),
+                ),
+            )
+            val fakeSession = object : ExtensionPlayerSession {
+                override val context: Context = fakeContext()
+                override val media: MediaPlaybackContext = MediaPlaybackContext(
+                    mediaKey = "local:/Anime/HangShow_01.mkv",
+                    fileName = "HangShow_01.mkv",
+                    urlOrPath = "/Anime/HangShow_01.mkv",
+                    sourceKind = ExtensionSourceKind.LOCAL,
+                    logicalPath = "Anime/HangShow_01.mkv",
+                )
+                override val signalBus: SessionSignalBus = DefaultSessionSignalBus()
+                override val positionMs: StateFlow<Long> = MutableStateFlow(0L)
+                override val playbackState: StateFlow<PlaybackStatusSnapshot> = MutableStateFlow(PlaybackStatusSnapshot())
+                override val seekEvents: Flow<Long> = MutableSharedFlow()
+                override val isTvDevice: Boolean = false
+                override fun seekTo(targetPositionMs: Long) {}
+                override fun showToast(message: String) {}
+                override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {}
+            }
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = DummyHttpProvider,
+            )
+            val settingsStore = DanmakuExtensionSettingsStore(services.storage, scope)
+            settingsStore.ensureLoaded()
+            val registry = DanmakuSourceRegistry(
+                services,
+                services.sharedProxyUrlFlow,
+                extraSources = listOf(hangingPrimary, healthyFallback),
+            )
+            val ctrl = DanmakuSessionController(
+                session = fakeSession,
+                settingsStore = settingsStore,
+                bindingStore = DanmakuBindingStore(InMemorySourceKeyValueStore()),
+                sourceRegistry = registry,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Default,
+                singleSourceTimeoutMs = 120L,
+            )
+            try {
+                // Wait for async ioDispatcher fallback chain to finish within 2s (far below hangingPrimary's 5s delay)
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (ctrl.entries.isEmpty() && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(20L)
+                }
+                assertEquals(1, ctrl.entries.size, "Healthy secondary source must load after primary source times out")
+                assertEquals("fallback-ok", ctrl.entries.single().text)
+                assertEquals("healthy_fallback", ctrl.activeSourceId)
+            } finally {
+                ctrl.release()
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `emits canonical ext-danmaku projection for schema validation`() {
         val outDir = File("build/spec-parity").apply { mkdirs() }
         val defaults = DanmakuExtensionSettings()

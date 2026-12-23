@@ -9,8 +9,10 @@ import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
 import io.github.beingnoability.uvuplayer.ext.identity.SafeRegex
 import io.github.beingnoability.uvuplayer.ext.runtime.runSourceCatching
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 enum class DandanplayMatchMethod {
     BANGUMI_DATABASE,
@@ -115,6 +117,9 @@ fun parseDandanplayMatchOrder(names: List<String>): List<DandanplayMatchMethod> 
 class DandanplayMatcher(
     private val api: DandanplayApi,
     private val sourceProvider: DandanplayCommentFetcher = DandanplayCommentFetcher(api),
+    private val monotonicClockMs: () -> Long = defaultMonotonicClockMs,
+    private val softTimeBudgetMs: Long = DEFAULT_SOFT_TIME_BUDGET_MS,
+    private val hardTimeBudgetMs: Long = DEFAULT_HARD_TIME_BUDGET_MS,
 ) {
     suspend fun match(
         fileName: String,
@@ -131,23 +136,43 @@ class DandanplayMatcher(
         seriesTitleHint: String? = null,
         signals: MediaIdentitySignals? = null,
     ): DandanplayMatchResult? {
-        matchByPriority(
-            fileName = fileName,
-            urlOrPath = urlOrPath,
-            config = config,
-            hashProvider = hashProvider,
-            databaseTmdbId = databaseTmdbId,
-            seasonHint = seasonHint,
-            episodeHint = episodeHint,
-            episodeOrdinalHint = episodeOrdinalHint,
-            bangumiEpisodeOffset = bangumiEpisodeOffset,
-            preferHash = preferHash,
-            databaseBangumiSubjectId = databaseBangumiSubjectId,
-            seriesTitleHint = seriesTitleHint,
-            signals = signals,
-        )?.let { return it }
+        val startedAtMs = monotonicClockMs()
+        var priorityFailure: Throwable? = null
+        val priorityResult = runSourceCatching {
+            matchByPriority(
+                fileName = fileName,
+                urlOrPath = urlOrPath,
+                config = config,
+                hashProvider = hashProvider,
+                databaseTmdbId = databaseTmdbId,
+                seasonHint = seasonHint,
+                episodeHint = episodeHint,
+                episodeOrdinalHint = episodeOrdinalHint,
+                bangumiEpisodeOffset = bangumiEpisodeOffset,
+                preferHash = preferHash,
+                databaseBangumiSubjectId = databaseBangumiSubjectId,
+                seriesTitleHint = seriesTitleHint,
+                signals = signals,
+                budgetStartMs = startedAtMs,
+                onFailure = { err -> priorityFailure = err },
+            )
+        }.onFailure { err ->
+            priorityFailure = err
+        }.getOrNull()
+        if (priorityResult != null) return priorityResult
 
-        if (preferHash) return null
+        val fatalPriorityErr = priorityFailure?.takeIf(::isPropagatableNetworkError)
+        if (preferHash) {
+            if (fatalPriorityErr != null) throw fatalPriorityErr
+            return null
+        }
+        if ((monotonicClockMs() - startedAtMs).coerceAtLeast(0L) >= hardTimeBudgetMs ||
+            fatalPriorityErr is DandanplayCircuitOpenException ||
+            (fatalPriorityErr is DandanplayHttpException && (fatalPriorityErr.statusCode == 429 || fatalPriorityErr.statusCode == 401 || fatalPriorityErr.statusCode == 403))
+        ) {
+            if (fatalPriorityErr != null) throw fatalPriorityErr
+            return null
+        }
         return matchByFileName(
             fileName = fileName,
             seasonHint = seasonHint,
@@ -156,6 +181,7 @@ class DandanplayMatcher(
             bangumiEpisodeOffset = bangumiEpisodeOffset,
             seriesTitleHint = seriesTitleHint,
             signals = signals,
+            budgetStartMs = startedAtMs,
         )
     }
 
@@ -173,20 +199,58 @@ class DandanplayMatcher(
         databaseBangumiSubjectId: Long? = null,
         seriesTitleHint: String? = null,
         signals: MediaIdentitySignals? = null,
+        budgetStartMs: Long = monotonicClockMs(),
+        onFailure: ((Throwable) -> Unit)? = null,
     ): DandanplayMatchResult? {
         val season = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
         val effEp = episodeHint ?: signals?.episodeHint
         val isSpecial = signals?.isSpecial == true
         val specialIndex = signals?.specialIndex
         val epDecimal = signals?.episodeDecimalHint
-        if (preferHash) {
-            return hashProvider?.let { provider ->
-                provider()?.let { (size, hash) ->
-                    sourceProvider.match(fileName, hash, size, signals, season, effEp)
+        fun isBudgetExhausted(): Boolean = (monotonicClockMs() - budgetStartMs).coerceAtLeast(0L) >= hardTimeBudgetMs
+        suspend fun runHashStep(): DandanplayMatchResult? {
+            val provider = hashProvider ?: return null
+            val (size, hash) = provider() ?: return null
+            val res = runSourceCatching { api.match(fileName, hash, size) }
+            if (res.isFailure) {
+                res.exceptionOrNull()?.let { onFailure?.invoke(it) }
+                return null
+            }
+            val resp = res.getOrThrow()
+            if (resp.isMatched) {
+                return resp.matches.firstOrNull()?.let {
+                    DandanplayMatchResult(
+                        episodeId = it.episodeId,
+                        animeId = it.animeId,
+                        animeTitle = it.animeTitle,
+                        episodeTitle = it.episodeTitle,
+                        shift = it.shift,
+                        matchMethod = DandanplayMatchMethod.HASH,
+                    )
                 }
             }
+            if (resp.matches.isEmpty()) return null
+            val chosen = disambiguateDandanMatches(
+                matches = resp.matches,
+                fileName = fileName,
+                signals = signals,
+                seasonHint = season,
+                episodeHint = effEp,
+            ) ?: return null
+            return DandanplayMatchResult(
+                episodeId = chosen.episodeId,
+                animeId = chosen.animeId,
+                animeTitle = chosen.animeTitle,
+                episodeTitle = chosen.episodeTitle,
+                shift = chosen.shift,
+                matchMethod = DandanplayMatchMethod.FILENAME_SEARCH,
+            )
+        }
+        if (preferHash) {
+            return runHashStep()
         }
         for (method in config.matchOrder) {
+            if (isBudgetExhausted()) break
             when (method) {
                 DandanplayMatchMethod.BANGUMI_DATABASE -> {
                     databaseBangumiSubjectId?.takeIf { it > 0L }?.let { subjectId ->
@@ -201,6 +265,8 @@ class DandanplayMatcher(
                             isSpecial = isSpecial,
                             specialIndex = specialIndex,
                             episodeDecimalHint = epDecimal,
+                            budgetStartMs = budgetStartMs,
+                            onFailure = onFailure,
                         )?.let { return it }
                     }
                 }
@@ -217,9 +283,10 @@ class DandanplayMatcher(
                             isSpecial = isSpecial,
                             specialIndex = specialIndex,
                             episodeDecimalHint = epDecimal,
+                            onFailure = onFailure,
                         )?.let { return it }
                     }
-                    if (DandanplayMatchMethod.BANGUMI_DATABASE !in config.matchOrder) {
+                    if (!isBudgetExhausted() && DandanplayMatchMethod.BANGUMI_DATABASE !in config.matchOrder) {
                         databaseBangumiSubjectId?.takeIf { it > 0L }?.let { subjectId ->
                             matchByBangumiSubject(
                                 subjectId = subjectId,
@@ -232,6 +299,8 @@ class DandanplayMatcher(
                                 isSpecial = isSpecial,
                                 specialIndex = specialIndex,
                                 episodeDecimalHint = epDecimal,
+                                budgetStartMs = budgetStartMs,
+                                onFailure = onFailure,
                             )?.let { return it }
                         }
                     }
@@ -251,15 +320,12 @@ class DandanplayMatcher(
                             isSpecial = isSpecial,
                             specialIndex = specialIndex,
                             episodeDecimalHint = epDecimal,
+                            onFailure = onFailure,
                         )?.let { return it }
                     }
                 }
                 DandanplayMatchMethod.HASH -> {
-                    if (hashProvider != null) {
-                        hashProvider()?.let { (size, hash) ->
-                            sourceProvider.match(fileName, hash, size, signals, season, effEp)?.let { return it }
-                        }
-                    }
+                    runHashStep()?.let { return it }
                 }
                 else -> Unit
             }
@@ -278,6 +344,7 @@ class DandanplayMatcher(
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
         episodeDecimalHint: Double? = null,
+        onFailure: ((Throwable) -> Unit)? = null,
     ): DandanplayMatchResult? = runSourceCatching {
         val search = api.searchEpisodesByTmdb(tmdbId)
         val anime = selectAnimeForSeason(search.animes, season)
@@ -320,7 +387,7 @@ class DandanplayMatcher(
             shift = 0,
             matchMethod = matchMethod,
         )
-    }.getOrNull()
+    }.onFailure { err -> onFailure?.invoke(err) }.getOrNull()
 
     private suspend fun locateEpisodeInSeriesCoveringCandidate(
         animes: List<DandanplayAnime>,
@@ -361,20 +428,18 @@ class DandanplayMatcher(
         subjectId: Long,
         keywords: List<String>,
         seasonHint: Int? = null,
+        budgetStartMs: Long = monotonicClockMs(),
+        onFailure: ((Throwable) -> Unit)? = null,
     ): Long? = runSourceCatching {
         if (subjectId <= 0L) return@runSourceCatching null
         val candidates = linkedMapOf<Long, DandanplayAnimeSummary>()
-        keywords.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(MAX_BANGUMI_SEARCH_KEYWORDS)
-            .forEach { keyword ->
-                api.searchAnime(keyword).animes
-                    .asSequence()
-                    .filter { it.animeId > 0L }
-                    .forEach { anime -> candidates.putIfAbsent(anime.animeId, anime) }
-            }
+        for (keyword in keywords.asSequence().map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_BANGUMI_SEARCH_KEYWORDS)) {
+            if ((monotonicClockMs() - budgetStartMs).coerceAtLeast(0L) >= hardTimeBudgetMs) break
+            api.searchAnime(keyword).animes
+                .asSequence()
+                .filter { it.animeId > 0L }
+                .forEach { anime -> candidates.putIfAbsent(anime.animeId, anime) }
+        }
         if (candidates.isEmpty()) return@runSourceCatching null
         val bridged = candidates.values.filter { it.bangumiId?.toLongOrNull() == subjectId }
         if (bridged.size == 1) return@runSourceCatching bridged.single().animeId
@@ -382,7 +447,7 @@ class DandanplayMatcher(
             DandanplayAnime(animeId = anime.animeId, animeTitle = anime.animeTitle, type = anime.type)
         }
         selectAnimeForSeason(forArbitration, seasonHint)?.animeId
-    }.getOrNull()
+    }.onFailure { err -> onFailure?.invoke(err) }.getOrNull()
 
     suspend fun matchByBangumiSubject(
         subjectId: Long,
@@ -395,6 +460,8 @@ class DandanplayMatcher(
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
         episodeDecimalHint: Double? = null,
+        budgetStartMs: Long = monotonicClockMs(),
+        onFailure: ((Throwable) -> Unit)? = null,
     ): DandanplayMatchResult? = runSourceCatching {
         if (subjectId <= 0L) return@runSourceCatching null
         val titleKeywords = seriesTitleHint?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -411,6 +478,8 @@ class DandanplayMatcher(
             subjectId = subjectId,
             keywords = keywords,
             seasonHint = season,
+            budgetStartMs = budgetStartMs,
+            onFailure = onFailure,
         ) ?: return@runSourceCatching null
         matchByAnimeId(
             animeId = animeId,
@@ -423,7 +492,7 @@ class DandanplayMatcher(
             specialIndex = specialIndex,
             episodeDecimalHint = episodeDecimalHint,
         )
-    }.getOrNull()
+    }.onFailure { err -> onFailure?.invoke(err) }.getOrNull()
 
     suspend fun matchByAnimeId(
         animeId: Long,
@@ -436,6 +505,7 @@ class DandanplayMatcher(
         isSpecial: Boolean = false,
         specialIndex: Int? = null,
         episodeDecimalHint: Double? = null,
+        onFailure: ((Throwable) -> Unit)? = null,
     ): DandanplayMatchResult? = runSourceCatching {
         if (animeId <= 0L) return@runSourceCatching null
         val bangumi = api.bangumi(animeId).bangumi ?: return@runSourceCatching null
@@ -460,7 +530,7 @@ class DandanplayMatcher(
             shift = 0,
             matchMethod = matchMethod,
         )
-    }.getOrNull()
+    }.onFailure { err -> onFailure?.invoke(err) }.getOrNull()
 
     suspend fun matchByFileName(
         fileName: String,
@@ -470,7 +540,8 @@ class DandanplayMatcher(
         bangumiEpisodeOffset: Long = 0L,
         seriesTitleHint: String? = null,
         signals: MediaIdentitySignals? = null,
-    ): DandanplayMatchResult? = runSourceCatching {
+        budgetStartMs: Long = monotonicClockMs(),
+    ): DandanplayMatchResult? {
         val keywords = buildList {
             seriesTitleHint?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
                 add(raw)
@@ -482,7 +553,7 @@ class DandanplayMatcher(
             .filter { it.isNotEmpty() && !isNoiseFileNameQuery(it) }
             .distinct()
             .take(4)
-        if (keywords.isEmpty()) return@runSourceCatching null
+        if (keywords.isEmpty()) return null
         val effectiveSeason = seasonHint ?: signals?.seasonHint ?: EpisodeNumberExtractor.extractSeason(fileName)
         val effectiveEpisode = episodeHint ?: signals?.episodeHint
         val siblingMinEp = signals?.siblingMinEpisode
@@ -490,8 +561,33 @@ class DandanplayMatcher(
         val specialIndex = signals?.specialIndex
         val epDecimal = signals?.episodeDecimalHint
         var fallbackCandidates: List<DandanplayAnimeSummary> = emptyList()
+        var hadSuccess = false
+        var lastError: Throwable? = null
+        fun elapsedMs(): Long = (monotonicClockMs() - budgetStartMs).coerceAtLeast(0L)
         for (keyword in keywords) {
-            val search = api.searchAnime(keyword)
+            if (fallbackCandidates.isNotEmpty() && elapsedMs() >= softTimeBudgetMs) break
+            val remainingHardMs = (hardTimeBudgetMs - elapsedMs()).coerceAtLeast(0L)
+            if (remainingHardMs <= 0L) break
+            val searchRes = if (fallbackCandidates.isNotEmpty()) {
+                withTimeoutOrNull(remainingHardMs) {
+                    runSourceCatching { api.searchAnime(keyword) }
+                } ?: break
+            } else {
+                runSourceCatching { api.searchAnime(keyword) }
+            }
+            if (searchRes.isFailure) {
+                val err = searchRes.exceptionOrNull()
+                lastError = err
+                if (err is DandanplayCircuitOpenException ||
+                    (err is DandanplayHttpException && (err.statusCode == 429 || err.statusCode == 401 || err.statusCode == 403))
+                ) {
+                    break
+                }
+                if (elapsedMs() >= softTimeBudgetMs) break
+                continue
+            }
+            hadSuccess = true
+            val search = searchRes.getOrThrow()
             val selection = selectAnimeForFileNameSearchDetailed(
                 animes = search.animes,
                 seasonHint = effectiveSeason,
@@ -503,23 +599,32 @@ class DandanplayMatcher(
             if (fallbackCandidates.isEmpty() && selection.candidateAnimes.isNotEmpty()) {
                 fallbackCandidates = selection.candidateAnimes
             }
-            // 低置信/歧义关键词不提前短路，也不发无用 api.bangumi 请求，继续尝试后续候选关键词
+            // 低置信/歧义关键词不提前短路，也不发无用 api.bangumi 请求；但若软墙钟预算已耗尽，立刻吐出候选避免超长卡顿
             if (selection.ambiguous) {
+                if (elapsedMs() >= softTimeBudgetMs) break
                 continue
             }
             val anime = selection.anime
-            val ep = locateEpisode(
-                animeId = anime.animeId,
-                fileName = fileName,
-                episodeHint = effectiveEpisode,
-                episodeOrdinalHint = episodeOrdinalHint,
-                bangumiEpisodeOffset = bangumiEpisodeOffset,
-                siblingMinEpisode = siblingMinEp,
-                isSpecial = isSpecial,
-                specialIndex = specialIndex,
-                episodeDecimalHint = epDecimal,
-            ) ?: continue
-            return@runSourceCatching DandanplayMatchResult(
+            val epRes = runSourceCatching {
+                locateEpisode(
+                    animeId = anime.animeId,
+                    fileName = fileName,
+                    episodeHint = effectiveEpisode,
+                    episodeOrdinalHint = episodeOrdinalHint,
+                    bangumiEpisodeOffset = bangumiEpisodeOffset,
+                    siblingMinEpisode = siblingMinEp,
+                    isSpecial = isSpecial,
+                    specialIndex = specialIndex,
+                    episodeDecimalHint = epDecimal,
+                )
+            }
+            if (epRes.isFailure) {
+                lastError = epRes.exceptionOrNull()
+                if (elapsedMs() >= softTimeBudgetMs) break
+                continue
+            }
+            val ep = epRes.getOrNull() ?: continue
+            return DandanplayMatchResult(
                 episodeId = ep.episodeId,
                 animeId = anime.animeId,
                 animeTitle = anime.animeTitle,
@@ -532,7 +637,7 @@ class DandanplayMatcher(
         }
         if (fallbackCandidates.isNotEmpty()) {
             val first = fallbackCandidates.first()
-            return@runSourceCatching DandanplayMatchResult(
+            return DandanplayMatchResult(
                 episodeId = 0L,
                 animeId = first.animeId,
                 animeTitle = first.animeTitle,
@@ -543,8 +648,16 @@ class DandanplayMatcher(
                 candidateAnimes = fallbackCandidates,
             )
         }
-        null
-    }.getOrNull()
+        if (!hadSuccess && lastError != null && isPropagatableNetworkError(lastError)) {
+            throw lastError
+        }
+        return null
+    }
+
+    private fun isPropagatableNetworkError(err: Throwable): Boolean =
+        err is DandanplayTimeoutException ||
+            err is DandanplayCircuitOpenException ||
+            (err is DandanplayHttpException && (err.statusCode == 429 || err.statusCode == 401 || err.statusCode == 403))
 
     private suspend fun locateEpisode(
         animeId: Long,
@@ -696,6 +809,10 @@ class DandanplayMatcher(
     }.getOrNull()
 
     companion object {
+        private val monotonicOrigin = TimeSource.Monotonic.markNow()
+        private val defaultMonotonicClockMs: () -> Long = { monotonicOrigin.elapsedNow().inWholeMilliseconds }
+        const val DEFAULT_SOFT_TIME_BUDGET_MS = 12_000L
+        const val DEFAULT_HARD_TIME_BUDGET_MS = 16_000L
         const val TMDB_PATTERN_MAX_LENGTH = 64
         private const val TMDB_INPUT_MAX_LENGTH = 256
         private const val MAX_BANGUMI_SEARCH_KEYWORDS = 3

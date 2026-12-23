@@ -874,6 +874,7 @@ internal fun EpisodeCommentPanel(
     attributionSummary: String? = null,
     isManuallyCleared: Boolean = false,
     isLowConfidence: Boolean = false,
+    attributionTimedOut: Boolean = false,
     suggestedCandidates: List<io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate> = emptyList(),
     onSelectSuggestedCandidate: ((io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate) -> Unit)? = null,
     isDrawer: Boolean = false,
@@ -882,6 +883,7 @@ internal fun EpisodeCommentPanel(
     onChangeSubject: (() -> Unit)? = null,
     onClearMatch: (() -> Unit)? = null,
     onResetAutoMatch: (() -> Unit)? = null,
+    onRetryAttribution: (() -> Unit)? = null,
     onSelectRemoteEpisode: ((CommentEpisodeRef) -> Unit)? = null,
     onCloseDrawer: (() -> Unit)? = null,
 ) {
@@ -1174,6 +1176,7 @@ internal fun EpisodeCommentPanel(
                                                     isManuallyCleared -> stringResource(R.string.cm_cleared_body)
                                                     isLowConfidence && inlineCandidates.isNotEmpty() ->
                                                         stringResource(R.string.cm_low_confidence_skipped)
+                                                    attributionTimedOut -> stringResource(R.string.cm_attribution_timeout_body)
                                                     else -> stringResource(R.string.cm_no_subject_linked, sourceDisplayName)
                                                 },
                                                 style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
@@ -1200,6 +1203,11 @@ internal fun EpisodeCommentPanel(
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                                 modifier = Modifier.focusGroup(),
                                             ) {
+                                                if (attributionTimedOut && !isManuallyCleared && onRetryAttribution != null) {
+                                                    FilledTonalButton(onClick = onRetryAttribution, modifier = Modifier.tvFocusHighlight()) {
+                                                        Text(stringResource(R.string.cm_retry_identify_action))
+                                                    }
+                                                }
                                                 onChangeSubject?.let { onChange ->
                                                     FilledTonalButton(onClick = onChange, modifier = Modifier.tvFocusHighlight()) {
                                                         Text(stringResource(R.string.cm_search_and_bind))

@@ -119,4 +119,6 @@
     <string name="cm_settings_source_saved">Saved %1$s settings</string>
     <string name="cm_low_confidence_summary">Low-confidence match skipped</string>
     <string name="cm_low_confidence_skipped">Skipped low-confidence match to avoid wrong comments. Pick a possible match below or search manually:</string>
+    <string name="cm_attribution_timeout_body">Title lookup timed out or the network is unreachable. Check your network/proxy or server line and retry, or bind manually.</string>
+    <string name="cm_retry_identify_action">Retry Match</string>
 </resources>

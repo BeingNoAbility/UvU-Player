@@ -1,0 +1,360 @@
+package io.github.beingnoability.uvuplayer.source.bangumi
+
+import com.sun.net.httpserver.HttpServer
+import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class BangumiFailoverAndTimeoutTest {
+
+    @BeforeTest
+    fun resetBefore() {
+        BangumiGatewayRequestGate.resetForTest()
+    }
+
+    @AfterTest
+    fun resetAfter() {
+        BangumiGatewayRequestGate.resetForTest()
+    }
+
+    @Test
+    fun `gateway timeout triggers inline official fallback and immediately opens progressive circuit so next query skips gateway`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(10_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val gatewayCalls = AtomicInteger(0)
+        val officialCalls = AtomicInteger(0)
+        val officialSawApiKey = AtomicBoolean(false)
+
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/gw/q") { ex ->
+                gatewayCalls.incrementAndGet()
+                // Simulate origin-miss read stall longer than gateway timeout
+                Thread.sleep(1_200)
+                val body = """{"data":[]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/official/v0/search/subjects") { ex ->
+                officialCalls.incrementAndGet()
+                if (ex.requestHeaders.containsKey("X-API-Key")) officialSawApiKey.set(true)
+                val body = """{"data":[{"id":400602,"type":2,"name":"葬送のフリーレン","name_cn":"葬送的芙莉莲","date":"2023-09-29","eps":28,"platform":"TV"}]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val gw = BangumiGatewayEndpoint(
+                httpClient = http,
+                baseUrl = "$base/gw",
+                apiKey = "test-gw-key",
+                requestTimeoutMs = 300L,
+            )
+            val catalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/gw",
+                gatewayEndpoint = gw,
+                officialFallbackBaseUrl = "$base/official",
+                requestTimeoutMs = 2_000L,
+            )
+
+            // Query 1: gateway times out at 150ms -> inline fallback to official succeeds -> immediately opens 90s circuit
+            val r1 = catalog.search("芙莉莲")
+            assertEquals(1, r1.size)
+            assertEquals(400602L, r1.single().subjectId)
+            assertEquals(1, gatewayCalls.get())
+            assertEquals(1, officialCalls.get())
+            assertFalse(officialSawApiKey.get(), "X-API-Key must NEVER leak to official fallback")
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Confirmed gateway degradation must open circuit immediately")
+
+            // Query 2 within 90s cooldown: skips stalled gateway with 0 gateway calls
+            val r2 = catalog.search("芙莉莲2")
+            assertEquals(1, r2.size)
+            assertEquals(1, gatewayCalls.get(), "Circuit-open query must not hit stalled gateway again")
+            assertEquals(2, officialCalls.get())
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `when both gateway and official time out, single timeout does not lock gateway circuit and double-dead fails fast`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(20_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val gatewayCalls = AtomicInteger(0)
+        val officialCalls = AtomicInteger(0)
+
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/gw/q") { ex ->
+                gatewayCalls.incrementAndGet()
+                Thread.sleep(1_200)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/official/v0/search/subjects") { ex ->
+                officialCalls.incrementAndGet()
+                Thread.sleep(1_200)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val gw = BangumiGatewayEndpoint(
+                httpClient = http,
+                baseUrl = "$base/gw",
+                apiKey = "test-gw-key",
+                requestTimeoutMs = 300L,
+            )
+            val catalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/gw",
+                gatewayEndpoint = gw,
+                officialFallbackBaseUrl = "$base/official",
+                requestTimeoutMs = 300L,
+            )
+
+            // Attempt 1: gateway times out, official fallback also times out -> official enters cooldown, gateway NOT locked open after 1 timeout
+            assertFailsWith<BangumiRequestTimeoutException> {
+                catalog.search("test1")
+            }
+            assertEquals(1, gatewayCalls.get())
+            assertEquals(1, officialCalls.get())
+            assertTrue(BangumiGatewayRequestGate.isOfficialFallbackOnCooldown())
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Single timeout when official is also dead must not lock mainland users into official")
+
+            // Attempt 2: official is on cooldown so it is NOT retried; gateway times out 2nd time -> opens gateway circuit
+            assertFailsWith<BangumiBothPathsUnavailableException> {
+                catalog.search("test2")
+            }
+            assertEquals(2, gatewayCalls.get())
+            assertEquals(1, officialCalls.get(), "Official cooldown must block redundant blackhole attempt")
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // Attempt 3 immediately (< 15s double-dead probe interval): 0 HTTP calls fail-fast!
+            assertFailsWith<BangumiBothPathsUnavailableException> {
+                catalog.search("test3")
+            }
+            assertEquals(2, gatewayCalls.get(), "Fail-fast must make zero gateway HTTP calls within 15s double-dead window")
+            assertEquals(1, officialCalls.get(), "Fail-fast must make zero official HTTP calls when official is on cooldown")
+
+            // After 15s double-dead probe interval: mainland user gets a single recovery probe to gateway instead of being locked out 5 min
+            nowMs.addAndGet(BangumiGatewayRequestGate.DOUBLE_DEAD_PROBE_INTERVAL_MS + 1L)
+            assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+            assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+            BangumiGatewayRequestGate.releaseHalfOpenProbe()
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `edge-cached subject hit does not wipe dynamic origin failure count and half-open allows only single probe`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(1_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        // 1st dynamic failure -> threshold=2 not reached yet
+        assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
+        assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+        // Edge-cached /s/{id} success MUST NOT reset consecutiveGatewayFailures
+        BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = GatewayRouteHealth.EDGE_CACHED)
+
+        // 2nd dynamic failure MUST open 90s circuit (proving edge cache did not reset counter)
+        assertTrue(BangumiGatewayRequestGate.recordGatewayFailure())
+        assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+        assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+
+        // Advance past 90s backoff -> Half-Open allows EXACTLY 1 probe, concurrent callers get OPEN_SKIP
+        nowMs.addAndGet(90_001L)
+        assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+        assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+
+        // Edge-cached /s/{id} Half-Open probe success MUST release probe WITHOUT closing dynamic-origin circuit
+        BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = GatewayRouteHealth.EDGE_CACHED, wasHalfOpenProbe = true)
+        assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit(), "EDGE_CACHED probe must not falsely close circuit for dynamic origin")
+
+        // Probe failure escalates cooldown to 180s
+        assertTrue(BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = true))
+        nowMs.addAndGet(100_000L)
+        assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Second strike must hold 180s backoff")
+        nowMs.addAndGet(80_001L)
+        assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+
+        // Dynamic origin probe success closes circuit and resets strike count
+        BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN, wasHalfOpenProbe = true)
+        assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+        assertEquals(GatewayRoutePermit.CLOSED_ALLOW, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+    }
+
+    @Test
+    fun `outer coroutine cancellation propagates cleanly without recording false gateway failure and custom mirror never falls back`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(50_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/gw/q") { ex ->
+                Thread.sleep(600)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/custom/v0/search/subjects") { ex ->
+                Thread.sleep(500)
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val gw = BangumiGatewayEndpoint(httpClient = http, baseUrl = "$base/gw", apiKey = "k", requestTimeoutMs = 5_000L)
+            // Cancel parent coroutine before gateway 5s timeout -> CancellationException must propagate and NOT trip circuit
+            val job = launch(Dispatchers.IO) {
+                gw.searchSubjects("test", 5)
+            }
+            delay(80)
+            job.cancel()
+            job.join()
+            assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Outer cancellation must not trip gateway circuit")
+
+            // CUSTOM mirror (gatewayEndpoint = null) respects requestTimeoutMs and never falls back
+            val customCatalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/custom",
+                gatewayEndpoint = null,
+                requestTimeoutMs = 120L,
+            )
+            assertFailsWith<BangumiRequestTimeoutException> {
+                customCatalog.search("custom-test")
+            }
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `attribution resolver soft time budget stops remaining queries immediately once ambiguous candidates are gathered`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(0L)
+        var searchCalls = 0
+        val fakeCatalog = object : BangumiCatalog {
+            override suspend fun search(keyword: String, limit: Int): List<BangumiCandidate> = search(keyword, limit, listOf(2))
+            override suspend fun search(keyword: String, limit: Int, types: List<Int>): List<BangumiCandidate> {
+                searchCalls++
+                // Simulate slow failover on Query 1 (13s > 12s soft budget) returning 3 ambiguous candidates
+                nowMs.addAndGet(13_000L)
+                return listOf(
+                    BangumiCandidate(subjectId = 101L, title = "飙马野郎 JOJO的奇妙冒险 第一赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                    BangumiCandidate(subjectId = 102L, title = "飙马野郎 JOJO的奇妙冒险 第二&第三赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                    BangumiCandidate(subjectId = 103L, title = "飙马野郎 JOJO的奇妙冒险 第四-第六赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                )
+            }
+            override suspend fun getSubject(subjectId: Long): BangumiCandidate? = null
+        }
+        val resolver = StandaloneBangumiAttributionResolver(
+            catalog = fakeCatalog,
+            monotonicClockMs = { nowMs.get() },
+            softTimeBudgetMs = 12_000L,
+            hardTimeBudgetMs = 16_000L,
+        )
+        val signals = MediaIdentityParser.parse(
+            fileName = "Steel Ball Run - 01.mkv",
+            logicalPath = "Anime/飙马野郎 JOJO的奇妙冒险/Steel Ball Run - 01.mkv",
+        )
+        assertTrue(signals.queryCandidates.size >= 2, "Expected multiple query candidates for soft-budget test")
+        val res = resolver.resolve(
+            StandaloneAttributionRequest(
+                fileName = "Steel Ball Run - 01.mkv",
+                signals = signals,
+            ),
+        )
+        assertEquals(1, searchCalls, "Soft time budget must stop Query 2/3 once ambiguous candidates are already collected")
+        assertTrue(res.subjectConflict)
+        assertEquals(3, res.candidates.size)
+        assertNotNull(res.candidates.firstOrNull { it.subjectId == 101L })
+    }
+
+    @Test
+    fun `attribution resolver bounds in-flight Query 2 to remaining hard budget so gathered candidates are never lost to host timeout`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(0L)
+        var searchCalls = 0
+        val fakeCatalog = object : BangumiCatalog {
+            override suspend fun search(keyword: String, limit: Int): List<BangumiCandidate> = search(keyword, limit, listOf(2))
+            override suspend fun search(keyword: String, limit: Int, types: List<Int>): List<BangumiCandidate> {
+                searchCalls++
+                if (searchCalls == 1) {
+                    // Query 1 returns 3 ambiguous candidates at t=11s (< 12s soft budget, so Query 2 starts)
+                    nowMs.addAndGet(11_000L)
+                    return listOf(
+                        BangumiCandidate(subjectId = 101L, title = "飙马野郎 JOJO的奇妙冒险 第一赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                        BangumiCandidate(subjectId = 102L, title = "飙马野郎 JOJO的奇妙冒险 第二&第三赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                        BangumiCandidate(subjectId = 103L, title = "飙马野郎 JOJO的奇妙冒险 第四-第六赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
+                    )
+                }
+                // Query 2 hangs far longer than remaining hard budget (200ms) -> bounded() cuts it and preserves Query 1 candidates!
+                delay(5_000L)
+                return emptyList()
+            }
+            override suspend fun getSubject(subjectId: Long): BangumiCandidate? = null
+        }
+        val resolver = StandaloneBangumiAttributionResolver(
+            catalog = fakeCatalog,
+            monotonicClockMs = { nowMs.get() },
+            softTimeBudgetMs = 12_000L,
+            hardTimeBudgetMs = 11_200L,
+        )
+        val signals = MediaIdentityParser.parse(
+            fileName = "Steel Ball Run - 01.mkv",
+            logicalPath = "Anime/飙马野郎 JOJO的奇妙冒险/Steel Ball Run - 01.mkv",
+        )
+        val res = resolver.resolve(
+            StandaloneAttributionRequest(
+                fileName = "Steel Ball Run - 01.mkv",
+                signals = signals,
+            ),
+        )
+        assertEquals(2, searchCalls)
+        assertTrue(res.subjectConflict)
+        assertEquals(3, res.candidates.size, "Query 1 candidates must be preserved when Query 2 exceeds remaining hard budget")
+    }
+}

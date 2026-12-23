@@ -213,6 +213,7 @@ internal class CommentSessionController(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val coldStartSignalWaitMs: Long = 400L,
+    private val attributionTimeoutMs: Long = DEFAULT_ATTRIBUTION_TIMEOUT_MS,
 ) : ExtensionSessionController {
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -248,6 +249,8 @@ internal class CommentSessionController(
     var attributionResult by mutableStateOf<CommentAttributionResult?>(null)
         private set
     var commentConfigured by mutableStateOf(false)
+        private set
+    var attributionTimedOut by mutableStateOf(false)
         private set
 
     private var showSubjectPicker by mutableStateOf(false)
@@ -391,6 +394,7 @@ internal class CommentSessionController(
             resetActiveSourceRuntime(nextSource)
             attributionResult = null
             commentConfigured = false
+            attributionTimedOut = false
             hintRescueDone = false
         }
         syncCapabilityFlags(settings)
@@ -431,6 +435,7 @@ internal class CommentSessionController(
         resetActiveSourceRuntime(nextSource)
         attributionResult = null
         commentConfigured = false
+        attributionTimedOut = false
         lastSubjectId = null
         lastEpisodeNumber = null
         lastRemoteEpisodeId = null
@@ -553,10 +558,32 @@ internal class CommentSessionController(
             folderCacheKey = folderCacheKey,
         )
 
-        val resolved = withContext(ioDispatcher) {
-            runSuspendCatching { source.resolveAttribution(ctx) }.getOrNull()
+        val resolvedAttempt = withContext(ioDispatcher) {
+            withTimeoutOrNull(attributionTimeoutMs) {
+                runSuspendCatching { source.resolveAttribution(ctx) }
+            }
         }
         if (attributionEpoch != startEpoch) return attributionResult
+
+        // 宿主级硬超时或网络/源异常：必须落显式终态（origin=NONE, confidence=LOW），绝不留 null 防止 syncVisibility 重复卡死
+        if (resolvedAttempt == null || resolvedAttempt.isFailure) {
+            val terminal = CommentAttributionResult(
+                sourceId = source.sourceId,
+                subjectId = null,
+                episodeId = null,
+                episodeSort = null,
+                episodeTitle = null,
+                subjectTitle = null,
+                origin = CommentAttributionOrigin.NONE,
+                confidence = io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence.LOW,
+            )
+            attributionTimedOut = true
+            applyAttributionResult(terminal, startEpoch, fallbackEpisode = null)
+            return terminal
+        }
+
+        val resolved = resolvedAttempt.getOrNull()
+        attributionTimedOut = false
 
         // 低置信度/冲突严格按未命中静音处理：不拉评论、不落盘、不广播 SessionSignalBus、不写 MANUAL_EMPTY，保留候选供面板内联一键确认
         if (resolved != null && resolved.isLowConfidence) {
@@ -664,6 +691,7 @@ internal class CommentSessionController(
         if (updated.publishedHints.isNotEmpty()) {
             session.signalBus.publish(source.sourceId, updated.publishedHints)
         }
+        attributionTimedOut = false
         attributionResult = updated
         val ep = updated.episodeSort?.toLong() ?: epHint?.toLong()
         configureCommentPanel(updated.subjectId ?: candidate.subjectId, ep, updated.episodeId)
@@ -689,6 +717,7 @@ internal class CommentSessionController(
             }
         }
         if (attributionEpoch != clearEpoch) return
+        attributionTimedOut = false
         attributionResult = CommentAttributionResult(
             sourceId = source.sourceId,
             subjectId = null,
@@ -721,12 +750,29 @@ internal class CommentSessionController(
             }
         }
         if (attributionEpoch != resetEpoch) return
+        attributionTimedOut = false
         attributionResult = null
         commentConfigured = false
         commentUiState?.deactivate()
         session.showToast(
             session.context.localizedStringOrFallback(R.string.cm_toast_reset_auto, "Restoring automatic comment match…"),
         )
+        ensureAttribution(waitForColdStartSignals = false)
+    }
+
+    /** 识别超时或网络恢复后手动重新触发当前评论源自动归属（不清除域级置空锁）。 */
+    suspend fun retryAttribution() {
+        if (activeSource == null || isManuallyCleared) return
+        val retryEpoch = ++attributionEpoch
+        inFlightMutex.withLock {
+            inFlightAttribution?.deferred?.complete(null)
+            inFlightAttribution = null
+        }
+        if (attributionEpoch != retryEpoch) return
+        attributionTimedOut = false
+        attributionResult = null
+        commentConfigured = false
+        commentUiState?.deactivate()
         ensureAttribution(waitForColdStartSignals = false)
     }
 
@@ -871,6 +917,7 @@ internal class CommentSessionController(
             attributionSummary = summary,
             isManuallyCleared = isManuallyCleared,
             isLowConfidence = attributionResult?.isLowConfidence == true && !isManuallyCleared,
+            attributionTimedOut = attributionTimedOut && !isManuallyCleared,
             suggestedCandidates = if (isManuallyCleared) emptyList() else attributionResult?.candidates.orEmpty(),
             onSelectSuggestedCandidate = { cand -> scope.launch { applyManualSubjectSelection(cand) } },
             isDrawer = false,
@@ -879,6 +926,7 @@ internal class CommentSessionController(
             onChangeSubject = ::openSubjectPicker,
             onClearMatch = { scope.launch { applyManualClear() } },
             onResetAutoMatch = { scope.launch { resetManualClearAndRematch() } },
+            onRetryAttribution = { scope.launch { retryAttribution() } },
             onSelectRemoteEpisode = ::persistManualEpisodeSelection,
         )
     }
@@ -925,6 +973,7 @@ internal class CommentSessionController(
             attributionSummary = summary,
             isManuallyCleared = isManuallyCleared,
             isLowConfidence = attributionResult?.isLowConfidence == true && !isManuallyCleared,
+            attributionTimedOut = attributionTimedOut && !isManuallyCleared,
             suggestedCandidates = if (isManuallyCleared) emptyList() else attributionResult?.candidates.orEmpty(),
             onSelectSuggestedCandidate = { cand -> scope.launch { applyManualSubjectSelection(cand) } },
             isDrawer = true,
@@ -932,6 +981,7 @@ internal class CommentSessionController(
             onChangeSubject = ::openSubjectPicker,
             onClearMatch = { scope.launch { applyManualClear() } },
             onResetAutoMatch = { scope.launch { resetManualClearAndRematch() } },
+            onRetryAttribution = { scope.launch { retryAttribution() } },
             onSelectRemoteEpisode = ::persistManualEpisodeSelection,
             onCloseDrawer = wrappedClose,
         )
@@ -990,5 +1040,9 @@ internal class CommentSessionController(
         }
         val core = listOfNotNull(base, epText).joinToString(" · ")
         return if (result.conflict) stringResource(R.string.cm_attribution_conflict, core) else core
+    }
+
+    companion object {
+        const val DEFAULT_ATTRIBUTION_TIMEOUT_MS = 22_000L
     }
 }

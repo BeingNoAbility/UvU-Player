@@ -117,4 +117,6 @@
     <string name="cm_settings_source_saved">已保存 %1$s 设置</string>
     <string name="cm_low_confidence_summary">已跳过低置信匹配</string>
     <string name="cm_low_confidence_skipped">已跳过低置信度匹配以避免误加载错番评论，可点选下方疑似条目一键绑定或手动搜索：</string>
+    <string name="cm_attribution_timeout_body">作品识别超时或网络不可达，请检查网络、扩展代理或服务线路后重试，也可直接手动绑定。</string>
+    <string name="cm_retry_identify_action">重试识别</string>
 </resources>
