@@ -222,24 +222,28 @@ class FolderCoverEngineTest {
             assertEquals(2, transientAttempts.get())
 
             // 5. Leader cancellation must NOT fail an active peer waiter waiting on the same key
-            val leaderEntered = CompletableDeferred<Unit>()
-            val leaderHold = CompletableDeferred<ByteArray?>()
-            val probeCalls = AtomicInteger(0)
-            val peerSource = FakeCoverMediaSource(MediaSourceKind.WEBDAV) { _, _, _ ->
-                if (probeCalls.incrementAndGet() == 1) {
-                    leaderEntered.complete(Unit)
-                    leaderHold.await()
-                } else {
-                    validPngBytes
+            // Repeat across 25 tight rounds to catch races between created.cancel() and inFlight.remove().
+            repeat(25) { round ->
+                val leaderEntered = CompletableDeferred<Unit>()
+                val leaderHold = CompletableDeferred<ByteArray?>()
+                val probeCalls = AtomicInteger(0)
+                val peerSource = FakeCoverMediaSource(MediaSourceKind.WEBDAV) { _, _, _ ->
+                    if (probeCalls.incrementAndGet() == 1) {
+                        leaderEntered.complete(Unit)
+                        leaderHold.await()
+                    } else {
+                        validPngBytes
+                    }
                 }
+                val key = "peer:key:$round"
+                val leaderJob = async(Dispatchers.IO) { engine.loadFolderCover(key, peerSource, "/peer/$round") }
+                leaderEntered.await()
+                val waiterJob = async(Dispatchers.IO) { engine.loadFolderCover(key, peerSource, "/peer/$round") }
+                delay(5L)
+                leaderJob.cancel()
+                val waiterResult = waiterJob.await()
+                assertNotNull(waiterResult, "Active peer waiter must take over probe when leader cancels (round=$round)")
             }
-            val leaderJob = async(Dispatchers.IO) { engine.loadFolderCover("peer:key", peerSource, "/peer") }
-            leaderEntered.await()
-            val waiterJob = async(Dispatchers.IO) { engine.loadFolderCover("peer:key", peerSource, "/peer") }
-            delay(30L)
-            leaderJob.cancel()
-            val waiterResult = waiterJob.await()
-            assertNotNull(waiterResult, "Active peer waiter must take over probe when leader cancels")
         } finally {
             dir.deleteRecursively()
         }

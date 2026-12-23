@@ -249,13 +249,20 @@ class LoopbackRangeBridge : AutoCloseable {
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { serverSocket.close() }
-        activeSources.toList().forEach { src -> runCatching { src.abort() } }
+        // 直接使用 ConcurrentHashMap.KeySetView 弱一致性迭代器，避免 Kotlin Collection.toList() 在 size==1 并发移除时抛出 NoSuchElementException
+        for (src in activeSources) {
+            runCatching { src.abort() }
+        }
         activeSources.clear()
-        activeSockets.toList().forEach { s -> runCatching { s.close() } }
+        for (s in activeSockets) {
+            runCatching { s.close() }
+        }
         activeSockets.clear()
         workerPool.shutdownNow()
         entries.clear()
-        tempPlaylists.toList().forEach { f -> runCatching { f.delete() } }
+        for (f in tempPlaylists) {
+            runCatching { f.delete() }
+        }
         tempPlaylists.clear()
     }
 

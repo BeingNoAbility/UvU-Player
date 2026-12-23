@@ -118,6 +118,7 @@ internal class FolderCoverEngine<T : Any>(
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<T?>>()
     private val activeProbeGroup = AtomicReference<CompletableJob>(SupervisorJob())
 
+    private val missFileWriteLock = Any()
     private val missCacheLock = Any()
     private val diskTrimLock = Any()
     private val diskWriteCounter = AtomicInteger(0)
@@ -205,31 +206,43 @@ internal class FolderCoverEngine<T : Any>(
             probeJob.cancel(CancellationException("Probe group cancelled", cause))
         }
         try {
-            repeat(2) {
+            repeat(3) {
                 currentCoroutineContext().ensureActive()
                 if (!probeJob.isActive) return null
                 val existing = inFlight[hashedKey]
                 if (existing != null) {
-                    val awaited = try {
-                        withContext(probeJob) { existing.await() }
-                    } catch (cancelled: CancellationException) {
-                        if (callerJob?.isActive == false) throw cancelled
-                        if (probeJob.isActive) {
-                            // 领跑方被滑出取消，但本调用方仍在屏上：回环接管探测
-                            return@repeat
+                    if (existing.isCancelled) {
+                        inFlight.remove(hashedKey, existing)
+                    } else {
+                        val awaited = try {
+                            withContext(probeJob) { existing.await() }
+                        } catch (cancelled: CancellationException) {
+                            if (callerJob?.isActive == false) throw cancelled
+                            if (probeJob.isActive) {
+                                // 领跑方被滑出取消，但本调用方仍在屏上：确保移出已取消条目后回环接管探测
+                                inFlight.remove(hashedKey, existing)
+                                return@repeat
+                            }
+                            return null
                         }
-                        return null
+                        return awaited
                     }
-                    return awaited
                 }
                 val created = CompletableDeferred<T?>()
                 val prior = inFlight.putIfAbsent(hashedKey, created)
                 if (prior != null) {
+                    if (prior.isCancelled) {
+                        inFlight.remove(hashedKey, prior)
+                        return@repeat
+                    }
                     val awaited = try {
                         withContext(probeJob) { prior.await() }
                     } catch (cancelled: CancellationException) {
                         if (callerJob?.isActive == false) throw cancelled
-                        if (probeJob.isActive) return@repeat
+                        if (probeJob.isActive) {
+                            inFlight.remove(hashedKey, prior)
+                            return@repeat
+                        }
                         return null
                     }
                     return awaited
@@ -260,15 +273,19 @@ internal class FolderCoverEngine<T : Any>(
                             value
                         }
                     }
+                    inFlight.remove(hashedKey, created)
                     created.complete(decoded)
                     return decoded
                 } catch (cancelled: CancellationException) {
+                    // 先移出 inFlight 再取消 created，防止唤醒的同 key 等待方抢在 finally 前重读到已取消条目
                     // 取消绝不写负缓存，便于用户滑回或播放返回后正常重探
+                    inFlight.remove(hashedKey, created)
                     created.cancel(cancelled)
                     if (callerJob?.isActive == false) throw cancelled
                     return null
                 } catch (err: Throwable) {
-                    // 瞬时网络错误（429/5xx/超时）绝不写负缓存
+                    // 瞬时网络错误（429/5xx/超时）绝不写负缓存；先移出 inFlight 再唤醒等待方
+                    inFlight.remove(hashedKey, created)
                     created.complete(null)
                     return null
                 } finally {
@@ -317,6 +334,10 @@ internal class FolderCoverEngine<T : Any>(
     }
 
     internal fun flushNegativeCacheNowForTest() {
+        synchronized(missCacheLock) {
+            missFlushJob?.cancel()
+            missFlushJob = null
+        }
         flushMissCacheToDisk()
     }
 
@@ -371,19 +392,21 @@ internal class FolderCoverEngine<T : Any>(
     }
 
     private fun flushMissCacheToDisk() {
-        val snapshot = synchronized(missCacheLock) {
-            val now = nowMs()
-            missCache.entries.removeIf { it.value <= now }
-            NegativeCacheSnapshot(entries = HashMap(missCache))
-        }
-        runCatching {
-            cacheDir.mkdirs()
-            val encoded = json.encodeToString(NegativeCacheSnapshot.serializer(), snapshot)
-            val tmp = File(cacheDir, "$NEGATIVE_CACHE_FILE_NAME.${System.nanoTime()}.part")
-            tmp.writeText(encoded, Charsets.UTF_8)
-            if (!tmp.renameTo(missFile)) {
-                missFile.delete()
-                if (!tmp.renameTo(missFile)) tmp.delete()
+        synchronized(missFileWriteLock) {
+            val snapshot = synchronized(missCacheLock) {
+                val now = nowMs()
+                missCache.entries.removeIf { it.value <= now }
+                NegativeCacheSnapshot(entries = HashMap(missCache))
+            }
+            runCatching {
+                cacheDir.mkdirs()
+                val encoded = json.encodeToString(NegativeCacheSnapshot.serializer(), snapshot)
+                val tmp = File(cacheDir, "$NEGATIVE_CACHE_FILE_NAME.${System.nanoTime()}.part")
+                tmp.writeText(encoded, Charsets.UTF_8)
+                if (!tmp.renameTo(missFile)) {
+                    missFile.delete()
+                    if (!tmp.renameTo(missFile)) tmp.delete()
+                }
             }
         }
     }
