@@ -337,8 +337,12 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
         return releaseDeferred
     }
 
-    override fun onNewIntent(intent: Intent) {
+    final override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        onHostNewIntent(intent)
+    }
+
+    protected open fun onHostNewIntent(intent: Intent) {
         val parsed = resolveLaunchRequestFromIntentOrSavedState(intent, savedInstanceState = null) ?: return
         val nextToken = parsed.queueToken
         if (resolveQueueTokenCleanupOnNewIntent(playbackQueueToken, nextToken)) {

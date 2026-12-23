@@ -70,8 +70,7 @@ class ExternalPlayerActivity : PlayerActivity() {
         return true
     }
 
-    override fun onNewIntent(intent: Intent) {
-        // 不调用 super.onNewIntent（其只处理内部 PlayerActivity extras）
+    override fun onHostNewIntent(intent: Intent) {
         setIntent(intent)
         parseJob?.cancel()
         val oldToken = launchSessionToken

@@ -75,11 +75,11 @@ object BiliXmlParser {
 }
 
 /**
- * 弹弹play JSON 弹幕解析器：
+ * 通用标准 JSON 弹幕解析器（兼容常见 `p`/`m` 四段结构）：
  * 精确区分 4 段 `p` 字段 `"time,mode,color,userId"`（`p[2]` 为 RGB 颜色、无字号），
  * 同时兼容对象根 `{"comments":[...]}` 与顶层数组 `[...]`。
  */
-object DandanplayJsonDanmakuParser {
+object StandardJsonDanmakuParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun parse(rawJson: String, sourceId: String = LOCAL_DANMAKU_SOURCE_ID): List<DanmakuItem> {
@@ -113,7 +113,7 @@ object DandanplayJsonDanmakuParser {
     }
 }
 
-/** 自动嗅探弹幕格式（B 站 XML / 弹弹play JSON），兼容 BOM 与缺失后缀的外部弹幕。 */
+/** 自动嗅探弹幕格式（标准 XML / 标准 JSON），兼容 BOM 与缺失后缀的外部弹幕。 */
 internal fun parseDanmakuPayload(
     bytes: ByteArray,
     formatHint: String = "",
@@ -127,12 +127,12 @@ internal fun parseDanmakuPayload(
     val looksJson = trimmed.startsWith("{") || trimmed.startsWith("[") ||
         lowerHint == "json" || lowerHint.endsWith(".json")
     return if (looksJson) {
-        DandanplayJsonDanmakuParser.parse(trimmed, sourceId).ifEmpty {
+        StandardJsonDanmakuParser.parse(trimmed, sourceId).ifEmpty {
             BiliXmlParser.parse(trimmed, sourceId)
         }
     } else {
         BiliXmlParser.parse(trimmed, sourceId).ifEmpty {
-            DandanplayJsonDanmakuParser.parse(trimmed, sourceId)
+            StandardJsonDanmakuParser.parse(trimmed, sourceId)
         }
     }
 }

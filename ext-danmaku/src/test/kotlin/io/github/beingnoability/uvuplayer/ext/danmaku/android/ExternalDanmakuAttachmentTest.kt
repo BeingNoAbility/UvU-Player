@@ -26,7 +26,7 @@ import java.net.InetSocketAddress
 class ExternalDanmakuAttachmentTest {
 
     @Test
-    fun `DandanplayJsonDanmakuParser maps 4-segment p field without shifting color and font size`() {
+    fun `StandardJsonDanmakuParser maps 4-segment p field without shifting color and font size`() {
         val json = """
             {
               "count": 2,
@@ -36,7 +36,7 @@ class ExternalDanmakuAttachmentTest {
               ]
             }
         """.trimIndent()
-        val parsed = DandanplayJsonDanmakuParser.parse(json)
+        val parsed = StandardJsonDanmakuParser.parse(json)
         assertEquals(2, parsed.size)
         assertEquals(3.25, parsed[0].timeSec, 0.001)
         assertEquals(DanmakuMode.TOP, parsed[0].mode)
