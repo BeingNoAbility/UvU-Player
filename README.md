@@ -133,6 +133,15 @@ UvU-Player 提供独立的外部拉起播放入口（`ExternalPlayerActivity`）
 
 ---
 
+## 赞助与支持
+
+UvU-Player 为开源免费项目。如果它对你的日常观影有所帮助，欢迎通过以下渠道支持项目持续维护与开发：
+
+- **爱发电（Afdian）**：https://afdian.com/a/BeingNoAbility
+- **Ko-fi**：https://ko-fi.com/beingnoability
+
+---
+
 ## 许可证与致谢
 
 本项目以 [GNU General Public License v3](LICENSE)（GPLv3）发布，衍生自开源项目 [UnU-Player](https://github.com/weiyongzenqi/UnU-Player)：
