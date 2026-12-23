@@ -385,8 +385,7 @@ class TvLanQrBridgeServer(
                 } else {
                     try {
                         callbacks.saveWebDav(conn)
-                        writeJson(socket, 200, """{"ok":true,"action":"webdav_saved"}""")
-                        completeAndClose("webdav_saved")
+                        writeCompletedJsonAndClose(socket, "webdav_saved", """{"ok":true,"action":"webdav_saved"}""")
                     } catch (t: Throwable) {
                         writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Save failed")))
                     }
@@ -416,8 +415,7 @@ class TvLanQrBridgeServer(
                 } else {
                     try {
                         callbacks.saveSmb(conn)
-                        writeJson(socket, 200, """{"ok":true,"action":"smb_saved"}""")
-                        completeAndClose("smb_saved")
+                        writeCompletedJsonAndClose(socket, "smb_saved", """{"ok":true,"action":"smb_saved"}""")
                     } catch (t: Throwable) {
                         writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Save failed")))
                     }
@@ -470,8 +468,12 @@ class TvLanQrBridgeServer(
             val summary = callbacks.importBackup(archiveBytes, passphrase, restoreSecrets)
             val langChanged = summary.contains("LANG_CHANGED")
             val cleanSummary = summary.removeSuffix("|LANG_CHANGED")
-            writeJson(socket, 200, """{"ok":true,"action":"backup_imported","summary":${jsonString(cleanSummary)}}""")
-            completeAndClose("backup_imported", languageChanged = langChanged)
+            writeCompletedJsonAndClose(
+                socket = socket,
+                action = "backup_imported",
+                bodyJson = """{"ok":true,"action":"backup_imported","summary":${jsonString(cleanSummary)}}""",
+                languageChanged = langChanged,
+            )
         } catch (_: InvalidBackupPassphraseException) {
             writeJson(socket, 400, """{"ok":false,"error":"Incorrect passphrase or tampered backup"}""")
         } catch (t: Throwable) {
@@ -495,8 +497,12 @@ class TvLanQrBridgeServer(
             val summary = callbacks.importBackup(archiveBytes, req.passphrase, req.restoreSecrets)
             val langChanged = summary.contains("LANG_CHANGED")
             val cleanSummary = summary.removeSuffix("|LANG_CHANGED")
-            writeJson(socket, 200, """{"ok":true,"action":"backup_imported","summary":${jsonString(cleanSummary)}}""")
-            completeAndClose("backup_imported", languageChanged = langChanged)
+            writeCompletedJsonAndClose(
+                socket = socket,
+                action = "backup_imported",
+                bodyJson = """{"ok":true,"action":"backup_imported","summary":${jsonString(cleanSummary)}}""",
+                languageChanged = langChanged,
+            )
         } catch (_: InvalidBackupPassphraseException) {
             writeJson(socket, 400, """{"ok":false,"error":"Incorrect passphrase or tampered backup"}""")
         } catch (t: Throwable) {
@@ -549,8 +555,15 @@ class TvLanQrBridgeServer(
         return false
     }
 
-    private fun completeAndClose(action: String, languageChanged: Boolean = false) {
+    private fun writeCompletedJsonAndClose(
+        socket: Socket,
+        action: String,
+        bodyJson: String,
+        languageChanged: Boolean = false,
+    ) {
+        // 先发布 COMPLETED 状态再刷出 HTTP 200，避免客户端收到 200 后瞬间读到滞后的 RUNNING 状态
         _state.value = _state.value.copy(status = TvBridgeStatus.COMPLETED, completionAction = action)
+        writeJson(socket, 200, bodyJson)
         scope.launch {
             delay(250L) // allow HTTP 200 response bytes to flush to phone browser before closing socket
             terminate(TvBridgeStatus.COMPLETED)
