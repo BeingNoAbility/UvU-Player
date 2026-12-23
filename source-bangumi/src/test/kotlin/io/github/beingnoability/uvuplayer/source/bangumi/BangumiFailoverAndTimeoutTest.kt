@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -49,10 +50,14 @@ class BangumiFailoverAndTimeoutTest {
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
             createContext("/gw/q") { ex ->
                 gatewayCalls.incrementAndGet()
                 // Simulate origin-miss read stall longer than gateway timeout
-                Thread.sleep(1_200)
+                Thread.sleep(2_500)
                 val body = """{"data":[]}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, body.size.toLong())
@@ -71,11 +76,12 @@ class BangumiFailoverAndTimeoutTest {
         val http = HttpClient(OkHttp)
         try {
             val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
             val gw = BangumiGatewayEndpoint(
                 httpClient = http,
                 baseUrl = "$base/gw",
                 apiKey = "test-gw-key",
-                requestTimeoutMs = 300L,
+                requestTimeoutMs = 600L,
             )
             val catalog = BangumiCatalogApi(
                 httpClient = http,
@@ -117,15 +123,19 @@ class BangumiFailoverAndTimeoutTest {
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
             createContext("/gw/q") { ex ->
                 gatewayCalls.incrementAndGet()
-                Thread.sleep(1_200)
+                Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
             createContext("/official/v0/search/subjects") { ex ->
                 officialCalls.incrementAndGet()
-                Thread.sleep(1_200)
+                Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
@@ -134,18 +144,19 @@ class BangumiFailoverAndTimeoutTest {
         val http = HttpClient(OkHttp)
         try {
             val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
             val gw = BangumiGatewayEndpoint(
                 httpClient = http,
                 baseUrl = "$base/gw",
                 apiKey = "test-gw-key",
-                requestTimeoutMs = 300L,
+                requestTimeoutMs = 600L,
             )
             val catalog = BangumiCatalogApi(
                 httpClient = http,
                 baseUrl = "$base/gw",
                 gatewayEndpoint = gw,
                 officialFallbackBaseUrl = "$base/official",
-                requestTimeoutMs = 300L,
+                requestTimeoutMs = 600L,
             )
 
             // Attempt 1: gateway times out, official fallback also times out -> official enters cooldown, gateway NOT locked open after 1 timeout
@@ -231,13 +242,17 @@ class BangumiFailoverAndTimeoutTest {
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
             createContext("/gw/q") { ex ->
-                Thread.sleep(600)
+                Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
             createContext("/custom/v0/search/subjects") { ex ->
-                Thread.sleep(500)
+                Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
@@ -246,6 +261,7 @@ class BangumiFailoverAndTimeoutTest {
         val http = HttpClient(OkHttp)
         try {
             val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
             val gw = BangumiGatewayEndpoint(httpClient = http, baseUrl = "$base/gw", apiKey = "k", requestTimeoutMs = 5_000L)
             // Cancel parent coroutine before gateway 5s timeout -> CancellationException must propagate and NOT trip circuit
             val job = launch(Dispatchers.IO) {
@@ -261,7 +277,7 @@ class BangumiFailoverAndTimeoutTest {
                 httpClient = http,
                 baseUrl = "$base/custom",
                 gatewayEndpoint = null,
-                requestTimeoutMs = 120L,
+                requestTimeoutMs = 400L,
             )
             assertFailsWith<BangumiRequestTimeoutException> {
                 customCatalog.search("custom-test")

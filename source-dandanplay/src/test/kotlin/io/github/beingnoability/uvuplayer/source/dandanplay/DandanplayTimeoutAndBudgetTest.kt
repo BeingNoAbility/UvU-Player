@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.get
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,10 +44,14 @@ class DandanplayTimeoutAndBudgetTest {
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
             createContext("/api/v2/search/anime") { ex ->
                 calls.incrementAndGet()
                 if (shouldStall) {
-                    Thread.sleep(1_200)
+                    Thread.sleep(2_500)
                 }
                 val body = """{"animes":[{"animeId":1001,"animeTitle":"葬送的芙莉莲"}]}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
@@ -63,12 +68,13 @@ class DandanplayTimeoutAndBudgetTest {
         val http = HttpClient(OkHttp)
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}"
+            http.get("$baseUrl/warmup")
             val api = DandanplayApi(
                 httpClient = http,
                 appId = "test",
                 appSecret = "secret",
                 baseUrl = baseUrl,
-                requestTimeoutMs = 300L,
+                requestTimeoutMs = 600L,
             )
 
             // 1st timeout -> throws DandanplayTimeoutException (not CancellationException), circuit still closed
@@ -149,6 +155,10 @@ class DandanplayTimeoutAndBudgetTest {
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
             createContext("/api/v2/search/anime") { ex ->
                 searchCalls.incrementAndGet()
                 if (returnAmbiguous) {
@@ -158,13 +168,13 @@ class DandanplayTimeoutAndBudgetTest {
                     ex.sendResponseHeaders(200, body.size.toLong())
                     ex.responseBody.use { it.write(body) }
                 } else {
-                    Thread.sleep(1_200)
+                    Thread.sleep(2_500)
                     ex.sendResponseHeaders(200, -1)
                     ex.close()
                 }
             }
             createContext("/api/v2/match") { ex ->
-                Thread.sleep(1_200)
+                Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
@@ -173,7 +183,8 @@ class DandanplayTimeoutAndBudgetTest {
         val http = HttpClient(OkHttp)
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}"
-            val api = DandanplayApi(httpClient = http, appId = "a", appSecret = "s", baseUrl = baseUrl, requestTimeoutMs = 300L)
+            http.get("$baseUrl/warmup")
+            val api = DandanplayApi(httpClient = http, appId = "a", appSecret = "s", baseUrl = baseUrl, requestTimeoutMs = 600L)
             val matcher = DandanplayMatcher(
                 api = api,
                 monotonicClockMs = { nowMs.get() },
