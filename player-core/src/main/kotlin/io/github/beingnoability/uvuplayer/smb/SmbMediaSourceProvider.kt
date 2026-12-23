@@ -186,42 +186,8 @@ class SmbMediaSourceProvider internal constructor(
             fileSizeBytes = request.fileSizeBytes,
             metadataBag = request.metadataBag,
             logicalPath = logicalPath,
-            byteSessionFactory = createByteSessionFactory(connection, locator.path),
+            byteSessionFactory = createSmbByteSessionFactory(connection, locator.path),
         )
-    }
-
-    private fun createByteSessionFactory(
-        connection: SmbConnection,
-        relativePath: String,
-    ): PlaybackByteSessionFactory {
-        val parentDir = relativePath.replace('\\', '/').substringBeforeLast('/', "")
-        return PlaybackByteSessionFactory {
-            val inner = SmbPlaybackSession(connection)
-            object : PlaybackByteSession {
-                override val isClosedOrAborted: Boolean
-                    get() = inner.isClosedOrAborted()
-
-                override fun openMainByteSource(): MediaByteSource =
-                    inner.openByteSource(relativePath)
-
-                override fun openSiblingByteSource(siblingFileName: String): MediaByteSource {
-                    val sibPath = if (parentDir.isEmpty()) siblingFileName else "$parentDir/$siblingFileName"
-                    return inner.openByteSource(sibPath)
-                }
-
-                override fun registerOnClose(listener: () -> Unit) {
-                    inner.registerOnClose(listener)
-                }
-
-                override fun abortSession() {
-                    inner.abortSession()
-                }
-
-                override fun close() {
-                    inner.close()
-                }
-            }
-        }
     }
 
     override suspend fun listOrderedChapterSiblings(
@@ -288,32 +254,7 @@ class SmbMediaSourceProvider internal constructor(
         val repo = context?.let { repositoryProvider(it.applicationContext) } ?: return@withContext null
         val conn = repo.loadAll().firstOrNull { it.id == locator.connectionId } ?: return@withContext null
         if (conn.credentialUnavailable) return@withContext null
-        AndroidSmbClient(conn).use { client ->
-            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-                if (cause is CancellationException) client.abort()
-            }
-            try {
-                client.openRead(locator.path).use { source ->
-                    if (source.size <= 0L) return@withContext null
-                    val start = if (offset < 0L) (source.size + offset).coerceAtLeast(0L) else offset
-                    if (start >= source.size) return@withContext null
-                    val limit = minOf(maxBytes, source.size - start)
-                    val buf = ByteArray(STREAM_BUFFER_BYTES)
-                    var readTotal = 0L
-                    while (readTotal < limit) {
-                        currentCoroutineContext().ensureActive()
-                        val want = minOf(buf.size.toLong(), limit - readTotal).toInt()
-                        val n = source.read(start + readTotal, buf, want)
-                        if (n <= 0) break
-                        onChunk(buf, n)
-                        readTotal += n
-                    }
-                    if (readTotal <= 0L) null else MediaWindowReadResult(bytesRead = readTotal, totalSizeBytes = source.size)
-                }
-            } finally {
-                cancelHandle?.dispose()
-            }
-        }
+        streamSmbConnectionWindow(conn, locator.path, offset, maxBytes, onChunk)
     }
 
     override suspend fun loadSiblingSidecar(
@@ -328,41 +269,7 @@ class SmbMediaSourceProvider internal constructor(
         val conn = runSuspendCatching { repo.loadAll() }.getOrDefault(emptyList())
             .firstOrNull { it.id == locator.connectionId } ?: return@withContext null
         if (conn.credentialUnavailable) return@withContext null
-        val normalizedPath = locator.path.replace('\\', '/').trimStart('/')
-        val lastSlash = normalizedPath.lastIndexOf('/')
-        val lastDot = normalizedPath.lastIndexOf('.')
-        val stemPath = if (lastDot > lastSlash) normalizedPath.substring(0, lastDot) else normalizedPath
-        if (stemPath.isBlank()) return@withContext null
-
-        val candidatePairs = suffixes.mapNotNull { rawSuffix ->
-            val suffix = rawSuffix.trim().trimStart('.')
-            if (suffix.isEmpty()) null else ("$stemPath.$suffix" to suffix)
-        }
-        if (candidatePairs.isEmpty()) return@withContext null
-        val suffixByPath = candidatePairs.toMap()
-
-        withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
-            runSuspendCatching {
-                AndroidSmbClient(conn).use { client ->
-                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-                        if (cause != null) client.abort()
-                    }
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        val hit = client.readFirstExistingFile(candidatePairs.map { it.first }, maxBytes)
-                            ?: return@runSuspendCatching null
-                        val matchedSuffix = suffixByPath[hit.first] ?: hit.first.substringAfterLast('.', "")
-                        SidecarFile(
-                            fileName = hit.first.substringAfterLast('/'),
-                            matchedSuffix = matchedSuffix,
-                            bytes = hit.second,
-                        )
-                    } finally {
-                        cancelHandle?.dispose()
-                    }
-                }
-            }.getOrNull()
-        }
+        loadSmbConnectionSiblingSidecar(conn, locator.path, suffixes, maxBytes)
     }
 
     override suspend fun listSiblingSubtitles(
@@ -455,40 +362,8 @@ class SmbMediaSourceProvider internal constructor(
         conn: SmbConnection,
         entry: io.github.beingnoability.uvuplayer.core.media.MediaEntry,
         allEntries: List<io.github.beingnoability.uvuplayer.core.media.MediaEntry>,
-    ): SiblingSubtitleCandidate {
-        val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
-        val openSource: (String) -> () -> MediaByteSource = { relPath ->
-            {
-                val session = SmbPlaybackSession(conn)
-                val inner = try {
-                    session.openByteSource(relPath)
-                } catch (t: Throwable) {
-                    runCatching { session.close() }
-                    throw t
-                }
-                object : MediaByteSource by inner {
-                    override fun abort() {
-                        runCatching { inner.abort() }
-                        runCatching { session.abortSession() }
-                    }
-
-                    override fun close() {
-                        runCatching { inner.close() }
-                        runCatching { session.close() }
-                    }
-                }
-            }
-        }
-        return SiblingSubtitleCandidate(
-            displayName = entry.name,
-            byteSourceFactory = openSource(entry.path),
-            companionByteSourceFactory = companion?.let { openSource(it.path) },
-        ) { dest ->
-            sourceFactory(conn).use {
-                it.downloadToFile(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
-            }
-        }
-    }
+    ): SiblingSubtitleCandidate =
+        buildSmbSubtitleCandidateShared(conn, entry, allEntries, sourceFactory)
 
     private suspend fun resolveConnectionAndDir(
         repo: SmbConnectionRepository,
@@ -650,6 +525,192 @@ class SmbMediaSourceProvider internal constructor(
         const val CHOICE_ADD_SMB = "add_smb"
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private const val SIDECAR_PROBE_TIMEOUT_MS = 2_000L
+
+        internal fun createSmbByteSessionFactory(
+            connection: SmbConnection,
+            relativePath: String,
+        ): PlaybackByteSessionFactory {
+            val parentDir = relativePath.replace('\\', '/').substringBeforeLast('/', "")
+            return PlaybackByteSessionFactory {
+                val inner = SmbPlaybackSession(connection)
+                object : PlaybackByteSession {
+                    override val isClosedOrAborted: Boolean
+                        get() = inner.isClosedOrAborted()
+
+                    override fun openMainByteSource(): MediaByteSource =
+                        inner.openByteSource(relativePath)
+
+                    override fun openSiblingByteSource(siblingFileName: String): MediaByteSource {
+                        val sibPath = if (parentDir.isEmpty()) siblingFileName else "$parentDir/$siblingFileName"
+                        return inner.openByteSource(sibPath)
+                    }
+
+                    override fun registerOnClose(listener: () -> Unit) {
+                        inner.registerOnClose(listener)
+                    }
+
+                    override fun abortSession() {
+                        inner.abortSession()
+                    }
+
+                    override fun close() {
+                        inner.close()
+                    }
+                }
+            }
+        }
+
+        internal suspend fun streamSmbConnectionWindow(
+            conn: SmbConnection,
+            relativePath: String,
+            offset: Long,
+            maxBytes: Long,
+            onChunk: (buffer: ByteArray, length: Int) -> Unit,
+        ): MediaWindowReadResult? = withContext(Dispatchers.IO) {
+            if (maxBytes <= 0L || conn.credentialUnavailable) return@withContext null
+            AndroidSmbClient(conn).use { client ->
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) client.abort()
+                }
+                try {
+                    client.openRead(relativePath).use { source ->
+                        if (source.size <= 0L) return@withContext null
+                        val start = if (offset < 0L) (source.size + offset).coerceAtLeast(0L) else offset
+                        if (start >= source.size) return@withContext null
+                        val limit = minOf(maxBytes, source.size - start)
+                        val buf = ByteArray(STREAM_BUFFER_BYTES)
+                        var readTotal = 0L
+                        while (readTotal < limit) {
+                            currentCoroutineContext().ensureActive()
+                            val want = minOf(buf.size.toLong(), limit - readTotal).toInt()
+                            val n = source.read(start + readTotal, buf, want)
+                            if (n <= 0) break
+                            onChunk(buf, n)
+                            readTotal += n
+                        }
+                        if (readTotal <= 0L) null else MediaWindowReadResult(bytesRead = readTotal, totalSizeBytes = source.size)
+                    }
+                } finally {
+                    cancelHandle?.dispose()
+                }
+            }
+        }
+
+        internal suspend fun loadSmbConnectionSiblingSidecar(
+            conn: SmbConnection,
+            relativePath: String,
+            suffixes: List<String>,
+            maxBytes: Long,
+        ): SidecarFile? = withContext(Dispatchers.IO) {
+            if (maxBytes <= 0L || suffixes.isEmpty() || conn.credentialUnavailable) return@withContext null
+            val normalizedPath = relativePath.replace('\\', '/').trimStart('/')
+            val lastSlash = normalizedPath.lastIndexOf('/')
+            val lastDot = normalizedPath.lastIndexOf('.')
+            val stemPath = if (lastDot > lastSlash) normalizedPath.substring(0, lastDot) else normalizedPath
+            if (stemPath.isBlank()) return@withContext null
+
+            val candidatePairs = suffixes.mapNotNull { rawSuffix ->
+                val suffix = rawSuffix.trim().trimStart('.')
+                if (suffix.isEmpty()) null else ("$stemPath.$suffix" to suffix)
+            }
+            if (candidatePairs.isEmpty()) return@withContext null
+            val suffixByPath = candidatePairs.toMap()
+
+            withTimeoutOrNull(SIDECAR_PROBE_TIMEOUT_MS) {
+                runSuspendCatching {
+                    AndroidSmbClient(conn).use { client ->
+                        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                            if (cause != null) client.abort()
+                        }
+                        try {
+                            currentCoroutineContext().ensureActive()
+                            val hit = client.readFirstExistingFile(candidatePairs.map { it.first }, maxBytes)
+                                ?: return@runSuspendCatching null
+                            val matchedSuffix = suffixByPath[hit.first] ?: hit.first.substringAfterLast('.', "")
+                            SidecarFile(
+                                fileName = hit.first.substringAfterLast('/'),
+                                matchedSuffix = matchedSuffix,
+                                bytes = hit.second,
+                            )
+                        } finally {
+                            cancelHandle?.dispose()
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
+
+        internal suspend fun listSmbConnectionSiblingSubtitles(
+            conn: SmbConnection,
+            relativePath: String,
+            videoTitle: String,
+            preference: String,
+            sourceFactory: (SmbConnection) -> io.github.beingnoability.uvuplayer.core.media.MediaSource = ::SmbSource,
+        ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
+            if (conn.credentialUnavailable) return@withContext emptyList()
+            val normalizedPath = relativePath.replace('\\', '/').trimStart('/')
+            val dirPath = normalizedPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val entries = runSuspendCatching {
+                sourceFactory(conn).use { it.listFolderAll(dirPath) }
+            }.getOrDefault(emptyList())
+            SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
+                .map { entry -> buildSmbSubtitleCandidateShared(conn, entry, entries, sourceFactory) }
+        }
+
+        internal suspend fun listAllSmbConnectionSiblingSubtitles(
+            conn: SmbConnection,
+            relativePath: String,
+            sourceFactory: (SmbConnection) -> io.github.beingnoability.uvuplayer.core.media.MediaSource = ::SmbSource,
+        ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
+            if (conn.credentialUnavailable) return@withContext emptyList()
+            val normalizedPath = relativePath.replace('\\', '/').trimStart('/')
+            val dirPath = normalizedPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val entries = runSuspendCatching {
+                sourceFactory(conn).use { it.listFolderAll(dirPath) }
+            }.getOrDefault(emptyList())
+            SiblingSubtitleMatcher.allSubtitles(entries)
+                .map { entry -> buildSmbSubtitleCandidateShared(conn, entry, entries, sourceFactory) }
+        }
+
+        internal fun buildSmbSubtitleCandidateShared(
+            conn: SmbConnection,
+            entry: io.github.beingnoability.uvuplayer.core.media.MediaEntry,
+            allEntries: List<io.github.beingnoability.uvuplayer.core.media.MediaEntry>,
+            sourceFactory: (SmbConnection) -> io.github.beingnoability.uvuplayer.core.media.MediaSource,
+        ): SiblingSubtitleCandidate {
+            val companion = SiblingSubtitleMatcher.findCompanionSubEntry(allEntries, entry.name)
+            val openSource: (String) -> () -> MediaByteSource = { relPath ->
+                {
+                    val session = SmbPlaybackSession(conn)
+                    val inner = try {
+                        session.openByteSource(relPath)
+                    } catch (t: Throwable) {
+                        runCatching { session.close() }
+                        throw t
+                    }
+                    object : MediaByteSource by inner {
+                        override fun abort() {
+                            runCatching { inner.abort() }
+                            runCatching { session.abortSession() }
+                        }
+
+                        override fun close() {
+                            runCatching { inner.close() }
+                            runCatching { session.close() }
+                        }
+                    }
+                }
+            }
+            return SiblingSubtitleCandidate(
+                displayName = entry.name,
+                byteSourceFactory = openSource(entry.path),
+                companionByteSourceFactory = companion?.let { openSource(it.path) },
+            ) { dest ->
+                sourceFactory(conn).use {
+                    it.downloadToFile(entry.path, dest, maxExternalSubtitleBytesFor(entry.name))
+                }
+            }
+        }
 
         internal fun parseLocatorFromMediaKey(mediaKey: String?): SmbPlaybackLocator? {
             if (mediaKey.isNullOrBlank()) return null

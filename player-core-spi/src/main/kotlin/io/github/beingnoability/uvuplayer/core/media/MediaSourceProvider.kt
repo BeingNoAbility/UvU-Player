@@ -10,6 +10,7 @@ import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
+import io.github.beingnoability.uvuplayer.extension.ExternalMediaAttachment
 import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import io.github.beingnoability.uvuplayer.extension.SidecarFile
@@ -32,6 +33,7 @@ data class PlaybackPrepareRequest(
     val fileSizeBytes: Long? = null,
     val title: String = "",
     val metadataBag: PlaybackMetadataBag? = null,
+    val launchSessionToken: String? = null,
 )
 
 /**
@@ -52,6 +54,8 @@ data class PreparedPlaybackTarget(
     val logicalPath: String = "",
     val byteSessionFactory: PlaybackByteSessionFactory? = null,
     val allowInsecureTls: Boolean = false,
+    val externalAttachments: List<ExternalMediaAttachment> = emptyList(),
+    val persistHistoryOverride: Boolean? = null,
 ) {
     override fun toString(): String =
         "PreparedPlaybackTarget(url=<redacted>, headers=<redacted>, providerId=$providerId, mediaKey=$mediaKey)"

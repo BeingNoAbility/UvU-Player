@@ -5,12 +5,19 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
+import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
+import io.github.beingnoability.uvuplayer.core.media.ExternalInitialSubtitle
+import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
+import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
+import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.TrackInfo
@@ -20,10 +27,13 @@ import io.github.beingnoability.uvuplayer.core.subtitle.SrtToAssConverter
 import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.extension.ExtensionSubtitleText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 private const val SIBLING_SUB_METADATA_WAIT_TIMEOUT_MS = 6_000L
 
@@ -224,6 +234,152 @@ internal class SubtitleAndTrackCoordinator(
         if (previous.toSubtitleStyleConfig() != nextConfig) {
             engine.applySubtitleStyle(nextConfig)
         }
+    }
+
+    /**
+     * 挂载外部调用方随 Intent 传入的外挂字幕（MX `subs`/`subs.enable`、VLC `subtitles_location` 等）：
+     * - 文本字幕按同源规则下载/暂存至会话临时文件；`.sup` 大体积图形字幕走随机读流避免 32 位设备 OOM；
+     * - 非默认选中项先挂、目标默认选中项（`subs.enable` 或首条）最后挂，确保全部外挂字幕可见且目标字幕立即生效。
+     */
+    suspend fun mountCallerExternalSubtitles(
+        prepared: PreparedEpisodeInfo,
+        episodeGeneration: Long,
+        isRequestActive: () -> Boolean,
+        engine: PlaybackEngine,
+    ): Boolean {
+        val session = ExternalLaunchSessionRegistry.get(prepared.launchSessionToken) ?: return false
+        if (session.externalSubtitles.isEmpty()) return false
+        if (!session.matchesMainItem(prepared.playUrl, prepared.contentUri)) return false
+
+        val primaryIndex = session.externalSubtitles.indexOfFirst { it.enabled }.takeIf { it >= 0 } ?: 0
+        val ordered = buildList(session.externalSubtitles.size) {
+            session.externalSubtitles.forEachIndexed { idx, sub ->
+                if (idx != primaryIndex) add(sub)
+            }
+            add(session.externalSubtitles[primaryIndex])
+        }
+
+        var mountedAny = false
+        for (sub in ordered) {
+            if (!isRequestActive()) return mountedAny
+            val source = resolveCallerExternalSubtitleSource(sub, session, prepared.allowInsecureTls) ?: continue
+            if (!isRequestActive()) return mountedAny
+            engine.addExternalSubtitle(source)
+            mountedAny = true
+        }
+        if (mountedAny) {
+            markSubtitleAutoSelectionDone(episodeGeneration)
+        }
+        return mountedAny
+    }
+
+    private suspend fun resolveCallerExternalSubtitleSource(
+        sub: ExternalInitialSubtitle,
+        session: io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSession,
+        mainAllowInsecureTls: Boolean,
+    ): ExternalSubtitleSource? = withContext(Dispatchers.IO) {
+        val ext = sub.displayName.substringAfterLast('.', "").lowercase()
+        val isGraphics = ext == "sup" || ext == "idx"
+        if (sub.isRemoteHttp) {
+            val sameOrigin = ExternalUriSecurityPolicy.sameOriginSchemeHostPort(session.mainOriginUrl, sub.uriOrPath)
+            val safeHeaders = if (sameOrigin) session.headersForUrl(sub.uriOrPath) else emptyMap()
+            val redirectPolicy = if (safeHeaders.isNotEmpty()) HttpRedirectPolicy.FOLLOW_LIMITED else HttpRedirectPolicy.FOLLOW
+            val allowInsecure = sameOrigin && mainAllowInsecureTls
+            if (isGraphics) {
+                val client = PlaybackOkHttpFactory.createPlaybackClient(
+                    initialUrl = sub.uriOrPath,
+                    redirectPolicy = redirectPolicy,
+                    allowInsecureTls = allowInsecure,
+                    headers = safeHeaders,
+                )
+                return@withContext ExternalSubtitleSource(
+                    displayName = sub.displayName,
+                    byteSourceFactory = { HttpRangeByteSource(url = sub.uriOrPath, headers = safeHeaders, client = client) },
+                )
+            }
+            val lease = tempFileSession.newFile(subTempPrefix("ext_http"), ext.ifEmpty { "srt" })
+            return@withContext try {
+                val client = PlaybackOkHttpFactory.createPlaybackClient(
+                    initialUrl = sub.uriOrPath,
+                    redirectPolicy = redirectPolicy,
+                    allowInsecureTls = allowInsecure,
+                    headers = safeHeaders,
+                ).newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .build()
+                val reqBuilder = okhttp3.Request.Builder().url(sub.uriOrPath)
+                for ((k, v) in safeHeaders) reqBuilder.header(k, v)
+                val maxBytes = maxExternalSubtitleBytesFor(sub.displayName)
+                val call = client.newCall(reqBuilder.build())
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
+                val downloaded = try {
+                    runSuspendCatching {
+                        call.execute().use { resp ->
+                            if (resp.code !in 200..299) return@use false
+                            resp.body.byteStream().use { input ->
+                                lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
+                            }
+                            lease.file.length() > 0L
+                        }
+                    }.getOrDefault(false)
+                } finally {
+                    cancelHandle?.dispose()
+                }
+                if (downloaded) {
+                    ExternalSubtitleSource(displayName = sub.displayName, localPath = lease.file.absolutePath)
+                } else {
+                    runCatching { lease.file.delete() }
+                    null
+                }
+            } finally {
+                lease.close()
+            }
+        }
+        val contentUri = sub.contentUri?.takeIf { it.startsWith("content://", ignoreCase = true) }
+        if (contentUri != null) {
+            val parsedUri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return@withContext null
+            if (ExternalUriSecurityPolicy.isSelfOwnedContentUri(appContext, parsedUri)) return@withContext null
+            if (isGraphics) {
+                val readable = runCatching {
+                    appContext.contentResolver.openAssetFileDescriptor(parsedUri, "r")?.use { true } == true
+                }.getOrDefault(false)
+                if (!readable) return@withContext null
+                return@withContext ExternalSubtitleSource(
+                    displayName = sub.displayName,
+                    byteSourceFactory = {
+                        val pfd = checkNotNull(appContext.contentResolver.openFileDescriptor(parsedUri, "r")) {
+                            "Unable to open external SAF subtitle"
+                        }
+                        SafParcelFdByteSource(pfd, pfd.statSize)
+                    },
+                )
+            }
+            val lease = tempFileSession.newFile(subTempPrefix("ext_saf"), ext.ifEmpty { "srt" })
+            return@withContext try {
+                val maxBytes = maxExternalSubtitleBytesFor(sub.displayName)
+                val ok = runSuspendCatching {
+                    appContext.contentResolver.openInputStream(parsedUri)?.use { input ->
+                        lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
+                    } != null && lease.file.length() > 0L
+                }.getOrDefault(false)
+                if (ok) {
+                    ExternalSubtitleSource(displayName = sub.displayName, localPath = lease.file.absolutePath)
+                } else {
+                    runCatching { lease.file.delete() }
+                    null
+                }
+            } finally {
+                lease.close()
+            }
+        }
+        val safeFile = ExternalUriSecurityPolicy.validateLocalFilePath(appContext, sub.uriOrPath)
+            ?.takeIf { it.canRead() }
+            ?: return@withContext null
+        ExternalSubtitleSource(displayName = sub.displayName, localPath = safeFile.path)
     }
 
     suspend fun autoLoadSiblingSubtitleIfNeeded(

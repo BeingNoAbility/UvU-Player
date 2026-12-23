@@ -37,6 +37,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -53,6 +55,7 @@ import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
+import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
@@ -60,9 +63,12 @@ import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallbac
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
+import io.github.beingnoability.uvuplayer.core.player.ExternalAudioSource
 import io.github.beingnoability.uvuplayer.core.player.ExternalSubtitleSource
 import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
 import io.github.beingnoability.uvuplayer.core.player.HdrInfo
+import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineRouter
 import io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
@@ -719,11 +725,14 @@ internal class Media3PlayerEngine(
         }
     }
 
+    @Volatile private var activeExternalAudioLabels: List<String> = emptyList()
+    @Volatile private var externalAudioAutoSelectedGen: Long = -1L
+
     private fun createConfiguredMediaSource(
         source: PlaybackMediaSource,
         gen: Long,
         dv7Mode: Dv7TransformMode,
-    ): androidx.media3.exoplayer.source.MediaSource? {
+    ): MediaSource? {
         val dataSourceFactory = buildDataSourceFactory(source, gen) ?: return null
         val extractorsFactory = UvUExtractorsFactory(dv7TransformMode = dv7Mode)
         val errorPolicy = UvuLoadErrorHandlingPolicy(
@@ -736,7 +745,90 @@ internal class Media3PlayerEngine(
             .experimentalParseSubtitlesDuringExtraction(false)
         val uri = resolveMediaUri(source)
         val mediaItem = MediaItem.Builder().setUri(uri).build()
-        return mediaSourceFactory.createMediaSource(mediaItem)
+        val mainMediaSource = mediaSourceFactory.createMediaSource(mediaItem)
+
+        if (source.externalAudioTracks.isEmpty()) {
+            activeExternalAudioLabels = emptyList()
+            return mainMediaSource
+        }
+
+        val mergedSources = ArrayList<MediaSource>(1 + source.externalAudioTracks.size)
+        val mergedLabels = ArrayList<String>(source.externalAudioTracks.size)
+        mergedSources += mainMediaSource
+
+        for (audio in source.externalAudioTracks) {
+            val built = buildExternalAudioMediaSource(
+                mainSource = source,
+                audio = audio,
+                extractorsFactory = extractorsFactory,
+                errorPolicy = errorPolicy,
+            )
+            if (built != null) {
+                mergedSources += built
+                mergedLabels += audio.displayName
+            }
+        }
+        activeExternalAudioLabels = mergedLabels
+        if (mergedSources.size == 1) {
+            return mainMediaSource
+        }
+        // 严禁 clipDurations = true（多 Period / 动态窗口 HLS·DASH 上会触发 IllegalClippingException 炸毁主视频）
+        return MergingMediaSource(
+            /* adjustPeriodTimeOffsets = */ true,
+            /* clipDurations = */ false,
+            *mergedSources.toTypedArray(),
+        )
+    }
+
+    private fun buildExternalAudioMediaSource(
+        mainSource: PlaybackMediaSource,
+        audio: ExternalAudioSource,
+        extractorsFactory: UvUExtractorsFactory,
+        errorPolicy: LoadErrorHandlingPolicy,
+    ): MediaSource? {
+        val isHttp = audio.uriOrPath.startsWith("http://", ignoreCase = true) ||
+            audio.uriOrPath.startsWith("https://", ignoreCase = true)
+        if (!isHttp) {
+            val readable = if (!audio.contentUri.isNullOrBlank()) {
+                runCatching {
+                    context.contentResolver.openAssetFileDescriptor(Uri.parse(audio.contentUri), "r")?.use { true } == true
+                }.getOrDefault(false)
+            } else {
+                val path = if (audio.uriOrPath.startsWith("file://", ignoreCase = true)) {
+                    runCatching { Uri.parse(audio.uriOrPath).path }.getOrNull()
+                } else {
+                    audio.uriOrPath
+                }
+                path != null && File(path).let { it.isFile && it.canRead() }
+            }
+            if (!readable) {
+                appLogger?.appEvent("Media3", "Skipped unreadable external audio track: ${audio.displayName}", LogLevel.WARN)
+                return null
+            }
+        }
+        val audioDsFactory: DataSource.Factory = if (isHttp) {
+            val sameOrigin = ExternalUriSecurityPolicy.sameOriginSchemeHostPort(mainSource.url, audio.uriOrPath)
+            val safeHeaders = if (sameOrigin) audio.headers else emptyMap()
+            PlaybackOkHttpFactory.createDataSourceFactory(
+                initialUrl = audio.uriOrPath,
+                headers = safeHeaders,
+                redirectPolicy = if (safeHeaders.isNotEmpty()) HttpRedirectPolicy.FOLLOW_LIMITED else HttpRedirectPolicy.FOLLOW,
+                allowInsecureTls = sameOrigin && mainSource.allowInsecureTls,
+            )
+        } else {
+            DefaultDataSource.Factory(context)
+        }
+        val raw = audio.contentUri?.takeIf { it.isNotBlank() } ?: audio.uriOrPath
+        val audioUri = if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
+        @Suppress("DEPRECATION")
+        val factory = DefaultMediaSourceFactory(audioDsFactory, extractorsFactory)
+            .setLoadErrorHandlingPolicy(errorPolicy)
+            .experimentalParseSubtitlesDuringExtraction(false)
+        return runCatching {
+            factory.createMediaSource(MediaItem.Builder().setUri(audioUri).build())
+        }.onFailure { err ->
+            appLogger?.appEvent("Media3", "Failed to build external audio source (${audio.displayName}): ${err.message}", LogLevel.WARN)
+        }.getOrNull()
     }
 
     /**
@@ -1345,6 +1437,9 @@ internal class Media3PlayerEngine(
     }
 
     private fun probeSourceAndStartFontLoader(source: PlaybackMediaSource, gen: Long): ContainerProbeResult? {
+        if (PlaybackEngineRouter.isAdaptiveStreamingMedia(source.url, source.displayName)) {
+            return null
+        }
         val byteSource = openAuxByteSourceForProbe(source, gen) ?: return null
         val result = try {
             MediaContainerProbe.probe(byteSource, source.displayName)
@@ -1441,7 +1536,25 @@ internal class Media3PlayerEngine(
         var audId = 1
         var subId = 1
 
+        val externalAudioLabels = activeExternalAudioLabels
+        val totalAudioGroups = tracks.groups.count { it.type == C.TRACK_TYPE_AUDIO }
+        val extAudioStartGroupOrdinal = (totalAudioGroups - externalAudioLabels.size).coerceAtLeast(0)
+        var audioGroupOrdinal = 0
+        var firstExternalAudioId: Int? = null
+        var firstExternalAudioSelected = false
+
         tracks.groups.forEachIndexed { gIdx, group ->
+            val isExternalAudioGroup = group.type == C.TRACK_TYPE_AUDIO &&
+                externalAudioLabels.isNotEmpty() &&
+                audioGroupOrdinal >= extAudioStartGroupOrdinal
+            val externalAudioLabel = if (isExternalAudioGroup) {
+                externalAudioLabels.getOrNull(audioGroupOrdinal - extAudioStartGroupOrdinal)
+            } else {
+                null
+            }
+            if (group.type == C.TRACK_TYPE_AUDIO) {
+                audioGroupOrdinal += 1
+            }
             for (tIdx in 0 until group.length) {
                 val fmt = group.getTrackFormat(tIdx)
                 val selected = group.isTrackSelected(tIdx)
@@ -1459,7 +1572,12 @@ internal class Media3PlayerEngine(
                     C.TRACK_TYPE_AUDIO -> {
                         val id = audId++
                         audioTrackRefs[id] = TrackGroupRef(gIdx, tIdx, group)
-                        audios += TrackInfo(id, TrackType.AUDIO, fmt.label, fmt.language, codec, false, selected)
+                        val audioTitle = fmt.label?.takeIf { it.isNotBlank() } ?: externalAudioLabel
+                        if (isExternalAudioGroup && firstExternalAudioId == null) {
+                            firstExternalAudioId = id
+                            firstExternalAudioSelected = selected
+                        }
+                        audios += TrackInfo(id, TrackType.AUDIO, audioTitle, fmt.language, codec, isExternalAudioGroup, selected)
                     }
                     C.TRACK_TYPE_TEXT -> {
                         val id = subId++
@@ -1481,6 +1599,16 @@ internal class Media3PlayerEngine(
 
         val allSubs = embeddedSubs + subtitleEngine.externalTrackInfos()
         _tracks.value = TrackList(video = videos, audio = audios, subtitle = allSubs)
+
+        // 首条调用方外挂音轨每代次自动选中一次，与 MPV `audio-add ... select` 行为保持一致，用户后续可自由切换回内封音轨
+        val curGen = loadGeneration.get()
+        val extAudioId = firstExternalAudioId
+        if (extAudioId != null && externalAudioAutoSelectedGen != curGen) {
+            externalAudioAutoSelectedGen = curGen
+            if (!firstExternalAudioSelected) {
+                setAudioTrack(extAudioId)
+            }
+        }
     }
 
     private fun refreshTracksExternalSelection() {

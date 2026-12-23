@@ -234,70 +234,17 @@ class WebDavMediaSourceProvider(
             media.url.startsWith("https://", ignoreCase = true) &&
             webDavUrlsHaveSameOrigin(matchedConn.baseUrl, media.url)
 
-        val rangeHeader = if (offset < 0L) {
-            if (offset == Long.MIN_VALUE) return@withContext null
-            // 请求从距文件尾 -offset 字节起的尾部区间，并由 streamInputStream 按 maxBytes 截断读取窗口前半段
-            "bytes=-${-offset}"
-        } else {
-            "bytes=$offset-${offset + maxBytes - 1}"
-        }
-        val requestBuilder = Request.Builder()
-            .url(media.url)
-            .header("Range", rangeHeader)
-        for ((k, v) in headers) {
-            requestBuilder.header(k, v)
-        }
-        val request = requestBuilder.build()
-
-        val client = PlaybackOkHttpFactory.createPlaybackClient(
-            initialUrl = media.url,
-            redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
-            allowInsecureTls = allowInsecureTls,
-            baseClient = okHttpClientProvider(media.url, allowInsecureTls),
+        return@withContext io.github.beingnoability.uvuplayer.core.media.HttpRangeMediaWindowStreamer.stream(
+            url = media.url,
             headers = headers,
+            hintSize = media.fileSizeBytes,
+            offset = offset,
+            maxBytes = maxBytes,
+            allowInsecureTls = allowInsecureTls,
+            redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
+            baseClient = okHttpClientProvider(media.url, allowInsecureTls),
+            onChunk = onChunk,
         )
-
-        val call = client.newCall(request)
-        val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
-        try {
-            val response = call.execute()
-            response.use { resp ->
-                if (resp.code !in 200..299) return@withContext null
-                val totalFromRange = StreamingPrefixHasher.parseContentRangeTotal(resp.header("Content-Range"))
-                val totalFromLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
-                val totalSize = totalFromRange
-                    ?: media.fileSizeBytes?.takeIf { it > 0L }
-                    ?: (if (resp.code == 200) totalFromLen else null)
-                val skipBytes = if (resp.code == 200) {
-                    if (offset < 0L) {
-                        val sz = totalSize ?: return@withContext null
-                        (sz + offset).coerceAtLeast(0L)
-                    } else {
-                        offset
-                    }
-                } else {
-                    0L
-                }
-                val readBytes = StreamingPrefixHasher.streamInputStream(
-                    input = resp.body.byteStream(),
-                    skipBytes = skipBytes,
-                    maxBytes = maxBytes,
-                    onChunk = onChunk,
-                )
-                call.cancel()
-                if (readBytes <= 0L) null else MediaWindowReadResult(bytesRead = readBytes, totalSizeBytes = totalSize)
-            }
-        } catch (cancelled: CancellationException) {
-            call.cancel()
-            throw cancelled
-        } catch (_: Throwable) {
-            call.cancel()
-            null
-        } finally {
-            cancelHandle?.dispose()
-        }
     }
 
     override suspend fun loadSiblingSidecar(

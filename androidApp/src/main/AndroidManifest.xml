@@ -48,14 +48,7 @@
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
-        <!--
-            MainActivity: 托管 Compose, 处理外部拉起。
-            launchMode=singleTop: 已有实例时走 onNewIntent 而非重建。
-            intent-filter(P1-6, 见 DESIGN.md §11.6):
-              1. 通用 video/* (content/file/http/https, 覆盖最广)
-              2. SEND 分享
-              3. 扩展名 pathPattern 兜底(兼容不报 mimeType 的管理器)
-        -->
+        <!-- MainActivity: 仅托管应用内首页与媒体库浏览，不再承担外部拉起跳板 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -70,81 +63,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-
-            <!-- 1. 通用 video/* (覆盖 content/file/http/https) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:mimeType="video/*" />
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-            </intent-filter>
-
-            <!-- 2. SEND 分享 -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="video/*" />
-            </intent-filter>
-
-            <!-- 3. 扩展名 pathPattern 兜底 -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:host="*" />
-                <data android:pathPattern=".*\.mp4" />
-                <data android:pathPattern=".*\..*\.mp4" />
-                <data android:pathPattern=".*\..*\..*\.mp4" />
-                <data android:pathPattern=".*\..*\..*\..*\.mp4" />
-                <data android:pathPattern=".*\..*\..*\..*\..*\.mp4" />
-                <data android:pathPattern=".*\.mkv" />
-                <data android:pathPattern=".*\..*\.mkv" />
-                <data android:pathPattern=".*\..*\..*\.mkv" />
-                <data android:pathPattern=".*\..*\..*\..*\.mkv" />
-                <data android:pathPattern=".*\..*\..*\..*\..*\.mkv" />
-                <data android:pathPattern=".*\.avi" />
-                <data android:pathPattern=".*\..*\.avi" />
-                <data android:pathPattern=".*\..*\..*\.avi" />
-                <data android:pathPattern=".*\.mov" />
-                <data android:pathPattern=".*\..*\.mov" />
-                <data android:pathPattern=".*\..*\..*\.mov" />
-                <data android:pathPattern=".*\.webm" />
-                <data android:pathPattern=".*\..*\.webm" />
-                <data android:pathPattern=".*\..*\..*\.webm" />
-                <data android:pathPattern=".*\.flv" />
-                <data android:pathPattern=".*\..*\.flv" />
-                <data android:pathPattern=".*\..*\..*\.flv" />
-                <data android:pathPattern=".*\.m4v" />
-                <data android:pathPattern=".*\..*\.m4v" />
-                <data android:pathPattern=".*\..*\..*\.m4v" />
-                <data android:pathPattern=".*\.ts" />
-                <data android:pathPattern=".*\..*\.ts" />
-                <data android:pathPattern=".*\..*\..*\.ts" />
-                <data android:pathPattern=".*\.m2ts" />
-                <data android:pathPattern=".*\..*\.m2ts" />
-                <data android:pathPattern=".*\..*\..*\.m2ts" />
-                <data android:pathPattern=".*\.wmv" />
-                <data android:pathPattern=".*\..*\.wmv" />
-                <data android:pathPattern=".*\..*\..*\.wmv" />
-                <data android:pathPattern=".*\.rm" />
-                <data android:pathPattern=".*\..*\.rm" />
-                <data android:pathPattern=".*\.rmvb" />
-                <data android:pathPattern=".*\..*\.rmvb" />
-            </intent-filter>
         </activity>
 
-        <!-- 播放器独立 Activity: 与首页分离, 退出走系统级跨 Activity 预测返回(首页始终竖屏, 无旋转闪烁/黑屏)。
-             方向由 PlayerScreen 按视频尺寸动态锁定, 不在 manifest 固定。
-             B-04: uiMode|smallestScreenSize|screenLayout|density 防深色模式自动切换/折叠屏开合/分屏密度变化
-             触发整 Activity 重建(mpv 全量销毁重建, 中断数秒); 播放器 UI 自绘黑底不依赖重建换肤。
-             singleTop 配合 CLEAR_TOP 启动标志和 onNewIntent 重载协议：外部/应用内新媒体请求替换当前播放器，
-             不在任务栈叠加 Main/Player。 -->
+        <!-- 应用内播放器独立 Activity（不导出）：与首页分离，退出走系统级跨 Activity 预测返回 -->
         <activity
             android:name=".PlayerActivity"
             android:exported="false"
@@ -154,6 +75,208 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|locale|layoutDirection|uiMode|density"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            外部拉起专用播放器 Activity（exported=true, launchMode=standard）：
+            - 直接运行于调用方任务栈顶，零首页冷启、原生保活 content:// 授权、完整支持 MX/VLC return_result 进度回传与直回调用方；
+            - 通过 ActivePlayerHostCoordinator 严格保证全进程同时仅 1 个活跃播放引擎；
+            - 安全收敛：BROWSABLE 严格限定于 http/https，绝不挂到 file/content/smb/webdav；绝不声明裸 */*、无约束 octet-stream 或 audio/*。
+        -->
+        <activity
+            android:name=".ExternalPlayerActivity"
+            android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/Theme.UvU.Player"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|locale|layoutDirection|uiMode|density"
+            android:launchMode="standard"
+            android:windowSoftInputMode="adjustResize">
+
+            <!-- 1a. 本地/SAF 通用 video/*（不含 BROWSABLE） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+
+            <!-- 1b. 网络 HTTP(S) 通用 video/*（允许浏览器拉起） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="video/*" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
+            <!-- 2a. 本地/SAF HLS 与 DASH 流媒体 MIME（不含 BROWSABLE） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="application/x-mpegURL" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/mpegurl" />
+                <data android:mimeType="application/dash+xml" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+
+            <!-- 2b. 网络 HTTP(S) HLS 与 DASH 流媒体 MIME（允许浏览器拉起） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="application/x-mpegURL" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/mpegurl" />
+                <data android:mimeType="application/dash+xml" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
+            <!-- 3a. 本地/SAF 扩展名 pathPattern 兜底（兼容不报 MIME 的文件管理器及大写扩展名，不含 BROWSABLE） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.mp4" />
+                <data android:pathPattern=".*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\.MP4" />
+                <data android:pathPattern=".*\..*\.MP4" />
+                <data android:pathPattern=".*\.mkv" />
+                <data android:pathPattern=".*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\.MKV" />
+                <data android:pathPattern=".*\..*\.MKV" />
+                <data android:pathPattern=".*\.avi" />
+                <data android:pathPattern=".*\..*\.avi" />
+                <data android:pathPattern=".*\..*\..*\.avi" />
+                <data android:pathPattern=".*\.AVI" />
+                <data android:pathPattern=".*\.mov" />
+                <data android:pathPattern=".*\..*\.mov" />
+                <data android:pathPattern=".*\..*\..*\.mov" />
+                <data android:pathPattern=".*\.MOV" />
+                <data android:pathPattern=".*\.webm" />
+                <data android:pathPattern=".*\..*\.webm" />
+                <data android:pathPattern=".*\..*\..*\.webm" />
+                <data android:pathPattern=".*\.WEBM" />
+                <data android:pathPattern=".*\.flv" />
+                <data android:pathPattern=".*\..*\.flv" />
+                <data android:pathPattern=".*\..*\..*\.flv" />
+                <data android:pathPattern=".*\.FLV" />
+                <data android:pathPattern=".*\.m4v" />
+                <data android:pathPattern=".*\..*\.m4v" />
+                <data android:pathPattern=".*\..*\..*\.m4v" />
+                <data android:pathPattern=".*\.M4V" />
+                <data android:pathPattern=".*\.ts" />
+                <data android:pathPattern=".*\..*\.ts" />
+                <data android:pathPattern=".*\..*\..*\.ts" />
+                <data android:pathPattern=".*\.TS" />
+                <data android:pathPattern=".*\.m2ts" />
+                <data android:pathPattern=".*\..*\.m2ts" />
+                <data android:pathPattern=".*\..*\..*\.m2ts" />
+                <data android:pathPattern=".*\.M2TS" />
+                <data android:pathPattern=".*\.mts" />
+                <data android:pathPattern=".*\..*\.mts" />
+                <data android:pathPattern=".*\.wmv" />
+                <data android:pathPattern=".*\..*\.wmv" />
+                <data android:pathPattern=".*\..*\..*\.wmv" />
+                <data android:pathPattern=".*\.WMV" />
+                <data android:pathPattern=".*\.asf" />
+                <data android:pathPattern=".*\..*\.asf" />
+                <data android:pathPattern=".*\.rm" />
+                <data android:pathPattern=".*\..*\.rm" />
+                <data android:pathPattern=".*\.rmvb" />
+                <data android:pathPattern=".*\..*\.rmvb" />
+                <data android:pathPattern=".*\.mpg" />
+                <data android:pathPattern=".*\..*\.mpg" />
+                <data android:pathPattern=".*\.mpeg" />
+                <data android:pathPattern=".*\..*\.mpeg" />
+                <data android:pathPattern=".*\.vob" />
+                <data android:pathPattern=".*\..*\.vob" />
+                <data android:pathPattern=".*\.3gp" />
+                <data android:pathPattern=".*\..*\.3gp" />
+                <data android:pathPattern=".*\.ogv" />
+                <data android:pathPattern=".*\..*\.ogv" />
+                <data android:pathPattern=".*\.f4v" />
+                <data android:pathPattern=".*\..*\.f4v" />
+                <data android:pathPattern=".*\.m3u8" />
+                <data android:pathPattern=".*\..*\.m3u8" />
+                <data android:pathPattern=".*\.M3U8" />
+                <data android:pathPattern=".*\.mpd" />
+                <data android:pathPattern=".*\..*\.mpd" />
+                <data android:pathPattern=".*\.MPD" />
+            </intent-filter>
+
+            <!-- 3b. 网络 HTTP(S) 扩展名兜底（允许浏览器与无 MIME 直链拉起） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.m3u8" />
+                <data android:pathPattern=".*\..*\.m3u8" />
+                <data android:pathPattern=".*\.M3U8" />
+                <data android:pathPattern=".*\.mpd" />
+                <data android:pathPattern=".*\..*\.mpd" />
+                <data android:pathPattern=".*\.MPD" />
+                <data android:pathPattern=".*\.mp4" />
+                <data android:pathPattern=".*\..*\.mp4" />
+                <data android:pathPattern=".*\.MP4" />
+                <data android:pathPattern=".*\.mkv" />
+                <data android:pathPattern=".*\..*\.mkv" />
+                <data android:pathPattern=".*\.MKV" />
+                <data android:pathPattern=".*\.webm" />
+                <data android:pathPattern=".*\.mov" />
+                <data android:pathPattern=".*\.avi" />
+                <data android:pathPattern=".*\.flv" />
+                <data android:pathPattern=".*\.m4v" />
+                <data android:pathPattern=".*\.ts" />
+                <data android:pathPattern=".*\.m2ts" />
+                <data android:pathPattern=".*\.wmv" />
+                <data android:pathPattern=".*\.mpg" />
+                <data android:pathPattern=".*\.mpeg" />
+                <data android:pathPattern=".*\.3gp" />
+            </intent-filter>
+
+            <!-- 4. SMB / WebDAV 直链协议（不含 BROWSABLE，防网页静默拉起内网协议） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="smb" />
+                <data android:scheme="webdav" />
+                <data android:scheme="webdavs" />
+                <data android:scheme="dav" />
+                <data android:scheme="davs" />
+            </intent-filter>
+
+            <!-- 5a. SEND 视频文件分享 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+
+            <!-- 5b. SEND 纯链接分享（仅解析合规媒体 URL，普通文本提示退出） -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -335,11 +335,13 @@ internal class DanmakuSourceRegistry(
     private val sharedProxyFlow: StateFlow<String>,
     extraSources: List<DanmakuSource> = emptyList(),
 ) {
-    val localSource = LocalFileDanmakuSource()
+    val localSource: LocalFileDanmakuSource
     private val registeredById = LinkedHashMap<String, RegisteredDanmakuSource>()
 
     init {
-        registerInstance(localSource)
+        val localRuntime = createRuntimeContext(LOCAL_DANMAKU_SOURCE_ID)
+        localSource = LocalFileDanmakuSource(runtime = localRuntime)
+        registeredById[localSource.sourceId] = RegisteredDanmakuSource(localSource, localRuntime.kvStore, localRuntime.secretStore)
         extraSources.forEach(::registerInstance)
         discoverFromServiceLoader()
     }

@@ -100,6 +100,12 @@ internal data class PendingInitialStart(
     val completion: CompletableDeferred<Boolean>,
 )
 
+internal data class PendingExternalAudio(
+    val pathOrUrl: String,
+    val title: String?,
+    val select: Boolean,
+)
+
 internal data class ActiveLoad(
     val loadId: Long,
     val url: String,
@@ -112,6 +118,7 @@ internal data class ActiveLoad(
     var videoZoom: String = "0.000",
     var desiredPaused: Boolean? = null,
     var unconfirmedSeekMs: Long? = null,
+    val pendingExternalAudios: List<PendingExternalAudio> = emptyList(),
     val pendingInitialStarts: MutableList<PendingInitialStart> = mutableListOf(),
 )
 
@@ -416,11 +423,12 @@ internal class MpvEngineActor(
         url: String,
         orderedChaptersPlaylistPath: String? = null,
         profile: MpvLaunchProfile? = null,
+        externalAudios: List<PendingExternalAudio> = emptyList(),
     ) {
         if (releaseRequested.get()) return
         postAction {
             if (loadId != loadIdCounter.get()) return@postAction
-            loadOnActor(loadId, url, orderedChaptersPlaylistPath, profile)
+            loadOnActor(loadId, url, orderedChaptersPlaylistPath, profile, externalAudios)
         }
     }
 
@@ -722,6 +730,7 @@ internal class MpvEngineActor(
         url: String,
         orderedChaptersPlaylistPath: String?,
         requestedProfile: MpvLaunchProfile?,
+        externalAudios: List<PendingExternalAudio> = emptyList(),
     ) {
         var ready = phase as? EnginePhase.Ready
         // 保留在 prepareAsyncLoad() 占位期间已提前排队的 startPlaybackAt() 等待者，防止切 profile 重建或替换 ActiveLoad 时误 fail
@@ -754,7 +763,12 @@ internal class MpvEngineActor(
         if (ready.activeLoad?.loadId != loadId) {
             ready.activeLoad?.let { finishPendingInitialStarts(it, false) }
         }
-        val active = ActiveLoad(loadId = loadId, url = url, pendingInitialStarts = preservedPendingStarts)
+        val active = ActiveLoad(
+            loadId = loadId,
+            url = url,
+            pendingExternalAudios = externalAudios,
+            pendingInitialStarts = preservedPendingStarts,
+        )
         ready.activeLoad = active
         hasUnconfirmedSeek = false
         lastDiagDecoderKey = ""
@@ -1018,6 +1032,17 @@ internal class MpvEngineActor(
         refreshTracksOnActor(ready.mpv)
     }
 
+    fun addExternalAudioOnActor(pathOrUrl: String, title: String?, select: Boolean) {
+        val ready = phase as? EnginePhase.Ready ?: return
+        val mode = if (select) "select" else "auto"
+        val args = if (!title.isNullOrBlank()) {
+            arrayOf("audio-add", pathOrUrl, mode, title)
+        } else {
+            arrayOf("audio-add", pathOrUrl, mode)
+        }
+        runCatching { ready.mpv.command(args) }
+    }
+
     fun addExternalSubtitleOnActor(pathOrUrl: String, title: String?) {
         val ready = phase as? EnginePhase.Ready ?: return
         val args = if (!title.isNullOrBlank()) {
@@ -1232,6 +1257,9 @@ internal class MpvEngineActor(
                 ready.nativeFileSlots.onFileLoaded()
                 if (active != null) {
                     active.awaitingFileLoad = false
+                    for (extAudio in active.pendingExternalAudios) {
+                        addExternalAudioOnActor(extAudio.pathOrUrl, extAudio.title, extAudio.select)
+                    }
                     refreshMediaInfoOnActor(ready)
                     refreshTracksOnActor(ready.mpv)
                     refreshChaptersOnActor(ready.mpv)

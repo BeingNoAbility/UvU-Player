@@ -31,6 +31,7 @@
     <string name="dm_toast_enabled">弹幕已开启</string>
     <string name="dm_toast_disabled">弹幕已关闭</string>
     <string name="dm_toast_sidecar_loaded">已加载旁挂弹幕（%1$d 条）</string>
+    <string name="dm_toast_external_attached_loaded">已加载外部弹幕（%1$d 条）</string>
     <string name="dm_toast_matched_source">弹幕已匹配（%1$s · %2$s）</string>
     <string name="dm_toast_matched_rescue">已根据会话线索反救弹幕（%1$s）</string>
     <string name="dm_toast_rate_limited">弹幕源请求频率受限</string>
@@ -68,6 +69,7 @@
     <string name="dm_filter_colored">彩色</string>
 
     <!-- Match status -->
+    <string name="dm_origin_external_attached">外部附带</string>
     <string name="dm_origin_local">本地</string>
     <string name="dm_origin_manual">手动</string>
     <string name="dm_origin_folder">目录</string>

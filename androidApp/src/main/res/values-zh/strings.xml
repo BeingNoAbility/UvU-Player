@@ -2,4 +2,10 @@
 <resources>
     <string name="pip_action_play">播放</string>
     <string name="pip_action_pause">暂停</string>
+    <string name="ext_err_invalid_uri">不支持或无效的播放链接</string>
+    <string name="ext_err_blocked_uri">拒绝访问受限路径</string>
+    <string name="ext_confirm_saved_source_title">使用已保存的 %1$s 连接打开？</string>
+    <string name="ext_confirm_saved_source_body">外部应用请求通过已保存连接「%1$s」打开以下路径：\n\n%2$s\n\n请确认你信任此请求后再注入已保存凭据。</string>
+    <string name="ext_confirm_saved_source_allow">允许本次打开</string>
+    <string name="ext_confirm_saved_source_cancel">取消</string>
 </resources>

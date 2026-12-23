@@ -425,10 +425,22 @@ class UvuBackupManager(
                 emptyList()
             } else {
                 playbackRecordRepository.listAll().map { r ->
+                    val isExternalHttp = r.source_kind.equals("EXTERNAL", ignoreCase = true) &&
+                        (r.url.startsWith("http://", ignoreCase = true) || r.url.startsWith("https://", ignoreCase = true))
+                    val safeUrl = if (isExternalHttp) {
+                        io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.stripUrlSecrets(r.url)
+                    } else {
+                        r.url
+                    }
+                    val safeKey = if (isExternalHttp && r.media_key.startsWith("ext:", ignoreCase = true)) {
+                        "ext:$safeUrl"
+                    } else {
+                        r.media_key
+                    }
                     BackupPlaybackRecordV1(
-                        mediaKey = r.media_key,
+                        mediaKey = safeKey,
                         sourceKind = r.source_kind,
-                        url = r.url,
+                        url = safeUrl,
                         contentUri = r.content_uri,
                         title = r.title,
                         positionMs = r.position_ms,

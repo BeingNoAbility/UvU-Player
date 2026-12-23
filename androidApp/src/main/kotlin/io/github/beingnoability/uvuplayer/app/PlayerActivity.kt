@@ -58,15 +58,21 @@ import io.github.beingnoability.uvuplayer.ui.player.PlayerSessionSettings
 import io.github.beingnoability.uvuplayer.ui.player.PlayerSessionViewModel
 import io.github.beingnoability.uvuplayer.ui.player.PlayerSessionViewModelFactory
 import io.github.beingnoability.uvuplayer.ui.theme.UvUTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
-class PlayerActivity : ComponentActivity() {
+open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
 
+    override val hostId: Long = ActivePlayerHostCoordinator.allocateHostId()
+
+    protected open val isExternalHost: Boolean = false
     private var playbackQueueToken: String? = null
     private var hardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
-    private lateinit var sessionViewModel: PlayerSessionViewModel
-    private val activeLaunchRequestState = mutableStateOf<PlayerLaunchRequest?>(null)
-    private val activeLaunchForceReloadSeq = mutableIntStateOf(0)
+    protected lateinit var sessionViewModel: PlayerSessionViewModel
+    protected fun isSessionViewModelInitialized(): Boolean = ::sessionViewModel.isInitialized
+    protected val activeLaunchRequestState = mutableStateOf<PlayerLaunchRequest?>(null)
+    protected val activeLaunchForceReloadSeq = mutableIntStateOf(0)
     private val isInPipModeState = mutableStateOf(false)
     private var videoSourceRectHint: Rect? = null
     private var pipActionReceiverRegistered = false
@@ -112,15 +118,10 @@ class PlayerActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
-        val initialParsed = resolveLaunchRequestFromIntentOrSavedState(intent, savedInstanceState)
-        if (initialParsed == null) {
-            PlaybackQueueRegistry.remove(intent?.getStringExtra(EXTRA_PLAYBACK_QUEUE_TOKEN))
-            playbackQueueToken = null
+        if (!onInitializeHostLaunch(savedInstanceState)) {
             finish()
             return
         }
-        playbackQueueToken = initialParsed.queueToken
-        activeLaunchRequestState.value = initialParsed.request
 
         val appContext = applicationContext
         val settingsRepo = SettingsRepositoryProvider.get(appContext)
@@ -134,13 +135,15 @@ class PlayerActivity : ComponentActivity() {
             ),
         )[PlayerSessionViewModel::class.java]
 
+        sessionViewModel.awaitPreviousHostRelease = {
+            ActivePlayerHostCoordinator.awaitPreviousRelease()
+        }
+        sessionViewModel.onTerminalPlaybackCompleted = {
+            onHostTerminalPlaybackCompleted()
+        }
         sessionViewModel.onQueueSelectionCommitted = { index, updatedQueue ->
-            val token = playbackQueueToken ?: PlaybackQueueRegistry.register(updatedQueue).also {
-                playbackQueueToken = it
-            }
-            PlaybackQueueRegistry.select(token, index)
             val selectedItem = updatedQueue.items[index]
-            setIntent(newIntent(this@PlayerActivity, selectedItem, queueTokenOverride = token))
+            onHostQueueSelectionCommitted(index, updatedQueue, selectedItem)
         }
         sessionViewModel.onRequestExitFromMediaStop = { finish() }
 
@@ -241,38 +244,97 @@ class PlayerActivity : ComponentActivity() {
                                 onDisagree = { finishAffinity() },
                             )
                         } else {
-                            PlayerScreen(
-                                viewModel = sessionViewModel,
-                                playbackEndBehavior = settings.playback.playbackEndBehavior,
-                                onPlaybackEndBehaviorChange = { behavior ->
-                                    scope.launch {
-                                        settingsRepo.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) }
-                                    }
-                                },
-                                autoLandscapeForWideVideo = settings.playback.autoLandscapeForWideVideo,
-                                longPressSpeed = settings.playback.longPressSpeed,
-                                perfMonitorOverlay = settings.logging.perfMonitorOverlay,
-                                isInPipMode = isInPipMode,
-                                onVideoBoundsChanged = { rect ->
-                                    videoSourceRectHint = rect
-                                    if (!isTv) {
-                                        val s = sessionViewModel.engineState.value
-                                        val info = sessionViewModel.mediaInfo.value
-                                        updatePipParams(
-                                            isPlaying = isActivelyPlayingForPip(s.paused, s.status),
-                                            videoWidth = info?.effectiveDisplayWidth ?: 0,
-                                            videoHeight = info?.effectiveDisplayHeight ?: 0,
-                                        )
-                                    }
-                                },
-                                onRegisterKeyEventHandler = { handler -> hardwareKeyHandler = handler },
-                                onBack = { finish() },
-                            )
+                            if (pendingRequest != null) {
+                                PlayerScreen(
+                                    viewModel = sessionViewModel,
+                                    playbackEndBehavior = settings.playback.playbackEndBehavior,
+                                    onPlaybackEndBehaviorChange = { behavior ->
+                                        scope.launch {
+                                            settingsRepo.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) }
+                                        }
+                                    },
+                                    autoLandscapeForWideVideo = settings.playback.autoLandscapeForWideVideo,
+                                    longPressSpeed = settings.playback.longPressSpeed,
+                                    perfMonitorOverlay = settings.logging.perfMonitorOverlay,
+                                    isInPipMode = isInPipMode,
+                                    onVideoBoundsChanged = { rect ->
+                                        videoSourceRectHint = rect
+                                        if (!isTv) {
+                                            val s = sessionViewModel.engineState.value
+                                            val info = sessionViewModel.mediaInfo.value
+                                            updatePipParams(
+                                                isPlaying = isActivelyPlayingForPip(s.paused, s.status),
+                                                videoWidth = info?.effectiveDisplayWidth ?: 0,
+                                                videoHeight = info?.effectiveDisplayHeight ?: 0,
+                                            )
+                                        }
+                                    },
+                                    onRegisterKeyEventHandler = { handler -> hardwareKeyHandler = handler },
+                                    onBack = { finish() },
+                                )
+                            }
+                            AdditionalHostOverlay(isTv = isTv)
                         }
                     }
                 }
             }
         }
+    }
+
+    protected open fun onInitializeHostLaunch(savedInstanceState: Bundle?): Boolean {
+        val initialParsed = resolveLaunchRequestFromIntentOrSavedState(intent, savedInstanceState)
+        if (initialParsed == null) {
+            PlaybackQueueRegistry.remove(intent?.getStringExtra(EXTRA_PLAYBACK_QUEUE_TOKEN))
+            playbackQueueToken = null
+            return false
+        }
+        ActivePlayerHostCoordinator.claimHost(this)
+        playbackQueueToken = initialParsed.queueToken
+        activeLaunchRequestState.value = initialParsed.request
+        return true
+    }
+
+    protected open fun onHostQueueSelectionCommitted(
+        index: Int,
+        updatedQueue: PlaybackQueue,
+        selectedItem: PlayableMedia,
+    ) {
+        val token = playbackQueueToken ?: PlaybackQueueRegistry.register(updatedQueue).also {
+            playbackQueueToken = it
+        }
+        PlaybackQueueRegistry.select(token, index)
+        setIntent(newIntent(this@PlayerActivity, selectedItem, queueTokenOverride = token))
+    }
+
+    protected open fun onHostTerminalPlaybackCompleted() {}
+
+    protected open fun onBeforeHostFinish(completedNormally: Boolean) {}
+
+    @androidx.compose.runtime.Composable
+    protected open fun AdditionalHostOverlay(isTv: Boolean) {}
+
+    override fun preemptForNewHost(): Deferred<Unit> {
+        onBeforeHostFinish(completedNormally = false)
+        val releaseDeferred = if (::sessionViewModel.isInitialized) {
+            sessionViewModel.releaseImmediatelyForPreemption()
+        } else {
+            CompletableDeferred(Unit)
+        }
+        val finishAction = {
+            if (!isFinishing && !isDestroyed) {
+                if (isInPictureInPictureMode) {
+                    finishAndRemoveTask()
+                } else {
+                    finish()
+                }
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            finishAction()
+        } else {
+            runOnUiThread(finishAction)
+        }
+        return releaseDeferred
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -290,6 +352,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (isExternalHost) return
         playbackQueueToken?.let { outState.putString(STATE_QUEUE_TOKEN, it) }
         val activeQueue = if (::sessionViewModel.isInitialized) {
             sessionViewModel.uiState.value.queue
@@ -311,6 +374,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun finish() {
+        onBeforeHostFinish(completedNormally = false)
         // 退出播放器时重置 TV 显示模式，避免刷新率切换状态遗留到桌面或主界面
         runCatching {
             val lp = window.attributes
@@ -430,6 +494,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ActivePlayerHostCoordinator.releaseHost(hostId)
         hardwareKeyHandler = null
         if (pipActionReceiverRegistered) {
             pipActionReceiverRegistered = false
@@ -438,6 +503,8 @@ class PlayerActivity : ComponentActivity() {
         if (::sessionViewModel.isInitialized) {
             sessionViewModel.onQueueSelectionCommitted = null
             sessionViewModel.onRequestExitFromMediaStop = null
+            sessionViewModel.awaitPreviousHostRelease = null
+            sessionViewModel.onTerminalPlaybackCompleted = null
         }
         if (isFinishing && !isChangingConfigurations) {
             PlaybackQueueRegistry.remove(playbackQueueToken)

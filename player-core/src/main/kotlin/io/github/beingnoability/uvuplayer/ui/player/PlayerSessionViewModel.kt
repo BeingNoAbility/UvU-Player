@@ -307,11 +307,20 @@ class PlayerSessionViewModel(
         viewModelScope.launch { engine.userMessages.collect(::showToast) }
     }
 
+    private fun effectivePersistHistoryFor(request: PlayerLaunchRequest? = _uiState.value.currentRequest): Boolean =
+        latestSettings.recordPlaybackHistory && request?.persistHistoryOverride != false
+
+    /** 新宿主启动前同步等待旧播放宿主异步释放完成的挂起钩子（由 `ActivePlayerHostCoordinator` 注入）。 */
+    var awaitPreviousHostRelease: (suspend () -> Unit)? = null
+
+    /** 单集或队列末集自然播放完成且不自动连播时通知宿主（供 `ExternalPlayerActivity` `return_result` 回传）。 */
+    var onTerminalPlaybackCompleted: (() -> Unit)? = null
+
     private fun mergeGlobalSettings(incoming: PlayerSessionSettings): PlayerSessionSettings {
         val prevGlobal = lastObservedGlobalSettings
         lastObservedGlobalSettings = incoming
         latestSettings = latestSettings.mergeGlobalUpdate(prevGlobal, incoming)
-        progressCoordinator.recordHistoryEnabled = latestSettings.recordPlaybackHistory
+        progressCoordinator.recordHistoryEnabled = effectivePersistHistoryFor()
         return latestSettings
     }
 
@@ -374,7 +383,7 @@ class PlayerSessionViewModel(
         val previousPos = engine.position.value
         val previousState = engine.state.value
         if (previousEpisode != null && !keepActiveExtensions) {
-            if (latestSettings.recordPlaybackHistory) {
+            if (effectivePersistHistoryFor()) {
                 onRequestThumbnailCapture?.invoke(previousEpisode.recordKey, previousPos, true)
                 PlayerExtensionHost.notifySessionEnded(
                     mediaKey = previousEpisode.recordKey,
@@ -386,9 +395,12 @@ class PlayerSessionViewModel(
                 previousEpisode, previousPos, previousState.durationMs, previousState.eof, appLogger,
             )
         }
+        progressCoordinator.recordHistoryEnabled = effectivePersistHistoryFor(request)
         _playbackIntent.update { it.onNewLoad(requestId) }
 
         loadJob = viewModelScope.launch {
+            if (activeLoadRequestId != requestId) return@launch
+            awaitPreviousHostRelease?.invoke()
             if (activeLoadRequestId != requestId) return@launch
 
             val preservedControllers = if (keepActiveExtensions) _uiState.value.controllers else emptyMap()
@@ -449,7 +461,19 @@ class PlayerSessionViewModel(
                 logger = appLogger,
                 skipExtensionAttach = keepActiveExtensions,
                 onPrepared = { prep ->
-                    _uiState.update { it.copy(prepared = prep, credentialError = null, isPreparing = false) }
+                    val extSession = io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
+                        .get(prep.launchSessionToken)
+                    val hasCallerAudio = extSession != null &&
+                        extSession.externalAudioTracks.isNotEmpty() &&
+                        extSession.matchesMainItem(prep.playUrl, prep.contentUri)
+                    _uiState.update {
+                        it.copy(
+                            prepared = prep,
+                            credentialError = null,
+                            isPreparing = false,
+                            userPickedAudio = it.userPickedAudio || hasCallerAudio,
+                        )
+                    }
                     targetVolumePercent = latestSettings.playback.audioVolumeBoostPercent.coerceIn(
                         SettingBounds.VOLUME_BOOST_MIN_PERCENT,
                         SettingBounds.VOLUME_BOOST_MAX_PERCENT,
@@ -513,7 +537,7 @@ class PlayerSessionViewModel(
                     true
                 },
                 engineOverride = engineOverride,
-                explicitResumeMs = explicitResumeMs,
+                explicitResumeMs = explicitResumeMs ?: request.explicitStartPositionMs,
             )
             if (startedEpisode != null && activeLoadRequestId == requestId) {
                 startPostResumeTasks(requestId, startedEpisode.first, startedEpisode.second, episodeSiblingNamesFlow)
@@ -530,8 +554,14 @@ class PlayerSessionViewModel(
         if (index !in currentQueue.items.indices) return
         val updatedQueue = currentQueue.copy(currentIndex = index)
         onQueueSelectionCommitted?.invoke(index, updatedQueue)
+        val curReq = _uiState.value.currentRequest
         submitLaunchRequest(
-            PlayerLaunchRequest.fromQueueItem(updatedQueue.items[index], updatedQueue),
+            PlayerLaunchRequest.fromQueueItem(
+                item = updatedQueue.items[index],
+                updatedQueue = updatedQueue,
+                launchSessionToken = curReq?.launchSessionToken,
+                persistHistoryOverride = curReq?.persistHistoryOverride,
+            ),
             latestSettings,
             forceReload = true,
         )
@@ -715,7 +745,7 @@ class PlayerSessionViewModel(
         _playbackIntent.update { it.onForegroundChanged(false) }
         val s = engine.state.value
         val pos = engine.position.value
-        if (latestSettings.recordPlaybackHistory) {
+        if (effectivePersistHistoryFor()) {
             progressCoordinator.activeEpisode?.let { active ->
                 onRequestThumbnailCapture?.invoke(active.recordKey, pos, true)
             }
@@ -730,6 +760,32 @@ class PlayerSessionViewModel(
         _playbackIntent.update { it.onForegroundChanged(true) }
     }
 
+    /** 在触发引擎异步释放前定格最后活跃集的有效位置、时长与完成状态（供外部 `return_result` 回传）。 */
+    fun snapshotExitTelemetry(): Triple<Long, Long, Boolean> {
+        val st = engine.state.value
+        val ep = progressCoordinator.activeEpisode
+        val dur = st.durationMs.takeIf { it > 0L } ?: ep?.lastValidDurationMs ?: 0L
+        val rawPos = engine.position.value.takeIf { it > 0L } ?: ep?.lastValidPositionMs ?: 0L
+        val completed = st.eof || st.status == PlaybackStatus.ENDED
+        val pos = if (completed && dur > 0L) dur else rawPos
+        return Triple(pos.coerceAtLeast(0L), dur.coerceAtLeast(0L), completed)
+    }
+
+    /**
+     * 被新宿主抢占时当场同步摘除引擎、音频焦点、扩展会话并触发底层异步释放，
+     * 返回释放完成信号供 `ActivePlayerHostCoordinator` 串行等待（杜绝双引擎并行导致 32 位电视 OOM）。
+     */
+    fun releaseImmediatelyForPreemption(): kotlinx.coroutines.Deferred<Unit> {
+        prepareForExit()
+        cancelActiveEpisodeJobs()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        releaseActiveControllers(preservePortraitCollapse = false)
+        audioFocusController.abandonForPlayback()
+        mediaSessionController.release()
+        return engine.releaseAsync()
+    }
+
     fun prepareForExit() {
         cancelAutoNextCountdown()
         cancelPendingEpisodeSwitchAndRollback()
@@ -737,7 +793,7 @@ class PlayerSessionViewModel(
         periodicSaveJob?.cancel()
         val finalState = engine.state.value
         val finalPos = engine.position.value
-        if (latestSettings.recordPlaybackHistory) {
+        if (effectivePersistHistoryFor()) {
             progressCoordinator.activeEpisode?.let { active ->
                 onRequestThumbnailCapture?.invoke(active.recordKey, finalPos, true)
             }
@@ -1437,7 +1493,7 @@ class PlayerSessionViewModel(
         )
         eofHandledForLoadId = decision.nextEofHandledForLoadId
         if (!decision.shouldTriggerEof) return
-        if (latestSettings.recordPlaybackHistory) {
+        if (effectivePersistHistoryFor()) {
             progressCoordinator.activeEpisode?.let { ep ->
                 PlayerExtensionHost.notifyPlaybackCompleted(
                     mediaKey = ep.recordKey,
@@ -1464,6 +1520,8 @@ class PlayerSessionViewModel(
         if (latestSettings.playback.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
             val nextTitle = queue.items[nextIndex].title
             startAutoNextCountdown(currentLoadId, nextIndex, nextTitle)
+        } else {
+            onTerminalPlaybackCompleted?.invoke()
         }
     }
 
@@ -1522,6 +1580,16 @@ class PlayerSessionViewModel(
         )
         siblingSubJob?.cancel()
         siblingSubJob = viewModelScope.launch {
+            val mountedCallerSubs = subtitleTrackCoordinator.mountCallerExternalSubtitles(
+                prepared = prepared,
+                episodeGeneration = requestId,
+                isRequestActive = { activeLoadRequestId == requestId },
+                engine = engine,
+            )
+            if (mountedCallerSubs && activeLoadRequestId == requestId) {
+                _uiState.update { it.copy(userPickedSubtitle = true) }
+                return@launch
+            }
             subtitleTrackCoordinator.autoLoadSiblingSubtitleIfNeeded(
                 prepared = prepared,
                 episodeGeneration = requestId,
@@ -1601,6 +1669,8 @@ class PlayerSessionViewModel(
         onQueueSelectionCommitted = null
         onRequestThumbnailCapture = null
         onRequestExitFromMediaStop = null
+        awaitPreviousHostRelease = null
+        onTerminalPlaybackCompleted = null
         _playbackIntent.update { it.onForegroundChanged(false) }
         cancelActiveEpisodeJobs()
         sleepTimerJob?.cancel()
@@ -1614,7 +1684,7 @@ class PlayerSessionViewModel(
         val loggerSnapshot = appLogger
         val finalState = engine.state.value
         val finalPos = engine.position.value
-        if (latestSettings.recordPlaybackHistory) {
+        if (effectivePersistHistoryFor()) {
             progressCoordinator.activeEpisode?.let { ep ->
                 PlayerExtensionHost.notifySessionEnded(
                     mediaKey = ep.recordKey,

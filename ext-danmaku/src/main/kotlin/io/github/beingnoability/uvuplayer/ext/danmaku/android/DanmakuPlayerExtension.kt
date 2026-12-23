@@ -33,6 +33,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOutcome
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceError
+import io.github.beingnoability.uvuplayer.ext.danmaku.ExternalDanmakuAttachment
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.render.AndroidAtlasDanmakuEngine
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.render.DanmakuLayer
@@ -446,6 +447,16 @@ internal class DanmakuSessionController(
                     SidecarFile(sc.fileName, sc.matchedSuffix, sc.bytes)
                 }
             },
+            externalAttachments = session.media.externalAttachments
+                .filter { it.role.equals("danmaku", ignoreCase = true) }
+                .map { att ->
+                    ExternalDanmakuAttachment(
+                        displayName = att.displayName,
+                        formatHint = att.formatHint,
+                        remoteUrl = att.remoteUrl,
+                        openBytes = att.openBytes,
+                    )
+                },
         )
     }
 
@@ -482,10 +493,23 @@ internal class DanmakuSessionController(
             }
         }
 
-        val orderedSources = if (preferredSourceId != null) {
+        val baseOrderedSources = if (preferredSourceId != null) {
             listOfNotNull(sourceRegistry.find(preferredSourceId)?.source)
         } else {
             sourceRegistry.enabledSourcesOrdered(activeSettings)
+        }
+        val matchCtx = buildMatchContext()
+        // 当外部调用方显式附带弹幕且非手动指定其他源时，临时将内置 localSource 置顶以优先解析外部附带弹幕，
+        // 若全部外部附带弹幕拉取/解析失败则平滑回落至同目录旁挂与后续 FALLBACK_CHAIN 源。
+        val orderedSources = if (preferredSourceId == null && matchCtx.externalAttachments.isNotEmpty()) {
+            buildList(baseOrderedSources.size + 1) {
+                add(sourceRegistry.localSource)
+                for (src in baseOrderedSources) {
+                    if (src.sourceId != sourceRegistry.localSource.sourceId) add(src)
+                }
+            }
+        } else {
+            baseOrderedSources
         }
         if (orderedSources.isEmpty()) {
             if (matchEpoch == runEpoch) {
@@ -499,7 +523,6 @@ internal class DanmakuSessionController(
         suggestedCandidates = null
         matchStatus = DanmakuUiMatchStatus.Matching
         syncControlActions()
-        val matchCtx = buildMatchContext()
         var lastError: DanmakuSourceError? = null
         var bestSuggested: SuggestedDanmakuCandidates? = null
 
@@ -673,7 +696,10 @@ internal class DanmakuSessionController(
             }
             fetchRes.getOrDefault(emptyList())
         }
-        if (hit.origin.kind != MatchOriginKind.LOCAL_SIDECAR) {
+        if (hit.origin.kind != MatchOriginKind.LOCAL_SIDECAR &&
+            hit.origin.kind != MatchOriginKind.EXTERNAL_ATTACHED &&
+            hit.origin.kind != MatchOriginKind.LOCAL_IMPORT
+        ) {
             persistAutoHit(source, hit, matchCtx)
         }
         return SingleSourceAttempt(hit = hit, items = items)
@@ -777,6 +803,11 @@ internal class DanmakuSessionController(
         syncControlActions()
         if (showToast) {
             val msg = when (hit.origin.kind) {
+                MatchOriginKind.EXTERNAL_ATTACHED -> session.context.localizedStringOrFallback(
+                    R.string.dm_toast_external_attached_loaded,
+                    "Loaded external danmaku (${items.size})",
+                    items.size,
+                )
                 MatchOriginKind.LOCAL_SIDECAR -> session.context.localizedStringOrFallback(
                     R.string.dm_toast_sidecar_loaded,
                     "Loaded sidecar danmaku (${items.size})",

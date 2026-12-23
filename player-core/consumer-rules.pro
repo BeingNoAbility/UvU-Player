@@ -3,6 +3,10 @@
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistryStore { *; }
 
+# Keep Media3 adaptive streaming factories discovered reflectively by DefaultMediaSourceFactory
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
+
 # Keep zero-duplication C11 JNI bridges & Media3 FFmpeg audio renderer across R8 optimization
 -keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge { *; }
 -keep class io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge { *; }

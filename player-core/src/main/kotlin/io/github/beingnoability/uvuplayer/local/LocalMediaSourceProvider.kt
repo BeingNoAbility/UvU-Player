@@ -126,13 +126,24 @@ internal object LocalMediaSourceSupport {
         contentUri: String,
         videoTitle: String,
         preference: String,
+        enforceExternalFilePolicy: Boolean = false,
     ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
         if (isDirectFileUri(contentUri)) {
-            val entries = listDirectSiblingEntries(contentUri)
+            val entries = if (enforceExternalFilePolicy) {
+                listDirectSiblingEntriesSafe(context, contentUri)
+            } else {
+                listDirectSiblingEntries(contentUri)
+            }
             return@withContext SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
                 .map { entry -> directFileCandidate(entry, entries) }
         }
         val appContext = context ?: return@withContext emptyList()
+        if (enforceExternalFilePolicy) {
+            val parsed = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return@withContext emptyList()
+            if (io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.isSelfOwnedContentUri(appContext, parsed)) {
+                return@withContext emptyList()
+            }
+        }
         val entries = listSafSiblingEntries(appContext, contentUri)
         SiblingSubtitleMatcher.automaticCandidates(entries, videoTitle, preference)
             .map { entry -> safCandidate(appContext, entry, entries) }
@@ -141,16 +152,150 @@ internal object LocalMediaSourceSupport {
     suspend fun listAllSiblingSubtitles(
         context: Context?,
         contentUri: String,
+        enforceExternalFilePolicy: Boolean = false,
     ): List<SiblingSubtitleCandidate> = withContext(Dispatchers.IO) {
         if (isDirectFileUri(contentUri)) {
-            val entries = listDirectSiblingEntries(contentUri)
+            val entries = if (enforceExternalFilePolicy) {
+                listDirectSiblingEntriesSafe(context, contentUri)
+            } else {
+                listDirectSiblingEntries(contentUri)
+            }
             return@withContext SiblingSubtitleMatcher.allSubtitles(entries)
                 .map { entry -> directFileCandidate(entry, entries) }
         }
         val appContext = context ?: return@withContext emptyList()
+        if (enforceExternalFilePolicy) {
+            val parsed = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return@withContext emptyList()
+            if (io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.isSelfOwnedContentUri(appContext, parsed)) {
+                return@withContext emptyList()
+            }
+        }
         val entries = listSafSiblingEntries(appContext, contentUri)
         SiblingSubtitleMatcher.allSubtitles(entries)
             .map { entry -> safCandidate(appContext, entry, entries) }
+    }
+
+    internal fun listDirectSiblingEntriesSafe(context: Context?, contentUri: String): List<MediaEntry> {
+        val filePath = if (contentUri.startsWith("file://", ignoreCase = true)) {
+            runCatching { URI(contentUri).path }.getOrNull()
+                ?: Uri.parse(contentUri).path
+                ?: contentUri.removePrefix("file://")
+        } else {
+            contentUri
+        }
+        val pkg = context?.packageName.orEmpty()
+        val prefixes = context?.let {
+            io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.collectPrivateDirPrefixes(it)
+        }.orEmpty()
+        val canonicalVideo = io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+            .validateLocalFilePath(filePath, pkg, prefixes) ?: return emptyList()
+        val canonicalParent = canonicalVideo.parentFile?.let { runCatching { it.canonicalFile }.getOrNull() }
+            ?: return emptyList()
+        val children = canonicalParent.listFiles() ?: return emptyList()
+        return children.asSequence()
+            .mapNotNull { cand ->
+                val safe = io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+                    .validateSiblingFile(cand, canonicalParent, pkg, prefixes) ?: return@mapNotNull null
+                if (!safe.canRead()) return@mapNotNull null
+                MediaEntry(
+                    name = cand.name,
+                    path = safe.path,
+                    isDirectory = false,
+                    size = safe.length(),
+                    lastModified = safe.lastModified(),
+                )
+            }
+            .toList()
+    }
+
+    suspend fun loadSiblingSidecar(
+        context: Context?,
+        target: String,
+        videoTitle: String,
+        suffixes: List<String>,
+        maxBytes: Long,
+        enforceExternalFilePolicy: Boolean = false,
+    ): SidecarFile? = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0L || suffixes.isEmpty() || target.isBlank()) return@withContext null
+        if (isDirectFileUri(target)) {
+            val filePath = if (target.startsWith("file://", ignoreCase = true)) {
+                runCatching { URI(target).path }.getOrNull()
+                    ?: Uri.parse(target).path
+                    ?: target.removePrefix("file://")
+            } else {
+                target
+            }
+            val pkg = context?.packageName.orEmpty()
+            val prefixes = context?.let {
+                io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.collectPrivateDirPrefixes(it)
+            }.orEmpty()
+            val file = if (enforceExternalFilePolicy) {
+                io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+                    .validateLocalFilePath(filePath, pkg, prefixes) ?: return@withContext null
+            } else {
+                File(filePath)
+            }
+            val parent = file.parentFile?.let { runCatching { it.canonicalFile }.getOrNull() } ?: return@withContext null
+            val stem = file.name.substringBeforeLast('.', missingDelimiterValue = file.name)
+            if (stem.isBlank()) return@withContext null
+            for (rawSuffix in suffixes) {
+                val suffix = rawSuffix.trim().trimStart('.')
+                if (suffix.isEmpty()) continue
+                val cand = File(parent, "$stem.$suffix")
+                val safeCand = if (enforceExternalFilePolicy) {
+                    io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+                        .validateSiblingFile(cand, parent, pkg, prefixes) ?: continue
+                } else {
+                    cand
+                }
+                if (safeCand.isFile && safeCand.canRead() && safeCand.length() in 1L..maxBytes) {
+                    val bytes = runCatching { safeCand.readBytes() }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty() && bytes.size.toLong() <= maxBytes) {
+                        return@withContext SidecarFile(fileName = cand.name, matchedSuffix = suffix, bytes = bytes)
+                    }
+                }
+            }
+            return@withContext null
+        }
+        val appContext = context ?: return@withContext null
+        if (enforceExternalFilePolicy) {
+            val parsed = runCatching { Uri.parse(target) }.getOrNull() ?: return@withContext null
+            if (io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy.isSelfOwnedContentUri(appContext, parsed)) {
+                return@withContext null
+            }
+        }
+        val videoName = videoTitle.ifBlank { target.substringAfterLast('/') }
+        val stem = videoName.substringBeforeLast('.', missingDelimiterValue = videoName)
+        if (stem.isBlank()) return@withContext null
+        val siblings = listSafSiblingEntries(appContext, target)
+        if (siblings.isEmpty()) return@withContext null
+        for (rawSuffix in suffixes) {
+            val suffix = rawSuffix.trim().trimStart('.')
+            if (suffix.isEmpty()) continue
+            val wantedName = "$stem.$suffix"
+            val matched = siblings.firstOrNull { it.name.equals(wantedName, ignoreCase = true) } ?: continue
+            if (matched.size > maxBytes) continue
+            val bytes = runCatching {
+                appContext.contentResolver.openInputStream(Uri.parse(matched.path))?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) return@use null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                return@withContext SidecarFile(fileName = matched.name, matchedSuffix = suffix, bytes = bytes)
+            }
+        }
+        null
     }
 
     internal fun isDirectFileUri(raw: String): Boolean =
@@ -421,69 +566,18 @@ class LocalMediaSourceProvider(
         media: PlayableMedia,
         suffixes: List<String>,
         maxBytes: Long,
-    ): SidecarFile? = withContext(Dispatchers.IO) {
-        if (maxBytes <= 0L || suffixes.isEmpty()) return@withContext null
+    ): SidecarFile? {
         val target = resolveLocalTarget(media.mediaKey, media.contentUri)
             ?: media.url.takeIf { it.isNotBlank() }
-            ?: return@withContext null
-        if (LocalMediaSourceSupport.isDirectFileUri(target)) {
-            val filePath = if (target.startsWith("file://", ignoreCase = true)) {
-                runCatching { URI(target).path }.getOrNull()
-                    ?: Uri.parse(target).path
-                    ?: target.removePrefix("file://")
-            } else {
-                target
-            }
-            val file = File(filePath)
-            val parent = file.parentFile ?: return@withContext null
-            val stem = file.name.substringBeforeLast('.', missingDelimiterValue = file.name)
-            if (stem.isBlank()) return@withContext null
-            for (rawSuffix in suffixes) {
-                val suffix = rawSuffix.trim().trimStart('.')
-                if (suffix.isEmpty()) continue
-                val cand = File(parent, "$stem.$suffix")
-                if (cand.isFile && cand.canRead() && cand.length() in 1L..maxBytes) {
-                    val bytes = runCatching { cand.readBytes() }.getOrNull()
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        return@withContext SidecarFile(fileName = cand.name, matchedSuffix = suffix, bytes = bytes)
-                    }
-                }
-            }
-            return@withContext null
-        }
-        val appContext = context ?: return@withContext null
-        val videoName = media.title.ifBlank { target.substringAfterLast('/') }
-        val stem = videoName.substringBeforeLast('.', missingDelimiterValue = videoName)
-        if (stem.isBlank()) return@withContext null
-        val siblings = LocalMediaSourceSupport.listSafSiblingEntries(appContext, target)
-        if (siblings.isEmpty()) return@withContext null
-        for (rawSuffix in suffixes) {
-            val suffix = rawSuffix.trim().trimStart('.')
-            if (suffix.isEmpty()) continue
-            val wantedName = "$stem.$suffix"
-            val matched = siblings.firstOrNull { it.name.equals(wantedName, ignoreCase = true) } ?: continue
-            if (matched.size > maxBytes) continue
-            val bytes = runCatching {
-                appContext.contentResolver.openInputStream(Uri.parse(matched.path))?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0L
-                    while (true) {
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) return@use null
-                        out.write(buf, 0, n)
-                    }
-                    out.toByteArray()
-                }
-            }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) {
-                return@withContext SidecarFile(fileName = matched.name, matchedSuffix = suffix, bytes = bytes)
-            }
-        }
-        null
+            ?: return null
+        return LocalMediaSourceSupport.loadSiblingSidecar(
+            context = context,
+            target = target,
+            videoTitle = media.title,
+            suffixes = suffixes,
+            maxBytes = maxBytes,
+            enforceExternalFilePolicy = false,
+        )
     }
 
     override suspend fun listSiblingSubtitles(

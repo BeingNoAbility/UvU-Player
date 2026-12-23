@@ -7,7 +7,7 @@ private val authorizationPattern = Regex(
     pattern = "(?i)(authorization\\s*[:=]\\s*(?:basic|bearer)\\s+)[^\\s,;\\\"']+",
 )
 private val secretFieldPattern = Regex(
-    pattern = "(?i)((?:\\\"?(?:password|passphrase|appsecret|proxyapikey|x-emby-token|x-api-key|x-uvu-pin|x-uvu-passphrase-b64|x-signature|set-cookie|cookie|api[_-]?key|access[_-]?token|token|play[_-]?session[_-]?id|device[_-]?id)\\\"?)" +
+    pattern = "(?i)((?:\\\"?(?:password|passphrase|appsecret|proxyapikey|x-emby-token|x-api-key|x-uvu-pin|x-uvu-passphrase-b64|x-signature|x-amz-signature|set-cookie|cookie|api[_-]?key|access[_-]?token|auth[_-]?key|signature|sign|sig|expires|token|play[_-]?session[_-]?id|device[_-]?id)\\\"?)" +
         "\\s*[:=]\\s*\\\"?)[^\\s,;&#\\\"']+",
 )
 private val providerKeyPrefixPattern = Regex(
@@ -22,8 +22,8 @@ private val mediaServerResourceUrlPattern = Regex(
 private val loopbackTokenUrlPattern = Regex(
     pattern = "(?i)(http://127\\.0\\.0\\.1:\\d+/)[^/\\s\\\"'<>]+/",
 )
-private val httpUrlPattern = Regex(
-    pattern = "(?i)https?://[^\\s\\\"'<>]+",
+private val networkUrlWithQueryPattern = Regex(
+    pattern = "(?i)(?:https?|smb|webdavs?|davs?)://[^\\s\\\"'<>]+",
 )
 private val anySchemeUrlPattern = Regex(
     pattern = "(?i)([a-z][a-z0-9+.-]*://)(?:<redacted>@)?([^/\\s\\\"'<>]+)(/[^\\s\\\"'<>]*)?(?:\\?<redacted>)?",
@@ -73,7 +73,7 @@ fun redactSensitiveText(text: String): String = text
     .replace(mediaServerResourceUrlPattern, "<redacted-media-url>")
     .replace(loopbackTokenUrlPattern, "$1<redacted-token>/")
     // 签名字段没有稳定命名空间；日志里保留 origin/path 已足够定位，任意 query/fragment 一律移除。
-    .replace(httpUrlPattern) { match -> redactUrlQueryAndFragment(match.value) }
+    .replace(networkUrlWithQueryPattern) { match -> redactUrlQueryAndFragment(match.value) }
     .replace(digestAuthorizationPattern, "$1<redacted>")
     .replace(authorizationPattern, "$1<redacted>")
     .replace(secretFieldPattern, "$1<redacted>")

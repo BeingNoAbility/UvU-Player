@@ -141,6 +141,8 @@ dependencies {
     implementation(libs.slf4j.nop)
 
     implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.common)
     implementation(libs.media3.extractor)
     implementation(libs.media3.datasource.okhttp)

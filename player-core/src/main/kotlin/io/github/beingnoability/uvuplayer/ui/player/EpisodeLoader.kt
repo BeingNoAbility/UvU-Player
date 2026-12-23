@@ -11,6 +11,8 @@ import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
+import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
+import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
@@ -25,6 +27,7 @@ import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
+import io.github.beingnoability.uvuplayer.core.player.ExternalAudioSource
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
@@ -49,6 +52,7 @@ import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.extension.ExtensionSubtitleText
+import io.github.beingnoability.uvuplayer.extension.ExternalMediaAttachment
 import io.github.beingnoability.uvuplayer.extension.MediaFingerprintResult
 import io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext
 import io.github.beingnoability.uvuplayer.extension.MediaWindowStreamer
@@ -85,12 +89,20 @@ data class PlayerLaunchRequest(
     val metadataBag: PlaybackMetadataBag? = null,
     val queue: PlaybackQueue? = null,
     val initialPositionMs: Long = 0L,
+    val launchSessionToken: String? = null,
+    val explicitStartPositionMs: Long? = null,
+    val persistHistoryOverride: Boolean? = null,
 ) {
     override fun toString(): String =
         "PlayerLaunchRequest(rawUrl=<redacted>, title=$title, providerId=$providerId, mediaKey=$mediaKey, queueSize=${queue?.items?.size ?: 0})"
 
     companion object {
-        fun fromQueueItem(item: PlayableMedia, updatedQueue: PlaybackQueue): PlayerLaunchRequest =
+        fun fromQueueItem(
+            item: PlayableMedia,
+            updatedQueue: PlaybackQueue,
+            launchSessionToken: String? = null,
+            persistHistoryOverride: Boolean? = null,
+        ): PlayerLaunchRequest =
             PlayerLaunchRequest(
                 rawUrl = item.url,
                 title = item.title,
@@ -102,6 +114,9 @@ data class PlayerLaunchRequest(
                 metadataBag = item.metadataBag,
                 queue = updatedQueue,
                 initialPositionMs = 0L,
+                launchSessionToken = launchSessionToken,
+                explicitStartPositionMs = null,
+                persistHistoryOverride = persistHistoryOverride,
             )
     }
 }
@@ -196,6 +211,9 @@ data class PreparedEpisodeInfo(
     val preparedTarget: PreparedPlaybackTarget? = null,
     val byteSessionFactory: PlaybackByteSessionFactory? = null,
     val allowInsecureTls: Boolean = false,
+    val launchSessionToken: String? = null,
+    val externalAttachments: List<ExternalMediaAttachment> = emptyList(),
+    val persistHistoryOverride: Boolean? = null,
 ) {
     override fun toString(): String =
         "PreparedEpisodeInfo(recordKey=$recordKey, providerId=$providerId, playTitle=$playTitle, headers=<redacted>)"
@@ -423,11 +441,22 @@ internal class EpisodeLoader(
                     fileSizeBytes = request.fileSizeBytes,
                     title = request.title,
                     metadataBag = request.metadataBag,
+                    launchSessionToken = request.launchSessionToken,
                 ),
             )
             val mediaIdentityUrl = target.recordUrl.ifBlank { target.url }
             val recordKey = provider.resolveRecordKey(target)
             val recordTitle = resolvePlaybackRecordTitle(playTitle = request.title, playUrl = mediaIdentityUrl)
+            val sessionAttachments = if (target.externalAttachments.isNotEmpty()) {
+                target.externalAttachments
+            } else {
+                val sess = ExternalLaunchSessionRegistry.get(request.launchSessionToken)
+                if (sess != null && sess.matchesMainItem(target.url, target.contentUri)) {
+                    sess.externalAttachments
+                } else {
+                    emptyList()
+                }
+            }
             val episodeInfo = PreparedEpisodeInfo(
                 playUrl = target.url,
                 recordUrl = target.recordUrl,
@@ -449,6 +478,9 @@ internal class EpisodeLoader(
                 preparedTarget = target,
                 byteSessionFactory = target.byteSessionFactory,
                 allowInsecureTls = target.allowInsecureTls,
+                launchSessionToken = request.launchSessionToken,
+                externalAttachments = sessionAttachments,
+                persistHistoryOverride = request.persistHistoryOverride ?: target.persistHistoryOverride,
             )
             target to episodeInfo
         }
@@ -520,9 +552,11 @@ internal class EpisodeLoader(
                 null -> Unit
             }
 
-            // 1. 仅在 AUTO 模式下执行 <50ms 容器轻探测决定主核或兼容核；超时取消时同步 abort 底层 SMB/HTTP 阻塞读
+            // 1. 仅在 AUTO 模式且非 HLS/DASH 自适应流时执行 <50ms 容器轻探测决定主核或兼容核
             val enginePref = settings.playback.enginePreference
-            val probe = if (enginePref == EnginePreference.AUTO) {
+            val displayName = prepared.playTitle.ifBlank { prepared.recordTitle }
+            val isAdaptiveStream = PlaybackEngineRouter.isAdaptiveStreamingMedia(prepared.playUrl, displayName)
+            val probe = if (enginePref == EnginePreference.AUTO && !isAdaptiveStream) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) { probeMediaContainer(prepared) }
                 } ?: ContainerProbeResult()
@@ -534,7 +568,8 @@ internal class EpisodeLoader(
                 preference = enginePref,
                 probe = probe,
                 hdrCaps = platformInfo.hdrCapabilities,
-                displayName = prepared.playTitle.ifBlank { prepared.recordTitle },
+                displayName = displayName,
+                urlOrPath = prepared.playUrl,
             )
             logger?.appEvent("Router", "Routed '${prepared.playTitle}' -> ${decision.engineKind} (${decision.mpvProfile}): ${decision.reason}", LogLevel.INFO)
             PlaybackDiagLog.route(
@@ -813,6 +848,21 @@ internal class EpisodeLoader(
             }
         }
 
+        val externalSession = ExternalLaunchSessionRegistry.get(prepared.launchSessionToken)
+        val externalAudioTracks = if (externalSession != null && externalSession.matchesMainItem(prepared.playUrl, prepared.contentUri)) {
+            externalSession.externalAudioTracks.map { ext ->
+                ExternalAudioSource(
+                    displayName = ext.displayName,
+                    uriOrPath = ext.uriOrPath,
+                    contentUri = ext.contentUri,
+                    headers = if (ext.isRemoteHttp) externalSession.headersForUrl(ext.uriOrPath) else emptyMap(),
+                    language = ext.language,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         return PlaybackMediaSource(
             url = prepared.playUrl,
             displayName = prepared.playTitle.ifBlank { prepared.recordTitle },
@@ -826,6 +876,7 @@ internal class EpisodeLoader(
             siblingByteSourceOpener = siblingOpener,
             mpvProfile = profile,
             allowInsecureTls = prepared.allowInsecureTls,
+            externalAudioTracks = externalAudioTracks,
         )
     }
 
@@ -960,6 +1011,16 @@ internal class EpisodeLoader(
             fileSizeBytes = prepared.fileSizeBytes,
             metadataBag = prepared.metadataBag,
         )
+        // 对 EXTERNAL 签名直链（如 Alist/OpenList/Jellyfin），插件可见的 urlOrPath 保持脱敏 mediaIdentityUrl，
+        // 内部流式 16 MiB 前缀哈希使用保留完整查询签名的 prepared.playUrl 发起 Range 请求。
+        val streamPlayable = if (prepared.providerId == io.github.beingnoability.uvuplayer.core.media.ExternalMediaSourceProvider.PROVIDER_ID &&
+            prepared.playUrl.isNotBlank() &&
+            prepared.playUrl != mediaIdentityUrl
+        ) {
+            currentPlayable.copy(url = prepared.playUrl)
+        } else {
+            currentPlayable
+        }
         val resolvedMetadataBag = prepared.metadataBag?.copy(
             sourceProviderId = prepared.metadataBag.sourceProviderId ?: prepared.providerId,
         ) ?: PlaybackMetadataBag(sourceProviderId = prepared.providerId)
@@ -979,12 +1040,13 @@ internal class EpisodeLoader(
             siblingFileNames = siblingFileNames,
             persistHistory = persistHistory,
             streamMediaWindow = MediaWindowStreamer { offset, maxBytes, onChunk ->
-                hashProvider.streamMediaWindow(currentPlayable, offset, maxBytes, onChunk)
+                hashProvider.streamMediaWindow(streamPlayable, offset, maxBytes, onChunk)
             },
             loadSiblingSidecar = { suffixes, maxBytes ->
                 val provider = MediaSourceRegistry.find(prepared.providerId)
                 provider?.loadSiblingSidecar(appContext, currentPlayable, suffixes, maxBytes)
             },
+            externalAttachments = prepared.externalAttachments,
         )
     }
 
@@ -1057,11 +1119,12 @@ internal class EpisodeLoader(
         progressCoordinator.activateEpisode(episodeSnapshot)
 
         if (!skipExtensionAttach) {
+            val effectivePersistHistory = settings.recordPlaybackHistory && prepared.persistHistoryOverride != false
             val attachJob = scope.launch {
                 val created = attachExtensions(
                     prepared = prepared,
                     queue = request.queue,
-                    persistHistory = settings.recordPlaybackHistory,
+                    persistHistory = effectivePersistHistory,
                     siblingFileNamesFlow = siblingFileNamesFlow,
                     overlayBrightnessFlow = overlayBrightnessFlow,
                     mediaInfoFlow = mediaInfoFlow,

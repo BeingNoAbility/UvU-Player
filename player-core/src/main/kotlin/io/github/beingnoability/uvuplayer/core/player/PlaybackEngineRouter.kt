@@ -19,11 +19,18 @@ internal data class PlaybackRouteDecision(
  */
 internal object PlaybackEngineRouter {
 
+    fun isAdaptiveStreamingMedia(urlOrPath: String, displayName: String = ""): Boolean {
+        val urlExt = urlOrPath.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        val nameExt = displayName.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        return urlExt in ADAPTIVE_STREAM_EXTENSIONS || nameExt in ADAPTIVE_STREAM_EXTENSIONS
+    }
+
     fun decide(
         preference: EnginePreference,
         probe: ContainerProbeResult,
         hdrCaps: DisplayHdrCapabilities,
         displayName: String = "",
+        urlOrPath: String = "",
     ): PlaybackRouteDecision {
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val needsDv5Tonemap = probe.dolbyVisionProfile == 5 && !hdrCaps.canDecodeDv5Hardware
@@ -37,6 +44,15 @@ internal object PlaybackEngineRouter {
                 return PlaybackRouteDecision(PlaybackEngineKind.MEDIA3, MpvLaunchProfile.COMPAT_SW, "User preference forces Media3")
             }
             EnginePreference.AUTO -> Unit
+        }
+
+        // 0. HLS / DASH 自适应流媒体直路由至 Media3（无需二进制容器探测）
+        if (isAdaptiveStreamingMedia(urlOrPath, displayName)) {
+            return PlaybackRouteDecision(
+                engineKind = PlaybackEngineKind.MEDIA3,
+                mpvProfile = MpvLaunchProfile.COMPAT_SW,
+                reason = "HLS/DASH adaptive stream routed directly to Media3 primary engine",
+            )
         }
 
         // 1. 非杜比视界设备上的 DV Profile 5：必须走 libplacebo MMR 色彩重塑（避免绿紫偏色）
@@ -105,4 +121,5 @@ internal object PlaybackEngineRouter {
     }
 
     private val LEGACY_MPV_ONLY_EXTENSIONS = setOf("rmvb", "rm", "wmv", "asf", "flv")
+    private val ADAPTIVE_STREAM_EXTENSIONS = setOf("m3u8", "mpd")
 }

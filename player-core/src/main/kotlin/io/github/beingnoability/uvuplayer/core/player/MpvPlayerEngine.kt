@@ -185,11 +185,13 @@ class MpvPlayerEngine internal constructor(
                 closeDetachedLoopbackAndSession(detachLoopbackAndSessionLocked(expectedSeq = seq))
                 return@launch
             }
+            val externalAudios = resolveExternalAudiosForMpv(source, seq)
             actor.dispatchPreparedLoad(
                 loadId = loadId,
                 url = resolved.first,
                 orderedChaptersPlaylistPath = resolved.second,
                 profile = source.mpvProfile,
+                externalAudios = externalAudios,
             )
         }
     }
@@ -456,6 +458,76 @@ class MpvPlayerEngine internal constructor(
             return null
         }
         return mainLoopbackUrl to playlistPath
+    }
+
+    private fun resolveExternalAudiosForMpv(
+        source: PlaybackMediaSource,
+        seq: Long,
+    ): List<PendingExternalAudio> {
+        if (source.externalAudioTracks.isEmpty() || seq != loadSeq.get() || releaseRequested.get()) {
+            return emptyList()
+        }
+        val resolved = ArrayList<PendingExternalAudio>(source.externalAudioTracks.size)
+        for (audio in source.externalAudioTracks) {
+            if (seq != loadSeq.get() || releaseRequested.get()) break
+            val targetUrl: String? = when {
+                !audio.contentUri.isNullOrBlank() && androidContext != null -> {
+                    val ctx = androidContext
+                    val uri = Uri.parse(audio.contentUri)
+                    val readable = runCatching {
+                        ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } == true
+                    }.getOrDefault(false)
+                    if (!readable) {
+                        null
+                    } else {
+                        val bridge = ensureLoopbackBridgeForSeq(seq)
+                        val ext = audio.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                        val entryId = "aud_${loopbackEntrySeq.incrementAndGet()}" + if (ext.isNotEmpty()) ".$ext" else ".mka"
+                        bridge?.registerEntry(entryId) {
+                            val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) {
+                                "Unable to open SAF audio track"
+                            }
+                            SafParcelFdByteSource(pfd, pfd.statSize)
+                        }
+                    }
+                }
+                audio.uriOrPath.startsWith("http://", ignoreCase = true) ||
+                    audio.uriOrPath.startsWith("https://", ignoreCase = true) -> {
+                    val sameOrigin = io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+                        .sameOriginSchemeHostPort(source.url, audio.uriOrPath)
+                    val safeHeaders = if (sameOrigin) audio.headers else emptyMap()
+                    val client = PlaybackOkHttpFactory.createPlaybackClient(
+                        initialUrl = audio.uriOrPath,
+                        redirectPolicy = if (safeHeaders.isNotEmpty()) HttpRedirectPolicy.FOLLOW_LIMITED else HttpRedirectPolicy.FOLLOW,
+                        allowInsecureTls = sameOrigin && source.allowInsecureTls,
+                        headers = safeHeaders,
+                    )
+                    val bridge = ensureLoopbackBridgeForSeq(seq)
+                    val ext = audio.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                    val entryId = "aud_${loopbackEntrySeq.incrementAndGet()}" + if (ext.isNotEmpty()) ".$ext" else ".mka"
+                    val u = audio.uriOrPath
+                    bridge?.registerEntry(entryId) {
+                        HttpRangeByteSource(url = u, headers = safeHeaders, client = client, knownLength = -1L)
+                    }
+                }
+                else -> {
+                    val path = if (audio.uriOrPath.startsWith("file://", ignoreCase = true)) {
+                        runCatching { Uri.parse(audio.uriOrPath).path }.getOrNull()
+                    } else {
+                        audio.uriOrPath
+                    }
+                    path?.takeIf { File(it).let { f -> f.isFile && f.canRead() } }
+                }
+            }
+            if (!targetUrl.isNullOrBlank()) {
+                resolved += PendingExternalAudio(
+                    pathOrUrl = targetUrl,
+                    title = audio.displayName.substringBeforeLast('.').ifBlank { audio.displayName },
+                    select = resolved.isEmpty(),
+                )
+            }
+        }
+        return resolved
     }
 
     private fun detachLoopbackAndSessionLocked(expectedSeq: Long? = null): Triple<LoopbackRangeBridge?, PlaybackByteSession?, File?> =

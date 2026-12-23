@@ -215,6 +215,23 @@ data class ExtensionSubtitleText(
 )
 
 /**
+ * 协议中立的外部附带媒体资源描述（由外部调用方或宿主按需提供，不向核心引入垂类字段）。
+ * [remoteUrl] 仅限经白名单校验的 `http(s)` 地址且严禁携带主视频凭据头；
+ * 本地/`content://` 附件由宿主有界暂存后通过 [openBytes] 受控提供，绝不向扩展暴露裸路径。
+ */
+data class ExternalMediaAttachment(
+    val role: String,
+    val displayName: String,
+    val formatHint: String = "",
+    val remoteUrl: String? = null,
+    val openBytes: (suspend (maxBytes: Long) -> ByteArray?)? = null,
+) {
+    override fun toString(): String =
+        "ExternalMediaAttachment(role=$role, displayName=$displayName, formatHint=$formatHint, " +
+            "hasRemoteUrl=${!remoteUrl.isNullOrBlank()}, hasOpenBytes=${openBytes != null})"
+}
+
+/**
  * 传递给插件的标准化媒体上下文，仅包含定位与流式哈希回调，不含海报墙或账号密码。
  */
 data class MediaPlaybackContext(
@@ -233,13 +250,14 @@ data class MediaPlaybackContext(
     val persistHistory: Boolean = true,
     val streamMediaWindow: MediaWindowStreamer = MediaWindowStreamer { _, _, _ -> null },
     val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> SidecarFile? = { _, _ -> null },
+    val externalAttachments: List<ExternalMediaAttachment> = emptyList(),
 ) {
     override fun toString(): String =
         "MediaPlaybackContext(mediaKey=$mediaKey, fileName=$fileName, urlOrPath=<redacted>, " +
             "stableRemoteKey=$stableRemoteKey, sourceKind=$sourceKind, sourceProviderId=$sourceProviderId, " +
             "fileSizeBytes=$fileSizeBytes, contentUri=${if (contentUri == null) "null" else "<redacted>"}, " +
             "httpHeaders=<redacted>, metadataBag=$metadataBag, logicalPath=<redacted>, siblingCount=${siblingFileNames.size}, " +
-            "persistHistory=$persistHistory)"
+            "persistHistory=$persistHistory, externalAttachmentCount=${externalAttachments.size})"
 }
 
 /**

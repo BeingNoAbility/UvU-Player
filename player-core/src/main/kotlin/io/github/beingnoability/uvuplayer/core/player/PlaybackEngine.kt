@@ -83,6 +83,18 @@ data class ExternalSubtitleSource(
     val companionByteSourceFactory: (() -> MediaByteSource)? = null,
 )
 
+/** 播前外挂音轨描述（支持本地路径、SAF `content://` 与受控 HTTP(S) 远程音轨）。 */
+data class ExternalAudioSource(
+    val displayName: String,
+    val uriOrPath: String,
+    val contentUri: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val language: String? = null,
+) {
+    override fun toString(): String =
+        "ExternalAudioSource(displayName=$displayName, hasContentUri=${contentUri != null}, headers=<redacted>)"
+}
+
 /** 技术面板实时状态快照。 */
 data class LivePlaybackStats(
     val fps: Double? = null,
@@ -107,6 +119,7 @@ data class PlaybackMediaSource(
     val mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
     val probeResult: ContainerProbeResult? = null,
     val allowInsecureTls: Boolean = false,
+    val externalAudioTracks: List<ExternalAudioSource> = emptyList(),
 )
 
 /**

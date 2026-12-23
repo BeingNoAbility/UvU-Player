@@ -14,6 +14,7 @@ import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationE
 import kotlinx.serialization.Serializable
 
 enum class MatchOriginKind {
+    EXTERNAL_ATTACHED,
     LOCAL_SIDECAR,
     LOCAL_IMPORT,
     MANUAL,
@@ -152,7 +153,19 @@ private fun hasDanmakuTitleOverlap(a: String, b: String): Boolean {
     return common.toDouble() / minOf(setA.size, setB.size).toDouble() >= 0.34
 }
 
-/** 单集会话期弹幕匹配上下文（持有会话级流式读取、单飞指纹缓存与旁挂读取能力）。 */
+/** 外部调用方随播放会话附带的弹幕资源描述（纯 JVM 契约，零 `:player-core-spi` 依赖）。 */
+data class ExternalDanmakuAttachment(
+    val displayName: String,
+    val formatHint: String = "",
+    val remoteUrl: String? = null,
+    val openBytes: (suspend (maxBytes: Long) -> ByteArray?)? = null,
+) {
+    override fun toString(): String =
+        "ExternalDanmakuAttachment(displayName=$displayName, formatHint=$formatHint, " +
+            "hasRemoteUrl=${!remoteUrl.isNullOrBlank()}, hasOpenBytes=${openBytes != null})"
+}
+
+/** 单集会话期弹幕匹配上下文（持有会话级流式读取、单飞指纹缓存、旁挂读取与外部附带弹幕能力）。 */
 data class DanmakuMatchContext(
     val mediaKey: String,
     val fileName: String,
@@ -172,6 +185,7 @@ data class DanmakuMatchContext(
         compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
     ) -> MediaFingerprintResult? = { _, _ -> null },
     val loadSiblingSidecar: suspend (suffixes: List<String>, maxBytes: Long) -> SidecarFile? = { _, _ -> null },
+    val externalAttachments: List<ExternalDanmakuAttachment> = emptyList(),
 )
 
 data class DanmakuMatchHit(

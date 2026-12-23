@@ -3,4 +3,10 @@
     <string name="app_name" translatable="false">UvU Player</string>
     <string name="pip_action_play">Play</string>
     <string name="pip_action_pause">Pause</string>
+    <string name="ext_err_invalid_uri">Unsupported or invalid playback link</string>
+    <string name="ext_err_blocked_uri">Access to this path is not allowed</string>
+    <string name="ext_confirm_saved_source_title">Open with Saved %1$s Source?</string>
+    <string name="ext_confirm_saved_source_body">An external app requested to open the following path using your saved connection \"%1$s\":\n\n%2$s\n\nConfirm that you trust this request before injecting saved credentials.</string>
+    <string name="ext_confirm_saved_source_allow">Open This Time</string>
+    <string name="ext_confirm_saved_source_cancel">Cancel</string>
 </resources>

@@ -33,6 +33,7 @@
     <string name="dm_toast_enabled">Danmaku enabled</string>
     <string name="dm_toast_disabled">Danmaku disabled</string>
     <string name="dm_toast_sidecar_loaded">Loaded sidecar danmaku (%1$d)</string>
+    <string name="dm_toast_external_attached_loaded">Loaded external danmaku (%1$d)</string>
     <string name="dm_toast_matched_source">Danmaku matched via %1$s (%2$s)</string>
     <string name="dm_toast_matched_rescue">Danmaku matched via session hints (%1$s)</string>
     <string name="dm_toast_rate_limited">Danmaku source rate-limited</string>
@@ -70,6 +71,7 @@
     <string name="dm_filter_colored">Color</string>
 
     <!-- Match status -->
+    <string name="dm_origin_external_attached">External</string>
     <string name="dm_origin_local">Local</string>
     <string name="dm_origin_manual">Manual</string>
     <string name="dm_origin_folder">Folder</string>

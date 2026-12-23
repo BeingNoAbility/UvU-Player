@@ -510,6 +510,7 @@ private fun CompactFilterToggleChip(label: String, blocked: Boolean, onClick: ()
 internal fun formatMatchStatusSubtitle(status: DanmakuUiMatchStatus, loadedCount: Int): String = when (status) {
     is DanmakuUiMatchStatus.Matched -> {
         val originLabel = when (status.originKind) {
+            MatchOriginKind.EXTERNAL_ATTACHED -> stringResource(R.string.dm_origin_external_attached)
             MatchOriginKind.LOCAL_SIDECAR, MatchOriginKind.LOCAL_IMPORT -> stringResource(R.string.dm_origin_local)
             MatchOriginKind.MANUAL -> stringResource(R.string.dm_origin_manual)
             MatchOriginKind.FOLDER_CACHE -> stringResource(R.string.dm_origin_folder)
