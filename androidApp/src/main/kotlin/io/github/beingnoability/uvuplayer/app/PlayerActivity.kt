@@ -595,7 +595,7 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
 
     companion object {
         private const val ACTION_PIP_TOGGLE_PLAY_PAUSE =
-            "io.github.beingnoability.uvuplayer.action.PIP_TOGGLE_PLAY_PAUSE"
+            "${BuildConfig.APPLICATION_ID}.action.PIP_TOGGLE_PLAY_PAUSE"
         private const val PIP_ACTION_REQUEST_CODE = 0x5576
         private const val EXTRA_URL = "url"
         private const val EXTRA_TITLE = "title"

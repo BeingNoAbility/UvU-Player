@@ -19,6 +19,9 @@ val uvuKeyAlias = findProperty("uvu.keyAlias") as String? ?: ""
 val uvuKeyPass = findProperty("uvu.keyPassword") as String? ?: ""
 val uvuAllowDebugReleaseSigning =
     (findProperty("uvu.allowDebugReleaseSigning") as String?)?.toBooleanStrictOrNull() == true
+// Google Play AAB 模式开关：AGP 中 splits.abi 与 bundle 互斥；默认关闭以保持 GitHub 双 ABI 分包 APK 构建。
+val uvuPlayBundle =
+    (findProperty("uvu.playBundle") as String?)?.toBooleanStrictOrNull() == true
 val releaseStoreFile = uvuStoreFile.takeIf { it.isNotBlank() }?.let { file(it) }
 val releaseSigningConfigurationIssues = buildList {
     if (uvuStoreFile.isBlank()) add("uvu.storeFile")
@@ -41,6 +44,12 @@ android {
         versionCode = 19
         versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (uvuPlayBundle) {
+            // Google Play AAB 严格限定为已通过 16 KB 页对齐与 libdovi 配套校验的双 ARM ABI
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+        }
     }
 
     androidResources {
@@ -52,12 +61,27 @@ android {
         abortOnError = true
     }
 
-    splits {
+    if (!uvuPlayBundle) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a")
+                isUniversalApk = false
+            }
+        }
+    }
+
+    bundle {
         abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
+            enableSplit = true
+        }
+        density {
+            enableSplit = true
+        }
+        // 保留完整中/英资源（不足 20 KB），确保 Play AAB 安装后应用内语言切换生效
+        language {
+            enableSplit = false
         }
     }
 
@@ -71,6 +95,11 @@ android {
         create("pure") {
             dimension = "distribution"
             versionNameSuffix = "-pure"
+            buildConfigField("boolean", "PURE_PLAYER", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            applicationIdSuffix = ".play"
             buildConfigField("boolean", "PURE_PLAYER", "true")
         }
     }
@@ -99,6 +128,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (uvuPlayBundle) {
+                ndk {
+                    debugSymbolLevel = "SYMBOL_TABLE"
+                }
+            }
         }
         getByName("debug") {
             isDebuggable = true
@@ -127,17 +161,35 @@ val abiVersionCodeOffsets = mapOf(
     "arm64-v8a" to 2,
 )
 
-androidComponents {
-    onVariants { variant ->
-        variant.outputs.forEach { output ->
-            val abi = output.filters
-                .find { it.filterType == FilterConfiguration.FilterType.ABI }
-                ?.identifier
-            val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
-            val base = output.versionCode.orNull ?: 19
-            output.versionCode.set(base * 10 + offset)
+if (!uvuPlayBundle) {
+    androidComponents {
+        onVariants { variant ->
+            variant.outputs.forEach { output ->
+                val abi = output.filters
+                    .find { it.filterType == FilterConfiguration.FilterType.ABI }
+                    ?.identifier
+                val offset = abi?.let(abiVersionCodeOffsets::get) ?: 0
+                val base = output.versionCode.orNull ?: 19
+                output.versionCode.set(base * 10 + offset)
+            }
         }
     }
+}
+
+val verifyPlayBundleMode by tasks.registering {
+    group = "verification"
+    description = "验证构建 Google Play AAB 时已显式传入 -Puvu.playBundle=true"
+    doLast {
+        if (!uvuPlayBundle) {
+            throw GradleException(
+                "构建 Google Play AAB 需显式传入 -Puvu.playBundle=true（关闭 splits.abi 并启用双 ARM AAB 与符号表配置）。",
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "bundlePlayDebug" || it.name == "bundlePlayRelease" }.configureEach {
+    dependsOn(verifyPlayBundleMode)
 }
 
 val verifyReleaseSigning by tasks.registering {
@@ -161,8 +213,8 @@ tasks.matching { it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") }
 
 tasks.register("lintDebug") {
     group = "verification"
-    description = "Runs Android Lint on both full and pure debug variants."
-    dependsOn("lintFullDebug", "lintPureDebug")
+    description = "Runs Android Lint on full, pure, and play debug variants."
+    dependsOn("lintFullDebug", "lintPureDebug", "lintPlayDebug")
 }
 
 dependencies {

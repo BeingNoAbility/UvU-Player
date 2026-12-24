@@ -44,7 +44,10 @@ import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallbac
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
+import android.os.Build
 import io.github.beingnoability.uvuplayer.ui.local.DirectLocalPathDialog
+import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentTreeHandler
+import io.github.beingnoability.uvuplayer.ui.local.isStorageReadPermissionDeclared
 import io.github.beingnoability.uvuplayer.ui.local.LocalBrowserScreen
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
 import io.github.beingnoability.uvuplayer.webdav.WebDavFileSorter
@@ -443,22 +446,31 @@ class LocalMediaSourceProvider(
     override fun resolveDisplayName(context: Context): String =
         context.localizedStringOrFallback(R.string.player_source_local, displayName)
 
-    override fun resolveAddChoices(context: Context): List<AddSourceChoice> = listOf(
-        AddSourceChoice(
-            CHOICE_ADD_SAF,
-            context.localizedStringOrFallback(
-                R.string.player_source_local_choice_saf,
-                "Local Folder (System File Picker)",
+    override fun resolveAddChoices(context: Context): List<AddSourceChoice> = buildList {
+        add(
+            AddSourceChoice(
+                CHOICE_ADD_SAF,
+                context.localizedStringOrFallback(
+                    R.string.player_source_local_choice_saf,
+                    "Local Folder (System File Picker)",
+                ),
             ),
-        ),
-        AddSourceChoice(
-            CHOICE_ADD_DIRECT,
-            context.localizedStringOrFallback(
-                R.string.player_source_local_choice_direct,
-                "Local / USB Folder Path (No System File Picker)",
-            ),
-        ),
-    )
+        )
+        val allowDirectEntry = Build.VERSION.SDK_INT < 33 ||
+            isStorageReadPermissionDeclared(context) ||
+            !hasOpenDocumentTreeHandler(context)
+        if (allowDirectEntry) {
+            add(
+                AddSourceChoice(
+                    CHOICE_ADD_DIRECT,
+                    context.localizedStringOrFallback(
+                        R.string.player_source_local_choice_direct,
+                        "Local / USB Folder Path (No System File Picker)",
+                    ),
+                ),
+            )
+        }
+    }
 
     override fun matchesLocator(mediaKey: String?, contentUri: String?): Boolean =
         mediaKey?.startsWith("local:") == true || contentUri != null

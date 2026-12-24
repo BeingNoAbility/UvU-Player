@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_local_android13_scoped_warning">On Android 13+, use the system file picker to grant folder access with full video and sibling subtitle support.</string>
+</resources>

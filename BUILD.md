@@ -46,7 +46,7 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
 | `:ext-comment` | Android 库 | `:ext-source-spi`、`:player-core-spi`、`:player-core-ui-kit` | 通用评论扩展宿主（单活多源切换、防 SSRF 图片管道、评论面板与声明式设置） |
 | `:source-dandanplay` | 纯 JVM 库 | `:ext-source-spi` | 弹弹 play 弹幕源实现，通过 `META-INF/services/` 注册 `DanmakuSourceFactory` |
 | `:source-bangumi` | 纯 JVM 库 | `:ext-source-spi` | Bangumi 番组计划评论源实现，通过 `META-INF/services/` 注册 `CommentSourceFactory` |
-| `:androidApp` | Android 应用 | `:player-core`；仅 `fullImplementation` 接入 `:ext-danmaku`、`:ext-comment`、`:source-dandanplay`、`:source-bangumi` | 手机/TV 壳工程，托管 `MainActivity`、`PlayerActivity`、`ExternalPlayerActivity` 与 `full`/`pure` 变体装配 |
+| `:androidApp` | Android 应用 | `:player-core`；仅 `fullImplementation` 接入 `:ext-danmaku`、`:ext-comment`、`:source-dandanplay`、`:source-bangumi` | 手机/TV 壳工程，托管 `MainActivity`、`PlayerActivity`、`ExternalPlayerActivity` 与 `full`/`pure`/`play` 三变体装配 |
 
 由 `./scripts/check-contracts.sh` 强制守卫的架构红线：
 1. `:player-core-spi`、`:player-core-ui-kit`、`:player-core` 对 `:ext-*` 与 `:source-*` 零依赖。
@@ -140,11 +140,12 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
 
 ---
 
-## 5. 构建 `full` / `pure` 变体与 Release 签名
+## 5. 构建 `full` / `pure` / `play` 变体与 Release 签名
 
-`:androidApp` 在 `distribution` 维度定义两个 flavor，并按 `arm64-v8a`、`armeabi-v7a` 双 ABI 分包（不生成通用肥包；`versionCode` 自动按 ABI 偏移：`armeabi-v7a` 为 `base * 10 + 1`，`arm64-v8a` 为 `base * 10 + 2`）：
+`:androidApp` 在 `distribution` 维度定义三个 flavor；默认 APK 分包模式按 `arm64-v8a`、`armeabi-v7a` 双 ABI 输出（`versionCode` 自动按 ABI 偏移：`armeabi-v7a` 为 `base * 10 + 1`，`arm64-v8a` 为 `base * 10 + 2`）：
 - **`full`**（默认）：通过 `ServiceLoader` 动态装配 `:ext-danmaku`、`:ext-comment`、`:source-dandanplay` 与 `:source-bangumi`。
 - **`pure`**：设置 `BuildConfig.PURE_PLAYER = true` 与 `versionNameSuffix = "-pure"`，编译期与运行期均不包含任何扩展或数据源模块。
+- **`play`**：Google Play 纯净版（`applicationIdSuffix = ".play"`、`BuildConfig.PURE_PLAYER = true`，并通过 `androidApp/src/play/AndroidManifest.xml` 移除 `READ_MEDIA_VIDEO` / `READ_MEDIA_IMAGES`）；配合 `-Puvu.playBundle=true` 关闭 `splits.abi` 并输出含原生崩溃符号表的双 ARM `.aab`（详见 `play-store/PLAY_CONSOLE_CHECKLIST.md`）。
 
 ### Debug APK
 
@@ -201,6 +202,21 @@ Release APK 与 R8 映射输出路径：
 - `androidApp/build/outputs/mapping/{fullRelease,pureRelease}/seeds.txt`
 
 > GitHub Actions 发版工作流（`.github/workflows/release.yml`）通过仓库 Secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 签署正式版 APK 并生成 `SHA256SUMS.txt`。
+
+#### Google Play 正式 `.aab`（`play` flavor）
+
+因 AGP 中 `splits.abi` 与 `bundle` 互斥，构建 Google Play `.aab` 时需传入 `-Puvu.playBundle=true`（自动保留原始 `versionCode`、限定双 ARM ABI、关闭语言分包以保留应用内中英切换，并嵌入 `SYMBOL_TABLE` 原生崩溃符号表）：
+
+```bash
+./gradlew --no-daemon :androidApp:bundlePlayRelease \
+  -Puvu.playBundle=true \
+  -Puvu.storeFile=/path/to/uvu-play-upload.jks \
+  -Puvu.storePassword='...' \
+  -Puvu.keyAlias='uvu-play-upload' \
+  -Puvu.keyPassword='...'
+```
+
+输出路径：`androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab`。对应的 CI 自动构建工作流为 `.github/workflows/play-release.yml`（使用 `PLAY_UPLOAD_KEYSTORE_*` Secrets）。
 
 ---
 

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_local_android13_scoped_warning">Android 13+ 请优先使用系统文件选择器授权目录，可完整访问视频与同目录外挂字幕。</string>
+</resources>

@@ -685,10 +685,13 @@ internal class PortraitOrientationController(
     var awaitingPortraitRelease by mutableStateOf(false)
         private set
 
+    private fun canChangeOrientation(): Boolean =
+        !isInPipModeProvider() && activity?.isInMultiWindowMode != true
+
     fun enterFullscreen() {
         fullscreenRequested = true
         awaitingPortraitRelease = false
-        if (!isInPipModeProvider()) {
+        if (canChangeOrientation()) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
@@ -696,14 +699,14 @@ internal class PortraitOrientationController(
     fun exitFullscreen() {
         fullscreenRequested = false
         awaitingPortraitRelease = true
-        if (!isInPipModeProvider()) {
+        if (canChangeOrientation()) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
     }
 
     fun releaseOrientationLock() {
         awaitingPortraitRelease = false
-        if (!isInPipModeProvider()) {
+        if (canChangeOrientation()) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }

@@ -191,6 +191,8 @@ fun LocalBrowserScreen(
                 @Composable
                 override fun HeaderBanner(onRefresh: () -> Unit) {
                     if (!isDirectPath) return
+                    val permDeclared = remember(context) { isStorageReadPermissionDeclared(context) }
+                    if (!permDeclared) return
                     var hasDirectPerm by remember(dir.uri) { mutableStateOf(hasStorageReadPermission(context)) }
                     val permLauncher = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestPermission(),

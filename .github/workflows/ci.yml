@@ -3,7 +3,17 @@ name: UvU-Player CI
 on:
   push:
     branches: [main, "refactor/**"]
+    paths-ignore:
+      - "README.md"
+      - "BUILD.md"
+      - ".github/FUNDING.yml"
+      - "play-store/**"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "BUILD.md"
+      - ".github/FUNDING.yml"
+      - "play-store/**"
   workflow_dispatch:
 
 concurrency:
@@ -57,6 +67,7 @@ jobs:
             :source-bangumi:test \
             :player-core:testDebugUnitTest \
             :androidApp:testPureDebugUnitTest \
+            :androidApp:testPlayDebugUnitTest \
             :androidApp:testFullDebugUnitTest \
             :player-core-spi:lintDebug \
             :player-core-ui-kit:lintDebug \
@@ -107,11 +118,60 @@ jobs:
           test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-arm64-v8a-release.apk
           test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-armeabi-v7a-release.apk
 
-      - name: Upload R8 Release APKs
+      - name: Build & verify Play Pure R8 AAB
+        run: |
+          ./gradlew --no-daemon \
+            :androidApp:bundlePlayRelease \
+            -Puvu.playBundle=true \
+            -Puvu.allowDebugReleaseSigning=true
+
+          MERGED="androidApp/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
+          test -f "$MERGED"
+          grep -q 'package="io.github.beingnoability.uvuplayer.play"' "$MERGED"
+          grep -q 'android.intent.category.LEANBACK_LAUNCHER' "$MERGED"
+          ! grep -q 'READ_MEDIA_VIDEO' "$MERGED"
+          ! grep -q 'READ_MEDIA_IMAGES' "$MERGED"
+
+          PLAY_SEEDS="androidApp/build/outputs/mapping/playRelease/seeds.txt"
+          test -f "$PLAY_SEEDS"
+          ! grep -q "DanmakuPlayerExtension" "$PLAY_SEEDS"
+          ! grep -q "CommentPlayerExtension" "$PLAY_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge" "$PLAY_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge" "$PLAY_SEEDS"
+          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge" "$PLAY_SEEDS"
+          grep -q "dev.jdtech.mpv.MPVLib" "$PLAY_SEEDS"
+
+          AAB="androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab"
+          test -f "$AAB"
+          python3 - "$AAB" <<'PY'
+          import sys, zipfile, struct
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              names = zf.namelist()
+              sos = sorted(n for n in names if n.endswith(".so"))
+              abis = sorted({n.split("/")[2] for n in sos if n.startswith("base/lib/")})
+              assert abis == ["arm64-v8a", "armeabi-v7a"], f"Unexpected ABIs: {abis}"
+              for n in sos:
+                  if "/arm64-v8a/" not in n:
+                      continue
+                  data = zf.read(n)
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      if struct.unpack_from("<I", data, off)[0] == 1:
+                          p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                          assert p_align >= 0x4000 and (p_align % 0x4000 == 0), f"Bad align {hex(p_align)} in {n}"
+              assert any(n.startswith("BUNDLE-METADATA/com.android.tools.build.debugsymbols/") for n in names), "Missing native debug symbols"
+          print("OK: Play AAB manifest, ABIs, 16KB alignment & native debug symbols verified!")
+          PY
+
+      - name: Upload R8 Release APKs & Play AAB
         uses: actions/upload-artifact@v4
         with:
           name: android-release-apks
           path: |
             androidApp/build/outputs/apk/full/release/*.apk
             androidApp/build/outputs/apk/pure/release/*.apk
+            androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab
             androidApp/build/outputs/mapping/fullRelease/mapping.txt
+            androidApp/build/outputs/mapping/playRelease/mapping.txt

@@ -220,12 +220,26 @@ fun discoverDirectStorageRoots(context: Context? = null): List<Pair<String, Stri
     return merged
 }
 
+fun isStorageReadPermissionDeclared(context: Context): Boolean {
+    val perm = requiredStoragePermissionName()
+    val requested = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+        }
+        info.requestedPermissions?.toSet().orEmpty()
+    }.getOrDefault(emptySet())
+    return perm in requested
+}
+
 fun hasStorageReadPermission(context: Context): Boolean {
-    val perm = if (Build.VERSION.SDK_INT >= 33) {
-        android.Manifest.permission.READ_MEDIA_VIDEO
-    } else {
-        android.Manifest.permission.READ_EXTERNAL_STORAGE
-    }
+    if (!isStorageReadPermissionDeclared(context)) return false
+    val perm = requiredStoragePermissionName()
     return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 }
 
@@ -247,6 +261,7 @@ fun DirectLocalPathDialog(
 ) {
     val context = LocalContext.current
     var inputPath by remember { mutableStateOf("/storage/emulated/0") }
+    val storagePermDeclared = remember(context) { isStorageReadPermissionDeclared(context) }
     var hasPerm by remember { mutableStateOf(hasStorageReadPermission(context)) }
     var mediaRefreshTick by remember { mutableIntStateOf(0) }
     var roots by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -323,7 +338,7 @@ fun DirectLocalPathDialog(
                         }
                     }
                 }
-                if (!hasPerm) {
+                if (storagePermDeclared && !hasPerm) {
                     OutlinedButton(
                         onClick = { permLauncher.launch(requiredStoragePermissionName()) },
                         modifier = Modifier.fillMaxWidth().tvFocusHighlight(),

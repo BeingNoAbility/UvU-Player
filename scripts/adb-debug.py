@@ -22,7 +22,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PKG = "io.github.beingnoability.uvuplayer"
+PKG = os.environ.get("UVU_PKG", "io.github.beingnoability.uvuplayer")
 MAIN_ACTIVITY = f"{PKG}/.app.MainActivity"
 DIAG_TAG = "UvUDiag"
 

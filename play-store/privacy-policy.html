@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UvU Player — Privacy Policy / 隐私政策</title>
+  <style>
+    :root { color-scheme: dark light; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+      line-height: 1.7;
+      background: #0e1017;
+      color: #e6ebf5;
+    }
+    h1, h2 { color: #8ab4f8; }
+    h1 { font-size: 1.75rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.2rem; margin-top: 1.8rem; border-bottom: 1px solid #23283a; padding-bottom: 6px; }
+    .meta { color: #9aa5be; font-size: 0.92rem; margin-bottom: 2rem; }
+    a { color: #8ab4f8; }
+    hr { border: 0; border-top: 1px solid #23283a; margin: 2.5rem 0; }
+    code { background: #191e2e; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>UvU Player — Privacy Policy</h1>
+  <p class="meta">Effective Date: December 23, 2026 &middot; Package: <code>io.github.beingnoability.uvuplayer.play</code> (Google Play Pure Edition)</p>
+
+  <h2>1. Overview</h2>
+  <p>UvU Player is an open-source (GPLv3) local and LAN media player for Android phones, tablets, and Android TV. Your privacy is a core design principle: <strong>UvU Player does not collect, track, sell, or transmit your personal data to the developer or any third-party analytics or advertising services.</strong></p>
+
+  <h2>2. Data Collection &amp; Analytics</h2>
+  <ul>
+    <li><strong>No accounts or registration</strong> are required.</li>
+    <li><strong>No analytics, crash telemetry, or advertising SDKs</strong> are bundled in this application.</li>
+    <li><strong>No media library metadata or watch history</strong> is uploaded to any developer server.</li>
+  </ul>
+
+  <h2>3. Local Storage &amp; Device Permissions</h2>
+  <ul>
+    <li><strong>System File Picker (SAF)</strong>: On Android 13 and above, UvU Player does not request broad media library permissions (<code>READ_MEDIA_VIDEO</code> / <code>READ_MEDIA_IMAGES</code>). It accesses only the specific files or folders you explicitly select through Android's system file picker or pass from another app.</li>
+    <li><strong>Legacy Storage Access (Android 8–12 only)</strong>: On Android 12 and below, <code>READ_EXTERNAL_STORAGE</code> (strictly capped at <code>maxSdkVersion="32"</code>) may be requested only if you manually add a direct folder path on devices without a system file picker.</li>
+    <li><strong>Local Playback Data</strong>: Playback progress, continue-watching thumbnails, settings, and saved SMB/WebDAV server credentials are stored exclusively on your device. Credentials are encrypted using Android Keystore.</li>
+    <li><strong>Encrypted Backups &amp; Diagnostic Logs</strong>: Exported backup files and redacted diagnostic logs are generated only when you explicitly tap Export/Share and remain completely under your control.</li>
+  </ul>
+
+  <h2>4. Network Connections</h2>
+  <p>UvU Player uses network access (<code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>) strictly to connect directly to media servers you explicitly configure or launch (such as your own SMB/WebDAV servers, NAS devices, or direct HTTP/HTTPS media streams), and optionally to host a temporary local LAN QR setup helper when you explicitly enable it on Android TV.</p>
+
+  <h2>5. Children's Privacy</h2>
+  <p>Because UvU Player does not collect personal information from any user, it does not knowingly collect personal information from children.</p>
+
+  <h2>6. Open Source &amp; Contact</h2>
+  <p>Source code is publicly auditable at <a href="https://github.com/BeingNoAbility/UvU-Player">https://github.com/BeingNoAbility/UvU-Player</a>.<br />
+  For privacy inquiries, please contact: <a href="mailto:beingnoability@gmail.com">beingnoability@gmail.com</a>.</p>
+
+  <hr />
+
+  <h1>UvU Player — 隐私政策（中文）</h1>
+  <p class="meta">生效日期：2026 年 12 月 23 日 &middot; 应用包名：<code>io.github.beingnoability.uvuplayer.play</code>（Google Play 纯净版）</p>
+
+  <h2>1. 总则</h2>
+  <p>UvU Player 是一款遵循 GPLv3 协议的开源本地与局域网视频播放器，适配 Android 手机、平板与 Android TV。<strong>本应用不收集、不追踪、不出售，也不会向开发者或任何第三方统计/广告服务上传你的个人数据。</strong></p>
+
+  <h2>2. 数据收集与统计</h2>
+  <ul>
+    <li>无需注册或登录任何账号。</li>
+    <li>未集成任何数据分析、埋点追踪、崩溃上报或广告 SDK。</li>
+    <li>你的本地媒体目录、文件名与观看历史均仅保留在设备本地，绝不上传至开发者服务器。</li>
+  </ul>
+
+  <h2>3. 本地存储与设备权限</h2>
+  <ul>
+    <li><strong>系统文件选择器（SAF）</strong>：在 Android 13 及以上系统，本应用不申请 <code>READ_MEDIA_VIDEO</code> / <code>READ_MEDIA_IMAGES</code> 等广域媒体库权限，仅读取你通过系统文件选择器主动授权的目录或由其他应用传入的单个视频。</li>
+    <li><strong>旧系统兼容（仅 Android 8–12）</strong>：仅在 Android 12 及以下系统保留 <code>READ_EXTERNAL_STORAGE</code>（严格限定 <code>maxSdkVersion="32"</code>），仅用于无系统文件选择器的老旧电视盒子直读本地目录。</li>
+    <li><strong>本地数据存储</strong>：播放进度、继续观看缩略图、偏好设置以及你手动添加的 SMB / WebDAV 连接信息仅保存在本机，敏感凭据通过 Android Keystore 加密存储。</li>
+    <li><strong>加密备份与诊断包</strong>：仅在你主动点击导出或分享时生成脱敏诊断包或用户口令加密备份，完全由你自行决定去向。</li>
+  </ul>
+
+  <h2>4. 网络访问说明</h2>
+  <p>本应用申请网络权限（<code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>）仅用于直连你自己配置的 SMB / WebDAV 服务器、NAS 或由你主动打开的 HTTP/HTTPS 媒体流，以及在 Android TV 端由你手动开启临时局域网扫码配置助手时使用。</p>
+
+  <h2>5. 开源审计与联系方式</h2>
+  <p>完整源代码公开托管于 <a href="https://github.com/BeingNoAbility/UvU-Player">https://github.com/BeingNoAbility/UvU-Player</a>。<br />
+  如有任何隐私相关疑问，请联系：<a href="mailto:beingnoability@gmail.com">beingnoability@gmail.com</a>。</p>
+</body>
+</html>
