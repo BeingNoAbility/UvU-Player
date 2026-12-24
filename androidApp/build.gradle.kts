@@ -36,6 +36,7 @@ android {
     namespace = "io.github.beingnoability.uvuplayer.app"
     // dev.jdtech.mpv:libmpv:1.1.0 AAR metadata 要求 minCompileSdk=37（targetSdk=36，minSdk=26）
     compileSdk = 37
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "io.github.beingnoability.uvuplayer"
