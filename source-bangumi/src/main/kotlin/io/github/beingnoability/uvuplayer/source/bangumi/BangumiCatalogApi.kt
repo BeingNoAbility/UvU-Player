@@ -620,7 +620,7 @@ internal suspend fun readLimitedJson(
         if (read <= 0) break
         total += read
     }
-    if (total > limit) throw BangumiApiException("Bangumi 响应超过大小上限")
+    if (total > limit) throw BangumiApiException("Bangumi response exceeded size limit")
     bytes.copyOf(total).decodeToString()
 } finally {
     channel.cancel(null)

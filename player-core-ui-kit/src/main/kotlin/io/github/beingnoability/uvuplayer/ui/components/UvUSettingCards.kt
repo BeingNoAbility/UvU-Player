@@ -52,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,11 +89,12 @@ import io.github.beingnoability.uvuplayer.ui.theme.tvSliderDpadStep
  * 通过 CompositionLocal 下发，使跨模块扩展设置（如弹幕/评论扩展设置卡片、
  * `WebDavMediaSourceProvider.SettingsSectionContent`）无需修改 SPI 即可无缝接入显式左右焦点桥接。
  */
-val LocalTvSettingsFirstFocusRequester = staticCompositionLocalOf<FocusRequester?> { null }
+public val LocalTvSettingsFirstFocusRequester: ProvidableCompositionLocal<FocusRequester?> =
+    staticCompositionLocalOf<FocusRequester?> { null }
 
 /** 卡片内部 16dp 缩进细分隔线，替代通栏硬分割线。 */
 @Composable
-fun UvUSettingDivider(
+public fun UvUSettingDivider(
     modifier: Modifier = Modifier,
 ) {
     HorizontalDivider(
@@ -104,7 +106,7 @@ fun UvUSettingDivider(
 
 /** 卡片内部轻量分组小标题（不可聚焦，不增加 TV 遥控器焦点步数）。 */
 @Composable
-fun UvUSettingGroupHeader(
+public fun UvUSettingGroupHeader(
     title: String,
     modifier: Modifier = Modifier,
     showTopDivider: Boolean = true,
@@ -128,7 +130,7 @@ fun UvUSettingGroupHeader(
 
 /** 家电级设置分组卡片容器（`surfaceContainerLow` + `UvUShapes.large`）。 */
 @Composable
-fun UvUSettingCard(
+public fun UvUSettingCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -149,7 +151,7 @@ fun UvUSettingCard(
  * 收起态展示图标 + 标题 + 动态摘要；点击头部以 200ms 克制动效丝滑展开/收起。
  */
 @Composable
-fun UvUCollapsibleCard(
+public fun UvUCollapsibleCard(
     title: String,
     summary: String,
     icon: ImageVector,
@@ -243,7 +245,7 @@ fun UvUCollapsibleCard(
 
 /** 卡片底部次级折叠区（默认收起工程师/高级参数，避免主屏拥挤）。 */
 @Composable
-fun UvUAdvancedFoldout(
+public fun UvUAdvancedFoldout(
     expanded: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
@@ -317,7 +319,7 @@ fun UvUAdvancedFoldout(
     }
 }
 
-data class UvUSegmentedOption<T>(
+public data class UvUSegmentedOption<T>(
     val value: T,
     val label: String,
 )
@@ -329,7 +331,7 @@ data class UvUSegmentedOption<T>(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun <T> UvUSegmentedRow(
+public fun <T> UvUSegmentedRow(
     title: String,
     options: List<UvUSegmentedOption<T>>,
     selectedValue: T,
@@ -388,7 +390,7 @@ fun <T> UvUSegmentedRow(
     }
 }
 
-data class UvUPickerOption<T>(
+public data class UvUPickerOption<T>(
     val value: T,
     val label: String,
     val subtitle: String? = null,
@@ -396,7 +398,7 @@ data class UvUPickerOption<T>(
 
 /** 单行选择器入口（左标题 + 右当前值胶囊 + 右箭头），替代铺满屏幕的裸 RadioButton 列表。 */
 @Composable
-fun UvUPickerRow(
+public fun UvUPickerRow(
     title: String,
     valueLabel: String,
     onClick: () -> Unit,
@@ -459,7 +461,7 @@ fun UvUPickerRow(
 
 /** 通用导航/弹窗动作行（左标题/副标题，右可选胶囊 + 箭头）。 */
 @Composable
-fun UvUActionRow(
+public fun UvUActionRow(
     title: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -484,7 +486,7 @@ fun UvUActionRow(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun <T> UvUOptionPickerSheetOrDialog(
+public fun <T> UvUOptionPickerSheetOrDialog(
     title: String,
     options: List<UvUPickerOption<T>>,
     selectedValue: T,
@@ -669,7 +671,7 @@ private fun <T> PickerOptionRow(
  * 聚焦后按方向键左右步进，按上下切到相邻行，按返回键由父双栏容器回落左分类栏。
  */
 @Composable
-fun UvUTvStepperRow(
+public fun UvUTvStepperRow(
     title: String,
     valueLabel: String,
     value: Float,
@@ -766,7 +768,7 @@ fun UvUTvStepperRow(
 
 /** 端态自适应调节行：TV 走限宽步进条，Phone 走标准 Material3 滑块。 */
 @Composable
-fun UvUAdaptiveSliderRow(
+public fun UvUAdaptiveSliderRow(
     title: String,
     valueLabel: String,
     value: Float,
@@ -801,7 +803,7 @@ fun UvUAdaptiveSliderRow(
 
 /** 单行文本/正则编辑弹窗（收口工程师输入，避免设置主页出现大量裸输入框）。 */
 @Composable
-fun UvUTextEditDialog(
+public fun UvUTextEditDialog(
     title: String,
     initialValue: String,
     label: String,
@@ -823,10 +825,9 @@ fun UvUTextEditDialog(
                 TvFriendlyOutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text(label) },
                     placeholder = placeholder?.let { { Text(it) } },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (!helperText.isNullOrBlank()) {
                     Text(

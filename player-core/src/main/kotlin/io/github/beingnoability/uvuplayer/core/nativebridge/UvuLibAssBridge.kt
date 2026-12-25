@@ -5,6 +5,35 @@ import android.graphics.Bitmap
 import java.io.File
 import java.nio.ByteBuffer
 
+data class AssFrameGeometry(
+    val frameW: Int,
+    val frameH: Int,
+    val storageW: Int,
+    val storageH: Int,
+    val marginT: Int,
+    val marginB: Int,
+    val marginL: Int,
+    val marginR: Int,
+    val useMargins: Boolean,
+    val par: Double,
+)
+
+internal data class AssStyleOverrideSpec(
+    val mode: Int,
+    val fontScale: Double,
+    val fontName: String?,
+    val fontSize: Double,
+    val primaryColorAssRgba: Int,
+    val outlineColorAssRgba: Int,
+    val backColorAssRgba: Int,
+    val bold: Boolean,
+    val outline: Double,
+    val shadow: Double,
+    val borderStyle: Int,
+    val marginV: Int,
+    val linePosition: Double,
+)
+
 /**
  * 复用 `libmpv.so` 导出的 219 个 `libass` 符号的 JNI 桥：
  * - 生成持久化 `fonts.conf`（将 `<cachedir>` 重定向至应用可写 `cacheDir/fontconfig`，修复 `/var/local/cache/fontconfig` 不可写导致的 1–4s 起播扫描卡顿）；
@@ -173,73 +202,62 @@ internal object UvuLibAssBridge {
         if (handle != 0L) nativeClearFonts(handle)
     }
 
-    fun setFrameGeometry(
-        handle: Long,
-        frameW: Int,
-        frameH: Int,
-        storageW: Int,
-        storageH: Int,
-        marginT: Int,
-        marginB: Int,
-        marginL: Int,
-        marginR: Int,
-        useMargins: Boolean,
-        par: Double,
-    ) {
+    fun setFrameGeometry(handle: Long, geometry: AssFrameGeometry) {
         if (handle != 0L) {
             nativeSetFrameGeometry(
-                handle, frameW, frameH, storageW, storageH,
-                marginT, marginB, marginL, marginR, useMargins, par,
+                handle,
+                geometry.frameW,
+                geometry.frameH,
+                geometry.storageW,
+                geometry.storageH,
+                geometry.marginT,
+                geometry.marginB,
+                geometry.marginL,
+                geometry.marginR,
+                geometry.useMargins,
+                geometry.par,
             )
         }
     }
 
-    fun setStyleOverride(
-        handle: Long,
-        mode: Int,
-        fontScale: Double,
-        fontName: String?,
-        fontSize: Double,
-        primaryColorAssRgba: Int,
-        outlineColorAssRgba: Int,
-        backColorAssRgba: Int,
-        bold: Boolean,
-        outline: Double,
-        shadow: Double,
-        borderStyle: Int,
-        marginV: Int,
-        linePosition: Double,
-    ) {
+    fun setStyleOverride(handle: Long, style: AssStyleOverrideSpec) {
         if (handle != 0L) {
             nativeSetStyleOverride(
-                handle, mode, fontScale, fontName, fontSize,
-                primaryColorAssRgba, outlineColorAssRgba, backColorAssRgba,
-                bold, outline, shadow, borderStyle, marginV, linePosition,
+                handle,
+                style.mode,
+                style.fontScale,
+                style.fontName,
+                style.fontSize,
+                style.primaryColorAssRgba,
+                style.outlineColorAssRgba,
+                style.backColorAssRgba,
+                style.bold,
+                style.outline,
+                style.shadow,
+                style.borderStyle,
+                style.marginV,
+                style.linePosition,
             )
         }
     }
 
-    fun setSecondaryStyleOverride(
-        handle: Long,
-        mode: Int,
-        fontScale: Double,
-        fontName: String?,
-        fontSize: Double,
-        primaryColorAssRgba: Int,
-        outlineColorAssRgba: Int,
-        backColorAssRgba: Int,
-        bold: Boolean,
-        outline: Double,
-        shadow: Double,
-        borderStyle: Int,
-        marginV: Int,
-        linePosition: Double,
-    ) {
+    fun setSecondaryStyleOverride(handle: Long, style: AssStyleOverrideSpec) {
         if (handle != 0L) {
             nativeSetSecondaryStyleOverride(
-                handle, mode, fontScale, fontName, fontSize,
-                primaryColorAssRgba, outlineColorAssRgba, backColorAssRgba,
-                bold, outline, shadow, borderStyle, marginV, linePosition,
+                handle,
+                style.mode,
+                style.fontScale,
+                style.fontName,
+                style.fontSize,
+                style.primaryColorAssRgba,
+                style.outlineColorAssRgba,
+                style.backColorAssRgba,
+                style.bold,
+                style.outline,
+                style.shadow,
+                style.borderStyle,
+                style.marginV,
+                style.linePosition,
             )
         }
     }

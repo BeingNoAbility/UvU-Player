@@ -13,7 +13,7 @@ import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
 import kotlinx.serialization.Serializable
 
-enum class MatchOriginKind {
+public enum class MatchOriginKind {
     EXTERNAL_ATTACHED,
     LOCAL_SIDECAR,
     LOCAL_IMPORT,
@@ -26,12 +26,12 @@ enum class MatchOriginKind {
     NONE,
 }
 
-data class DanmakuMatchOrigin(
+public data class DanmakuMatchOrigin(
     val kind: MatchOriginKind,
     val detailLabel: String? = null,
 )
 
-enum class DanmakuManualMatchMode {
+public enum class DanmakuManualMatchMode {
     NONE,
     TWO_STEP_SERIES_EPISODE,
     SINGLE_STEP_ITEM_SEARCH,
@@ -39,7 +39,7 @@ enum class DanmakuManualMatchMode {
     LOCAL_FILE_PICKER,
 }
 
-data class DanmakuSourceCapabilities(
+public data class DanmakuSourceCapabilities(
     val usesFingerprint: Boolean = false,
     val sidecarSuffixes: List<String> = emptyList(),
     val externalIdNamespaces: Set<String> = emptySet(),
@@ -50,19 +50,19 @@ data class DanmakuSourceCapabilities(
     val localImportMimeTypes: List<String> = emptyList(),
 )
 
-sealed interface DanmakuSourceError {
-    data class RateLimited(val retryAfterSec: Long?) : DanmakuSourceError
-    data class AuthFailed(val detail: String) : DanmakuSourceError
-    data class Network(val detail: String) : DanmakuSourceError
+public sealed interface DanmakuSourceError {
+    public data class RateLimited(val retryAfterSec: Long?) : DanmakuSourceError
+    public data class AuthFailed(val detail: String) : DanmakuSourceError
+    public data class Network(val detail: String) : DanmakuSourceError
 }
 
-data class DanmakuSeriesCandidate(
+public data class DanmakuSeriesCandidate(
     val seriesId: String,
     val title: String,
     val typeLabel: String? = null,
 )
 
-data class DanmakuItemCandidate(
+public data class DanmakuItemCandidate(
     val itemId: String,
     val seriesId: String? = null,
     val seriesTitle: String = "",
@@ -74,7 +74,7 @@ data class DanmakuItemCandidate(
  * 同目录弹幕绑定（按 `(sourceId, folderCacheKey)` 隔离，严格执行反投毒门控）。
  */
 @Serializable
-data class DanmakuFolderBinding(
+public data class DanmakuFolderBinding(
     val sourceId: String,
     val seriesId: String,
     val seriesTitle: String,
@@ -86,7 +86,7 @@ data class DanmakuFolderBinding(
     val expiresAt: Long? = null,
 )
 
-fun canWriteFolderDanmakuBinding(
+public fun canWriteFolderDanmakuBinding(
     folderCacheKey: String?,
     signals: MediaIdentitySignals?,
     pickedNumericEpisode: Int?,
@@ -105,7 +105,7 @@ fun canWriteFolderDanmakuBinding(
         localNumericEpisode != null && localNumericEpisode > 0
 }
 
-fun shouldUseFolderDanmakuBinding(
+public fun shouldUseFolderDanmakuBinding(
     binding: DanmakuFolderBinding,
     signals: MediaIdentitySignals?,
 ): Boolean {
@@ -154,7 +154,7 @@ private fun hasDanmakuTitleOverlap(a: String, b: String): Boolean {
 }
 
 /** 外部调用方随播放会话附带的弹幕资源描述（纯 JVM 契约，零 `:player-core-spi` 依赖）。 */
-data class ExternalDanmakuAttachment(
+public data class ExternalDanmakuAttachment(
     val displayName: String,
     val formatHint: String = "",
     val remoteUrl: String? = null,
@@ -166,7 +166,7 @@ data class ExternalDanmakuAttachment(
 }
 
 /** 单集会话期弹幕匹配上下文（持有会话级流式读取、单飞指纹缓存、旁挂读取与外部附带弹幕能力）。 */
-data class DanmakuMatchContext(
+public data class DanmakuMatchContext(
     val mediaKey: String,
     val fileName: String,
     val logicalPath: String = "",
@@ -188,7 +188,7 @@ data class DanmakuMatchContext(
     val externalAttachments: List<ExternalDanmakuAttachment> = emptyList(),
 )
 
-data class DanmakuMatchHit(
+public data class DanmakuMatchHit(
     val sourceId: String,
     val itemId: String,
     val seriesId: String? = null,
@@ -205,7 +205,7 @@ data class DanmakuMatchHit(
     val publishedHints: Map<String, String> = emptyMap(),
 )
 
-data class DanmakuMatchOutcome(
+public data class DanmakuMatchOutcome(
     val hit: DanmakuMatchHit? = null,
     val error: DanmakuSourceError? = null,
     /** 低置信静音时透传的疑似作品候选（供抽屉内联芯片与手动弹窗预填，免二次搜索）。 */
@@ -220,54 +220,54 @@ data class DanmakuMatchOutcome(
  * 实现本接口并通过 `ServiceLoader<DanmakuSourceFactory>` 注册即可零样板代码接入 UvU 弹幕引擎、
  * 多源优先级回落调度、按源隔离绑定与域级显式置空、声明式设置与加密备份。
  */
-interface DanmakuSource {
-    val sourceId: String
-    val displayName: LocalizedText
-    val defaultPriority: Int get() = 100
-    val capabilities: DanmakuSourceCapabilities
-    val settingsSchema: SourceSettingsSchema get() = SourceSettingsSchema()
-    val isConfigured: Boolean get() = true
+public interface DanmakuSource {
+    public val sourceId: String
+    public val displayName: LocalizedText
+    public val defaultPriority: Int get() = 100
+    public val capabilities: DanmakuSourceCapabilities
+    public val settingsSchema: SourceSettingsSchema get() = SourceSettingsSchema()
+    public val isConfigured: Boolean get() = true
 
-    suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {}
+    public suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {}
 
-    fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError> =
+    public fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError> =
         emptyList()
 
-    suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome
+    public suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome
 
-    suspend fun matchFromFolderBinding(
+    public suspend fun matchFromFolderBinding(
         binding: DanmakuFolderBinding,
         context: DanmakuMatchContext,
     ): DanmakuMatchOutcome = DanmakuMatchOutcome()
 
-    suspend fun matchFromHints(context: DanmakuMatchContext): DanmakuMatchOutcome = DanmakuMatchOutcome()
+    public suspend fun matchFromHints(context: DanmakuMatchContext): DanmakuMatchOutcome = DanmakuMatchOutcome()
 
-    suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>>
+    public suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>>
 
-    suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> = Result.success(emptyList())
+    public suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> = Result.success(emptyList())
 
-    suspend fun listSeriesItems(seriesId: String): Result<List<DanmakuItemCandidate>> = Result.success(emptyList())
+    public suspend fun listSeriesItems(seriesId: String): Result<List<DanmakuItemCandidate>> = Result.success(emptyList())
 
-    suspend fun searchItems(keyword: String): Result<List<DanmakuItemCandidate>> = Result.success(emptyList())
+    public suspend fun searchItems(keyword: String): Result<List<DanmakuItemCandidate>> = Result.success(emptyList())
 
-    suspend fun resolveDirectId(rawInput: String): Result<DanmakuItemCandidate?> = Result.success(null)
+    public suspend fun resolveDirectId(rawInput: String): Result<DanmakuItemCandidate?> = Result.success(null)
 
-    suspend fun resolveAdditionalHints(hit: DanmakuMatchHit): Map<String, String> = emptyMap()
+    public suspend fun resolveAdditionalHints(hit: DanmakuMatchHit): Map<String, String> = emptyMap()
 
-    fun classifyError(t: Throwable?): DanmakuSourceError? =
+    public fun classifyError(t: Throwable?): DanmakuSourceError? =
         t?.let { DanmakuSourceError.Network(it.message ?: "Network error") }
 
     /** 用户主动触发重试/手动匹配/重新匹配或切换网络时，通知源清除本地瞬时熔断/冷却状态以便立即重新探测。 */
-    suspend fun resetTransientHealth() {}
+    public suspend fun resetTransientHealth() {}
 
-    fun close() {}
+    public fun close() {}
 }
 
 /** `META-INF/services/io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSourceFactory` 服务发现工厂。 */
-interface DanmakuSourceFactory {
-    val sourceId: String
-    val displayName: LocalizedText
-    val defaultPriority: Int get() = 100
-    val defaultEnabled: Boolean get() = true
-    fun create(context: SourceRuntimeContext): DanmakuSource
+public interface DanmakuSourceFactory {
+    public val sourceId: String
+    public val displayName: LocalizedText
+    public val defaultPriority: Int get() = 100
+    public val defaultEnabled: Boolean get() = true
+    public fun create(context: SourceRuntimeContext): DanmakuSource
 }

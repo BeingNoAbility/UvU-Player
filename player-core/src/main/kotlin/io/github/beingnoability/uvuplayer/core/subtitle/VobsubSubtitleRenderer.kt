@@ -577,6 +577,7 @@ internal class VobsubSubtitleRenderer : AutoCloseable {
                 if (res.size >= 4) return res
             } catch (_: Throwable) {
                 // Not valid zlib — fall back to raw SPU bytes
+                return raw
             } finally {
                 inflater.end()
             }

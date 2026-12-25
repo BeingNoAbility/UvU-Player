@@ -7,8 +7,7 @@ import io.github.beingnoability.uvuplayer.core.security.redactSensitiveText
 import kotlinx.serialization.Serializable
 
 /**
- * WebDAV 连接配置。持久化到统一 SQLDelight 用户数据库。
- * P1-8 连接管理用。
+ * WebDAV 连接配置。持久化到统一 SQLDelight 用户数据库，用于连接管理。
  */
 @Serializable
 data class WebDavConnection(

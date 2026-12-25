@@ -10,7 +10,7 @@ data class PlayerConfig(
     val maxSpeed: Float = 16f,
     val minSpeed: Float = 0.1f,
     val cacheSize: Int = 64,
-    /** 是否启用诊断日志（默认 false -> libmpv 1.1.0 设为 requestLogMessages("no") 严守 CR-017）。 */
+    /** 是否启用诊断日志（默认 false -> libmpv 1.1.0 设为 requestLogMessages("no") 阻断默认原始 logcat 泄漏）。 */
     val enableLogs: Boolean = false,
     /** mpv log-level（error/warn/info/v/debug/trace），仅 enableLogs=true 时生效。 */
     val logLevel: String = "info",

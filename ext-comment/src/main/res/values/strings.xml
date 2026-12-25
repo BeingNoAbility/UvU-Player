@@ -30,7 +30,10 @@
 
     <!-- Panel header & states -->
     <string name="cm_panel_title">Comments</string>
-    <string name="cm_count_short">%1$d posts</string>
+    <plurals name="cm_count_short">
+        <item quantity="one">%1$d post</item>
+        <item quantity="other">%1$d posts</item>
+    </plurals>
     <string name="cm_sort_default">Default</string>
     <string name="cm_sort_hot">Hot</string>
     <string name="cm_sort_latest">Latest</string>
@@ -43,13 +46,19 @@
     <string name="cm_likes">Likes %1$d</string>
     <string name="cm_reply_to">Reply @%1$s</string>
     <string name="cm_collapse_replies">Hide replies</string>
-    <string name="cm_expand_replies">Show %1$d more replies</string>
+    <plurals name="cm_expand_replies">
+        <item quantity="one">Show %1$d more reply</item>
+        <item quantity="other">Show %1$d more replies</item>
+    </plurals>
     <string name="cm_avatar_cd">%1$s\'s avatar</string>
     <string name="cm_anonymous_user">Anonymous</string>
     <string name="cm_no_episode_index">No episode index available on %1$s</string>
     <string name="cm_episode_unmapped">Could not locate this episode automatically. Tap Episodes above to pick one.</string>
     <string name="cm_comments_empty">No comments yet</string>
-    <string name="cm_all_shown">Showing all %1$d comments</string>
+    <plurals name="cm_all_shown">
+        <item quantity="one">Showing %1$d comment</item>
+        <item quantity="other">Showing all %1$d comments</item>
+    </plurals>
     <string name="cm_load_more">Load More</string>
     <string name="cm_cd_change_subject">Change %1$s comment subject</string>
     <string name="cm_cd_refresh">Refresh comments</string>
@@ -82,7 +91,10 @@
     <string name="cm_picker_label">Title</string>
     <string name="cm_picker_no_results">No matching %1$s subjects found</string>
     <string name="cm_picker_search_failed">Query failed: %1$s</string>
-    <string name="cm_picker_episode_count">%1$d eps</string>
+    <plurals name="cm_picker_episode_count">
+        <item quantity="one">%1$d ep</item>
+        <item quantity="other">%1$d eps</item>
+    </plurals>
     <string name="cm_clear_action">Set to None</string>
     <string name="cm_reset_auto_action">Reset to Auto</string>
 
@@ -108,9 +120,18 @@
 
     <!-- Settings -->
     <string name="cm_settings_summary_disabled">Disabled</string>
-    <string name="cm_settings_summary_tv">Enabled · %1$d sources</string>
-    <string name="cm_settings_summary_expanded">Portrait expanded · %1$d sources</string>
-    <string name="cm_settings_summary_collapsed">Portrait collapsed · %1$d sources</string>
+    <plurals name="cm_settings_summary_tv">
+        <item quantity="one">Enabled · %1$d source</item>
+        <item quantity="other">Enabled · %1$d sources</item>
+    </plurals>
+    <plurals name="cm_settings_summary_expanded">
+        <item quantity="one">Portrait expanded · %1$d source</item>
+        <item quantity="other">Portrait expanded · %1$d sources</item>
+    </plurals>
+    <plurals name="cm_settings_summary_collapsed">
+        <item quantity="one">Portrait collapsed · %1$d source</item>
+        <item quantity="other">Portrait collapsed · %1$d sources</item>
+    </plurals>
     <string name="cm_settings_enable_title">Enable Comments</string>
     <string name="cm_settings_enable_subtitle">Load attribution and comments from enabled comment sources</string>
     <string name="cm_settings_portrait_expanded_title">Expand Comments in Portrait by Default</string>

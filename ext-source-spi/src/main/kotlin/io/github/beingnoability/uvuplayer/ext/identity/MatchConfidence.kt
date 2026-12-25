@@ -6,7 +6,7 @@ package io.github.beingnoability.uvuplayer.ext.identity
  * - [LOW]：低置信/歧义命中，宿主必须按未命中静音处理（不拉取、不落盘、不广播总线、不写 `MANUAL_EMPTY`），
  *   仅透传候选供用户在面板/抽屉一键确认。
  */
-enum class MatchConfidence {
+public enum class MatchConfidence {
     HIGH,
     LOW,
 }

@@ -57,7 +57,10 @@ object ExternalUriSecurityPolicy {
         }
         if (packageName.isNotBlank()) {
             val escapedPkg = Regex.escape(packageName)
-            if (normalized == "/data/data/$packageName" || normalized.startsWith("/data/data/$packageName/")) {
+            // AUDIT: 显式拦截指向应用私有存储的 /data/data 黑名单前缀（防混淆代理人）
+            @android.annotation.SuppressLint("SdCardPath")
+            val legacyPrivateDir = "/data/data/$packageName"
+            if (normalized == legacyPrivateDir || normalized.startsWith("$legacyPrivateDir/")) {
                 return true
             }
             val userAppRegex = Regex("^/data/user(?:_de)?/\\d+/$escapedPkg(?:/|$)")

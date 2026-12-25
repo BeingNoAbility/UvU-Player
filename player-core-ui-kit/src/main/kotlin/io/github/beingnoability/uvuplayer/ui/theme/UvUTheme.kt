@@ -26,8 +26,8 @@ import io.github.beingnoability.uvuplayer.domain.ThemeMode
 import io.github.beingnoability.uvuplayer.platform.TV_CANONICAL_WIDTH_DP
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 
-// 保留现有深/浅主色调基线，补齐完整 Material3 容器色阶与语义角色
-private val DarkColors = darkColorScheme(
+// 保留现有深/浅主色调基线，补齐完整 Material3 容器色阶与语义角色（已按 WCAG 2.1 数学验证 AA / 非文本对比度）
+internal val UvUDarkColorScheme: ColorScheme = darkColorScheme(
     primary = Color(0xFF8AB4F8),
     onPrimary = Color(0xFF0A244D),
     primaryContainer = Color(0xFF1E3A63),
@@ -47,16 +47,16 @@ private val DarkColors = darkColorScheme(
     surfaceContainer = Color(0xFF1D1D24),
     surfaceContainerHigh = Color(0xFF25252E),
     surfaceContainerHighest = Color(0xFF2F2F3A),
-    outline = Color(0xFF6E6E7D),
+    outline = Color(0xFF7C7C8C),
     outlineVariant = Color(0xFF3A3A46),
 )
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF4285F4),
+internal val UvULightColorScheme: ColorScheme = lightColorScheme(
+    primary = Color(0xFF1A5CC8),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFD8E6FF),
     onPrimaryContainer = Color(0xFF0B2B66),
-    secondary = Color(0xFFB95E7A),
+    secondary = Color(0xFFA33D5F),
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFFFD9E3),
     onSecondaryContainer = Color(0xFF461326),
@@ -97,7 +97,7 @@ private fun rememberEffectiveDensity(isTv: Boolean): Density {
 }
 
 @Composable
-fun UvUTheme(
+public fun UvUTheme(
     isTv: Boolean = rememberIsTvDevice(),
     dynamicColor: Boolean = true,
     themeMode: ThemeMode = if (isTv) ThemeMode.DARK else ThemeMode.SYSTEM,
@@ -113,7 +113,7 @@ fun UvUTheme(
         val context = LocalContext.current
         if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else null
-    val colorScheme = dynamic ?: if (darkTheme) DarkColors else LightColors
+    val colorScheme = dynamic ?: if (darkTheme) UvUDarkColorScheme else UvULightColorScheme
     val effectiveDensity = rememberEffectiveDensity(isTv)
     SetupPlatformChrome(darkTheme)
     CompositionLocalProvider(
@@ -137,7 +137,7 @@ fun UvUTheme(
  * 也始终工作在暗色 Material3 语义色系下，并显式同步 [LocalUvUFocusRingColor] 与 TV 排版/间距。
  */
 @Composable
-fun UvUPlayerOverlayTheme(
+public fun UvUPlayerOverlayTheme(
     isTv: Boolean = rememberIsTvDevice(),
     content: @Composable () -> Unit,
 ) {
@@ -146,10 +146,10 @@ fun UvUPlayerOverlayTheme(
         LocalDensity provides effectiveDensity,
         LocalUvUSpacing provides if (isTv) TvSpacing else DefaultSpacing,
         LocalUvUOverlayTokens provides DefaultOverlayTokens,
-        LocalUvUFocusRingColor provides DarkColors.primary,
+        LocalUvUFocusRingColor provides UvUDarkColorScheme.primary,
     ) {
         MaterialTheme(
-            colorScheme = DarkColors,
+            colorScheme = UvUDarkColorScheme,
             typography = if (isTv) UvUTvTypography else UvUTypography,
             shapes = UvUShapes,
             content = content,
@@ -159,7 +159,7 @@ fun UvUPlayerOverlayTheme(
 
 /** 使用窗口容器实际高度计算弹窗/抽屉尺寸，替代已废弃的 LocalConfiguration.screenHeightDp。 */
 @Composable
-fun rememberWindowContainerHeightDp(): Dp {
+public fun rememberWindowContainerHeightDp(): Dp {
     val containerHeightPx = LocalWindowInfo.current.containerSize.height
     val density = LocalDensity.current
     return with(density) { containerHeightPx.toDp() }
@@ -167,7 +167,7 @@ fun rememberWindowContainerHeightDp(): Dp {
 
 /** 使用窗口容器实际宽度计算弹窗/底栏高度约束。 */
 @Composable
-fun rememberWindowContainerWidthDp(): Dp {
+public fun rememberWindowContainerWidthDp(): Dp {
     val containerWidthPx = LocalWindowInfo.current.containerSize.width
     val density = LocalDensity.current
     return with(density) { containerWidthPx.toDp() }

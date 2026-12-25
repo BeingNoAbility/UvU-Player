@@ -16,6 +16,7 @@ import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
@@ -106,17 +107,16 @@ class SmbMediaSourceProvider internal constructor(
     ): Pair<String, String?>? {
         val e = rawError.lowercase()
         return when {
-            "smb 凭据" in e || "smb credential" in e ->
+            PlayerCjkLexicon.containsAnyToken(e, PlayerCjkLexicon.SMB_CREDENTIAL_ERROR_TOKENS) ->
                 str(R.string.player_err_smb_cred_title, "SMB credentials unavailable") to
                     str(R.string.player_err_smb_cred_hint, "Return to Media Sources and re-enter the password to retry")
-            "smb 连接不存在" in e || "smb connection does not exist" in e || "smb connection not found" in e ->
+            PlayerCjkLexicon.containsAnyToken(e, PlayerCjkLexicon.SMB_CONN_MISSING_ERROR_TOKENS) ->
                 str(R.string.player_err_smb_conn_missing_title, "SMB connection not found") to
                     str(
                         R.string.player_err_smb_conn_missing_hint,
                         "This connection may have been deleted. Return to Media Sources and select it again.",
                     )
-            "smb 连接失败" in e || "smb 播放会话" in e || "smb connection failed" in e ||
-                "smb playback session" in e || "smb read" in e || "smb client" in e ->
+            PlayerCjkLexicon.containsAnyToken(e, PlayerCjkLexicon.SMB_CONN_FAILED_ERROR_TOKENS) ->
                 str(R.string.player_err_smb_conn_failed_title, "SMB connection failed") to
                     str(
                         R.string.player_err_smb_conn_failed_hint,

@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,9 +70,9 @@ internal fun CommentSettingsSection(
 
     val summary = when {
         !settings.featureEnabled -> stringResource(R.string.cm_settings_summary_disabled)
-        isTv -> stringResource(R.string.cm_settings_summary_tv, enabledCount)
-        settings.portraitCommentsDefaultExpanded -> stringResource(R.string.cm_settings_summary_expanded, enabledCount)
-        else -> stringResource(R.string.cm_settings_summary_collapsed, enabledCount)
+        isTv -> pluralStringResource(R.plurals.cm_settings_summary_tv, enabledCount, enabledCount)
+        settings.portraitCommentsDefaultExpanded -> pluralStringResource(R.plurals.cm_settings_summary_expanded, enabledCount, enabledCount)
+        else -> pluralStringResource(R.plurals.cm_settings_summary_collapsed, enabledCount, enabledCount)
     }
 
     UvUCollapsibleCard(

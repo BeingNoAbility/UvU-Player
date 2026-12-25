@@ -10,9 +10,9 @@ import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
 
 /** Android TV 10-Foot 基准逻辑宽度（标准 1080p@320dpi = 960x540dp）。 */
-const val TV_CANONICAL_WIDTH_DP = 960f
+public const val TV_CANONICAL_WIDTH_DP: Float = 960f
 
-fun Context.isTvDevice(): Boolean {
+public fun Context.isTvDevice(): Boolean {
     val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     val isTelevisionMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
@@ -24,7 +24,7 @@ fun Context.isTvDevice(): Boolean {
  * 计算 TV 等效 960dp 画布所需目标 DPI：
  * 根治部分国产 240dpi 1080p 电视整套 UI 与 Compose Dialog/Popup 缩水 25% 的问题。
  */
-fun computeTvNormalizedDensityDpi(
+public fun computeTvNormalizedDensityDpi(
     currentDensityDpi: Int,
     widthPx: Int,
 ): Int {
@@ -38,7 +38,7 @@ fun computeTvNormalizedDensityDpi(
  * 让根视图与全部 Compose 子窗口（Dialog / AlertDialog / ModalBottomSheet / DropdownMenu）
  * 原生一致运行在 320dpi（1080p）或等效比例下。
  */
-fun Context.wrapTvNormalizedDensityContext(): Context {
+public fun Context.wrapTvNormalizedDensityContext(): Context {
     if (!runCatching { isTvDevice() }.getOrDefault(false)) return this
     val dm = resources.displayMetrics
     val currentConfig = resources.configuration
@@ -62,7 +62,7 @@ fun Context.wrapTvNormalizedDensityContext(): Context {
 }
 
 @Composable
-fun rememberIsTvDevice(): Boolean {
+public fun rememberIsTvDevice(): Boolean {
     val context = LocalContext.current
     return remember(context) { context.isTvDevice() }
 }

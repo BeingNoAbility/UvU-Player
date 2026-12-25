@@ -1,6 +1,5 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
-import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 
@@ -88,7 +87,6 @@ internal data class PlaybackIntent(
 internal fun reconcile(
     intent: PlaybackIntent,
     engineState: PlayerState,
-    @Suppress("UNUSED_PARAMETER") mediaInfo: MediaInfo? = null,
 ): PlaybackAction {
     if (intent.loadId <= 0L) return PlaybackAction.NONE
     if (engineState.status == PlaybackStatus.ENDED || engineState.status == PlaybackStatus.ERROR) {

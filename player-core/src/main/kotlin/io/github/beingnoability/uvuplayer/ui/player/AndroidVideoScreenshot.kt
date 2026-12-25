@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
+import androidx.core.graphics.createBitmap
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.platform.publishAndroidImage
@@ -101,7 +102,7 @@ private suspend fun copyVideoSurface(context: Context, surfaceView: SurfaceView,
         }
     }
     val bitmap = withContext(Dispatchers.IO) {
-        Bitmap.createBitmap(dimensions.first, dimensions.second, Bitmap.Config.ARGB_8888)
+        createBitmap(dimensions.first, dimensions.second)
     }
     var lastResult = PixelCopy.ERROR_UNKNOWN
     var copied = false
@@ -264,7 +265,7 @@ internal fun requestVideoThumbnailFrame(
     fun submitCopy(targetW: Int, targetH: Int, attempt: Int, isFallbackFullSize: Boolean): Boolean {
         if (!surfaceView.isAttachedToWindow || surfaceView.holder?.surface?.isValid != true) return false
         val bitmap = runCatching {
-            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            createBitmap(targetW, targetH)
         }.getOrNull() ?: return false
         return try {
             PixelCopy.request(

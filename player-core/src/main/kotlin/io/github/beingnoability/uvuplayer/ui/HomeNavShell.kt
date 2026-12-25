@@ -96,150 +96,192 @@ fun HomeNavShell(
         }
     }
     if (isTv) {
-        val spacing = UvUDesignTokens.spacing
-        val railFocusRequesters = remember(visibleTabs) { visibleTabs.associateWith { FocusRequester() } }
-        var initialRailFocused by rememberSaveable { mutableStateOf(false) }
+        TvHomeNavShell(
+            selectedTab = selectedTab,
+            visibleTabs = visibleTabs,
+            onSelectTab = onSelectTab,
+            content = content,
+        )
+    } else if (rememberWindowContainerWidthDp() >= 600.dp) {
+        // 平板 / 折叠屏（>=600dp 非 TV）：紧凑触控侧栏 NavigationRail（无 TV 48dp Overscan）
+        TouchRailHomeNavShell(
+            selectedTab = selectedTab,
+            visibleTabs = visibleTabs,
+            onSelectTab = onSelectTab,
+            content = content,
+        )
+    } else {
+        PhoneBottomBarHomeNavShell(
+            selectedTab = selectedTab,
+            visibleTabs = visibleTabs,
+            onSelectTab = onSelectTab,
+            content = content,
+        )
+    }
+}
 
-        LaunchedEffect(isTv, visibleTabs) {
-            if (isTv && !initialRailFocused) {
-                initialRailFocused = true
-                withFrameNanos { }
-                val target = railFocusRequesters[selectedTab] ?: railFocusRequesters[visibleTabs.first()]
-                runCatching { target?.requestFocus() }
-            }
+@Composable
+private fun TvHomeNavShell(
+    selectedTab: HomeTab,
+    visibleTabs: List<HomeTab>,
+    onSelectTab: (HomeTab) -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val spacing = UvUDesignTokens.spacing
+    val railFocusRequesters = remember(visibleTabs) { visibleTabs.associateWith { FocusRequester() } }
+    var initialRailFocused by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(visibleTabs) {
+        if (!initialRailFocused) {
+            initialRailFocused = true
+            withFrameNanos { }
+            val target = railFocusRequesters[selectedTab] ?: railFocusRequesters[visibleTabs.first()]
+            runCatching { target?.requestFocus() }
         }
+    }
 
-        Scaffold(
-            contentWindowInsets = WindowInsets(0),
-            containerColor = MaterialTheme.colorScheme.background,
-        ) { scaffoldPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
-                NavigationRail(
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { scaffoldPadding ->
+        Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
+            NavigationRail(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(136.dp)
+                    .focusGroup(),
+                containerColor = MaterialTheme.colorScheme.surface,
+                windowInsets = WindowInsets(0),
+            ) {
+                Column(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .width(136.dp)
-                        .focusGroup(),
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    windowInsets = WindowInsets(0),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                start = spacing.tvOverscanHorizontal,
-                                end = 4.dp,
-                                top = spacing.tvOverscanVertical,
-                                bottom = spacing.tvOverscanVertical,
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                    ) {
-                        visibleTabs.forEach { tab ->
-                            val tabLabel = stringResource(tab.labelRes)
-                            NavigationRailItem(
-                                selected = selectedTab == tab,
-                                onClick = { onSelectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                                label = {
-                                    Text(
-                                        tabLabel,
-                                        maxLines = 2,
-                                        textAlign = TextAlign.Center,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                modifier = Modifier
-                                    .focusRequester(railFocusRequesters.getValue(tab))
-                                    .tvFocusHighlight(),
-                            )
-                        }
-                    }
-                }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // 单一 Overscan 归属权：子 Tab 直接承接此安全边距，严禁再叠加左 48dp
-                    content(
-                        PaddingValues(
-                            start = 20.dp,
-                            end = spacing.tvOverscanHorizontal,
+                        .fillMaxSize()
+                        .padding(
+                            start = spacing.tvOverscanHorizontal,
+                            end = 4.dp,
                             top = spacing.tvOverscanVertical,
                             bottom = spacing.tvOverscanVertical,
                         ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                ) {
+                    visibleTabs.forEach { tab ->
+                        val tabLabel = stringResource(tab.labelRes)
+                        NavigationRailItem(
+                            selected = selectedTab == tab,
+                            onClick = { onSelectTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                            label = {
+                                Text(
+                                    tabLabel,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            modifier = Modifier
+                                .focusRequester(railFocusRequesters.getValue(tab))
+                                .tvFocusHighlight(),
+                        )
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                // 单一 Overscan 归属权：子 Tab 直接承接此安全边距，严禁再叠加左 48dp
+                content(
+                    PaddingValues(
+                        start = 20.dp,
+                        end = spacing.tvOverscanHorizontal,
+                        top = spacing.tvOverscanVertical,
+                        bottom = spacing.tvOverscanVertical,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchRailHomeNavShell(
+    selectedTab: HomeTab,
+    visibleTabs: List<HomeTab>,
+    onSelectTab: (HomeTab) -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { scaffoldPadding ->
+        Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
+            NavigationRail(
+                modifier = Modifier.fillMaxHeight().width(80.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                windowInsets = WindowInsets.statusBars
+                    .union(WindowInsets.navigationBars)
+                    .union(WindowInsets.displayCutout),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                ) {
+                    visibleTabs.forEach { tab ->
+                        val tabLabel = stringResource(tab.labelRes)
+                        NavigationRailItem(
+                            selected = selectedTab == tab,
+                            onClick = { onSelectTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                            label = {
+                                Text(
+                                    tabLabel,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            VerticalDivider()
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                content(PaddingValues(0.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneBottomBarHomeNavShell(
+    selectedTab: HomeTab,
+    visibleTabs: List<HomeTab>,
+    onSelectTab: (HomeTab) -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar {
+                visibleTabs.forEach { tab ->
+                    val tabLabel = stringResource(tab.labelRes)
+                    NavigationBarItem(
+                        selected = selectedTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                        label = {
+                            Text(
+                                tabLabel,
+                                maxLines = 2,
+                                textAlign = TextAlign.Center,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
-        }
-    } else {
-        val useTouchRail = rememberWindowContainerWidthDp() >= 600.dp
-        if (useTouchRail) {
-            // 平板 / 折叠屏（>=600dp 非 TV）：紧凑触控侧栏 NavigationRail（无 TV 48dp Overscan）
-            Scaffold(
-                contentWindowInsets = WindowInsets(0),
-                containerColor = MaterialTheme.colorScheme.background,
-            ) { scaffoldPadding ->
-                Row(modifier = Modifier.fillMaxSize().padding(scaffoldPadding)) {
-                    NavigationRail(
-                        modifier = Modifier.fillMaxHeight().width(80.dp),
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        windowInsets = WindowInsets.statusBars
-                            .union(WindowInsets.navigationBars)
-                            .union(WindowInsets.displayCutout),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                        ) {
-                            visibleTabs.forEach { tab ->
-                                val tabLabel = stringResource(tab.labelRes)
-                                NavigationRailItem(
-                                    selected = selectedTab == tab,
-                                    onClick = { onSelectTab(tab) },
-                                    icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                                    label = {
-                                        Text(
-                                            tabLabel,
-                                            maxLines = 2,
-                                            textAlign = TextAlign.Center,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    VerticalDivider()
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        content(PaddingValues(0.dp))
-                    }
-                }
-            }
-        } else {
-            Scaffold(
-                contentWindowInsets = WindowInsets(0),
-                containerColor = MaterialTheme.colorScheme.background,
-                bottomBar = {
-                    NavigationBar {
-                        visibleTabs.forEach { tab ->
-                            val tabLabel = stringResource(tab.labelRes)
-                            NavigationBarItem(
-                                selected = selectedTab == tab,
-                                onClick = { onSelectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                                label = {
-                                    Text(
-                                        tabLabel,
-                                        maxLines = 2,
-                                        textAlign = TextAlign.Center,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                },
-            ) { padding ->
-                content(padding)
-            }
-        }
+        },
+    ) { padding ->
+        content(padding)
     }
 }

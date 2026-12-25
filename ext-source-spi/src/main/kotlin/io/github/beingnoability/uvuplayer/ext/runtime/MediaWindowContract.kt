@@ -1,13 +1,13 @@
 package io.github.beingnoability.uvuplayer.ext.runtime
 
 /** 流式媒体窗口读取单次上限（16 MiB，兼容前缀指纹且零大数组堆分配）。 */
-const val MEDIA_WINDOW_MAX_BYTES: Long = 16L * 1024L * 1024L
+public const val MEDIA_WINDOW_MAX_BYTES: Long = 16L * 1024L * 1024L
 
 /** 标准前 16 MiB MD5 摘要缓存键，所有复用该算法的源共享会话级单飞计算结果。 */
-const val PREFIX_MD5_16M_CACHE_KEY: String = "md5:0:16777216"
+public const val PREFIX_MD5_16M_CACHE_KEY: String = "md5:0:16777216"
 
 /** 旁挂文件读取结果（附带真实文件名与命中的后缀，供多格式本地源按后缀分派解析器）。 */
-data class SidecarFile(
+public data class SidecarFile(
     val fileName: String,
     val matchedSuffix: String,
     val bytes: ByteArray,
@@ -26,12 +26,12 @@ data class SidecarFile(
     }
 }
 
-data class MediaWindowReadResult(
+public data class MediaWindowReadResult(
     val bytesRead: Long,
     val totalSizeBytes: Long? = null,
 )
 
-data class MediaFingerprintResult(
+public data class MediaFingerprintResult(
     val value: String,
     val totalSizeBytes: Long? = null,
 )
@@ -42,8 +42,8 @@ data class MediaFingerprintResult(
  * - 每次回调 `onChunk` 单块 `<= 64 KiB`，零大数组堆分配；
  * - 无法读取时返回 `null`。
  */
-fun interface MediaWindowStreamer {
-    suspend fun stream(
+public fun interface MediaWindowStreamer {
+    public suspend fun stream(
         offset: Long,
         maxBytes: Long,
         onChunk: (buffer: ByteArray, length: Int) -> Unit,
@@ -51,7 +51,7 @@ fun interface MediaWindowStreamer {
 }
 
 /** 通用流式前 [maxBytes] 字节 MD5 摘要工具（单块增量喂入，零 16 MiB 连续堆分配）。 */
-suspend fun computePrefixMd5(
+public suspend fun computePrefixMd5(
     streamer: MediaWindowStreamer,
     maxBytes: Long = MEDIA_WINDOW_MAX_BYTES,
 ): MediaFingerprintResult? {

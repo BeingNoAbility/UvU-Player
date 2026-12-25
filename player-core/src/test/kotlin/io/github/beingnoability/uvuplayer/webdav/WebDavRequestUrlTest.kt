@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 /**
  * buildWebDavRequestUrl 的 URL 构造回归锚。
  *
- * 背景(P1-1): 服务器以绝对 URL href 表示子目录(RFC 4918 合法, 部分 NAS/反代常见)时,
+ * 背景: 服务器以绝对 URL href 表示子目录(RFC 4918 合法, 部分 NAS/反代常见)时,
  * 递归搜索曾把绝对 URL 当相对路径拼成 "base + https://host/..." 双层路径致 404,
  * 且 404 被搜索层静默吞错, 用户只见"搜索完成 0 结果"。
  */

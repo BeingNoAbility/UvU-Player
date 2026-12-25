@@ -218,11 +218,12 @@ class BangumiCommentSource(
         ).forEach { (key, url) ->
             val validation = parseHttpsBaseUrl(url)
             if (!validation.isValid) {
+                val reason = validation.errorMessage
                 errors += SourceSettingsValidationError(
                     fieldKey = key,
                     message = LocalizedText(
-                        en = "Invalid HTTPS URL (${validation.errorMessage ?: "invalid"}).",
-                        zh = "HTTPS 地址无效（${validation.errorMessage ?: "格式错误"}）。",
+                        en = "Invalid HTTPS URL (${reason?.en ?: "invalid"}).",
+                        zh = "HTTPS 地址无效（${reason?.zh ?: "格式错误"}）。",
                     ),
                 )
             }
@@ -438,7 +439,7 @@ class BangumiCommentSource(
                 commentCount = ref.commentCount,
             )
         }
-        return when (val mapped = mapBangumiEpisode(localEpisodeNumber, bgmRefs, episodeOffset)) {
+        return when (val mapped = mapBangumiEpisode(localEpisodeNumber, bgmRefs, BangumiEpisodeMapOptions(bangumiOffset = episodeOffset))) {
             is BangumiEpisodeMapping.Mapped -> CommentEpisodeMapping.Mapped(mapped.episode.toCommentEpisodeRef())
             BangumiEpisodeMapping.InvalidLocalEpisode -> CommentEpisodeMapping.InvalidLocalEpisode
             BangumiEpisodeMapping.NotFound -> CommentEpisodeMapping.NotFound

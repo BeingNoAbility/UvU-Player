@@ -2,6 +2,8 @@
 tools/*
 !tools/libdovi/
 !tools/libdovi/**
+!tools/arch-guard/
+!tools/arch-guard/**
 sdk/
 android-sdk/
 ndk/

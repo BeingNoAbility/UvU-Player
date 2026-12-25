@@ -30,31 +30,35 @@ private fun configureSharedPaint(fontPx: Float, bold: Boolean): TextPaint {
     return p
 }
 
+internal data class DanmakuDrawStyle(
+    val fontPx: Float,
+    val colorRgb: Int,
+    val strokePx: Float,
+    val bold: Boolean = false,
+)
+
 internal fun DrawScope.drawDanmakuText(
     text: String,
     topLeftX: Float,
     laneTopY: Float,
     laneHeight: Float,
-    fontPx: Float,
-    colorRgb: Int,
-    strokePx: Float,
-    bold: Boolean = false,
+    style: DanmakuDrawStyle,
 ) {
-    if (text.isEmpty() || fontPx <= 0f) return
+    if (text.isEmpty() || style.fontPx <= 0f) return
     drawIntoCanvas { canvas ->
-        val p = configureSharedPaint(fontPx, bold)
+        val p = configureSharedPaint(style.fontPx, style.bold)
         val ascent = p.ascent()
         val descent = p.descent()
         val textH = -ascent + descent
         val baseline = laneTopY + (laneHeight - textH) / 2f - ascent
-        if (strokePx > 0f) {
+        if (style.strokePx > 0f) {
             p.style = Paint.Style.STROKE
-            p.strokeWidth = strokePx
+            p.strokeWidth = style.strokePx
             p.color = Color.BLACK
             canvas.nativeCanvas.drawText(text, topLeftX, baseline, p)
         }
         p.style = Paint.Style.FILL
-        p.color = (0xFF shl 24) or (colorRgb and 0xFFFFFF)
+        p.color = (0xFF shl 24) or (style.colorRgb and 0xFFFFFF)
         canvas.nativeCanvas.drawText(text, topLeftX, baseline, p)
     }
 }

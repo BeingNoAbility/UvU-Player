@@ -28,7 +28,9 @@
 
     <!-- Panel header & states -->
     <string name="cm_panel_title">评论区</string>
-    <string name="cm_count_short">%1$d 条</string>
+    <plurals name="cm_count_short">
+        <item quantity="other">%1$d 条</item>
+    </plurals>
     <string name="cm_sort_default">默认</string>
     <string name="cm_sort_hot">最热</string>
     <string name="cm_sort_latest">最新</string>
@@ -41,13 +43,17 @@
     <string name="cm_likes">赞 %1$d</string>
     <string name="cm_reply_to">回复 @%1$s</string>
     <string name="cm_collapse_replies">收起回复</string>
-    <string name="cm_expand_replies">展开其余 %1$d 条回复</string>
+    <plurals name="cm_expand_replies">
+        <item quantity="other">展开其余 %1$d 条回复</item>
+    </plurals>
     <string name="cm_avatar_cd">%1$s 的头像</string>
     <string name="cm_anonymous_user">匿名用户</string>
     <string name="cm_no_episode_index">%1$s 暂无分集索引</string>
     <string name="cm_episode_unmapped">未能自动定位当前集，可点击上方选集按钮手动指定。</string>
     <string name="cm_comments_empty">暂无评论</string>
-    <string name="cm_all_shown">已展示全部 %1$d 条评论</string>
+    <plurals name="cm_all_shown">
+        <item quantity="other">已展示全部 %1$d 条评论</item>
+    </plurals>
     <string name="cm_load_more">加载更多</string>
     <string name="cm_cd_change_subject">切换 %1$s 评论条目</string>
     <string name="cm_cd_refresh">刷新评论</string>
@@ -80,7 +86,9 @@
     <string name="cm_picker_label">作品名</string>
     <string name="cm_picker_no_results">未找到匹配的 %1$s 条目</string>
     <string name="cm_picker_search_failed">查询失败：%1$s</string>
-    <string name="cm_picker_episode_count">共 %1$d 集</string>
+    <plurals name="cm_picker_episode_count">
+        <item quantity="other">共 %1$d 集</item>
+    </plurals>
     <string name="cm_clear_action">设为无评论</string>
     <string name="cm_reset_auto_action">恢复自动匹配</string>
 
@@ -106,9 +114,15 @@
 
     <!-- Settings -->
     <string name="cm_settings_summary_disabled">已关闭</string>
-    <string name="cm_settings_summary_tv">已启用 · %1$d 个评论源</string>
-    <string name="cm_settings_summary_expanded">竖屏默认展开 · %1$d 个评论源</string>
-    <string name="cm_settings_summary_collapsed">竖屏默认收起 · %1$d 个评论源</string>
+    <plurals name="cm_settings_summary_tv">
+        <item quantity="other">已启用 · %1$d 个评论源</item>
+    </plurals>
+    <plurals name="cm_settings_summary_expanded">
+        <item quantity="other">竖屏默认展开 · %1$d 个评论源</item>
+    </plurals>
+    <plurals name="cm_settings_summary_collapsed">
+        <item quantity="other">竖屏默认收起 · %1$d 个评论源</item>
+    </plurals>
     <string name="cm_settings_enable_title">启用评论区</string>
     <string name="cm_settings_enable_subtitle">从已启用评论源加载作品归属与评论</string>
     <string name="cm_settings_portrait_expanded_title">竖屏起播默认展开评论区</string>

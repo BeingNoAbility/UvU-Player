@@ -4,6 +4,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+kotlin {
+    explicitApi()
+}
+
 android {
     namespace = "io.github.beingnoability.uvuplayer.spi"
     compileSdk = 37
@@ -20,11 +24,6 @@ android {
 
     buildFeatures {
         compose = true
-    }
-
-    lint {
-        error += listOf("MissingTranslation", "StringFormatInvalid")
-        abortOnError = true
     }
 
     testOptions {

@@ -37,28 +37,29 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.uikit.R
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
+import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.launch
 
 /** 纯 UI 层声明式表单条件显隐描述符（零 SPI / 领域耦合）。 */
-data class UvUFormFieldVisibility(
+public data class UvUFormFieldVisibility(
     val fieldKey: String,
     val expectedValues: Set<String>,
 )
 
-data class UvUFormChoiceOption(
+public data class UvUFormChoiceOption(
     val value: String,
     val label: String,
 )
 
-sealed interface UvUFormField {
-    val key: String
-    val label: String
-    val description: String?
-    val visibleWhen: UvUFormFieldVisibility?
-    val advanced: Boolean
+public sealed interface UvUFormField {
+    public val key: String
+    public val label: String
+    public val description: String?
+    public val visibleWhen: UvUFormFieldVisibility?
+    public val advanced: Boolean
 
-    data class Toggle(
+    public data class Toggle(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -67,7 +68,7 @@ sealed interface UvUFormField {
         override val advanced: Boolean = false,
     ) : UvUFormField
 
-    data class Text(
+    public data class Text(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -78,7 +79,7 @@ sealed interface UvUFormField {
         override val advanced: Boolean = false,
     ) : UvUFormField
 
-    data class Secret(
+    public data class Secret(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -87,7 +88,7 @@ sealed interface UvUFormField {
         override val advanced: Boolean = false,
     ) : UvUFormField
 
-    data class HttpsEndpoint(
+    public data class HttpsEndpoint(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -100,7 +101,7 @@ sealed interface UvUFormField {
         override val advanced: Boolean = false,
     ) : UvUFormField
 
-    data class SingleChoice(
+    public data class SingleChoice(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -110,7 +111,7 @@ sealed interface UvUFormField {
         override val advanced: Boolean = false,
     ) : UvUFormField
 
-    data class ReorderableSet(
+    public data class ReorderableSet(
         override val key: String,
         override val label: String,
         override val description: String? = null,
@@ -121,7 +122,7 @@ sealed interface UvUFormField {
     ) : UvUFormField
 }
 
-private fun UvUFormField.isVisibleFor(
+internal fun UvUFormField.isVisibleFor(
     values: Map<String, String>,
     defaults: Map<String, String>,
 ): Boolean {
@@ -134,7 +135,7 @@ private fun UvUFormField.isVisibleFor(
  * 跨扩展共享声明式表单弹窗（支持 `visibleWhen` 条件显隐、`advanced` 高级折叠、文本默认恢复、密钥显隐与 TV D-Pad 防失焦）。
  */
 @Composable
-fun UvUDeclarativeFormDialog(
+public fun UvUDeclarativeFormDialog(
     formId: String,
     title: String,
     fields: List<UvUFormField>,
@@ -287,158 +288,219 @@ private fun FormFieldItem(
                 horizontalPadding = 0.dp,
             )
         }
-        is UvUFormField.Text -> {
-            val currentVal = values[field.key] ?: field.defaultValue
-            TvFriendlyOutlinedTextField(
-                value = currentVal,
-                onValueChange = {
-                    values[field.key] = it
-                    onClearError(field.key)
-                },
-                label = { Text(field.label) },
-                placeholder = field.placeholder?.let { { Text(it) } },
-                singleLine = !field.multiline,
-                modifier = Modifier.fillMaxWidth(),
+        is UvUFormField.Text -> TextFormFieldItem(
+            field = field,
+            values = values,
+            error = errors[field.key],
+            onClearError = onClearError,
+        )
+        is UvUFormField.Secret -> SecretFormFieldItem(
+            field = field,
+            secrets = secrets,
+            revealedSecrets = revealedSecrets,
+            error = errors[field.key],
+            onClearError = onClearError,
+        )
+        is UvUFormField.HttpsEndpoint -> HttpsEndpointFormFieldItem(
+            field = field,
+            values = values,
+            error = errors[field.key],
+            onClearError = onClearError,
+        )
+        is UvUFormField.SingleChoice -> SingleChoiceFormFieldItem(
+            field = field,
+            values = values,
+        )
+        is UvUFormField.ReorderableSet -> ReorderableSetFormFieldItem(
+            field = field,
+            values = values,
+            isTv = isTv,
+        )
+    }
+}
+
+@Composable
+private fun TextFormFieldItem(
+    field: UvUFormField.Text,
+    values: MutableMap<String, String>,
+    error: String?,
+    onClearError: (String) -> Unit,
+) {
+    val currentVal = values[field.key] ?: field.defaultValue
+    TvFriendlyOutlinedTextField(
+        value = currentVal,
+        onValueChange = {
+            values[field.key] = it
+            onClearError(field.key)
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(field.label) },
+        placeholder = field.placeholder?.let { { Text(it) } },
+        config = TvTextFieldConfig(singleLine = !field.multiline),
+    )
+    field.description?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (field.defaultValue.isNotEmpty() && currentVal != field.defaultValue) {
+        TextButton(
+            onClick = {
+                values[field.key] = field.defaultValue
+                onClearError(field.key)
+            },
+            modifier = Modifier.tvFocusHighlight(),
+        ) {
+            Text(stringResource(R.string.uikit_reset_default))
+        }
+    }
+    error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun SecretFormFieldItem(
+    field: UvUFormField.Secret,
+    secrets: MutableMap<String, String>,
+    revealedSecrets: MutableMap<String, Boolean>,
+    error: String?,
+    onClearError: (String) -> Unit,
+) {
+    val show = revealedSecrets[field.key] == true
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TvFriendlyOutlinedTextField(
+            value = secrets[field.key].orEmpty(),
+            onValueChange = {
+                secrets[field.key] = it
+                onClearError(field.key)
+            },
+            modifier = Modifier.weight(1f),
+            label = { Text(field.label) },
+            placeholder = field.placeholder?.let { { Text(it) } },
+            config = TvTextFieldConfig(
+                visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+            ),
+        )
+        TextButton(onClick = { revealedSecrets[field.key] = !show }, modifier = Modifier.tvFocusHighlight()) {
+            Text(if (show) stringResource(R.string.uikit_secret_hide) else stringResource(R.string.uikit_secret_show))
+        }
+    }
+    field.description?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun HttpsEndpointFormFieldItem(
+    field: UvUFormField.HttpsEndpoint,
+    values: MutableMap<String, String>,
+    error: String?,
+    onClearError: (String) -> Unit,
+) {
+    TvFriendlyOutlinedTextField(
+        value = values[field.key] ?: field.defaultUrl,
+        onValueChange = {
+            values[field.key] = it
+            onClearError(field.key)
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(field.label) },
+        placeholder = field.placeholder?.let { { Text(it) } },
+    )
+    field.description?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    val toggleKey = field.allowSelfSignedToggleKey
+    if (!toggleKey.isNullOrBlank()) {
+        val checked = values[toggleKey]?.toBooleanStrictOrNull() ?: field.allowSelfSignedDefault
+        UvUSwitchRow(
+            title = field.allowSelfSignedLabel ?: toggleKey,
+            checked = checked,
+            onCheckedChange = { values[toggleKey] = it.toString() },
+            horizontalPadding = 0.dp,
+        )
+    }
+}
+
+@Composable
+private fun SingleChoiceFormFieldItem(
+    field: UvUFormField.SingleChoice,
+    values: MutableMap<String, String>,
+) {
+    val selected = values[field.key] ?: field.defaultValue
+    Text(field.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+    field.description?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        field.options.forEach { opt ->
+            FilterChip(
+                selected = selected == opt.value,
+                onClick = { values[field.key] = opt.value },
+                label = { Text(opt.label) },
+                modifier = Modifier.tvFocusHighlight(),
             )
-            field.description?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (field.defaultValue.isNotEmpty() && currentVal != field.defaultValue) {
-                TextButton(
-                    onClick = {
-                        values[field.key] = field.defaultValue
-                        onClearError(field.key)
-                    },
-                    modifier = Modifier.tvFocusHighlight(),
-                ) {
-                    Text(stringResource(R.string.uikit_reset_default))
-                }
-            }
-            errors[field.key]?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
         }
-        is UvUFormField.Secret -> {
-            val show = revealedSecrets[field.key] == true
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TvFriendlyOutlinedTextField(
-                    value = secrets[field.key].orEmpty(),
-                    onValueChange = {
-                        secrets[field.key] = it
-                        onClearError(field.key)
-                    },
-                    label = { Text(field.label) },
-                    placeholder = field.placeholder?.let { { Text(it) } },
-                    singleLine = true,
-                    visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { revealedSecrets[field.key] = !show }, modifier = Modifier.tvFocusHighlight()) {
-                    Text(if (show) stringResource(R.string.uikit_secret_hide) else stringResource(R.string.uikit_secret_show))
-                }
-            }
-            field.description?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            errors[field.key]?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        is UvUFormField.HttpsEndpoint -> {
-            TvFriendlyOutlinedTextField(
-                value = values[field.key] ?: field.defaultUrl,
-                onValueChange = {
-                    values[field.key] = it
-                    onClearError(field.key)
+    }
+}
+
+@Composable
+private fun ReorderableSetFormFieldItem(
+    field: UvUFormField.ReorderableSet,
+    values: MutableMap<String, String>,
+    isTv: Boolean,
+) {
+    val currentOrder = (values[field.key] ?: field.defaultOrder.joinToString(","))
+        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { field.defaultOrder }
+    val optionLabels = field.options.associate { it.value to it.label }
+    Text(field.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+    field.description?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    currentOrder.forEachIndexed { idx, item ->
+        val canUp = idx > 0
+        val canDown = idx < currentOrder.lastIndex
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${idx + 1}. ${optionLabels[item] ?: item}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            // TV 端触顶/触底保持可聚焦不触发焦点树丢失，仅置淡色且点击无操作
+            IconButton(
+                enabled = isTv || canUp,
+                onClick = {
+                    if (canUp) {
+                        val next = currentOrder.toMutableList()
+                        val t = next[idx - 1]; next[idx - 1] = next[idx]; next[idx] = t
+                        values[field.key] = next.joinToString(",")
+                    }
                 },
-                label = { Text(field.label) },
-                placeholder = field.placeholder?.let { { Text(it) } },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            field.description?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            errors[field.key]?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-            val toggleKey = field.allowSelfSignedToggleKey
-            if (!toggleKey.isNullOrBlank()) {
-                val checked = values[toggleKey]?.toBooleanStrictOrNull() ?: field.allowSelfSignedDefault
-                UvUSwitchRow(
-                    title = field.allowSelfSignedLabel ?: toggleKey,
-                    checked = checked,
-                    onCheckedChange = { values[toggleKey] = it.toString() },
-                    horizontalPadding = 0.dp,
+                modifier = Modifier.tvFocusHighlight(),
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowUpward,
+                    contentDescription = stringResource(R.string.uikit_move_up),
+                    tint = if (canUp) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                 )
             }
-        }
-        is UvUFormField.SingleChoice -> {
-            val selected = values[field.key] ?: field.defaultValue
-            Text(field.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            field.description?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                field.options.forEach { opt ->
-                    FilterChip(
-                        selected = selected == opt.value,
-                        onClick = { values[field.key] = opt.value },
-                        label = { Text(opt.label) },
-                        modifier = Modifier.tvFocusHighlight(),
-                    )
-                }
-            }
-        }
-        is UvUFormField.ReorderableSet -> {
-            val currentOrder = (values[field.key] ?: field.defaultOrder.joinToString(","))
-                .split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { field.defaultOrder }
-            val optionLabels = field.options.associate { it.value to it.label }
-            Text(field.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            field.description?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            currentOrder.forEachIndexed { idx, item ->
-                val canUp = idx > 0
-                val canDown = idx < currentOrder.lastIndex
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${idx + 1}. ${optionLabels[item] ?: item}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    // TV 端触顶/触底保持可聚焦不触发焦点树丢失，仅置淡色且点击无操作
-                    IconButton(
-                        enabled = isTv || canUp,
-                        onClick = {
-                            if (canUp) {
-                                val next = currentOrder.toMutableList()
-                                val t = next[idx - 1]; next[idx - 1] = next[idx]; next[idx] = t
-                                values[field.key] = next.joinToString(",")
-                            }
-                        },
-                        modifier = Modifier.tvFocusHighlight(),
-                    ) {
-                        Icon(
-                            Icons.Rounded.ArrowUpward,
-                            contentDescription = stringResource(R.string.uikit_move_up),
-                            tint = if (canUp) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                        )
+            IconButton(
+                enabled = isTv || canDown,
+                onClick = {
+                    if (canDown) {
+                        val next = currentOrder.toMutableList()
+                        val t = next[idx + 1]; next[idx + 1] = next[idx]; next[idx] = t
+                        values[field.key] = next.joinToString(",")
                     }
-                    IconButton(
-                        enabled = isTv || canDown,
-                        onClick = {
-                            if (canDown) {
-                                val next = currentOrder.toMutableList()
-                                val t = next[idx + 1]; next[idx + 1] = next[idx]; next[idx] = t
-                                values[field.key] = next.joinToString(",")
-                            }
-                        },
-                        modifier = Modifier.tvFocusHighlight(),
-                    ) {
-                        Icon(
-                            Icons.Rounded.ArrowDownward,
-                            contentDescription = stringResource(R.string.uikit_move_down),
-                            tint = if (canDown) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                        )
-                    }
-                }
+                },
+                modifier = Modifier.tvFocusHighlight(),
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowDownward,
+                    contentDescription = stringResource(R.string.uikit_move_down),
+                    tint = if (canDown) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                )
             }
         }
     }

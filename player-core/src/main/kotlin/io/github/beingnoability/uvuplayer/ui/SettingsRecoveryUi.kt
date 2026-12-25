@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -27,24 +26,6 @@ import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.launch
-
-@Composable
-fun SettingsLoadingScreen() {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            CircularProgressIndicator()
-            Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.ui_settings_loading))
-        }
-    }
-}
 
 @Composable
 fun SettingsLoadErrorScreen(

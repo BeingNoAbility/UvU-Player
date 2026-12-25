@@ -57,11 +57,6 @@ android {
         localeFilters += listOf("en", "zh")
     }
 
-    lint {
-        error += listOf("MissingTranslation", "StringFormatInvalid")
-        abortOnError = true
-    }
-
     if (!uvuPlayBundle) {
         splits {
             abi {

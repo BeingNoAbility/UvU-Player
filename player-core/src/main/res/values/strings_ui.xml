@@ -406,7 +406,7 @@
     <string name="ui_about_oss_title">Open-Source Libraries &amp; Credits</string>
     <string name="ui_about_license_title">Open-Source License</string>
     <string name="ui_about_gpl_tap_hint">Source code is released under GNU General Public License v3 (GPLv3). Tap to view full license text.</string>
-    <string name="ui_about_copyright">Copyright (C) 2026 BeingNoAbility · Derived from UnU-Player (Copyright (C) 2026 weiyongzenqi)</string>
+    <string name="ui_about_copyright">Copyright © 2026 BeingNoAbility · Derived from UnU-Player (Copyright © 2026 weiyongzenqi)</string>
     <string name="ui_about_upstream_project">Upstream project: %1$s</string>
     <string name="ui_about_binary_gpl_notice">Binary distributions include GPL components (mpv / FFmpeg); the combined work is licensed under GPLv3 and includes a copy of the license.</string>
     <string name="ui_about_license_dialog_title">%1$s · License</string>
@@ -425,4 +425,53 @@
     <string name="ui_about_lib_smbj_desc">Android SMB2/SMB3 client library</string>
     <string name="ui_about_lib_sqldelight_desc">Type-safe SQLite persistence framework</string>
     <string name="ui_about_lib_re2j_desc">Linear-time regular expression matching engine</string>
+
+    <!-- Encrypted backup, redacted diagnostics & TV QR companion -->
+    <string name="ui_backup_export_title">Export encrypted backup</string>
+    <string name="ui_backup_export_subtitle">Save settings, media sources, pinned folders, history, and plugins (.uvubak)</string>
+    <string name="ui_backup_import_title">Import backup</string>
+    <string name="ui_backup_import_subtitle">Restore from a passphrase-encrypted .uvubak archive</string>
+    <string name="ui_backup_passphrase_label">Encryption passphrase (min %1$d chars)</string>
+    <string name="ui_backup_passphrase_import_label">Encryption passphrase</string>
+    <string name="ui_backup_passphrase_confirm_label">Confirm passphrase</string>
+    <string name="ui_backup_include_secrets">Include saved server passwords &amp; plugin tokens</string>
+    <string name="ui_backup_include_secrets_hint">Encrypted with AES-256-GCM; uncheck to export structure only</string>
+    <string name="ui_backup_restore_secrets">Restore passwords &amp; plugin tokens (if included)</string>
+    <string name="ui_backup_merge_hint">Merge rule: settings update immediately; matching server IDs update in place; playback history keeps the latest timestamp.</string>
+    <string name="ui_backup_err_pass_short">Passphrase must be at least %1$d characters</string>
+    <string name="ui_backup_err_pass_empty">Please enter the backup passphrase</string>
+    <string name="ui_backup_err_pass_mismatch">Passphrases do not match</string>
+    <string name="ui_backup_err_wrong_pass">Incorrect passphrase or corrupted backup file</string>
+    <string name="ui_backup_err_corrupted">Invalid or unsupported backup archive</string>
+    <string name="ui_backup_err_no_saf">No system file picker available on this device</string>
+    <string name="ui_backup_err_io">Backup read/write failed: %1$s</string>
+    <string name="ui_backup_export_success">Encrypted backup exported</string>
+    <string name="ui_backup_import_success">Restored: %1$d WebDAV, %2$d SMB, %3$d pins, %4$d history, %5$d plugins</string>
+    <string name="ui_backup_import_missing_creds">Restored: %1$d WebDAV, %2$d SMB (%3$d need password re-entered in Media Sources)</string>
+    <string name="ui_backup_action_export">Choose Save Location</string>
+    <string name="ui_backup_action_import">Restore Now</string>
+    <string name="ui_backup_working">Working…</string>
+
+    <string name="ui_diag_share_title">Share redacted diagnostics</string>
+    <string name="ui_diag_share_subtitle">Package device info, crash buffer, and logs with credentials stripped</string>
+    <string name="ui_diag_packaging">Packaging…</string>
+    <string name="ui_diag_share_chooser">Share UvU-Player diagnostics</string>
+    <string name="ui_diag_share_failed">Failed to package diagnostics: %1$s</string>
+
+    <string name="ui_tv_bridge_entry_title">Phone QR Companion (Config / Backup / Logs)</string>
+    <string name="ui_tv_bridge_entry_subtitle">Scan from your phone browser to push NAS config, backup/restore, or download logs</string>
+    <string name="ui_tv_bridge_add_source_title">Scan QR with Phone (Recommended)</string>
+    <string name="ui_tv_bridge_add_source_desc">Enter WebDAV / SMB credentials or restore a backup from your phone browser</string>
+    <string name="ui_tv_bridge_dialog_title">Phone QR Companion</string>
+    <string name="ui_tv_bridge_pin_label">6-Digit PIN (Enter on phone)</string>
+    <string name="ui_tv_bridge_ttl_remaining">Auto-closes in %1$s</string>
+    <string name="ui_tv_bridge_nic_label">LAN Interface</string>
+    <string name="ui_tv_bridge_security_note">Enter passwords &amp; backup passphrases on your phone. Bridge accepts LAN traffic only and closes after saving or leaving this screen.</string>
+    <string name="ui_tv_bridge_no_lan">No active LAN IPv4 address detected (VPN interfaces are excluded). Connect TV to Ethernet or Wi-Fi and reopen.</string>
+    <string name="ui_tv_bridge_status_completed">Operation completed! Temporary bridge has closed.</string>
+    <string name="ui_tv_bridge_status_locked">Too many wrong PIN attempts. Bridge locked and closed.</string>
+    <string name="ui_tv_bridge_status_expired">Session timed out (5 min). Reopen to start a new session.</string>
+    <string name="ui_tv_bridge_attempts_left">Remaining PIN attempts: %1$d</string>
+    <string name="ui_tv_bridge_pushed_msg">Configuration received from phone</string>
+    <string name="ui_tv_bridge_backup_msg">Backup restored from phone</string>
 </resources>

@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.core.subtitle
 
 import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -108,32 +109,20 @@ internal object SrtToAssConverter {
         val lower = hint.lowercase()
         val tokenRegex = { pattern: String -> Regex("""(^|[.\-_ \[\(])($pattern)([.\-_ \]\)]|$)""").containsMatchIn(lower) }
         return when {
-            tokenRegex("ko|kor|kr|korean|hangul") || "韩" in lower || "韓" in lower -> "EUC-KR"
-            tokenRegex("ru|rus|russian|cyr|uk|ukr") || "俄" in lower -> "Windows-1251"
-            tokenRegex("ja|jp|jpn|japanese|sjis|shift_jis") || "日文" in lower || "日语" in lower || "日語" in lower -> "Shift_JIS"
-            tokenRegex("cht|tc|big5|tw|hk|zh-tw|zh-hk|zh-hant|traditional") || "繁" in lower -> "Big5"
-            tokenRegex("chs|sc|gb|gbk|gb18030|zh-cn|zh-hans|simplified") || "简" in lower -> "GB18030"
+            tokenRegex("ko|kor|kr|korean|hangul") || PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.CHARSET_HINT_KO_TOKENS) -> "EUC-KR"
+            tokenRegex("ru|rus|russian|cyr|uk|ukr") || PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.CHARSET_HINT_RU_TOKENS) -> "Windows-1251"
+            tokenRegex("ja|jp|jpn|japanese|sjis|shift_jis") || PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.CHARSET_HINT_JA_TOKENS) -> "Shift_JIS"
+            tokenRegex("cht|tc|big5|tw|hk|zh-tw|zh-hk|zh-hant|traditional") || PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.CHARSET_HINT_TC_TOKENS) -> "Big5"
+            tokenRegex("chs|sc|gb|gbk|gb18030|zh-cn|zh-hans|simplified") || PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.CHARSET_HINT_SC_TOKENS) -> "GB18030"
             else -> null
         }
     }
 
     /** 简体中文专属高频字（与繁体字形区分明显）。 */
-    private val COMMON_SC_ONLY_CHARS = setOf(
-        '这', '个', '们', '来', '为', '说', '会', '没', '么', '还', '对', '让', '给', '过', '时', '间',
-        '发', '现', '经', '从', '进', '点', '听', '简', '体', '测', '试', '编', '码', '识', '转', '换',
-        '验', '证', '国', '学', '电', '视', '开', '关', '无', '与', '后', '里', '机', '动', '画', '样',
-        '声', '欢', '迎', '请', '谢', '问', '题', '应', '该', '实', '际', '结', '果', '选', '择', '设',
-        '置', '显', '语', '频', '播', '放', '暂', '停', '继', '续', '观', '看', '级', '线', '网', '络',
-    )
+    private val COMMON_SC_ONLY_CHARS = PlayerCjkLexicon.COMMON_SC_ONLY_CHARS
 
     /** 繁体中文专属高频字（与简体字形区分明显）。 */
-    private val COMMON_TC_ONLY_CHARS = setOf(
-        '這', '個', '們', '來', '為', '說', '會', '沒', '麼', '還', '對', '讓', '給', '過', '時', '間',
-        '發', '現', '經', '從', '進', '點', '聽', '簡', '體', '測', '試', '編', '碼', '識', '轉', '換',
-        '驗', '證', '國', '學', '電', '視', '開', '關', '無', '與', '後', '裡', '機', '動', '畫', '樣',
-        '聲', '歡', '迎', '請', '謝', '問', '題', '應', '該', '實', '際', '結', '果', '選', '擇', '設',
-        '置', '顯', '語', '頻', '繁', '暫', '停', '繼', '續', '觀', '級', '線', '網', '絡', '點', '別',
-    )
+    private val COMMON_TC_ONLY_CHARS = PlayerCjkLexicon.COMMON_TC_ONLY_CHARS
 
     private fun countGb2312Level1Pairs(bytes: ByteArray): Pair<Int, Int> {
         var i = 0
@@ -180,14 +169,27 @@ internal object SrtToAssConverter {
         return level1Pairs to totalPairs
     }
 
-    private fun scoreDecodedSubtitleText(
-        sampleBytes: ByteArray,
-        text: String,
-        charsetName: String,
-        strictPassed: Boolean,
-        hintCharset: String?,
-    ): Double {
-        if (text.isEmpty()) return Double.NEGATIVE_INFINITY
+    private data class DecodedTextStats(
+        val nonAscii: Int,
+        val replacement: Int,
+        val control: Int,
+        val puaOrRare: Int,
+        val commonCjk: Int,
+        val cjkExt: Int,
+        val scHits: Int,
+        val tcHits: Int,
+        val kana: Int,
+        val halfwidthKana: Int,
+        val hangul: Int,
+        val cyrillicRussianLower: Int,
+        val cyrillicRussianUpper: Int,
+        val cyrillicExtended: Int,
+        val cyrillicMidWordUpper: Int,
+        val cyrillicLowerPair: Int,
+        val latinExt: Int,
+    )
+
+    private fun collectDecodedTextStats(text: String): DecodedTextStats {
         var nonAscii = 0
         var replacement = 0
         var control = 0
@@ -217,155 +219,136 @@ internal object SrtToAssConverter {
                 continue
             }
             nonAscii++
+            var nextCyrLower = false
+            var nextCyrLetter = false
             when (code) {
-                0xFFFD -> {
-                    replacement++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0x0080..0x009F -> {
-                    control++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0x00A0..0x024F -> {
-                    latinExt++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
+                0xFFFD -> replacement++
+                in 0x0080..0x009F -> control++
+                in 0x00A0..0x024F -> latinExt++
                 in 0x0430..0x044F, 0x0451 -> { // Russian lowercase а..я, ё
                     cyrillicRussianLower++
                     if (prevWasCyrLower) cyrillicLowerPair++
-                    prevWasCyrLower = true
-                    prevWasCyrLetter = true
+                    nextCyrLower = true
+                    nextCyrLetter = true
                 }
                 in 0x0410..0x042F, 0x0401 -> { // Russian uppercase А..Я, Ё
                     cyrillicRussianUpper++
                     if (prevWasCyrLetter) cyrillicMidWordUpper++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = true
+                    nextCyrLetter = true
                 }
-                in 0x0400..0x04FF -> { // Non-Russian Cyrillic (Serbian/Macedonian/Ukrainian/etc. rarely pure in CJK byte soup)
-                    cyrillicExtended++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0x3040..0x30FF -> {
-                    kana++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0xFF61..0xFF9F -> {
-                    halfwidthKana++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0xAC00..0xD7A3 -> {
-                    hangul++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
+                in 0x0400..0x04FF -> cyrillicExtended++ // Non-Russian Cyrillic
+                in 0x3040..0x30FF -> kana++
+                in 0xFF61..0xFF9F -> halfwidthKana++
+                in 0xAC00..0xD7A3 -> hangul++
                 in 0x4E00..0x9FFF -> {
                     commonCjk++
                     if (ch in COMMON_SC_ONLY_CHARS) scHits++
                     if (ch in COMMON_TC_ONLY_CHARS) tcHits++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
                 }
-                in 0x3400..0x4DBF -> {
-                    cjkExt++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0xE000..0xF8FF -> {
-                    puaOrRare++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                in 0x3000..0x303F, in 0xFF00..0xFF5E -> {
-                    commonCjk++ // CJK / fullwidth punctuation
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
-                else -> {
-                    puaOrRare++
-                    prevWasCyrLower = false
-                    prevWasCyrLetter = false
-                }
+                in 0x3400..0x4DBF -> cjkExt++
+                in 0xE000..0xF8FF -> puaOrRare++
+                in 0x3000..0x303F, in 0xFF00..0xFF5E -> commonCjk++ // CJK / fullwidth punctuation
+                else -> puaOrRare++
+            }
+            prevWasCyrLower = nextCyrLower
+            prevWasCyrLetter = nextCyrLetter
+        }
+        return DecodedTextStats(
+            nonAscii = nonAscii,
+            replacement = replacement,
+            control = control,
+            puaOrRare = puaOrRare,
+            commonCjk = commonCjk,
+            cjkExt = cjkExt,
+            scHits = scHits,
+            tcHits = tcHits,
+            kana = kana,
+            halfwidthKana = halfwidthKana,
+            hangul = hangul,
+            cyrillicRussianLower = cyrillicRussianLower,
+            cyrillicRussianUpper = cyrillicRussianUpper,
+            cyrillicExtended = cyrillicExtended,
+            cyrillicMidWordUpper = cyrillicMidWordUpper,
+            cyrillicLowerPair = cyrillicLowerPair,
+            latinExt = latinExt,
+        )
+    }
+
+    private fun scoreCharsetSpecific(
+        charsetName: String,
+        sampleBytes: ByteArray,
+        stats: DecodedTextStats,
+        denom: Double,
+    ): Double = when (charsetName) {
+        "EUC-KR" -> {
+            val hangulRatio = stats.hangul / denom
+            val hangulScore = if (hangulRatio >= 0.35) hangulRatio * 110.0 else hangulRatio * 20.0 - 15.0
+            hangulScore + (stats.commonCjk / denom) * 15.0
+        }
+        "Shift_JIS" -> {
+            val kanaRatio = stats.kana / denom
+            val cjkRatio = stats.commonCjk / denom
+            if (kanaRatio >= 0.15) {
+                kanaRatio * 120.0 + cjkRatio * 35.0
+            } else {
+                kanaRatio * 25.0 + cjkRatio * 10.0 - 20.0
             }
         }
+        "Windows-1251" -> {
+            val rusTotal = stats.cyrillicRussianLower + stats.cyrillicRussianUpper
+            val rusRatio = rusTotal / denom
+            val lowerRatio = if (rusTotal > 0) stats.cyrillicRussianLower.toDouble() / rusTotal else 0.0
+            val lowerPairRatio = stats.cyrillicLowerPair / denom
+            val midUpperRatio = stats.cyrillicMidWordUpper / denom
+            val extCyrRatio = stats.cyrillicExtended / denom
+            // 真实俄语（Windows-1251）以连续小写西里尔字母为主且几乎无词中大写跳变；
+            // CJK 双字节误解为 Windows-1251 会产生大量随机大小写交替与扩展符号/非俄语西里尔字符
+            if (rusRatio >= 0.70 && lowerRatio >= 0.65 && midUpperRatio <= 0.06 && extCyrRatio <= 0.05) {
+                rusRatio * 70.0 + lowerPairRatio * 55.0
+            } else {
+                -(65.0 + midUpperRatio * 120.0 + extCyrRatio * 120.0)
+            }
+        }
+        "Windows-1252" -> (stats.latinExt / denom) * 20.0 - 30.0
+        "GB18030" -> {
+            val (lvl1, totalPairs) = countGb2312Level1Pairs(sampleBytes)
+            val lvl1Ratio = if (totalPairs > 0) lvl1.toDouble() / totalPairs else 0.0
+            (stats.commonCjk / denom) * 42.0 + lvl1Ratio * 36.0 +
+                (stats.scHits / denom) * 110.0 - (stats.tcHits / denom) * 40.0
+        }
+        "Big5" -> {
+            val (lvl1, totalPairs) = countBig5Level1Pairs(sampleBytes)
+            val lvl1Ratio = if (totalPairs > 0) lvl1.toDouble() / totalPairs else 0.0
+            (stats.commonCjk / denom) * 42.0 + lvl1Ratio * 36.0 +
+                (stats.tcHits / denom) * 115.0 - (stats.scHits / denom) * 35.0
+        }
+        else -> 0.0
+    }
 
-        if (nonAscii == 0) return if (strictPassed) 10.0 else 0.0
-        val denom = nonAscii.toDouble()
-        var score = 0.0
-        if (strictPassed) score += 20.0 else score -= 35.0
+    private fun scoreDecodedSubtitleText(
+        sampleBytes: ByteArray,
+        text: String,
+        charsetName: String,
+        strictPassed: Boolean,
+        hintCharset: String?,
+    ): Double {
+        if (text.isEmpty()) return Double.NEGATIVE_INFINITY
+        val stats = collectDecodedTextStats(text)
+        if (stats.nonAscii == 0) return if (strictPassed) 10.0 else 0.0
+
+        val denom = stats.nonAscii.toDouble()
+        var score = if (strictPassed) 20.0 else -35.0
         if (hintCharset != null && hintCharset.equals(charsetName, ignoreCase = true)) {
             score += if (strictPassed) 50.0 else 15.0
         }
 
         // Heavy penalties for garbage/unmapped/control/PUA/rare glyphs
-        score -= (replacement / denom) * 180.0
-        score -= (control / denom) * 130.0
-        score -= (puaOrRare / denom) * 70.0
-        score -= (cjkExt / denom) * 50.0
-        score -= (halfwidthKana / denom) * 40.0
-
-        when (charsetName) {
-            "EUC-KR" -> {
-                val hangulRatio = hangul / denom
-                if (hangulRatio >= 0.35) {
-                    score += hangulRatio * 110.0
-                } else {
-                    score += hangulRatio * 20.0 - 15.0
-                }
-                score += (commonCjk / denom) * 15.0
-            }
-            "Shift_JIS" -> {
-                val kanaRatio = kana / denom
-                val cjkRatio = commonCjk / denom
-                if (kanaRatio >= 0.15) {
-                    score += kanaRatio * 120.0 + cjkRatio * 35.0
-                } else {
-                    score += kanaRatio * 25.0 + cjkRatio * 10.0 - 20.0
-                }
-            }
-            "Windows-1251" -> {
-                val rusTotal = cyrillicRussianLower + cyrillicRussianUpper
-                val rusRatio = rusTotal / denom
-                val lowerRatio = if (rusTotal > 0) cyrillicRussianLower.toDouble() / rusTotal else 0.0
-                val lowerPairRatio = cyrillicLowerPair / denom
-                val midUpperRatio = cyrillicMidWordUpper / denom
-                val extCyrRatio = cyrillicExtended / denom
-                // 真实俄语（Windows-1251）以连续小写西里尔字母为主且几乎无词中大写跳变；
-                // CJK 双字节误解为 Windows-1251 会产生大量随机大小写交替与扩展符号/非俄语西里尔字符
-                if (rusRatio >= 0.70 && lowerRatio >= 0.65 && midUpperRatio <= 0.06 && extCyrRatio <= 0.05) {
-                    score += rusRatio * 70.0 + lowerPairRatio * 55.0
-                } else {
-                    score -= 65.0 + midUpperRatio * 120.0 + extCyrRatio * 120.0
-                }
-            }
-            "Windows-1252" -> {
-                val latinRatio = latinExt / denom
-                score += latinRatio * 20.0 - 30.0
-            }
-            "GB18030" -> {
-                val (lvl1, totalPairs) = countGb2312Level1Pairs(sampleBytes)
-                val lvl1Ratio = if (totalPairs > 0) lvl1.toDouble() / totalPairs else 0.0
-                val cjkRatio = commonCjk / denom
-                val scHitRatio = scHits / denom
-                val tcHitRatio = tcHits / denom
-                score += cjkRatio * 42.0 + lvl1Ratio * 36.0 + scHitRatio * 110.0 - tcHitRatio * 40.0
-            }
-            "Big5" -> {
-                val (lvl1, totalPairs) = countBig5Level1Pairs(sampleBytes)
-                val lvl1Ratio = if (totalPairs > 0) lvl1.toDouble() / totalPairs else 0.0
-                val cjkRatio = commonCjk / denom
-                val tcHitRatio = tcHits / denom
-                val scHitRatio = scHits / denom
-                score += cjkRatio * 42.0 + lvl1Ratio * 36.0 + tcHitRatio * 115.0 - scHitRatio * 35.0
-            }
-        }
-        return score
+        score -= (stats.replacement / denom) * 180.0
+        score -= (stats.control / denom) * 130.0
+        score -= (stats.puaOrRare / denom) * 70.0
+        score -= (stats.cjkExt / denom) * 50.0
+        score -= (stats.halfwidthKana / denom) * 40.0
+        return score + scoreCharsetSpecific(charsetName, sampleBytes, stats, denom)
     }
 
     private fun decodeStrictOrNull(bytes: ByteArray, charset: Charset): String? {

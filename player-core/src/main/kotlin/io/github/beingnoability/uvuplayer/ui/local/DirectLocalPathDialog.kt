@@ -49,6 +49,7 @@ import androidx.core.content.ContextCompat
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
+import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.Dispatchers
@@ -101,14 +102,14 @@ internal fun formatStorageVolumeLabel(
     val cleanDesc = description?.trim().orEmpty()
     val leaf = File(path).name.ifBlank { path }
     return when {
-        isPrimary -> "内部共享存储 ($path)"
+        isPrimary -> "Internal storage ($path)"
         isRemovable -> {
             val title = cleanDesc.ifBlank { leaf }
-            "USB 磁盘 · $title ($path)"
+            "USB drive · $title ($path)"
         }
         else -> {
             val title = cleanDesc.ifBlank { leaf }
-            "外接存储 · $title ($path)"
+            "External storage · $title ($path)"
         }
     }
 }
@@ -367,17 +368,18 @@ fun DirectLocalPathDialog(
                 TvFriendlyOutlinedTextField(
                     value = inputPath,
                     onValueChange = { inputPath = it },
-                    label = { Text(stringResource(R.string.ui_local_path_label)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            val trimmed = inputPath.trim()
-                            if (trimmed.startsWith("/")) onConfirmPath(trimmed)
-                        },
-                    ),
-                    downFocusRequester = confirmFocusRequester,
                     modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.ui_local_path_label)) },
+                    config = TvTextFieldConfig(
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val trimmed = inputPath.trim()
+                                if (trimmed.startsWith("/")) onConfirmPath(trimmed)
+                            },
+                        ),
+                        downFocusRequester = confirmFocusRequester,
+                    ),
                 )
                 Spacer(Modifier.height(2.dp))
             }

@@ -1,7 +1,10 @@
 package io.github.beingnoability.uvuplayer.platform
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -36,7 +39,7 @@ import io.github.beingnoability.uvuplayer.util.formatLogDate
  * Android 进程被系统强杀时无法执行 drain，仍可能损失有界 Channel 中的待消费条目与未 flush 批次。
  */
 class AndroidAppLogger private constructor(
-    private val context: Context,
+    private val context: Application,
 ) : AppLogger {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -74,7 +77,9 @@ class AndroidAppLogger private constructor(
         /** 获取进程级单例(首次用 applicationContext 初始化，后续忽略 context)。 */
         fun get(context: Context): AndroidAppLogger =
             instance ?: synchronized(this) {
-                instance ?: AndroidAppLogger(context.applicationContext).also { instance = it }
+                val app = context.applicationContext as? Application
+                    ?: error("Application context is required to initialize AndroidAppLogger")
+                instance ?: AndroidAppLogger(app).also { instance = it }
             }
 
         private const val DEFAULT_QUEUE_CAPACITY = 4096
@@ -140,14 +145,18 @@ class AndroidAppLogger private constructor(
     override fun shutdown() {
         if (!accepting.compareAndSet(true, false)) return
         queue.close()
-        runBlocking { consumerJob.join() }
-        scope.cancel()
+        if (isOnAndroidMainThread()) {
+            consumerJob.invokeOnCompletion { scope.cancel() }
+        } else {
+            runBlocking { consumerJob.join() }
+            scope.cancel()
+        }
     }
 
     private fun enqueueControl(item: QueueItem) {
         if (queue.trySend(item).isSuccess || !accepting.get()) return
         scope.launch {
-            runCatching { queue.send(item) }
+            runSuspendCatching { queue.send(item) }
         }
     }
 
@@ -317,7 +326,7 @@ class AndroidAppLogger private constructor(
         val dir = if (active) {
             resolveCurrentDirectoryLocked()
         } else {
-            DocumentFile.fromTreeUri(context, Uri.parse(path))?.takeIf { it.isDirectory }
+            DocumentFile.fromTreeUri(context, path.toUri())?.takeIf { it.isDirectory }
         } ?: return 0L
         var deleted = 0L
         dir.listFiles().forEach { file ->
@@ -340,7 +349,7 @@ class AndroidAppLogger private constructor(
         val dir = if (active) {
             resolveCurrentDirectoryLocked()
         } else {
-            DocumentFile.fromTreeUri(context, Uri.parse(path))?.takeIf { it.isDirectory }
+            DocumentFile.fromTreeUri(context, path.toUri())?.takeIf { it.isDirectory }
         } ?: return 0L
         return dir.listFiles().sumOf { file ->
             val name = file.name

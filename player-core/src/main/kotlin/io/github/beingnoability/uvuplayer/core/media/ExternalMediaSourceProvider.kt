@@ -1,7 +1,7 @@
 package io.github.beingnoability.uvuplayer.core.media
 
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
@@ -51,100 +51,22 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
         val session = ExternalLaunchSessionRegistry.get(request.launchSessionToken)
-        val requestCleanUrl = ExternalUriSecurityPolicy.stripUrlSecrets(request.url)
 
         // 1. 纯内存临时 SMB 直链会话（主集或严格同 `(host, port, share)` 的会话内队列分集）
         if (session?.ephemeralDirectSource is EphemeralDirectSource.Smb &&
             request.url.startsWith("smb://", ignoreCase = true)
         ) {
-            val resolvedSmb = ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(
-                token = request.launchSessionToken,
-                targetUrl = request.url,
-            )
-            if (resolvedSmb != null) {
-                val token = requireNotNull(request.launchSessionToken)
-                val attachments = if (session.matchesMainItem(resolvedSmb.sanitizedUrl, null)) {
-                    session.externalAttachments
-                } else {
-                    emptyList()
-                }
-                return PreparedPlaybackTarget(
-                    url = resolvedSmb.sanitizedUrl,
-                    recordUrl = resolvedSmb.sanitizedUrl,
-                    headers = emptyMap(),
-                    httpRedirectPolicy = HttpRedirectPolicy.DENY,
-                    contentUri = null,
-                    mediaKey = ExternalLaunchSessionRegistry.buildEphemeralSmbMediaKey(token, resolvedSmb.sanitizedUrl),
-                    providerId = providerId,
-                    sourceKind = MediaSourceKind.EXTERNAL,
-                    fileSizeBytes = request.fileSizeBytes,
-                    metadataBag = request.metadataBag,
-                    logicalPath = ExternalUriSecurityPolicy.extractExternalLogicalPath(resolvedSmb.sanitizedUrl),
-                    byteSessionFactory = SmbMediaSourceProvider.createSmbByteSessionFactory(
-                        resolvedSmb.connection,
-                        resolvedSmb.relativePath,
-                    ),
-                    externalAttachments = attachments,
-                    persistHistoryOverride = false,
-                )
-            }
+            prepareEphemeralSmbTarget(session, request)?.let { return it }
         }
 
         // 2. 纯内存临时 WebDAV / HTTP-Basic 直链会话（主集或严格同源同目录的会话内队列分集）
         if (session?.ephemeralDirectSource is EphemeralDirectSource.WebDav) {
-            val resolvedDav = ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(
-                token = request.launchSessionToken,
-                targetUrl = request.url,
-            )
-            if (resolvedDav != null) {
-                val mergedHeaders = LinkedHashMap<String, String>(resolvedDav.headers)
-                for ((k, v) in session.headersForUrl(resolvedDav.playbackUrl)) {
-                    if (mergedHeaders.keys.none { it.equals(k, ignoreCase = true) }) {
-                        mergedHeaders[k] = v
-                    }
-                }
-                val attachments = if (session.matchesMainItem(resolvedDav.playbackUrl, null)) {
-                    session.externalAttachments
-                } else {
-                    emptyList()
-                }
-                return PreparedPlaybackTarget(
-                    url = resolvedDav.playbackUrl,
-                    recordUrl = resolvedDav.sanitizedUrl,
-                    headers = mergedHeaders,
-                    httpRedirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
-                    contentUri = null,
-                    mediaKey = request.mediaKey ?: MediaKeys.external(resolvedDav.sanitizedUrl),
-                    providerId = providerId,
-                    sourceKind = MediaSourceKind.EXTERNAL,
-                    fileSizeBytes = request.fileSizeBytes,
-                    metadataBag = request.metadataBag,
-                    logicalPath = ExternalUriSecurityPolicy.extractExternalLogicalPath(resolvedDav.sanitizedUrl),
-                    allowInsecureTls = resolvedDav.allowInsecureTls,
-                    externalAttachments = attachments,
-                    persistHistoryOverride = false,
-                )
-            }
+            prepareEphemeralWebDavTarget(session, request)?.let { return it }
         }
 
         // 3. 标准外部拉起目标（content://、file:// 或 http(s)://）：每次起播/切集均执行二次安全校验
         val playUrl = request.contentUri ?: request.url
-        if (playUrl.startsWith("content://", ignoreCase = true)) {
-            val parsedUri = runCatching { Uri.parse(playUrl) }.getOrNull()
-                ?: error("Invalid content URI")
-            check(!ExternalUriSecurityPolicy.isSelfOwnedContentUri(context, parsedUri)) {
-                "Access to app-private content provider is blocked"
-            }
-        } else if (LocalMediaSourceSupport.isDirectFileUri(playUrl)) {
-            val filePath = if (playUrl.startsWith("file://", ignoreCase = true)) {
-                runCatching { URI(playUrl).path }.getOrNull() ?: Uri.parse(playUrl).path
-            } else {
-                playUrl
-            }
-            checkNotNull(ExternalUriSecurityPolicy.validateLocalFilePath(context, filePath)) {
-                "Access to restricted local path is blocked"
-            }
-        }
+        validateStandardExternalTarget(context, playUrl)
 
         val isHttp = playUrl.startsWith("http://", ignoreCase = true) ||
             playUrl.startsWith("https://", ignoreCase = true)
@@ -176,6 +98,97 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         )
     }
 
+    private fun prepareEphemeralSmbTarget(
+        session: ExternalLaunchSession,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget? {
+        val resolvedSmb = ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(
+            token = request.launchSessionToken,
+            targetUrl = request.url,
+        ) ?: return null
+        val token = requireNotNull(request.launchSessionToken)
+        val attachments = if (session.matchesMainItem(resolvedSmb.sanitizedUrl, null)) {
+            session.externalAttachments
+        } else {
+            emptyList()
+        }
+        return PreparedPlaybackTarget(
+            url = resolvedSmb.sanitizedUrl,
+            recordUrl = resolvedSmb.sanitizedUrl,
+            headers = emptyMap(),
+            httpRedirectPolicy = HttpRedirectPolicy.DENY,
+            contentUri = null,
+            mediaKey = ExternalLaunchSessionRegistry.buildEphemeralSmbMediaKey(token, resolvedSmb.sanitizedUrl),
+            providerId = providerId,
+            sourceKind = MediaSourceKind.EXTERNAL,
+            fileSizeBytes = request.fileSizeBytes,
+            metadataBag = request.metadataBag,
+            logicalPath = ExternalUriSecurityPolicy.extractExternalLogicalPath(resolvedSmb.sanitizedUrl),
+            byteSessionFactory = SmbMediaSourceProvider.createSmbByteSessionFactory(
+                resolvedSmb.connection,
+                resolvedSmb.relativePath,
+            ),
+            externalAttachments = attachments,
+            persistHistoryOverride = false,
+        )
+    }
+
+    private fun prepareEphemeralWebDavTarget(
+        session: ExternalLaunchSession,
+        request: PlaybackPrepareRequest,
+    ): PreparedPlaybackTarget? {
+        val resolvedDav = ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(
+            token = request.launchSessionToken,
+            targetUrl = request.url,
+        ) ?: return null
+        val mergedHeaders = LinkedHashMap<String, String>(resolvedDav.headers)
+        for ((k, v) in session.headersForUrl(resolvedDav.playbackUrl)) {
+            if (mergedHeaders.keys.none { it.equals(k, ignoreCase = true) }) {
+                mergedHeaders[k] = v
+            }
+        }
+        val attachments = if (session.matchesMainItem(resolvedDav.playbackUrl, null)) {
+            session.externalAttachments
+        } else {
+            emptyList()
+        }
+        return PreparedPlaybackTarget(
+            url = resolvedDav.playbackUrl,
+            recordUrl = resolvedDav.sanitizedUrl,
+            headers = mergedHeaders,
+            httpRedirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
+            contentUri = null,
+            mediaKey = request.mediaKey ?: MediaKeys.external(resolvedDav.sanitizedUrl),
+            providerId = providerId,
+            sourceKind = MediaSourceKind.EXTERNAL,
+            fileSizeBytes = request.fileSizeBytes,
+            metadataBag = request.metadataBag,
+            logicalPath = ExternalUriSecurityPolicy.extractExternalLogicalPath(resolvedDav.sanitizedUrl),
+            allowInsecureTls = resolvedDav.allowInsecureTls,
+            externalAttachments = attachments,
+            persistHistoryOverride = false,
+        )
+    }
+
+    private fun validateStandardExternalTarget(context: Context, playUrl: String) {
+        if (playUrl.startsWith("content://", ignoreCase = true)) {
+            val parsedUri = runCatching { playUrl.toUri() }.getOrNull()
+                ?: error("Invalid content URI")
+            check(!ExternalUriSecurityPolicy.isSelfOwnedContentUri(context, parsedUri)) {
+                "Access to app-private content provider is blocked"
+            }
+        } else if (LocalMediaSourceSupport.isDirectFileUri(playUrl)) {
+            val filePath = if (playUrl.startsWith("file://", ignoreCase = true)) {
+                runCatching { URI(playUrl).path }.getOrNull() ?: playUrl.toUri().path
+            } else {
+                playUrl
+            }
+            checkNotNull(ExternalUriSecurityPolicy.validateLocalFilePath(context, filePath)) {
+                "Access to restricted local path is blocked"
+            }
+        }
+    }
+
     override suspend fun streamMediaWindow(
         context: Context?,
         media: PlayableMedia,
@@ -186,12 +199,14 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         val raw = media.contentUri ?: media.url
         if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
             return HttpRangeMediaWindowStreamer.stream(
-                url = raw,
-                headers = media.headers,
-                hintSize = media.fileSizeBytes,
-                offset = offset,
-                maxBytes = maxBytes,
-                redirectPolicy = if (media.headers.isNotEmpty()) HttpRedirectPolicy.FOLLOW_LIMITED else HttpRedirectPolicy.FOLLOW,
+                request = HttpRangeStreamRequest(
+                    url = raw,
+                    headers = media.headers,
+                    hintSize = media.fileSizeBytes,
+                    offset = offset,
+                    maxBytes = maxBytes,
+                    redirectPolicy = if (media.headers.isNotEmpty()) HttpRedirectPolicy.FOLLOW_LIMITED else HttpRedirectPolicy.FOLLOW,
+                ),
                 onChunk = onChunk,
             )
         }
@@ -209,11 +224,11 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         }
         if (context != null) {
             if (raw.startsWith("content://", ignoreCase = true)) {
-                val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+                val uri = runCatching { raw.toUri() }.getOrNull() ?: return null
                 if (ExternalUriSecurityPolicy.isSelfOwnedContentUri(context, uri)) return null
             } else if (LocalMediaSourceSupport.isDirectFileUri(raw)) {
                 val path = if (raw.startsWith("file://", ignoreCase = true)) {
-                    runCatching { URI(raw).path }.getOrNull() ?: Uri.parse(raw).path
+                    runCatching { URI(raw).path }.getOrNull() ?: raw.toUri().path
                 } else {
                     raw
                 }
@@ -287,14 +302,16 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
         if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
             val httpCtx = resolveSessionHttpContext(media, raw)
             return HttpSiblingResourceDiscovery.loadSiblingSidecar(
-                playUrl = raw,
-                headers = httpCtx.headers,
-                allowInsecureTls = httpCtx.allowInsecureTls,
+                request = HttpSiblingProbeRequest(
+                    playUrl = raw,
+                    headers = httpCtx.headers,
+                    allowInsecureTls = httpCtx.allowInsecureTls,
+                    isEphemeralWebDav = httpCtx.isEphemeralWebDav,
+                    videoSizeBytes = media.fileSizeBytes,
+                    cache = httpCtx.cache,
+                ),
                 suffixes = suffixes,
                 maxBytes = maxBytes,
-                isEphemeralWebDav = httpCtx.isEphemeralWebDav,
-                videoSizeBytes = media.fileSizeBytes,
-                cache = httpCtx.cache,
             )
         }
         return null
@@ -425,7 +442,7 @@ class ExternalMediaSourceProvider : MediaSourceProvider {
     }
 
     /**
-     * 外部单集异步同目录选集队列补全（P2-10）：
+     * 外部单集异步同目录选集队列补全：
      * 严格仅限真实可枚举目录（安全本地 `file://`、三因子验证桥接 SAF Tree、Ephemeral SMB、Layer 1 目录枚举成功的 HTTP/WebDAV），
      * 严禁对不可列目录的 HTTP 服务器猜文件名拼队列。
      */

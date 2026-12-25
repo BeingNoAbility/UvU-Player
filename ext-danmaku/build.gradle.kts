@@ -22,11 +22,6 @@ android {
         compose = true
     }
 
-    lint {
-        error += listOf("MissingTranslation", "StringFormatInvalid")
-        abortOnError = true
-    }
-
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

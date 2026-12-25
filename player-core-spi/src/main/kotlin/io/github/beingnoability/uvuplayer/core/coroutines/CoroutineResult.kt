@@ -10,7 +10,7 @@ import kotlinx.coroutines.ensureActive
  * 与标准 [runCatching] 不同：协程取消始终继续向上传播；block 若不协作取消、在取消后仍返回，
  * 返回结果前的 [ensureActive] 也会阻止旧请求继续发布 UI/缓存状态。
  */
-suspend fun <T> runSuspendCatching(block: suspend () -> T): Result<T> = try {
+public suspend fun <T> runSuspendCatching(block: suspend () -> T): Result<T> = try {
     currentCoroutineContext().ensureActive()
     val value = block()
     currentCoroutineContext().ensureActive()

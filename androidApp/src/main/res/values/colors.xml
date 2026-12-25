@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- 启动器深色影院底色（与 ic_launcher_background 矢量渐变同系） -->
-    <color name="ic_launcher_background">#12141D</color>
-</resources>

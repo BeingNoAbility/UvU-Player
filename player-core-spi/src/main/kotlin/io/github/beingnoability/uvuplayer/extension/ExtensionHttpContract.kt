@@ -4,12 +4,12 @@ import io.ktor.client.HttpClient
 import java.net.InetAddress
 
 /** 已通过严格格式校验的插件可选代理配置（仅支持无凭据 http://host:port 或 socks5://host:port）。 */
-data class ValidatedPluginProxy(
+public data class ValidatedPluginProxy(
     val scheme: String,
     val host: String,
     val port: Int,
 ) {
-    val canonicalUrl: String get() = "$scheme://$host:$port"
+    public val canonicalUrl: String get() = "$scheme://$host:$port"
 }
 
 /**
@@ -18,7 +18,7 @@ data class ValidatedPluginProxy(
  * - 仅允许 `http://host:port` 与 `socks5://host:port`（端口 1..65535）；
  * - 严禁 `user:pass@` 内嵌凭据、路径（除尾斜杠）、查询参数与片段。
  */
-fun parsePluginNetworkProxyUrl(raw: String?): ValidatedPluginProxy? {
+public fun parsePluginNetworkProxyUrl(raw: String?): ValidatedPluginProxy? {
     val trimmed = raw?.trim().orEmpty()
     if (trimmed.isEmpty() || trimmed.length > 256) return null
     val schemeEnd = trimmed.indexOf("://")
@@ -51,14 +51,14 @@ fun parsePluginNetworkProxyUrl(raw: String?): ValidatedPluginProxy? {
 }
 
 /** 规范化插件代理配置字符串：空串返回 ""，合法返回规范 `scheme://host:port`，非法返回 null。 */
-fun normalizePluginNetworkProxyUrl(raw: String?): String? {
+public fun normalizePluginNetworkProxyUrl(raw: String?): String? {
     val trimmed = raw?.trim().orEmpty()
     if (trimmed.isEmpty()) return ""
     return parsePluginNetworkProxyUrl(trimmed)?.canonicalUrl
 }
 
 /** 判断主机名是否为本机回环地址（不触发外部 DNS 查询）。 */
-fun isPluginLoopbackHost(rawHost: String?): Boolean {
+public fun isPluginLoopbackHost(rawHost: String?): Boolean {
     val host = rawHost?.trim()?.removePrefix("[")?.removeSuffix("]")?.lowercase().orEmpty()
     if (host.isEmpty()) return false
     if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0:0:0:0:0:0:0:1") {
@@ -76,12 +76,12 @@ fun isPluginLoopbackHost(rawHost: String?): Boolean {
  * - 严格将官方公网域名（Strict 系统 CA + 独立连接池）与用户显式授权的单源自签自定义镜像通道按 `(host, port)` 物理隔离；
  * - 支持插件作用域可选代理（物理隔离宿主 SMB/WebDAV 直连池）。
  */
-interface ExtensionHttpClientProvider {
-    fun createStrictClient(followRedirects: Boolean = false, proxyUrl: String? = null): HttpClient
-    fun createOriginScopedTlsClient(
+public interface ExtensionHttpClientProvider {
+    public fun createStrictClient(followRedirects: Boolean = false, proxyUrl: String? = null): HttpClient
+    public fun createOriginScopedTlsClient(
         insecureOriginUrls: Set<String>,
         followRedirects: Boolean = false,
         proxyUrl: String? = null,
     ): HttpClient
-    fun evictOriginByUrl(url: String?) {}
+    public fun evictOriginByUrl(url: String?) {}
 }

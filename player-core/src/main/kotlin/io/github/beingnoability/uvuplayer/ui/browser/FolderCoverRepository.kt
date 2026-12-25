@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import androidx.core.graphics.scale
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
@@ -174,22 +174,7 @@ internal class FolderCoverEngine<T : Any>(
 
         // 2 & 3. 24h 负缓存与哈希磁盘缓存统一在 Dispatchers.IO 执行，绝不阻塞主线程
         val diskFile = File(cacheDir, "$hashedKey.jpg")
-        val ioFastCheck = withContext(Dispatchers.IO) {
-            if (isNegativelyCached(hashedKey)) return@withContext DiskLookupResult.NegativelyCached
-            if (!diskFile.isFile) return@withContext DiskLookupResult.Miss
-            val decoded = runCatching {
-                val bytes = diskFile.readBytes()
-                if (bytes.size > maxRawBytes || !isSupportedCoverImageBytes(bytes)) {
-                    diskFile.delete()
-                    return@runCatching null
-                }
-                decodeDiskCached(bytes)?.also {
-                    diskFile.setLastModified(nowMs())
-                }
-            }.getOrNull()
-            if (decoded != null) DiskLookupResult.Hit(decoded) else DiskLookupResult.Miss
-        }
-        when (ioFastCheck) {
+        when (val ioFastCheck = lookupDiskOrNegativeCache(hashedKey, diskFile)) {
             DiskLookupResult.NegativelyCached -> return null
             is DiskLookupResult.Hit -> {
                 memoryPut(hashedKey, ioFastCheck.value)
@@ -214,18 +199,11 @@ internal class FolderCoverEngine<T : Any>(
                     if (existing.isCancelled) {
                         inFlight.remove(hashedKey, existing)
                     } else {
-                        val awaited = try {
-                            withContext(probeJob) { existing.await() }
-                        } catch (cancelled: CancellationException) {
-                            if (callerJob?.isActive == false) throw cancelled
-                            if (probeJob.isActive) {
-                                // 领跑方被滑出取消，但本调用方仍在屏上：确保移出已取消条目后回环接管探测
-                                inFlight.remove(hashedKey, existing)
-                                return@repeat
-                            }
-                            return null
+                        when (val outcome = awaitInFlightProbe(hashedKey, existing, probeJob, callerJob)) {
+                            is AwaitOutcome.Completed -> return outcome.value
+                            AwaitOutcome.Cancelled -> return null
+                            AwaitOutcome.RetryTakeover -> return@repeat
                         }
-                        return awaited
                     }
                 }
                 val created = CompletableDeferred<T?>()
@@ -235,62 +213,13 @@ internal class FolderCoverEngine<T : Any>(
                         inFlight.remove(hashedKey, prior)
                         return@repeat
                     }
-                    val awaited = try {
-                        withContext(probeJob) { prior.await() }
-                    } catch (cancelled: CancellationException) {
-                        if (callerJob?.isActive == false) throw cancelled
-                        if (probeJob.isActive) {
-                            inFlight.remove(hashedKey, prior)
-                            return@repeat
-                        }
-                        return null
+                    when (val outcome = awaitInFlightProbe(hashedKey, prior, probeJob, callerJob)) {
+                        is AwaitOutcome.Completed -> return outcome.value
+                        AwaitOutcome.Cancelled -> return null
+                        AwaitOutcome.RetryTakeover -> return@repeat
                     }
-                    return awaited
                 }
-
-                val sem = if (kind == MediaSourceKind.SMB) smbSemaphore else httpLocalSemaphore
-                try {
-                    val decoded = withContext(probeJob) {
-                        sem.withPermit {
-                            currentCoroutineContext().ensureActive()
-                            val raw = fetchRawBytes()
-                            if (raw == null || raw.isEmpty() || raw.size > maxRawBytes || !isSupportedCoverImageBytes(raw)) {
-                                recordNegativeMiss(hashedKey)
-                                return@withPermit null
-                            }
-                            val normalized = withContext(Dispatchers.Default) {
-                                runCatching { decodeAndNormalize(raw) }.getOrNull()
-                            }
-                            if (normalized == null) {
-                                recordNegativeMiss(hashedKey)
-                                return@withPermit null
-                            }
-                            val (value, normalizedBytes) = normalized
-                            memoryPut(hashedKey, value)
-                            withContext(Dispatchers.IO) {
-                                writeDiskCacheAtomically(diskFile, normalizedBytes)
-                            }
-                            value
-                        }
-                    }
-                    inFlight.remove(hashedKey, created)
-                    created.complete(decoded)
-                    return decoded
-                } catch (cancelled: CancellationException) {
-                    // 先移出 inFlight 再取消 created，防止唤醒的同 key 等待方抢在 finally 前重读到已取消条目
-                    // 取消绝不写负缓存，便于用户滑回或播放返回后正常重探
-                    inFlight.remove(hashedKey, created)
-                    created.cancel(cancelled)
-                    if (callerJob?.isActive == false) throw cancelled
-                    return null
-                } catch (err: Throwable) {
-                    // 瞬时网络错误（429/5xx/超时）绝不写负缓存；先移出 inFlight 再唤醒等待方
-                    inFlight.remove(hashedKey, created)
-                    created.complete(null)
-                    return null
-                } finally {
-                    inFlight.remove(hashedKey, created)
-                }
+                return runOwnedProbe(hashedKey, created, diskFile, kind, probeJob, callerJob, fetchRawBytes)
             }
             return null
         } catch (cancelled: CancellationException) {
@@ -300,6 +229,103 @@ internal class FolderCoverEngine<T : Any>(
             groupHandle.dispose()
             probeJob.cancel()
         }
+    }
+
+    private suspend fun lookupDiskOrNegativeCache(
+        hashedKey: String,
+        diskFile: File,
+    ): DiskLookupResult<T> = withContext(Dispatchers.IO) {
+        if (isNegativelyCached(hashedKey)) return@withContext DiskLookupResult.NegativelyCached
+        if (!diskFile.isFile) return@withContext DiskLookupResult.Miss
+        val decoded = runCatching {
+            val bytes = diskFile.readBytes()
+            if (bytes.size > maxRawBytes || !isSupportedCoverImageBytes(bytes)) {
+                diskFile.delete()
+                return@runCatching null
+            }
+            decodeDiskCached(bytes)?.also {
+                diskFile.setLastModified(nowMs())
+            }
+        }.getOrNull()
+        if (decoded != null) DiskLookupResult.Hit(decoded) else DiskLookupResult.Miss
+    }
+
+    private suspend fun awaitInFlightProbe(
+        hashedKey: String,
+        deferred: CompletableDeferred<T?>,
+        probeJob: Job,
+        callerJob: Job?,
+    ): AwaitOutcome<T> = try {
+        AwaitOutcome.Completed(withContext(probeJob) { deferred.await() })
+    } catch (cancelled: CancellationException) {
+        if (callerJob?.isActive == false) throw cancelled
+        if (probeJob.isActive) {
+            // 领跑方被滑出取消，但本调用方仍在屏上：确保移出已取消条目后回环接管探测
+            inFlight.remove(hashedKey, deferred)
+            AwaitOutcome.RetryTakeover
+        } else {
+            AwaitOutcome.Cancelled
+        }
+    }
+
+    private suspend fun runOwnedProbe(
+        hashedKey: String,
+        created: CompletableDeferred<T?>,
+        diskFile: File,
+        kind: MediaSourceKind,
+        probeJob: Job,
+        callerJob: Job?,
+        fetchRawBytes: suspend () -> ByteArray?,
+    ): T? {
+        val sem = if (kind == MediaSourceKind.SMB) smbSemaphore else httpLocalSemaphore
+        return try {
+            val decoded = withContext(probeJob) {
+                sem.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    val raw = fetchRawBytes()
+                    if (raw == null || raw.isEmpty() || raw.size > maxRawBytes || !isSupportedCoverImageBytes(raw)) {
+                        recordNegativeMiss(hashedKey)
+                        return@withPermit null
+                    }
+                    val normalized = withContext(Dispatchers.Default) {
+                        runCatching { decodeAndNormalize(raw) }.getOrNull()
+                    }
+                    if (normalized == null) {
+                        recordNegativeMiss(hashedKey)
+                        return@withPermit null
+                    }
+                    val (value, normalizedBytes) = normalized
+                    memoryPut(hashedKey, value)
+                    withContext(Dispatchers.IO) {
+                        writeDiskCacheAtomically(diskFile, normalizedBytes)
+                    }
+                    value
+                }
+            }
+            inFlight.remove(hashedKey, created)
+            created.complete(decoded)
+            decoded
+        } catch (cancelled: CancellationException) {
+            // 先移出 inFlight 再取消 created，防止唤醒的同 key 等待方抢在 finally 前重读到已取消条目
+            // 取消绝不写负缓存，便于用户滑回或播放返回后正常重探
+            inFlight.remove(hashedKey, created)
+            created.cancel(cancelled)
+            if (callerJob?.isActive == false) throw cancelled
+            null
+        } catch (_: Throwable) {
+            // 瞬时网络错误（429/5xx/超时）绝不写负缓存；先移出 inFlight 再唤醒等待方
+            inFlight.remove(hashedKey, created)
+            created.complete(null)
+            null
+        } finally {
+            inFlight.remove(hashedKey, created)
+        }
+    }
+
+    private sealed interface AwaitOutcome<out T> {
+        data class Completed<T>(val value: T?) : AwaitOutcome<T>
+        data object RetryTakeover : AwaitOutcome<Nothing>
+        data object Cancelled : AwaitOutcome<Nothing>
     }
 
     private sealed interface DiskLookupResult<out T> {
@@ -427,17 +453,19 @@ internal class FolderCoverEngine<T : Any>(
         }
     }
 
-    private fun trimDiskCacheIfNeeded() = synchronized(diskTrimLock) {
-        val files = cacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".jpg") } ?: return
-        var total = files.sumOf { it.length() }
-        if (total <= diskCacheMaxBytes) return
-        val sorted = files.sortedBy { it.lastModified() }
-        val targetBytes = (diskCacheMaxBytes * 0.85).toLong()
-        for (f in sorted) {
-            if (total <= targetBytes) break
-            val len = f.length()
-            if (f.delete()) {
-                total -= len
+    private fun trimDiskCacheIfNeeded() {
+        synchronized(diskTrimLock) {
+            val files = cacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".jpg") } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= diskCacheMaxBytes) return
+            val sorted = files.sortedBy { it.lastModified() }
+            val targetBytes = (diskCacheMaxBytes * 0.85).toLong()
+            for (f in sorted) {
+                if (total <= targetBytes) break
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                }
             }
         }
     }
@@ -537,7 +565,7 @@ class FolderCoverRepository internal constructor(
             )
             val dstW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
             val dstH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
+            val scaled = decoded.scale(dstW, dstH)
             if (scaled !== decoded) decoded.recycle()
             return scaled
         }

@@ -6,9 +6,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaKeys
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
-import io.github.beingnoability.uvuplayer.domain.BrowserSearchDefaults
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
-import io.github.beingnoability.uvuplayer.domain.WebDavSearchTarget
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -42,24 +40,11 @@ class WebDavSource(
     suspend fun searchFiles(
         keyword: String,
         startPath: String,
-        depthLimit: Int,
-        searchTargets: Set<WebDavSearchTarget> = WebDavSearchTarget.DEFAULT,
-        timeoutSeconds: Int = BrowserSearchDefaults.DEFAULT_SEARCH_TIMEOUT_SECONDS,
-        requestIntervalMs: Int = BrowserSearchDefaults.DEFAULT_SEARCH_REQUEST_INTERVAL_MS,
-        onProgress: ((searched: Int, found: Int) -> Unit)? = null,
-        onResultFound: ((WebDavSearchResult) -> Unit)? = null,
-        onStopRequested: (() -> Boolean)? = null,
+        options: WebDavSearchOptions,
     ): List<WebDavSearchResult> = client.searchFiles(
         keyword = keyword,
         startPath = startPath,
-        depthLimit = depthLimit,
-        searchTargets = searchTargets,
-        timeoutSeconds = timeoutSeconds,
-        requestIntervalMs = requestIntervalMs,
-        connectionId = conn.id,
-        onProgress = onProgress,
-        onResultFound = onResultFound,
-        onStopRequested = onStopRequested,
+        options = options.copy(connectionId = conn.id),
     )
 
     override suspend fun resolvePlayMedia(entry: MediaEntry): PlayableMedia =

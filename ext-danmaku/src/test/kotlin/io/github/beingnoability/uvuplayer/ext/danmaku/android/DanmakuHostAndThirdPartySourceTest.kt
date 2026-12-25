@@ -234,13 +234,13 @@ class DanmakuHostAndThirdPartySourceTest {
                 assertTrue(ctrl.isManuallyCleared)
                 assertTrue(ctrl.entries.isEmpty())
                 val prevAlphaCalls = srcA.autoMatchCalls
-                ctrl.runFallbackChainLocked(preferredSourceId = null, allowAutoPrompt = false)
+                ctrl.runFallbackChainLocked(preferredSourceId = null)
                 assertTrue(ctrl.isManuallyCleared)
                 assertEquals(prevAlphaCalls, srcA.autoMatchCalls)
                 assertEquals(0, srcB.autoMatchCalls)
 
                 // 4. Switching source explicitly to srcB clears MANUAL_EMPTY and loads srcB without cache crosstalk
-                ctrl.runFallbackChainLocked(preferredSourceId = "fake_beta", allowAutoPrompt = false)
+                ctrl.runFallbackChainLocked(preferredSourceId = "fake_beta")
                 assertFalse(ctrl.isManuallyCleared)
                 assertEquals("fake_beta", ctrl.activeSourceId)
                 assertEquals("from beta", ctrl.entries.single().text)

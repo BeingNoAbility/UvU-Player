@@ -544,6 +544,8 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
      * 2 参无上下文重载与 Android 无端口 3 参 `(chain, authType, host: String)` 重载始终严格委托系统 CA，
      * 杜绝同主机异端口或 302 跳转第三方域名发生证书校验降级。
      */
+    // AUDIT: 仅对用户显式勾选允许自签证书的精确 (host, port) 放行，全仓唯一 X509TrustManager 子类
+    @android.annotation.SuppressLint("CustomX509TrustManager")
     private class OriginScopedTrustManager(
         private val allowedAuthorities: Set<TlsAuthority>,
         private val delegate: X509TrustManager,
@@ -601,6 +603,7 @@ object AppHttpTlsRuntime : ExtensionHttpClientProvider {
             else delegate.checkServerTrusted(chain, authType)
         }
 
+        // AUDIT: Android X509TrustManagerExtensions reflection ABI
         @Suppress("unused")
         fun checkServerTrusted(
             chain: Array<X509Certificate>,

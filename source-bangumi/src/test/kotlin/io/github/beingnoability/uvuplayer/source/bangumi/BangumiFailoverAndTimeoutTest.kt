@@ -535,4 +535,153 @@ class BangumiFailoverAndTimeoutTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun `severe rate limit opens gateway circuit and skips gateway route while mild rate limit keeps circuit closed`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(1_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        // Mild Retry-After (< 15s) sets rate-limit cooldown without opening the gateway circuit breaker
+        BangumiGatewayRequestGate.recordRateLimit(retryAfterSeconds = 14L)
+        assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Mild 429 must not open gateway circuit")
+        assertEquals(GatewayRoutePermit.CLOSED_ALLOW, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+        assertFailsWith<BangumiRateLimitException> {
+            BangumiGatewayRequestGate.awaitRequestSlot()
+        }
+
+        // Advance past mild window, then hit severe Retry-After (>= 15s) -> immediately opens gateway circuit
+        nowMs.addAndGet(15_000L)
+        BangumiGatewayRequestGate.recordRateLimit(retryAfterSeconds = 15L)
+        assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Severe 429 must open gateway circuit immediately")
+        assertEquals(
+            GatewayRoutePermit.OPEN_SKIP,
+            BangumiGatewayRequestGate.acquireGatewayRoutePermit(),
+            "Subsequent requests must skip gateway while severe rate-limit circuit is open",
+        )
+    }
+
+    @Test
+    fun `releasing an abandoned half-open gateway probe clears the in-flight lock so a subsequent caller can probe`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(1_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        // Open the gateway circuit with two consecutive dynamic failures
+        assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
+        assertTrue(BangumiGatewayRequestGate.recordGatewayFailure())
+        assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+        // Advance past the 90s cooldown so the circuit transitions to Half-Open
+        nowMs.addAndGet(BangumiGatewayRequestGate.GATEWAY_BACKOFF_SCHEDULE_MS[0] + 1L)
+        assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+        assertEquals(
+            GatewayRoutePermit.OPEN_SKIP,
+            BangumiGatewayRequestGate.acquireGatewayRoutePermit(),
+            "Concurrent caller must skip while half-open probe is in flight",
+        )
+
+        // Probe exits without recording success or failure (e.g. cancelled) -> releasing restores probe slot
+        BangumiGatewayRequestGate.releaseHalfOpenProbe()
+        assertEquals(
+            GatewayRoutePermit.HALF_OPEN_PROBE,
+            BangumiGatewayRequestGate.acquireGatewayRoutePermit(),
+            "Releasing an unfinished half-open probe must allow the next caller to probe",
+        )
+        assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+
+        // Recording dynamic origin success on the retry probe closes the circuit cleanly
+        BangumiGatewayRequestGate.recordGatewaySuccess(
+            routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
+            wasHalfOpenProbe = true,
+        )
+        assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+        assertEquals(GatewayRoutePermit.CLOSED_ALLOW, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
+    }
+
+    @Test
+    fun `attribution resolver enforces strict 8-request HTTP budget across multi-hop sequel chain and episode fetches`() = runBlocking<Unit> {
+        val apiRequests = AtomicInteger(0)
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-budget-http").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/v0/") { ex ->
+                apiRequests.incrementAndGet()
+                val path = ex.requestURI.path
+                val query = ex.requestURI.query.orEmpty()
+                val body = when (path) {
+                    "/v0/search/subjects" ->
+                        """{"data":[{"id":1001,"type":2,"name":"星辰物语","name_cn":"星辰物语","date":"2020-04-01","eps":12,"platform":"TV","rating":{"total":5000}}]}"""
+                    "/v0/subjects/1001/subjects" ->
+                        """[{"id":1002,"type":2,"name":"星辰物语 第二季","name_cn":"星辰物语 第二季","relation":"续集","date":"2021-04-01"}]"""
+                    "/v0/subjects/1002" ->
+                        """{"id":1002,"type":2,"name":"星辰物语 第二季","name_cn":"星辰物语 第二季","date":"2021-04-01","eps":12,"platform":"TV"}"""
+                    "/v0/subjects/1002/subjects" ->
+                        """[{"id":1003,"type":2,"name":"星辰物语 第三季","name_cn":"星辰物语 第三季","relation":"续集","date":"2022-04-01"}]"""
+                    "/v0/subjects/1003" ->
+                        """{"id":1003,"type":2,"name":"星辰物语 第三季","name_cn":"星辰物语 第三季","date":"2022-04-01","eps":12,"platform":"TV"}"""
+                    "/v0/subjects/1003/subjects" ->
+                        """[{"id":1004,"type":2,"name":"星辰物语 第四季","name_cn":"星辰物语 第四季","relation":"续集","date":"2023-04-01"}]"""
+                    "/v0/subjects/1004" ->
+                        """{"id":1004,"type":2,"name":"星辰物语 第四季","name_cn":"星辰物语 第四季","date":"2023-04-01","eps":12,"platform":"TV"}"""
+                    "/v0/subjects/1004/subjects" ->
+                        """[{"id":1005,"type":2,"name":"星辰物语 第五季","name_cn":"星辰物语 第五季","relation":"续集","date":"2024-04-01"}]"""
+                    "/v0/subjects/1005" ->
+                        """{"id":1005,"type":2,"name":"星辰物语 第五季","name_cn":"星辰物语 第五季","date":"2024-04-01","eps":12,"platform":"TV"}"""
+                    "/v0/episodes" -> {
+                        val sid = Regex("""subject_id=(\d+)""").find(query)?.groupValues?.get(1) ?: "1005"
+                        """{"total":1,"data":[{"id":9001,"subject_id":$sid,"type":0,"sort":1,"ep":1,"name":"Start","name_cn":"启程","comment":5}]}"""
+                    }
+                    else -> """{"data":[]}"""
+                }.toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
+            val catalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = base,
+                gatewayEndpoint = null,
+                requestTimeoutMs = 2_000L,
+            )
+            val commentApi = BangumiCommentApi(
+                httpClient = http,
+                officialBaseUrl = base,
+                nextBaseUrl = "$base/next",
+                gatewayEndpoint = null,
+                requestTimeoutMs = 2_000L,
+            )
+            val commentProvider = BangumiCommentProvider(api = commentApi)
+            val resolver = StandaloneBangumiAttributionResolver(
+                catalog = catalog,
+                commentProvider = commentProvider,
+            )
+            val result = resolver.resolve(
+                StandaloneAttributionRequest(
+                    fileName = "星辰物语 S05E01.mkv",
+                    episodeHint = 1,
+                    seasonHint = 5,
+                    signals = null,
+                ),
+            )
+            assertEquals(1005L, result.subjectId, "Sequel walk must reach season 5 subject within budget")
+            assertTrue(
+                apiRequests.get() <= 8,
+                "Resolver must strictly cap outbound HTTP requests at 8, but made ${apiRequests.get()}",
+            )
+            assertEquals(8, apiRequests.get(), "Expected search + 4-hop sequel walk to hit the exact 8-request cap")
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
 }

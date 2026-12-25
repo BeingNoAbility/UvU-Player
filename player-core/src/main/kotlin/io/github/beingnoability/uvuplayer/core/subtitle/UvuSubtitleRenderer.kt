@@ -95,8 +95,9 @@ internal class UvuSubtitleRenderer(
                 }
                 C.RESULT_FORMAT_READ -> {
                     val fmt = formatHolder.format
-                    if (fmt?.sampleMimeType != null) {
-                        subtitleEngine.onEmbeddedFormatChanged(fmt.sampleMimeType!!, fmt.initializationData)
+                    val mimeType = fmt?.sampleMimeType
+                    if (mimeType != null) {
+                        subtitleEngine.onEmbeddedFormatChanged(mimeType, fmt.initializationData)
                     }
                 }
                 C.RESULT_NOTHING_READ -> return

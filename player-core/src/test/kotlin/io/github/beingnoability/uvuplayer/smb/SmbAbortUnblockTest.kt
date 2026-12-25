@@ -68,9 +68,11 @@ class SmbAbortUnblockTest {
             password = "p",
         )
         AndroidSmbClient.clearSigningCacheForTest()
-        AndroidSmbClient(conn).use { /* SmbConfig.build() must not throw IllegalStateException */ }
+        val optimisticOk = AndroidSmbClient(conn).use { true }
+        assertTrue(optimisticOk)
         AndroidSmbClient.markConnectionRequiresSigning(conn)
-        AndroidSmbClient(conn).use { /* signingRequired=true must also build cleanly */ }
+        val signingOk = AndroidSmbClient(conn).use { true }
+        assertTrue(signingOk)
         AndroidSmbClient.clearSigningCacheForTest()
     }
 }

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <!-- 显式允许本机回环（兼容核 LoopbackRangeBridge）及用户主动配置的局域网明文 WebDAV -->
-    <base-config cleartextTrafficPermitted="true" />
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- AUDIT: 显式允许本机回环（兼容核 LoopbackRangeBridge）及用户主动配置的局域网明文 WebDAV -->
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>

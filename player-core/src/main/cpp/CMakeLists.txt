@@ -8,8 +8,11 @@ add_library(
     uvu_media3_bridge
     SHARED
     uvu_bridge_init.c
+    uvu_ffmpeg_audio_core.c
     uvu_ffmpeg_audio.c
-    uvu_libass.c
+    uvu_libass_core.c
+    uvu_libass_render.c
+    uvu_libass_jni.c
     uvu_dovi.c
 )
 
@@ -24,7 +27,11 @@ target_compile_options(
     PRIVATE
     -Wall
     -Wextra
-    -Wno-unused-parameter
+    -Werror
+    -Wshadow
+    -Wformat=2
+    -Wstrict-prototypes
+    -Wundef
     -O2
 )
 

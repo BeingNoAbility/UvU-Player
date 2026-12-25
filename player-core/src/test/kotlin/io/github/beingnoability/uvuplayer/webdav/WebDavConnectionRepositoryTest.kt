@@ -453,7 +453,7 @@ class WebDavConnectionRepositoryTest {
             selectWebDavConnectionForRecord(conns, "webdav:other:/Anime/y.mkv", "https://nas.example:443/dav/Anime/y.mkv"),
         )
         // 字符串前缀命中 + 同 host/同端口(dav vs dav.evil.com 同源) → 允许: 安全边界是 host 级,
-        // 凭据仍只发给 nas.example 本身, 不构成跨源泄漏(子代理 P1-2 关切的是跨 host)
+        // 凭据仍只发给 nas.example 本身, 不构成跨源泄漏(跨源保护边界是跨 host)
         assertEquals(
             "c1",
             selectWebDavConnectionForRecord(

@@ -102,7 +102,6 @@ private data class FontChoiceItem(
     val fontDir: String?,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubtitleFontsSlot(
     repository: SettingsRepository,
@@ -179,230 +178,61 @@ fun SubtitleFontsSlot(
     )
 
     if (showPicker) {
-        val filteredSystem = remember(systemFonts, sub.font) {
-            filterUsableSubtitleFonts(systemFonts, sub.font)
-        }
-        val defaultOptionLabel = stringResource(R.string.ui_fonts_default_option_label)
-        val defaultOptionSubtitle = stringResource(R.string.ui_fonts_default_option_subtitle)
-        val systemFontSubtitle = stringResource(R.string.ui_fonts_system_subtitle)
-        val choices = buildList {
-            add(
-                FontChoiceItem(
-                    key = "default",
-                    label = defaultOptionLabel,
-                    subtitle = defaultOptionSubtitle,
-                    fontFamily = "",
-                    fontDir = null,
-                ),
-            )
-            importedFonts.forEach { font ->
-                add(
-                    FontChoiceItem(
-                        key = "imp:${font.fileName}:${font.family}",
-                        label = font.family,
-                        subtitle = stringResource(R.string.ui_fonts_imported_subtitle, font.fileName),
-                        fontFamily = font.family,
-                        fontDir = fontDirPath,
-                    ),
-                )
-            }
-            filteredSystem.forEach { name ->
-                add(
-                    FontChoiceItem(
-                        key = "sys:$name",
-                        label = name,
-                        subtitle = systemFontSubtitle,
-                        fontFamily = name,
-                        fontDir = null,
-                    ),
-                )
-            }
-        }
-
-        val onSelectChoice: (FontChoiceItem) -> Unit = { item ->
-            scope.launch {
-                repository.update { it.copy(subtitle = it.subtitle.copy(font = item.fontFamily, fontDir = item.fontDir)) }
-            }
-            showPicker = false
-        }
-
-        val onImportClick = {
-            safeLaunchOpenDocument(
-                launcher = pickFontLauncher,
-                mimeTypes = arrayOf("font/ttf", "font/otf", "font/collection", "application/octet-stream"),
-                onUnavailable = {
-                    errorMessage = context.localizedStringOrFallback(
-                        R.string.ui_fonts_no_file_picker,
-                        "No system file picker on this device; choose a system font from the list instead.",
+        val choices = rememberSubtitleFontChoices(
+            systemFonts = systemFonts,
+            importedFonts = importedFonts,
+            fontDirPath = fontDirPath,
+            currentFont = sub.font,
+        )
+        SubtitleFontPickerContainer(
+            isTv = isTv,
+            onDismiss = { showPicker = false },
+        ) {
+            SubtitleFontChoiceList(
+                choices = choices,
+                selectedFont = sub.font,
+                selectedFontDir = sub.fontDir,
+                isTv = isTv,
+                canImportFont = canImportFont,
+                hasImportedFonts = importedFonts.isNotEmpty(),
+                onSelectChoice = { item ->
+                    scope.launch {
+                        repository.update {
+                            it.copy(subtitle = it.subtitle.copy(font = item.fontFamily, fontDir = item.fontDir))
+                        }
+                    }
+                    showPicker = false
+                },
+                onImportClick = {
+                    safeLaunchOpenDocument(
+                        launcher = pickFontLauncher,
+                        mimeTypes = arrayOf("font/ttf", "font/otf", "font/collection", "application/octet-stream"),
+                        onUnavailable = {
+                            errorMessage = context.localizedStringOrFallback(
+                                R.string.ui_fonts_no_file_picker,
+                                "No system file picker on this device; choose a system font from the list instead.",
+                            )
+                        },
                     )
                 },
+                onClearImportedClick = {
+                    scope.launch {
+                        val result = runSuspendCatching {
+                            withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) }
+                            repository.update { it.copy(subtitle = it.subtitle.copy(font = "", fontDir = null)) }
+                        }
+                        result.onSuccess { refreshToken++ }
+                            .onFailure { err ->
+                                val detail = err.message ?: err.javaClass.simpleName
+                                errorMessage = context.localizedStringOrFallback(
+                                    R.string.ui_fonts_clear_failed,
+                                    "Failed to clear fonts: $detail",
+                                    detail,
+                                )
+                            }
+                    }
+                },
             )
-        }
-
-        val onClearImportedClick: () -> Unit = {
-            scope.launch {
-                val result = runSuspendCatching {
-                    withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) }
-                    repository.update { it.copy(subtitle = it.subtitle.copy(font = "", fontDir = null)) }
-                }
-                result.onSuccess { refreshToken++ }
-                    .onFailure { err ->
-                        val detail = err.message ?: err.javaClass.simpleName
-                        errorMessage = context.localizedStringOrFallback(
-                            R.string.ui_fonts_clear_failed,
-                            "Failed to clear fonts: $detail",
-                            detail,
-                        )
-                    }
-            }
-        }
-
-        val selectedIndex = remember(choices, sub.font, sub.fontDir) {
-            choices.indexOfFirst { sub.font == it.fontFamily && sub.fontDir == it.fontDir }
-                .coerceAtLeast(0)
-        }
-        val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
-        val selectedFocusRequester = remember { FocusRequester() }
-        LaunchedEffect(isTv, choices.size, selectedIndex) {
-            if (isTv && choices.isNotEmpty()) {
-                withFrameNanos { }
-                runCatching { selectedFocusRequester.requestFocus() }
-            }
-        }
-
-        val pickerContent: @Composable () -> Unit = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = rememberWindowContainerHeightDp() * 0.50f),
-                ) {
-                    itemsIndexed(choices, key = { _, it -> it.key }) { index, item ->
-                        val selected = sub.font == item.fontFamily && sub.fontDir == item.fontDir
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(if (isTv && index == selectedIndex) Modifier.focusRequester(selectedFocusRequester) else Modifier)
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                                .clip(UvUShapes.medium)
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0f),
-                                )
-                                .tvFocusHighlight(shape = UvUShapes.medium)
-                                .selectable(selected = selected, role = Role.RadioButton) { onSelectChoice(item) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
-                                item.subtitle?.let { sub ->
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = stringResource(R.string.ui_selected_cd),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (canImportFont || importedFonts.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (canImportFont) {
-                            FilledTonalButton(
-                                onClick = onImportClick,
-                                modifier = Modifier.tvFocusHighlight(),
-                            ) {
-                                Text(stringResource(R.string.ui_fonts_import_button))
-                            }
-                        }
-                        if (importedFonts.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = onClearImportedClick,
-                                modifier = Modifier.tvFocusHighlight(),
-                            ) {
-                                Text(stringResource(R.string.ui_fonts_clear_imported))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (isTv) {
-            Dialog(
-                onDismissRequest = { showPicker = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = UvUShapes.extraLarge,
-                    modifier = Modifier
-                        .widthIn(min = 380.dp, max = 520.dp)
-                        .heightIn(max = rememberWindowContainerHeightDp() * 0.82f)
-                        .padding(horizontal = 24.dp),
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 20.dp)) {
-                        Text(
-                            text = stringResource(R.string.ui_fonts_picker_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        pickerContent()
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(onClick = { showPicker = false }, modifier = Modifier.tvFocusHighlight()) {
-                                Text(stringResource(R.string.ui_action_close))
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { showPicker = false },
-                sheetState = sheetState,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(bottom = 12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.ui_fonts_picker_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    pickerContent()
-                }
-            }
         }
     }
 
@@ -417,6 +247,221 @@ fun SubtitleFontsSlot(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun rememberSubtitleFontChoices(
+    systemFonts: List<String>,
+    importedFonts: List<AndroidImportedFont>,
+    fontDirPath: String,
+    currentFont: String,
+): List<FontChoiceItem> {
+    val filteredSystem = remember(systemFonts, currentFont) {
+        filterUsableSubtitleFonts(systemFonts, currentFont)
+    }
+    val defaultOptionLabel = stringResource(R.string.ui_fonts_default_option_label)
+    val defaultOptionSubtitle = stringResource(R.string.ui_fonts_default_option_subtitle)
+    val systemFontSubtitle = stringResource(R.string.ui_fonts_system_subtitle)
+    return buildList {
+        add(
+            FontChoiceItem(
+                key = "default",
+                label = defaultOptionLabel,
+                subtitle = defaultOptionSubtitle,
+                fontFamily = "",
+                fontDir = null,
+            ),
+        )
+        importedFonts.forEach { font ->
+            add(
+                FontChoiceItem(
+                    key = "imp:${font.fileName}:${font.family}",
+                    label = font.family,
+                    subtitle = stringResource(R.string.ui_fonts_imported_subtitle, font.fileName),
+                    fontFamily = font.family,
+                    fontDir = fontDirPath,
+                ),
+            )
+        }
+        filteredSystem.forEach { name ->
+            add(
+                FontChoiceItem(
+                    key = "sys:$name",
+                    label = name,
+                    subtitle = systemFontSubtitle,
+                    fontFamily = name,
+                    fontDir = null,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleFontChoiceList(
+    choices: List<FontChoiceItem>,
+    selectedFont: String,
+    selectedFontDir: String?,
+    isTv: Boolean,
+    canImportFont: Boolean,
+    hasImportedFonts: Boolean,
+    onSelectChoice: (FontChoiceItem) -> Unit,
+    onImportClick: () -> Unit,
+    onClearImportedClick: () -> Unit,
+) {
+    val selectedIndex = remember(choices, selectedFont, selectedFontDir) {
+        choices.indexOfFirst { selectedFont == it.fontFamily && selectedFontDir == it.fontDir }
+            .coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+    val selectedFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(isTv, choices.size, selectedIndex) {
+        if (isTv && choices.isNotEmpty()) {
+            withFrameNanos { }
+            runCatching { selectedFocusRequester.requestFocus() }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = rememberWindowContainerHeightDp() * 0.50f),
+        ) {
+            itemsIndexed(choices, key = { _, it -> it.key }) { index, item ->
+                val selected = selectedFont == item.fontFamily && selectedFontDir == item.fontDir
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isTv && index == selectedIndex) Modifier.focusRequester(selectedFocusRequester) else Modifier)
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .clip(UvUShapes.medium)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0f),
+                        )
+                        .tvFocusHighlight(shape = UvUShapes.medium)
+                        .selectable(selected = selected, role = Role.RadioButton) { onSelectChoice(item) }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                        item.subtitle?.let { subLabel ->
+                            Text(
+                                text = subLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = stringResource(R.string.ui_selected_cd),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (canImportFont || hasImportedFonts) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (canImportFont) {
+                    FilledTonalButton(
+                        onClick = onImportClick,
+                        modifier = Modifier.tvFocusHighlight(),
+                    ) {
+                        Text(stringResource(R.string.ui_fonts_import_button))
+                    }
+                }
+                if (hasImportedFonts) {
+                    OutlinedButton(
+                        onClick = onClearImportedClick,
+                        modifier = Modifier.tvFocusHighlight(),
+                    ) {
+                        Text(stringResource(R.string.ui_fonts_clear_imported))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SubtitleFontPickerContainer(
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (isTv) {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = UvUShapes.extraLarge,
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 520.dp)
+                    .heightIn(max = rememberWindowContainerHeightDp() * 0.82f)
+                    .padding(horizontal = 24.dp),
+            ) {
+                Column(modifier = Modifier.padding(vertical = 20.dp)) {
+                    Text(
+                        text = stringResource(R.string.ui_fonts_picker_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    content()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                            Text(stringResource(R.string.ui_action_close))
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.ui_fonts_picker_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                content()
+            }
+        }
     }
 }
 

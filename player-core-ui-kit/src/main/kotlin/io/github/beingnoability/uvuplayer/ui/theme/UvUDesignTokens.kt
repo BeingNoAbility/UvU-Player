@@ -5,6 +5,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -15,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** 统一 Material3 字体阶梯（手机端基线）。 */
-val UvUTypography = Typography(
+public val UvUTypography: Typography = Typography(
     displaySmall = TextStyle(
         fontSize = 32.sp,
         lineHeight = 40.sp,
@@ -85,7 +86,7 @@ val UvUTypography = Typography(
  * Android TV 10-Foot 字体阶梯（基于 960x540dp 等效画布，1080p 下 1dp = 2px）：
  * 全部正文与标签字号 >= 12.5sp（>= 25px @ 1080p），确保 3 米客厅观距清晰可读。
  */
-val UvUTvTypography = Typography(
+public val UvUTvTypography: Typography = Typography(
     displaySmall = TextStyle(
         fontSize = 32.sp,
         lineHeight = 40.sp,
@@ -157,23 +158,23 @@ val UvUTvTypography = Typography(
 )
 
 /** 统一克制动效时长令牌（ms），根除 NavHost 默认 700ms 滞重感与慢速跨淡。 */
-object UvUMotion {
-    const val PHONE_NAV_ENTER_MS = 200
-    const val PHONE_NAV_EXIT_MS = 170
-    const val TV_NAV_ENTER_MS = 150
-    const val TV_NAV_EXIT_MS = 120
-    const val EXPAND_MS = 200
-    const val COLLAPSE_MS = 160
-    const val CHEVRON_ROTATE_MS = 180
-    const val HUD_ENTER_MS = 140
-    const val HUD_EXIT_MS = 180
-    const val DRAWER_ENTER_MS = 200
-    const val DRAWER_EXIT_MS = 160
-    const val TV_PANE_FADE_MS = 100
+public object UvUMotion {
+    public const val PHONE_NAV_ENTER_MS: Int = 200
+    public const val PHONE_NAV_EXIT_MS: Int = 170
+    public const val TV_NAV_ENTER_MS: Int = 150
+    public const val TV_NAV_EXIT_MS: Int = 120
+    public const val EXPAND_MS: Int = 200
+    public const val COLLAPSE_MS: Int = 160
+    public const val CHEVRON_ROTATE_MS: Int = 180
+    public const val HUD_ENTER_MS: Int = 140
+    public const val HUD_EXIT_MS: Int = 180
+    public const val DRAWER_ENTER_MS: Int = 200
+    public const val DRAWER_EXIT_MS: Int = 160
+    public const val TV_PANE_FADE_MS: Int = 100
 }
 
 /** 统一 Material3 圆角体系。 */
-val UvUShapes = Shapes(
+public val UvUShapes: Shapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
@@ -183,7 +184,7 @@ val UvUShapes = Shapes(
 
 /** 统一间距与 TV 安全过扫描边距令牌。 */
 @Immutable
-data class UvUSpacing(
+public data class UvUSpacing(
     val xs: Dp = 4.dp,
     val sm: Dp = 8.dp,
     val md: Dp = 12.dp,
@@ -194,14 +195,14 @@ data class UvUSpacing(
 )
 
 /** TV 端 5% Overscan 安全边距令牌（960x540dp 画布下 48dp 水平 / 27dp 垂直）。 */
-val TvSpacing = UvUSpacing(
+public val TvSpacing: UvUSpacing = UvUSpacing(
     tvOverscanHorizontal = 48.dp,
     tvOverscanVertical = 27.dp,
 )
 
 /** 播放器暗色叠加层语义令牌（控制栏、遮罩、面板、提示气泡）。 */
 @Immutable
-data class UvUOverlayTokens(
+public data class UvUOverlayTokens(
     val scrim: Color = Color(0x99000000),
     val panelSurface: Color = Color(0xE014141A),
     val chipSurface: Color = Color(0xCC1E1E26),
@@ -209,24 +210,24 @@ data class UvUOverlayTokens(
     val secondaryContent: Color = Color(0xB8F2F2F7),
 )
 
-val LocalUvUSpacing = staticCompositionLocalOf { UvUSpacing() }
+public val LocalUvUSpacing: ProvidableCompositionLocal<UvUSpacing> = staticCompositionLocalOf { UvUSpacing() }
 
-val LocalUvUOverlayTokens = staticCompositionLocalOf { UvUOverlayTokens() }
+public val LocalUvUOverlayTokens: ProvidableCompositionLocal<UvUOverlayTokens> = staticCompositionLocalOf { UvUOverlayTokens() }
 
 /**
  * 供 `Modifier.Node`（如 [tvFocusHighlight]）直接读取的焦点环颜色令牌。
  * Material3 内部 `LocalColorScheme` 为 `internal` 不可跨模块在 `Modifier.Node` 读取，
  * 因此由 [UvUTheme] 与 [UvUPlayerOverlayTheme] 显式同步提供。
  */
-val LocalUvUFocusRingColor = compositionLocalOf { Color(0xFF8AB4F8) }
+public val LocalUvUFocusRingColor: ProvidableCompositionLocal<Color> = compositionLocalOf { Color(0xFF8AB4F8) }
 
-object UvUDesignTokens {
-    val spacing: UvUSpacing
+public object UvUDesignTokens {
+    public val spacing: UvUSpacing
         @Composable get() = LocalUvUSpacing.current
 
-    val overlay: UvUOverlayTokens
+    public val overlay: UvUOverlayTokens
         @Composable get() = LocalUvUOverlayTokens.current
 
-    val focusRingColor: Color
+    public val focusRingColor: Color
         @Composable get() = LocalUvUFocusRingColor.current
 }

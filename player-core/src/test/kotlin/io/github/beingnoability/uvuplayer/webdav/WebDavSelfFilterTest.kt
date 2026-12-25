@@ -51,7 +51,7 @@ class WebDavSelfFilterTest {
             entry("异源", "http://evil.example/x.mkv"),
         )
 
-        // E-P1-2: 跨源绝对 href 直接抛 WebDavException, 保护 Basic 凭据不发往第三方/明文链路。
+        // 跨源绝对 href 直接抛 WebDavException, 保护 Basic 凭据不发往第三方/明文链路。
         assertFailsWith<WebDavException> {
             filterWebDavSelfEntry("https://example.com/webdav", "/动漫/", entries)
         }

@@ -2,7 +2,6 @@ package io.github.beingnoability.uvuplayer.ui.theme
 
 import android.content.res.Configuration
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
@@ -16,12 +15,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusEventModifierNode
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.focus.focusProperties
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -69,7 +71,7 @@ import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
  * 3. 可选微缩放 + `zIndex` 浮层（仅当 `scaleOnFocus != 1f` 时走 `placeWithLayer`，
  *    默认 `1f` 走零图层 `place(0, 0)`，绝不对 `PlayerVideoSurface` 任何祖先套 `graphicsLayer`）。
  */
-fun Modifier.tvFocusHighlight(
+public fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(10.dp),
     focusedColor: Color? = null,
     scaleOnFocus: Float = 1f,
@@ -230,14 +232,14 @@ private class TvFocusDrawNode(
     }
 }
 
-enum class TextFieldDpadAction {
+public enum class TextFieldDpadAction {
     NONE,
     MOVE_DOWN_OR_NEXT,
     MOVE_UP_OR_PREVIOUS,
     ACTIVATE_IME,
 }
 
-fun resolveTextFieldDpadAction(
+public fun resolveTextFieldDpadAction(
     key: Key,
     eventType: KeyEventType,
     singleLine: Boolean,
@@ -260,7 +262,7 @@ fun resolveTextFieldDpadAction(
     }
 }
 
-fun resolveSliderDpadStep(
+public fun resolveSliderDpadStep(
     key: Key,
     eventType: KeyEventType,
     currentValue: Float,
@@ -280,7 +282,7 @@ fun resolveSliderDpadStep(
     return (currentValue + direction * delta).coerceIn(valueRange.start, valueRange.endInclusive)
 }
 
-fun Modifier.tvSliderDpadStep(
+public fun Modifier.tvSliderDpadStep(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
@@ -318,7 +320,7 @@ fun Modifier.tvSliderDpadStep(
  * 防止 Compose TextField 在 Android TV 单行状态下吞掉 DPAD_DOWN / DPAD_UP 导致遥控器焦点死锁。
  * 在 preview 阶段优先用 FocusManager 移出焦点；若向下寻址失败且提供了 downFocusRequester，则回退聚焦目标按钮。
  */
-fun Modifier.tvTextFieldDpadEscape(
+public fun Modifier.tvTextFieldDpadEscape(
     singleLine: Boolean = true,
     downFocusRequester: FocusRequester? = null,
 ): Modifier = composed {
@@ -352,6 +354,20 @@ fun Modifier.tvTextFieldDpadEscape(
 }
 
 /**
+ * [TvFriendlyOutlinedTextField] 的行为与键盘配置对象。
+ */
+public data class TvTextFieldConfig(
+    public val enabled: Boolean = true,
+    public val readOnly: Boolean = false,
+    public val isError: Boolean = false,
+    public val visualTransformation: VisualTransformation = VisualTransformation.None,
+    public val keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    public val keyboardActions: KeyboardActions = KeyboardActions.Default,
+    public val singleLine: Boolean = true,
+    public val downFocusRequester: FocusRequester? = null,
+)
+
+/**
  * TV 友好的单行输入封装：
  * - 非 TV 设备或只读/禁用状态与标准 OutlinedTextField 行为一致；
  * - Android TV 上由外层焦点容器承接 D-Pad 导航（内部 OutlinedTextField 初始 canFocus=false、readOnly=true），
@@ -359,51 +375,67 @@ fun Modifier.tvTextFieldDpadEscape(
  *   用户按确定键（DPAD_CENTER/Enter）或点击时才激活内部输入与软键盘，按返回/完成/上下键即退出编辑态。
  */
 @Composable
-fun TvFriendlyOutlinedTextField(
+public fun TvFriendlyOutlinedTextField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    readOnly: Boolean = false,
     label: @Composable (() -> Unit)? = null,
     placeholder: @Composable (() -> Unit)? = null,
     supportingText: @Composable (() -> Unit)? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
-    isError: Boolean = false,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    singleLine: Boolean = true,
-    downFocusRequester: FocusRequester? = null,
+    config: TvTextFieldConfig = TvTextFieldConfig(),
 ) {
     val configuration = LocalConfiguration.current
     val isTvMode = rememberIsTvDevice() ||
         ((configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION)
-    val focusManager = LocalFocusManager.current
 
-    if (!isTvMode || !enabled || readOnly) {
+    if (!isTvMode || !config.enabled || config.readOnly) {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            enabled = enabled,
-            readOnly = readOnly,
+            enabled = config.enabled,
+            readOnly = config.readOnly,
             label = label,
             placeholder = placeholder,
             supportingText = supportingText,
             trailingIcon = trailingIcon,
-            isError = isError,
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            singleLine = singleLine,
+            isError = config.isError,
+            visualTransformation = config.visualTransformation,
+            keyboardOptions = config.keyboardOptions,
+            keyboardActions = config.keyboardActions,
+            singleLine = config.singleLine,
             modifier = modifier.tvTextFieldDpadEscape(
-                singleLine = singleLine,
-                downFocusRequester = downFocusRequester,
+                singleLine = config.singleLine,
+                downFocusRequester = config.downFocusRequester,
             ),
         )
         return
     }
 
+    TvDeferredEditOutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        trailingIcon = trailingIcon,
+        config = config,
+    )
+}
+
+@Composable
+private fun TvDeferredEditOutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier,
+    label: @Composable (() -> Unit)?,
+    placeholder: @Composable (() -> Unit)?,
+    supportingText: @Composable (() -> Unit)?,
+    trailingIcon: @Composable (() -> Unit)?,
+    config: TvTextFieldConfig,
+) {
+    val focusManager = LocalFocusManager.current
     var tvImeEditing by remember { mutableStateOf(false) }
     var isBoxFocused by remember { mutableStateOf(false) }
     var isChildTextFieldFocused by remember { mutableStateOf(false) }
@@ -415,12 +447,16 @@ fun TvFriendlyOutlinedTextField(
     val boxInteractionSource = remember { MutableInteractionSource() }
     val fieldInteractionSource = remember { MutableInteractionSource() }
 
-    val exitImeToBox = {
+    val exitImeToBox: () -> Unit = {
         isChildTextFieldFocused = false
         tvImeEditing = false
         keyboardController?.hide()
         // 等下帧外层 Box 的 canFocus = !isChildTextFieldFocused 生效后再稳定落焦，避免同步 requestFocus 静默失败
         pendingRefocusBox = true
+    }
+    val dismissIme: () -> Unit = {
+        tvImeEditing = false
+        keyboardController?.hide()
     }
 
     LaunchedEffect(pendingRefocusBox, isChildTextFieldFocused) {
@@ -430,7 +466,6 @@ fun TvFriendlyOutlinedTextField(
             runCatching { boxFocusRequester.requestFocus() }
         }
     }
-
     LaunchedEffect(fieldInteractionSource) {
         fieldInteractionSource.interactions.collect { interaction ->
             if (interaction is PressInteraction.Release && !tvImeEditing) {
@@ -447,64 +482,12 @@ fun TvFriendlyOutlinedTextField(
         }
     }
 
-    val wrappedActions = remember(keyboardActions) {
-        KeyboardActions(
-            onDone = {
-                keyboardActions.onDone?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-            onGo = {
-                keyboardActions.onGo?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-            onNext = {
-                keyboardActions.onNext?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-            onPrevious = {
-                keyboardActions.onPrevious?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-            onSearch = {
-                keyboardActions.onSearch?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-            onSend = {
-                keyboardActions.onSend?.invoke(this)
-                if (isChildTextFieldFocused) {
-                    exitImeToBox()
-                } else {
-                    tvImeEditing = false
-                    keyboardController?.hide()
-                }
-            },
-        )
-    }
+    val wrappedActions = rememberTvWrappedKeyboardActions(
+        keyboardActions = config.keyboardActions,
+        onFinishImeAction = {
+            if (isChildTextFieldFocused) exitImeToBox() else dismissIme()
+        },
+    )
 
     Box(
         propagateMinConstraints = true,
@@ -519,19 +502,7 @@ fun TvFriendlyOutlinedTextField(
                 isBoxFocused = state.isFocused
             }
             .onPreviewKeyEvent { event ->
-                if (!tvImeEditing && singleLine && downFocusRequester != null &&
-                    event.type == KeyEventType.KeyDown &&
-                    event.key == Key.DirectionDown &&
-                    !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed
-                ) {
-                    if (focusManager.moveFocus(FocusDirection.Down)) {
-                        true
-                    } else {
-                        runCatching { downFocusRequester.requestFocus() }.isSuccess
-                    }
-                } else {
-                    false
-                }
+                handleTvBoxPreviewKeyEvent(event, tvImeEditing, config, focusManager)
             }
             .clickable(
                 enabled = true,
@@ -562,81 +533,137 @@ fun TvFriendlyOutlinedTextField(
             placeholder = placeholder,
             supportingText = supportingText,
             trailingIcon = trailingIcon,
-            isError = isError,
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
+            isError = config.isError,
+            visualTransformation = config.visualTransformation,
+            keyboardOptions = config.keyboardOptions,
             keyboardActions = wrappedActions,
-            singleLine = singleLine,
+            singleLine = config.singleLine,
             colors = tvFieldColors,
             interactionSource = fieldInteractionSource,
             modifier = Modifier
                 .focusRequester(textFieldFocusRequester)
-                .focusProperties {
-                    canFocus = tvImeEditing
-                }
+                .focusProperties { canFocus = tvImeEditing }
                 .onFocusChanged { state ->
                     val focusedNow = state.isFocused || state.hasFocus
                     isChildTextFieldFocused = tvImeEditing && focusedNow
-                    if (!focusedNow && tvImeEditing) {
-                        tvImeEditing = false
-                        keyboardController?.hide()
-                    }
+                    if (!focusedNow && tvImeEditing) dismissIme()
                 }
                 .onPreviewKeyEvent { event ->
-                    val hasModifiers = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed
-                    if (!hasModifiers && event.type == KeyEventType.KeyDown &&
-                        (event.key == Key.Back || event.key == Key.Escape) &&
-                        tvImeEditing
-                    ) {
-                        exitImeToBox()
-                        return@onPreviewKeyEvent true
-                    }
-                    // 多行输入框在 TV IME 关闭后若仍驻留 tvImeEditing，允许上/下方向键在首行/末行边界自动退出编辑态防焦点死锁
-                    if (!hasModifiers && !singleLine && tvImeEditing && event.type == KeyEventType.KeyDown &&
-                        (event.key == Key.DirectionUp || event.key == Key.DirectionDown) &&
-                        value.indexOf('\n') < 0
-                    ) {
-                        val dir = if (event.key == Key.DirectionUp) FocusDirection.Up else FocusDirection.Down
-                        exitImeToBox()
-                        focusManager.moveFocus(dir)
-                        return@onPreviewKeyEvent true
-                    }
-                    when (
-                        resolveTextFieldDpadAction(
-                            key = event.key,
-                            eventType = event.type,
-                            singleLine = singleLine,
-                            hasModifiers = hasModifiers,
-                            tvDeferredEditReady = false,
-                        )
-                    ) {
-                        TextFieldDpadAction.MOVE_DOWN_OR_NEXT -> {
-                            val moved = focusManager.moveFocus(FocusDirection.Down) ||
-                                focusManager.moveFocus(FocusDirection.Next) ||
-                                (downFocusRequester != null && runCatching { downFocusRequester.requestFocus() }.isSuccess)
-                            if (!moved) {
-                                exitImeToBox()
-                            } else {
-                                tvImeEditing = false
-                                keyboardController?.hide()
-                            }
-                            true
-                        }
-                        TextFieldDpadAction.MOVE_UP_OR_PREVIOUS -> {
-                            val moved = focusManager.moveFocus(FocusDirection.Up) ||
-                                focusManager.moveFocus(FocusDirection.Previous)
-                            if (!moved) {
-                                exitImeToBox()
-                            } else {
-                                tvImeEditing = false
-                                keyboardController?.hide()
-                            }
-                            true
-                        }
-                        TextFieldDpadAction.ACTIVATE_IME,
-                        TextFieldDpadAction.NONE -> false
-                    }
+                    handleTvTextFieldPreviewKeyEvent(
+                        event = event,
+                        value = value,
+                        config = config,
+                        tvImeEditing = tvImeEditing,
+                        focusManager = focusManager,
+                        onExitToBox = exitImeToBox,
+                        onDismissIme = dismissIme,
+                    )
                 },
         )
+    }
+}
+
+@Composable
+private fun rememberTvWrappedKeyboardActions(
+    keyboardActions: KeyboardActions,
+    onFinishImeAction: () -> Unit,
+): KeyboardActions {
+    val currentOnFinish by rememberUpdatedState(onFinishImeAction)
+    return remember(keyboardActions) {
+        KeyboardActions(
+            onDone = {
+                keyboardActions.onDone?.invoke(this)
+                currentOnFinish()
+            },
+            onGo = {
+                keyboardActions.onGo?.invoke(this)
+                currentOnFinish()
+            },
+            onNext = {
+                keyboardActions.onNext?.invoke(this)
+                currentOnFinish()
+            },
+            onPrevious = {
+                keyboardActions.onPrevious?.invoke(this)
+                currentOnFinish()
+            },
+            onSearch = {
+                keyboardActions.onSearch?.invoke(this)
+                currentOnFinish()
+            },
+            onSend = {
+                keyboardActions.onSend?.invoke(this)
+                currentOnFinish()
+            },
+        )
+    }
+}
+
+private fun handleTvBoxPreviewKeyEvent(
+    event: KeyEvent,
+    tvImeEditing: Boolean,
+    config: TvTextFieldConfig,
+    focusManager: FocusManager,
+): Boolean {
+    val downRequester = config.downFocusRequester ?: return false
+    if (tvImeEditing || !config.singleLine) return false
+    if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionDown) return false
+    val hasModifiers = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed
+    if (hasModifiers) return false
+    return focusManager.moveFocus(FocusDirection.Down) || runCatching { downRequester.requestFocus() }.isSuccess
+}
+
+private fun handleTvTextFieldPreviewKeyEvent(
+    event: KeyEvent,
+    value: String,
+    config: TvTextFieldConfig,
+    tvImeEditing: Boolean,
+    focusManager: FocusManager,
+    onExitToBox: () -> Unit,
+    onDismissIme: () -> Unit,
+): Boolean {
+    val hasModifiers = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed
+    if (!hasModifiers && event.type == KeyEventType.KeyDown &&
+        (event.key == Key.Back || event.key == Key.Escape) &&
+        tvImeEditing
+    ) {
+        onExitToBox()
+        return true
+    }
+    // 多行输入框在 TV IME 关闭后若仍驻留 tvImeEditing，允许上/下方向键在首行/末行边界自动退出编辑态防焦点死锁
+    if (!hasModifiers && !config.singleLine && tvImeEditing && event.type == KeyEventType.KeyDown &&
+        (event.key == Key.DirectionUp || event.key == Key.DirectionDown) &&
+        value.indexOf('\n') < 0
+    ) {
+        val dir = if (event.key == Key.DirectionUp) FocusDirection.Up else FocusDirection.Down
+        onExitToBox()
+        focusManager.moveFocus(dir)
+        return true
+    }
+    return when (
+        resolveTextFieldDpadAction(
+            key = event.key,
+            eventType = event.type,
+            singleLine = config.singleLine,
+            hasModifiers = hasModifiers,
+            tvDeferredEditReady = false,
+        )
+    ) {
+        TextFieldDpadAction.MOVE_DOWN_OR_NEXT -> {
+            val downRequester = config.downFocusRequester
+            val moved = focusManager.moveFocus(FocusDirection.Down) ||
+                focusManager.moveFocus(FocusDirection.Next) ||
+                (downRequester != null && runCatching { downRequester.requestFocus() }.isSuccess)
+            if (!moved) onExitToBox() else onDismissIme()
+            true
+        }
+        TextFieldDpadAction.MOVE_UP_OR_PREVIOUS -> {
+            val moved = focusManager.moveFocus(FocusDirection.Up) ||
+                focusManager.moveFocus(FocusDirection.Previous)
+            if (!moved) onExitToBox() else onDismissIme()
+            true
+        }
+        TextFieldDpadAction.ACTIVATE_IME,
+        TextFieldDpadAction.NONE -> false
     }
 }

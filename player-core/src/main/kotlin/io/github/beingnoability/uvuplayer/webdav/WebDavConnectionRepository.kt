@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.webdav
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.network.AppHttpTlsRuntime
 import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.EncryptedConnectionRepository
@@ -93,7 +94,7 @@ class WebDavConnectionRepository(
     }
 
     suspend fun save(connections: List<WebDavConnection>, allowCleartext: Boolean = false) {
-        val previousUrls = runCatching { loadAll().map { it.baseUrl } }.getOrDefault(emptyList())
+        val previousUrls = runSuspendCatching { loadAll().map { it.baseUrl } }.getOrDefault(emptyList())
         delegate.saveAll(connections) { it.validatedForMutation(allowCleartext) }
         (previousUrls + connections.map { it.baseUrl }).distinct().forEach(AppHttpTlsRuntime::evictOriginByUrl)
     }
@@ -112,7 +113,7 @@ class WebDavConnectionRepository(
     }
 
     suspend fun remove(id: String): List<WebDavConnection> {
-        val removed = runCatching { loadAll().firstOrNull { it.id == id } }.getOrNull()
+        val removed = runSuspendCatching { loadAll().firstOrNull { it.id == id } }.getOrNull()
         val updated = delegate.remove(id)
         removed?.let { AppHttpTlsRuntime.evictOriginByUrl(it.baseUrl) }
         return updated
@@ -122,7 +123,7 @@ class WebDavConnectionRepository(
         conn: WebDavConnection,
         allowCleartext: Boolean = false,
     ): List<WebDavConnection> {
-        val previous = runCatching { loadAll().firstOrNull { it.id == conn.id } }.getOrNull()
+        val previous = runSuspendCatching { loadAll().firstOrNull { it.id == conn.id } }.getOrNull()
         val updated = delegate.update(
             connection = conn,
             unavailableMessage = "Connection with unavailable credentials must be re-entered before updating",

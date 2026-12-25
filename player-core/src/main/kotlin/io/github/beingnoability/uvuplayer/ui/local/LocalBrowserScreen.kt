@@ -1,8 +1,8 @@
 package io.github.beingnoability.uvuplayer.ui.local
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -129,7 +129,7 @@ fun LocalBrowserScreen(
     val dir = selectedDir
     if (dir != null) {
         val source = remember(context, dir.uri, dir.name) {
-            LocalSource(context, Uri.parse(dir.uri), dir.name)
+            LocalSource(context, dir.uri.toUri(), dir.name)
         }
         val isDirectPath = remember(dir.uri) {
             dir.uri.startsWith("file://", ignoreCase = true) || dir.uri.startsWith("/")
@@ -190,38 +190,8 @@ fun LocalBrowserScreen(
 
                 @Composable
                 override fun HeaderBanner(onRefresh: () -> Unit) {
-                    if (!isDirectPath) return
-                    val permDeclared = remember(context) { isStorageReadPermissionDeclared(context) }
-                    if (!permDeclared) return
-                    var hasDirectPerm by remember(dir.uri) { mutableStateOf(hasStorageReadPermission(context)) }
-                    val permLauncher = rememberLauncherForActivityResult(
-                        ActivityResultContracts.RequestPermission(),
-                    ) { granted ->
-                        hasDirectPerm = granted
-                        if (granted) onRefresh()
-                    }
-                    if (!hasDirectPerm) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                stringResource(R.string.ui_local_missing_permission_banner),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                onClick = { permLauncher.launch(requiredStoragePermissionName()) },
-                                modifier = Modifier.tvFocusHighlight(),
-                            ) {
-                                Text(stringResource(R.string.ui_local_grant_permission))
-                            }
-                        }
-                        HorizontalDivider()
+                    if (isDirectPath) {
+                        LocalDirectPathPermissionBanner(dirUri = dir.uri, onRefresh = onRefresh)
                     }
                 }
             }
@@ -248,6 +218,62 @@ fun LocalBrowserScreen(
         return
     }
 
+    LocalDirectoryPlaceholderScaffold(
+        dirLoading = dirLoading,
+        dirError = dirError,
+        onRetry = { dirRetryTrigger++ },
+        onExit = onExit,
+    )
+}
+
+@Composable
+private fun LocalDirectPathPermissionBanner(
+    dirUri: String,
+    onRefresh: () -> Unit,
+) {
+    val context = LocalContext.current
+    val permDeclared = remember(context) { isStorageReadPermissionDeclared(context) }
+    if (!permDeclared) return
+    var hasDirectPerm by remember(dirUri) { mutableStateOf(hasStorageReadPermission(context)) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasDirectPerm = granted
+        if (granted) onRefresh()
+    }
+    if (!hasDirectPerm) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                stringResource(R.string.ui_local_missing_permission_banner),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { permLauncher.launch(requiredStoragePermissionName()) },
+                modifier = Modifier.tvFocusHighlight(),
+            ) {
+                Text(stringResource(R.string.ui_local_grant_permission))
+            }
+        }
+        HorizontalDivider()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocalDirectoryPlaceholderScaffold(
+    dirLoading: Boolean,
+    dirError: String?,
+    onRetry: () -> Unit,
+    onExit: () -> Unit,
+) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -267,8 +293,8 @@ fun LocalBrowserScreen(
             when {
                 dirLoading -> UvULoadingPlaceholder()
                 dirError != null -> UvUErrorPlaceholder(
-                    message = dirError.orEmpty(),
-                    onRetry = { dirRetryTrigger++ },
+                    message = dirError,
+                    onRetry = onRetry,
                 )
             }
         }

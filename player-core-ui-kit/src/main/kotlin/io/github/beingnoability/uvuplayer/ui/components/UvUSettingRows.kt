@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 
 /** 跨模块共享开关设置行（带 [Role.Switch] 语义、TV 焦点环与焦点组）。 */
 @Composable
-fun UvUSwitchRow(
+public fun UvUSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -77,7 +77,7 @@ fun UvUSwitchRow(
 
 /** 跨模块共享单选设置行（带 [Role.RadioButton] 语义、TV 焦点环与焦点组）。 */
 @Composable
-fun UvURadioRow(
+public fun UvURadioRow(
     label: String,
     selected: Boolean,
     onSelect: () -> Unit,
@@ -111,7 +111,7 @@ fun UvURadioRow(
 
 /** 跨模块共享滑块设置行（实时回调版本，支持 TV 方向键步进）。 */
 @Composable
-fun UvUSliderRow(
+public fun UvUSliderRow(
     title: String,
     valueLabel: String,
     value: Float,
@@ -161,7 +161,7 @@ fun UvUSliderRow(
  * - 手机端走标准 Material3 `UvUSliderRow`。
  */
 @Composable
-fun UvUDeferredSliderRow(
+public fun UvUDeferredSliderRow(
     title: String,
     valueLabel: (Float) -> String,
     value: Float,

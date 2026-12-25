@@ -37,6 +37,9 @@ slf4j = "2.0.17"
 media3 = "1.11.2"
 libmpv = "1.1.0"
 
+# === 测试辅助 ===
+kxml2 = "2.3.0"
+
 [libraries]
 # === Kotlin 生态 ===
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
@@ -96,6 +99,7 @@ libmpv = { module = "dev.jdtech.mpv:libmpv", version.ref = "libmpv" }
 sqldelight-android-driver = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }
 sqldelight-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", version.ref = "sqldelight" }
 sqldelight-coroutines = { module = "app.cash.sqldelight:coroutines-extensions", version.ref = "sqldelight" }
+kxml2 = { module = "net.sf.kxml:kxml2", version.ref = "kxml2" }
 
 [plugins]
 # === 构建插件 (AGP 9.1.0 内置 Kotlin，Android 模块无需 kotlin-android / compose-multiplatform) ===

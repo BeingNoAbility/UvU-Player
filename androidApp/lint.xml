@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- AUDIT: full/pure 变体 TV 无 DocumentsUI 本地目录直读兜底权限；play 变体在 src/play/AndroidManifest.xml 以 tools:node="remove" 移除 -->
+    <issue id="SelectedPhotoAccess">
+        <ignore path="src/main/AndroidManifest.xml" />
+    </issue>
+</lint>

@@ -1,5 +1,7 @@
 package io.github.beingnoability.uvuplayer.core.media
 
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
+
 /**
  * 同目录字幕的纯匹配与排序算法。
  *
@@ -33,12 +35,12 @@ object SiblingSubtitleMatcher {
 
     private val scLangs = setOf(
         "zc", "sc", "chs", "zh-hans", "zh-hans-cn", "zh-cn", "zh_cn", "gb",
-        "简体", "简中", "简日", "简英", "简双", "简体中文", "scjp", "chsjp", "chs&jp", "chs_jp", "simplified",
-    )
+        "scjp", "chsjp", "chs&jp", "chs_jp", "simplified",
+    ) + PlayerCjkLexicon.SIBLING_SUBTITLE_SC_CJK_TAGS
     private val tcLangs = setOf(
         "tc", "cht", "zh-hant", "zh-hant-tw", "zh-tw", "zh_tw", "zh-hk", "big5", "zh",
-        "繁体", "繁體", "繁中", "繁日", "繁英", "繁体中文", "繁體中文", "tcjp", "chtjp", "cht&jp", "cht_jp", "traditional",
-    )
+        "tcjp", "chtjp", "cht&jp", "cht_jp", "traditional",
+    ) + PlayerCjkLexicon.SIBLING_SUBTITLE_TC_CJK_TAGS
 
     /**
      * 选出可自动加载的同名字幕并排序。

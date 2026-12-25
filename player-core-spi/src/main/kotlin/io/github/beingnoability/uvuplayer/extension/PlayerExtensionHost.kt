@@ -23,9 +23,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** UvU Player 扩展 SPI 主版本号（v1.0 冻结）。 */
-const val SPI_VERSION: Int = 1
+public const val SPI_VERSION: Int = 1
 
-const val MEDIA_WINDOW_MAX_BYTES: Long = 16L * 1024L * 1024L
+public const val MEDIA_WINDOW_MAX_BYTES: Long = 16L * 1024L * 1024L
 
 private val EXTENSION_SAFE_HTTP_HEADERS = setOf(
     "user-agent",
@@ -39,7 +39,7 @@ private val EXTENSION_SAFE_HTTP_HEADERS = setOf(
  * 过滤传递给扩展插件的 HTTP 请求头，仅放行无凭证白名单头，
  * 彻底屏蔽 Authorization / Proxy-Authorization / Cookie / X-API-Key / 媒体服务器 Token 等凭据头。
  */
-fun sanitizeExtensionHttpHeaders(headers: Map<String, String>): Map<String, String> {
+public fun sanitizeExtensionHttpHeaders(headers: Map<String, String>): Map<String, String> {
     if (headers.isEmpty()) return emptyMap()
     val filtered = LinkedHashMap<String, String>()
     for ((rawKey, value) in headers) {
@@ -53,7 +53,7 @@ fun sanitizeExtensionHttpHeaders(headers: Map<String, String>): Map<String, Stri
 private val VALID_EXTENSION_ID_REGEX = Regex("^[a-z0-9_]+(\\.[a-z0-9_-]+)+$")
 
 /** 校验并返回规范的反向域名格式扩展 ID（如 `uvu.ext.danmaku`），拒绝冒号/路径分隔符以防前缀重叠与目录穿越。 */
-fun validateExtensionId(extensionId: String): String {
+public fun validateExtensionId(extensionId: String): String {
     val cleanId = extensionId.trim()
     require(VALID_EXTENSION_ID_REGEX.matches(cleanId)) {
         "extensionId must be reverse-DNS lowercase format (e.g. org.example.plugin): '$extensionId'"
@@ -62,12 +62,12 @@ fun validateExtensionId(extensionId: String): String {
 }
 
 /** 构造插件强制存储命名空间前缀（形如 `ext.<pluginId>:`，以扩展 ID 禁止包含的 `:` 结尾彻底消除前缀重叠）。 */
-fun extensionStorageNamespacePrefix(extensionId: String): String {
+public fun extensionStorageNamespacePrefix(extensionId: String): String {
     val cleanId = validateExtensionId(extensionId)
     return "ext.$cleanId:"
 }
 
-enum class ExtensionSourceKind {
+public enum class ExtensionSourceKind {
     LOCAL,
     CONTENT_URI,
     WEBDAV,
@@ -77,7 +77,7 @@ enum class ExtensionSourceKind {
 }
 
 /** 元数据来源四档严格仲裁等级：USER_MANUAL_BINDING > EXTERNAL_PLUGIN_METADATA > FILE_PREFIX_HASH > FILENAME_PATTERN。 */
-enum class MediaMetadataPriorityTier(val rank: Int) {
+public enum class MediaMetadataPriorityTier(public val rank: Int) {
     USER_MANUAL_BINDING(4),
     EXTERNAL_PLUGIN_METADATA(3),
     FILE_PREFIX_HASH(2),
@@ -85,34 +85,34 @@ enum class MediaMetadataPriorityTier(val rank: Int) {
 }
 
 /** 推荐的开放外部标识命名空间键常量（插件亦可自定义任意小写命名空间键）。 */
-object ExternalIdKeys {
-    const val TMDB = "tmdb"
-    const val BANGUMI = "bangumi"
-    const val IMDB = "imdb"
-    const val ANIDB = "anidb"
-    const val ANILIST = "anilist"
-    const val MAL = "mal"
-    const val BILIBILI = "bilibili"
-    const val DOUBAN = "douban"
+public object ExternalIdKeys {
+    public const val TMDB: String = "tmdb"
+    public const val BANGUMI: String = "bangumi"
+    public const val IMDB: String = "imdb"
+    public const val ANIDB: String = "anidb"
+    public const val ANILIST: String = "anilist"
+    public const val MAL: String = "mal"
+    public const val BILIBILI: String = "bilibili"
+    public const val DOUBAN: String = "douban"
 }
 
 /**
  * 开放结构化播放元数据袋（由来源插件或外部扩展携带，核心不硬编码特定垂类或媒体库字段）。
  */
-data class PlaybackMetadataBag(
+public data class PlaybackMetadataBag(
     val externalIds: Map<String, String> = emptyMap(),
     val seriesTitle: String? = null,
     val episodeNumber: Int? = null,
     val episodeOffset: Int? = null,
     val sourceProviderId: String? = null,
 ) {
-    val hasStructuredIdentifiers: Boolean
+    public val hasStructuredIdentifiers: Boolean
         get() = externalIds.any { (k, v) -> k.isNotBlank() && v.isNotBlank() }
 
-    fun externalId(namespace: String): String? =
+    public fun externalId(namespace: String): String? =
         externalIds[namespace]?.trim()?.takeIf { it.isNotEmpty() }
 
-    fun externalLongId(namespace: String): Long? =
+    public fun externalLongId(namespace: String): Long? =
         externalId(namespace)?.toLongOrNull()?.takeIf { it > 0L }
 
     override fun toString(): String =
@@ -122,7 +122,7 @@ data class PlaybackMetadataBag(
 }
 
 /** 旁挂文件读取结果（含真实文件名与命中后缀，供多格式扩展按后缀分派解析器）。 */
-data class SidecarFile(
+public data class SidecarFile(
     val fileName: String,
     val matchedSuffix: String,
     val bytes: ByteArray,
@@ -141,19 +141,19 @@ data class SidecarFile(
     }
 }
 
-data class MediaWindowReadResult(
+public data class MediaWindowReadResult(
     val bytesRead: Long,
     val totalSizeBytes: Long? = null,
 )
 
-data class MediaFingerprintResult(
+public data class MediaFingerprintResult(
     val value: String,
     val totalSizeBytes: Long? = null,
 )
 
 /** 有界流式媒体切片读取（offset < 0 表示距文件尾倒数；单块 <= 64 KiB，零大数组堆分配）。 */
-fun interface MediaWindowStreamer {
-    suspend fun stream(
+public fun interface MediaWindowStreamer {
+    public suspend fun stream(
         offset: Long,
         maxBytes: Long,
         onChunk: (buffer: ByteArray, length: Int) -> Unit,
@@ -161,12 +161,12 @@ fun interface MediaWindowStreamer {
 }
 
 /** 跨 PlayerExtension 会话内只读线索总线（仅补充未设置键，永不触发跨扩展写操作）。 */
-interface SessionSignalBus {
-    val hints: StateFlow<Map<String, String>>
-    fun publish(publisherId: String, entries: Map<String, String>)
+public interface SessionSignalBus {
+    public val hints: StateFlow<Map<String, String>>
+    public fun publish(publisherId: String, entries: Map<String, String>)
 }
 
-class DefaultSessionSignalBus : SessionSignalBus {
+public class DefaultSessionSignalBus : SessionSignalBus {
     private val lock = Any()
     private val mutableHints = MutableStateFlow<Map<String, String>>(emptyMap())
     override val hints: StateFlow<Map<String, String>> = mutableHints.asStateFlow()
@@ -194,7 +194,7 @@ class DefaultSessionSignalBus : SessionSignalBus {
 }
 
 /** 播放器向扩展插件公开的不可变媒体技术摘要（零 Media3/MPV 内部类型泄漏）。 */
-data class ExtensionMediaInfo(
+public data class ExtensionMediaInfo(
     val title: String? = null,
     val containerFormat: String? = null,
     val videoCodec: String? = null,
@@ -208,7 +208,7 @@ data class ExtensionMediaInfo(
 )
 
 /** 扩展插件读取到的文本字幕载荷（用于翻译/查词/AI 摘要等通用字幕生态插件）。 */
-data class ExtensionSubtitleText(
+public data class ExtensionSubtitleText(
     val displayName: String,
     val format: String,
     val content: String,
@@ -219,7 +219,7 @@ data class ExtensionSubtitleText(
  * [remoteUrl] 仅限经白名单校验的 `http(s)` 地址且严禁携带主视频凭据头；
  * 本地/`content://` 附件由宿主有界暂存后通过 [openBytes] 受控提供，绝不向扩展暴露裸路径。
  */
-data class ExternalMediaAttachment(
+public data class ExternalMediaAttachment(
     val role: String,
     val displayName: String,
     val formatHint: String = "",
@@ -234,7 +234,7 @@ data class ExternalMediaAttachment(
 /**
  * 传递给插件的标准化媒体上下文，仅包含定位与流式哈希回调，不含海报墙或账号密码。
  */
-data class MediaPlaybackContext(
+public data class MediaPlaybackContext(
     val mediaKey: String,
     val fileName: String,
     val urlOrPath: String,
@@ -263,7 +263,7 @@ data class MediaPlaybackContext(
 /**
  * 低频播放状态快照（与高频 positionMs: StateFlow<Long> 严格分离，避免重组风暴）。
  */
-data class PlaybackStatusSnapshot(
+public data class PlaybackStatusSnapshot(
     val isPlaying: Boolean = false,
     val isPaused: Boolean = true,
     val isBuffering: Boolean = false,
@@ -271,7 +271,7 @@ data class PlaybackStatusSnapshot(
     val speed: Float = 1.0f,
 )
 
-data class ExtensionHostServices(
+public data class ExtensionHostServices(
     val appContext: Context,
     val storage: Storage,
     val secretStorage: SecretStorage,
@@ -283,7 +283,7 @@ data class ExtensionHostServices(
         displayName: String,
         mimeType: String,
         openInput: () -> InputStream,
-    ) -> String = { _, _, _ -> throw UnsupportedOperationException("宿主未提供图片发布能力") },
+    ) -> String = { _, _, _ -> throw UnsupportedOperationException("Host does not support image publishing") },
     val sharedProxyUrlFlow: StateFlow<String> = DEFAULT_EMPTY_STRING_FLOW,
 ) {
     /**
@@ -292,7 +292,7 @@ data class ExtensionHostServices(
      * `appFilesDir` 独立作用域至 `files/ext/<extensionId>/`，
      * 防止跨插件与宿主 key/文件碰撞及意外串读（进程内扩展仍属受信任代码）。
      */
-    fun scopedForExtension(extensionId: String): ExtensionHostServices {
+    public fun scopedForExtension(extensionId: String): ExtensionHostServices {
         val cleanId = validateExtensionId(extensionId)
         val prefix = "ext.$cleanId:"
         val isolatedStorage = if (storage is NamespacedStorage && storage.namespacePrefix == prefix) {
@@ -315,17 +315,17 @@ data class ExtensionHostServices(
 }
 
 /** 开放的扩展控制栏图标描述：内置常用语义图标 + 任意自定义矢量图标。 */
-sealed interface ExtensionActionIcon {
-    data object Subtitles : ExtensionActionIcon
-    data object Danmaku : ExtensionActionIcon
-    data object Tune : ExtensionActionIcon
-    data object Comment : ExtensionActionIcon
-    data object Extension : ExtensionActionIcon
-    data class CustomVector(val imageVector: ImageVector) : ExtensionActionIcon
+public sealed interface ExtensionActionIcon {
+    public data object Subtitles : ExtensionActionIcon
+    public data object Danmaku : ExtensionActionIcon
+    public data object Tune : ExtensionActionIcon
+    public data object Comment : ExtensionActionIcon
+    public data object Extension : ExtensionActionIcon
+    public data class CustomVector(val imageVector: ImageVector) : ExtensionActionIcon
 }
 
 /** 扩展控制栏动作建议投放位置。 */
-enum class ExtensionActionPlacement {
+public enum class ExtensionActionPlacement {
     /** 优先展示在主控制栏（空间不足时按 [ExtensionControlAction.priority] 自动溢出进「更多」）。 */
     PRIMARY,
     /** 直接收纳进「更多」面板（不挤占有限的手机顶栏或 TV 底部胶囊宽度）。 */
@@ -335,7 +335,7 @@ enum class ExtensionActionPlacement {
 /**
  * 声明式控制栏扩展操作描述符，由宿主在 TV/手机控制栏按 [priority] 与 [placement] 统一布局并自动溢出至“更多”菜单。
  */
-data class ExtensionControlAction(
+public data class ExtensionControlAction(
     val actionId: String,
     val label: String,
     val icon: ExtensionActionIcon,
@@ -364,41 +364,41 @@ private val EMPTY_SESSION_SIGNAL_BUS: SessionSignalBus = object : SessionSignalB
     override fun publish(publisherId: String, entries: Map<String, String>) {}
 }
 
-interface ExtensionPlayerSession {
-    val context: Context
-    val media: MediaPlaybackContext
+public interface ExtensionPlayerSession {
+    public val context: Context
+    public val media: MediaPlaybackContext
     /** 跨扩展会话内只读线索总线（热切播放引擎时保留，切集时重建）。 */
-    val signalBus: SessionSignalBus
+    public val signalBus: SessionSignalBus
         get() = EMPTY_SESSION_SIGNAL_BUS
     /** 会话级摘要单飞记忆化（仅缓存几十字节 hex + 总大小；返回 null 或失败时自动驱逐以便重试）。 */
-    suspend fun getOrComputeFingerprint(
+    public suspend fun getOrComputeFingerprint(
         cacheKey: String,
         compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
     ): MediaFingerprintResult? = compute(media.streamMediaWindow)
     /** 高频播放进度流（毫秒），禁止并入 PlaybackStatusSnapshot。 */
-    val positionMs: StateFlow<Long>
+    public val positionMs: StateFlow<Long>
     /** 低频状态快照流。 */
-    val playbackState: StateFlow<PlaybackStatusSnapshot>
+    public val playbackState: StateFlow<PlaybackStatusSnapshot>
     /** 播放器媒体元信息流（宽/高/HDR/编码/帧率等）。 */
-    val mediaInfo: StateFlow<ExtensionMediaInfo?>
+    public val mediaInfo: StateFlow<ExtensionMediaInfo?>
         get() = DEFAULT_NULL_MEDIA_INFO_FLOW
     /** Seek 跳转完成事件流（新位置毫秒）。 */
-    val seekEvents: Flow<Long>
+    public val seekEvents: Flow<Long>
     /** 同目录兄弟文件名异步更新流（每集独立创建，严禁跨集复用）。 */
-    val siblingFileNamesFlow: StateFlow<List<String>>
+    public val siblingFileNamesFlow: StateFlow<List<String>>
         get() = DEFAULT_EMPTY_STRING_LIST_FLOW
     /** 叠加层亮度缩放系数流（用于 HDR 压暗实时合成，1.0f 表示不压暗）。 */
-    val overlayBrightness: StateFlow<Float>
+    public val overlayBrightness: StateFlow<Float>
         get() = DEFAULT_FULL_BRIGHTNESS_FLOW
-    val isTvDevice: Boolean
-    fun seekTo(targetPositionMs: Long)
-    fun showToast(message: String)
+    public val isTvDevice: Boolean
+    public fun seekTo(targetPositionMs: Long)
+    public fun showToast(message: String)
     /** 委托宿主拉起系统本地文件选择器（已含 ActivityNotFoundException 兜底）。 */
-    fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit)
+    public fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit)
     /** 读取当前激活或同目录首个文本外挂字幕内容（有界字节上限，供字幕扩展/翻译插件使用）。 */
-    suspend fun readActiveOrSiblingTextSubtitle(maxBytes: Long = 2L * 1024L * 1024L): ExtensionSubtitleText? = null
+    public suspend fun readActiveOrSiblingTextSubtitle(maxBytes: Long = 2L * 1024L * 1024L): ExtensionSubtitleText? = null
     /** 将插件生成的文本字幕（SRT/VTT/ASS）挂载为当前播放器的主字幕或副字幕轨。 */
-    suspend fun attachGeneratedSubtitle(
+    public suspend fun attachGeneratedSubtitle(
         displayName: String,
         format: String,
         content: String,
@@ -406,55 +406,55 @@ interface ExtensionPlayerSession {
     ): Boolean = false
 }
 
-interface ExtensionSessionController {
+public interface ExtensionSessionController {
     /** 视频表面之上的叠加层（如弹幕层）；禁止改变下层 SurfaceView 合成策略。 */
     @Composable
-    fun VideoOverlayContent(modifier: Modifier)
+    public fun VideoOverlayContent(modifier: Modifier)
 
     /** 竖屏详情/评论区扩展槽。 */
-    val hasPortraitCompanion: StateFlow<Boolean>
+    public val hasPortraitCompanion: StateFlow<Boolean>
 
     /** 竖屏伴生面板当前是否处于折叠态（默认 false 即展开）。 */
-    val isPortraitCompanionCollapsed: StateFlow<Boolean>
+    public val isPortraitCompanionCollapsed: StateFlow<Boolean>
         get() = DEFAULT_FALSE_STATE_FLOW
 
     /** 供宿主在同场播放切集或单次切核重播时保留用户当前的竖屏折叠状态。 */
-    fun restorePortraitCompanionCollapsed(collapsed: Boolean) {}
+    public fun restorePortraitCompanionCollapsed(collapsed: Boolean) {}
 
     @Composable
-    fun PortraitCompanionContent(modifier: Modifier)
+    public fun PortraitCompanionContent(modifier: Modifier)
 
     /** 横屏/TV 右侧抽屉扩展槽（大字评论区等）。 */
-    val hasSideDrawer: StateFlow<Boolean>
+    public val hasSideDrawer: StateFlow<Boolean>
 
     @Composable
-    fun SideDrawerContent(
+    public fun SideDrawerContent(
         isTv: Boolean,
         onClose: () -> Unit,
         modifier: Modifier,
     )
 
     /** 声明式控制栏扩展动作（宿主据此按 priority/placement 统一布局并在超额时自动折叠到“更多”菜单）。 */
-    val controlActions: StateFlow<List<ExtensionControlAction>>
+    public val controlActions: StateFlow<List<ExtensionControlAction>>
         get() = DEFAULT_EMPTY_CONTROL_ACTIONS_FLOW
 
     /** 插件会话内部是否存在打开的弹窗/覆盖层（宿主据此抑制自动隐藏、TV 抢焦与预测返回）。 */
-    val hasActiveModal: StateFlow<Boolean>
+    public val hasActiveModal: StateFlow<Boolean>
         get() = DEFAULT_FALSE_STATE_FLOW
 
     /** 返回键/关闭顶层覆盖层请求；若插件关闭了自身弹窗则消费并返回 true。 */
-    fun requestCloseModal(): Boolean = false
+    public fun requestCloseModal(): Boolean = false
 
     /** 会话级弹窗/面板槽（手动搜番弹窗、弹幕快捷调整抽屉等）。 */
     @Composable
-    fun OverlayDialogsContent()
+    public fun OverlayDialogsContent()
 
-    fun onKeyEvent(keyCode: Int): Boolean = false
-    fun release()
+    public fun onKeyEvent(keyCode: Int): Boolean = false
+    public fun release()
 }
 
 /** 扩展插件向宿主「存储、诊断与关于」注册的缓存桶描述符。 */
-data class ExtensionCacheBucket(
+public data class ExtensionCacheBucket(
     val id: String,
     val title: String,
     val subtitle: String,
@@ -465,7 +465,7 @@ data class ExtensionCacheBucket(
 )
 
 /** 扩展插件统一备份导出载荷（供宿主口令加密备份归档调用）。 */
-data class ExtensionBackupData(
+public data class ExtensionBackupData(
     val schemaVersion: Int = SPI_VERSION,
     val settings: Map<String, String> = emptyMap(),
     val secrets: Map<String, String> = emptyMap(),
@@ -476,39 +476,39 @@ data class ExtensionBackupData(
             "secretsCount=${secrets.size}, hasOpaquePayload=${!opaquePayloadJson.isNullOrBlank()})"
 }
 
-interface PlayerExtension {
-    val id: String
-    val displayName: String
+public interface PlayerExtension {
+    public val id: String
+    public val displayName: String
     /** 确定性排序优先级（数值越小越靠前，用于控制栏/设置页稳定排序与 TV 首焦定位）。 */
-    val priority: Int get() = 100
+    public val priority: Int get() = 100
     /** 供 TV 左侧设置栏等窄槽位展示的短名称（默认回退 [displayName]）。 */
-    val shortDisplayName: String get() = displayName
+    public val shortDisplayName: String get() = displayName
 
     /** 动态解析本地化扩展展示名（避免应用内切语言后冻结旧语种）。 */
-    fun resolveDisplayName(context: Context): String = displayName
+    public fun resolveDisplayName(context: Context): String = displayName
 
     /** 动态解析本地化扩展短名（供 TV 侧栏与折叠伴生 Tab 使用）。 */
-    fun resolveShortDisplayName(context: Context): String = shortDisplayName
+    public fun resolveShortDisplayName(context: Context): String = shortDisplayName
 
-    suspend fun initialize(services: ExtensionHostServices) {}
-    fun onTrimMemory(level: Int) {}
-    fun onMediaHistoryRemoved(mediaKey: String) {}
-    fun onMediaHistoryCleared() {}
+    public suspend fun initialize(services: ExtensionHostServices) {}
+    public fun onTrimMemory(level: Int) {}
+    public fun onMediaHistoryRemoved(mediaKey: String) {}
+    public fun onMediaHistoryCleared() {}
     /** 单集自然播放完成时通知（供追番进度/观影记录同步插件使用）。 */
-    fun onPlaybackCompleted(mediaKey: String, durationMs: Long) {}
+    public fun onPlaybackCompleted(mediaKey: String, durationMs: Long) {}
     /** 播放会话结束或切集离开当前媒体时通知（上报最新播放进度）。 */
-    fun onSessionEnded(mediaKey: String, positionMs: Long, durationMs: Long) {}
+    public fun onSessionEnded(mediaKey: String, positionMs: Long, durationMs: Long) {}
     /** 动态解析带本地化文案的缓存桶描述符（使用调用方当前语言环境的 [context]）。 */
-    fun storageCacheBuckets(context: Context): List<ExtensionCacheBucket> = emptyList()
+    public fun storageCacheBuckets(context: Context): List<ExtensionCacheBucket> = emptyList()
     /** 导出插件配置与手动绑定数据；当 [includeSecrets] 为 false 时不得写入任何密钥/令牌。 */
-    suspend fun exportBackupData(includeSecrets: Boolean): ExtensionBackupData? = null
+    public suspend fun exportBackupData(includeSecrets: Boolean): ExtensionBackupData? = null
     /** 恢复插件配置与手动绑定数据。 */
-    suspend fun importBackupData(data: ExtensionBackupData, includeSecrets: Boolean) {}
+    public suspend fun importBackupData(data: ExtensionBackupData, includeSecrets: Boolean) {}
 
-    fun createSession(session: ExtensionPlayerSession): ExtensionSessionController
+    public fun createSession(session: ExtensionPlayerSession): ExtensionSessionController
 
     @Composable
-    fun SettingsSectionContent(
+    public fun SettingsSectionContent(
         isTv: Boolean,
         showMessage: (String) -> Unit,
     )
@@ -518,15 +518,15 @@ interface PlayerExtension {
  * 纯净播放器宿主对外暴露的扩展注册中心（SPI v1）。
  * `:player-core-spi` 零实现依赖；宿主向每个插件自动注入 `ext.<pluginId>:` 命名空间隔离存储与专属 `files/ext/<pluginId>/` 目录。
  */
-object PlayerExtensionHost {
+public object PlayerExtensionHost {
     private val extensionsList = CopyOnWriteArrayList<PlayerExtension>()
     private val _extensions = MutableStateFlow<List<PlayerExtension>>(emptyList())
-    val extensions: StateFlow<List<PlayerExtension>> = _extensions.asStateFlow()
+    public val extensions: StateFlow<List<PlayerExtension>> = _extensions.asStateFlow()
 
     private val initMutex = Mutex()
     private val initializedIds = ConcurrentHashMap.newKeySet<String>()
     private val _initialized = MutableStateFlow(false)
-    val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
+    public val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
 
     @Volatile
     private var initializedServices: ExtensionHostServices? = null
@@ -537,11 +537,11 @@ object PlayerExtensionHost {
     private const val MAX_CONSECUTIVE_DISCOVERY_FAILURES = 8
 
     /** 由宿主核心在启动时注入默认 [ExtensionHostServices] 工厂，消除 SPI 对核心模块的反向依赖。 */
-    fun configureDefaultServicesProvider(provider: (Context) -> ExtensionHostServices) {
+    public fun configureDefaultServicesProvider(provider: (Context) -> ExtensionHostServices) {
         defaultServicesProvider = provider
     }
 
-    fun registerIfAbsent(extension: PlayerExtension): Boolean {
+    public fun registerIfAbsent(extension: PlayerExtension): Boolean {
         val cleanId = validateExtensionId(extension.id)
         synchronized(this) {
             if (extensionsList.any { it.id == cleanId }) return false
@@ -555,7 +555,7 @@ object PlayerExtensionHost {
         }
     }
 
-    fun register(extension: PlayerExtension) {
+    public fun register(extension: PlayerExtension) {
         registerIfAbsent(extension)
     }
 
@@ -563,7 +563,7 @@ object PlayerExtensionHost {
      * 通过标准 [ServiceLoader] 从 `META-INF/services/...PlayerExtension` 发现并注册插件，
      * 使 `:androidApp` 宿主与 `:ext-*` 及第三方插件保持零编译期耦合。
      */
-    fun discoverAndRegister(
+    public fun discoverAndRegister(
         classLoader: ClassLoader = PlayerExtension::class.java.classLoader ?: ClassLoader.getSystemClassLoader(),
         onError: ((Throwable) -> Unit)? = null,
     ): List<PlayerExtension> {
@@ -582,7 +582,7 @@ object PlayerExtensionHost {
         return discoverFromIterator(iterator, onError)
     }
 
-    fun discoverFromIterator(
+    public fun discoverFromIterator(
         iterator: Iterator<PlayerExtension>,
         onError: ((Throwable) -> Unit)? = null,
     ): List<PlayerExtension> {
@@ -629,7 +629,7 @@ object PlayerExtensionHost {
         return discovered
     }
 
-    fun unregister(id: String) {
+    public fun unregister(id: String) {
         synchronized(this) {
             extensionsList.removeAll { it.id == id }
             initializedIds.remove(id)
@@ -637,14 +637,14 @@ object PlayerExtensionHost {
         }
     }
 
-    suspend fun initializeAll(services: ExtensionHostServices) {
+    public suspend fun initializeAll(services: ExtensionHostServices) {
         initMutex.withLock {
             initializeLocked(services)
         }
     }
 
     /** 确保所有已注册扩展至少完成一次幂等初始化；若已有新动态注册扩展则仅补初始化新增项。 */
-    suspend fun ensureInitialized(servicesProvider: () -> ExtensionHostServices) {
+    public suspend fun ensureInitialized(servicesProvider: () -> ExtensionHostServices) {
         initMutex.withLock {
             val snapshot = extensionsList.toList()
             if (_initialized.value && snapshot.all { it.id in initializedIds }) return
@@ -672,14 +672,14 @@ object PlayerExtensionHost {
         _initialized.value = true
     }
 
-    fun resetInitializationForTest() {
+    public fun resetInitializationForTest() {
         initializedIds.clear()
         initializedServices = null
         _initialized.value = false
     }
 
     /** 返回全部已注册插件声明的存储缓存桶（先幂等确保插件完成初始化，使用调用方当前语言环境 [context] 解析本地化文案）。 */
-    suspend fun allStorageCacheBuckets(context: Context): List<ExtensionCacheBucket> {
+    public suspend fun allStorageCacheBuckets(context: Context): List<ExtensionCacheBucket> {
         val appContext = context.applicationContext
         val provider = defaultServicesProvider
         if (provider != null) {
@@ -690,37 +690,37 @@ object PlayerExtensionHost {
         }
     }
 
-    fun notifyTrimMemory(level: Int) {
+    public fun notifyTrimMemory(level: Int) {
         for (ext in extensionsList) {
             runCatching { ext.onTrimMemory(level) }
         }
     }
 
-    fun notifyMediaHistoryRemoved(mediaKey: String) {
+    public fun notifyMediaHistoryRemoved(mediaKey: String) {
         for (ext in extensionsList) {
             runCatching { ext.onMediaHistoryRemoved(mediaKey) }
         }
     }
 
-    fun notifyMediaHistoryCleared() {
+    public fun notifyMediaHistoryCleared() {
         for (ext in extensionsList) {
             runCatching { ext.onMediaHistoryCleared() }
         }
     }
 
-    fun notifyPlaybackCompleted(mediaKey: String, durationMs: Long) {
+    public fun notifyPlaybackCompleted(mediaKey: String, durationMs: Long) {
         for (ext in extensionsList) {
             runCatching { ext.onPlaybackCompleted(mediaKey, durationMs) }
         }
     }
 
-    fun notifySessionEnded(mediaKey: String, positionMs: Long, durationMs: Long) {
+    public fun notifySessionEnded(mediaKey: String, positionMs: Long, durationMs: Long) {
         for (ext in extensionsList) {
             runCatching { ext.onSessionEnded(mediaKey, positionMs, durationMs) }
         }
     }
 
-    suspend fun exportAllBackupData(
+    public suspend fun exportAllBackupData(
         context: Context,
         includeSecrets: Boolean,
     ): Map<String, ExtensionBackupData> {
@@ -740,7 +740,7 @@ object PlayerExtensionHost {
         return result
     }
 
-    suspend fun importAllBackupData(
+    public suspend fun importAllBackupData(
         context: Context,
         dataByExtId: Map<String, ExtensionBackupData>,
         includeSecrets: Boolean,

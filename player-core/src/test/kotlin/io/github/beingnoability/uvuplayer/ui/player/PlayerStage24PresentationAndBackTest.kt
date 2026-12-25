@@ -85,69 +85,79 @@ class PlayerStage24PresentationAndBackTest {
         // Pure edition / comments disabled + wide video in portrait -> auto landscape
         assertTrue(
             shouldAutoEnterLandscapeForWideVideo(
-                isTv = false,
-                isInPipMode = false,
-                autoLandscapeForWideVideo = true,
-                anyPortraitCompanion = false,
-                userManuallyToggledOrientation = false,
-                isPortraitOrientation = true,
-                videoWidth = 1920,
-                videoHeight = 1080,
-                alreadyAppliedForEpisode = false,
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = false,
+                    userManuallyToggledOrientation = false,
+                    isPortraitOrientation = true,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    alreadyAppliedForEpisode = false,
+                ),
             ),
         )
         // Comments enabled (regardless of collapsed/expanded state) -> stays in portrait
         assertFalse(
             shouldAutoEnterLandscapeForWideVideo(
-                isTv = false,
-                isInPipMode = false,
-                autoLandscapeForWideVideo = true,
-                anyPortraitCompanion = true,
-                userManuallyToggledOrientation = false,
-                isPortraitOrientation = true,
-                videoWidth = 1920,
-                videoHeight = 1080,
-                alreadyAppliedForEpisode = false,
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = true,
+                    userManuallyToggledOrientation = false,
+                    isPortraitOrientation = true,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    alreadyAppliedForEpisode = false,
+                ),
             ),
         )
         // Vertical video or already applied or manually toggled -> stays in portrait
         assertFalse(
             shouldAutoEnterLandscapeForWideVideo(
-                isTv = false,
-                isInPipMode = false,
-                autoLandscapeForWideVideo = true,
-                anyPortraitCompanion = false,
-                userManuallyToggledOrientation = false,
-                isPortraitOrientation = true,
-                videoWidth = 1080,
-                videoHeight = 1920,
-                alreadyAppliedForEpisode = false,
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = false,
+                    userManuallyToggledOrientation = false,
+                    isPortraitOrientation = true,
+                    videoWidth = 1080,
+                    videoHeight = 1920,
+                    alreadyAppliedForEpisode = false,
+                ),
             ),
         )
         assertFalse(
             shouldAutoEnterLandscapeForWideVideo(
-                isTv = false,
-                isInPipMode = false,
-                autoLandscapeForWideVideo = true,
-                anyPortraitCompanion = false,
-                userManuallyToggledOrientation = false,
-                isPortraitOrientation = true,
-                videoWidth = 1920,
-                videoHeight = 1080,
-                alreadyAppliedForEpisode = true,
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = false,
+                    userManuallyToggledOrientation = false,
+                    isPortraitOrientation = true,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    alreadyAppliedForEpisode = true,
+                ),
             ),
         )
         assertFalse(
             shouldAutoEnterLandscapeForWideVideo(
-                isTv = false,
-                isInPipMode = false,
-                autoLandscapeForWideVideo = true,
-                anyPortraitCompanion = false,
-                userManuallyToggledOrientation = true,
-                isPortraitOrientation = true,
-                videoWidth = 1920,
-                videoHeight = 1080,
-                alreadyAppliedForEpisode = false,
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = false,
+                    userManuallyToggledOrientation = true,
+                    isPortraitOrientation = true,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    alreadyAppliedForEpisode = false,
+                ),
             ),
         )
     }

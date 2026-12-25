@@ -281,7 +281,7 @@
     <string name="player_perf_avg_5s">5s</string>
     <string name="player_perf_interval">Int</string>
     <string name="player_perf_ok">OK</string>
-    <string name="player_perf_drop1">Drop1</string>
+    <string name="player_perf_drop1">Drop 1</string>
     <string name="player_perf_drop2">Drop2+</string>
     <string name="player_perf_java_heap">Java</string>
 

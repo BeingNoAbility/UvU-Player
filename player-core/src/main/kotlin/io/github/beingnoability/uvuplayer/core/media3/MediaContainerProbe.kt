@@ -2,7 +2,6 @@ package io.github.beingnoability.uvuplayer.core.media3
 
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
-import java.io.EOFException
 import java.nio.charset.StandardCharsets
 
 enum class ProbedContainerKind {
@@ -162,39 +161,93 @@ internal object MediaContainerProbe {
 
     // ==================== Matroska / EBML ====================
 
+    private data class MatroskaSegmentBounds(
+        val dataOffset: Long,
+        val end: Long,
+    )
+
+    private data class MatroskaVideoTrackInfo(
+        val videoCodec: String? = null,
+        val isHi10P: Boolean = false,
+        val dvProfile: Int? = null,
+        val isAv1: Boolean = false,
+        val isVp9: Boolean = false,
+        val isVc1OrReal: Boolean = false,
+    )
+
+    private data class MatroskaChaptersInfo(
+        val hasOrderedChapters: Boolean = false,
+        val hasSegmentLinking: Boolean = false,
+        val chapters: List<ChapterInfo> = emptyList(),
+    )
+
     private fun probeMatroska(source: MediaByteSource): ContainerProbeResult {
         val fileLen = source.length
         val reader = ByteSourceCursor(source, fileLen)
+        val segment = findMatroskaSegment(reader, fileLen) ?: return ContainerProbeResult(ProbedContainerKind.MATROSKA)
+        val located = locateMatroskaTopElements(reader, segment)
 
-        val ebmlHdr = reader.readElementHeader(0L) ?: return ContainerProbeResult(ProbedContainerKind.MATROSKA)
-        if (ebmlHdr.id != ID_EBML) return ContainerProbeResult(ProbedContainerKind.MATROSKA)
+        val infoLinking = located[ID_INFO]?.let { inspectMatroskaInfoSegmentLinking(reader, it) } ?: false
+        val videoTrack = located[ID_TRACKS]?.let { inspectMatroskaVideoTrack(reader, it) } ?: MatroskaVideoTrackInfo()
+        val chaptersInfo = located[ID_CHAPTERS]?.let { inspectMatroskaChapters(reader, it) } ?: MatroskaChaptersInfo()
+
+        var attDataOffset: Long? = null
+        var attDataSize: Long? = null
+        located[ID_ATTACHMENTS]?.let { attOff ->
+            val hdr = reader.readElementHeader(attOff)
+            if (hdr != null && hdr.id == ID_ATTACHMENTS && hdr.dataSize > 0) {
+                attDataOffset = hdr.dataOffset
+                attDataSize = hdr.dataSize
+            }
+        }
+
+        return ContainerProbeResult(
+            containerKind = ProbedContainerKind.MATROSKA,
+            videoCodec = videoTrack.videoCodec,
+            isHi10P = videoTrack.isHi10P,
+            dolbyVisionProfile = videoTrack.dvProfile,
+            isAv1 = videoTrack.isAv1,
+            isVp9 = videoTrack.isVp9,
+            isVc1OrRealVideo = videoTrack.isVc1OrReal,
+            hasOrderedChapters = chaptersInfo.hasOrderedChapters,
+            hasSegmentLinking = infoLinking || chaptersInfo.hasSegmentLinking,
+            hasEmbeddedFontsHint = attDataOffset != null,
+            attachmentsOffset = attDataOffset,
+            attachmentsSize = attDataSize,
+            chapters = chaptersInfo.chapters.sortedBy { it.timeMs },
+        )
+    }
+
+    private fun findMatroskaSegment(reader: ByteSourceCursor, fileLen: Long): MatroskaSegmentBounds? {
+        val ebmlHdr = reader.readElementHeader(0L) ?: return null
+        if (ebmlHdr.id != ID_EBML) return null
         var pos = ebmlHdr.dataOffset + ebmlHdr.dataSize
-
-        // Find Segment element
-        var segmentDataOffset = -1L
-        var segmentEnd = fileLen
         repeat(8) {
-            if (pos >= fileLen) return@repeat
-            val el = reader.readElementHeader(pos) ?: return@repeat
+            if (pos >= fileLen) return null
+            val el = reader.readElementHeader(pos) ?: return null
             if (el.id == ID_SEGMENT) {
-                segmentDataOffset = el.dataOffset
-                segmentEnd = if (el.dataSize > 0 && el.dataOffset + el.dataSize <= fileLen) {
+                val segmentEnd = if (el.dataSize > 0 && el.dataOffset + el.dataSize <= fileLen) {
                     el.dataOffset + el.dataSize
                 } else {
                     fileLen
                 }
-                return@repeat
+                return MatroskaSegmentBounds(dataOffset = el.dataOffset, end = segmentEnd)
             }
-            if (el.dataSize < 0) return@repeat
+            if (el.dataSize < 0) return null
             pos = el.dataOffset + el.dataSize
         }
-        if (segmentDataOffset < 0L) return ContainerProbeResult(ProbedContainerKind.MATROSKA)
+        return null
+    }
 
-        val located = LinkedHashMap<Long, Long>() // elementId -> absolute offset
+    private fun locateMatroskaTopElements(
+        reader: ByteSourceCursor,
+        segment: MatroskaSegmentBounds,
+    ): Map<Long, Long> {
+        val located = LinkedHashMap<Long, Long>()
         val visitedSeekHeads = HashSet<Long>()
 
         fun parseSeekHeadAt(absOffset: Long, depth: Int) {
-            if (depth > MAX_SEEKHEAD_DEPTH || absOffset < 0 || absOffset >= segmentEnd) return
+            if (depth > MAX_SEEKHEAD_DEPTH || absOffset < 0 || absOffset >= segment.end) return
             if (!visitedSeekHeads.add(absOffset)) return
             val sh = reader.readElementHeader(absOffset) ?: return
             if (sh.id != ID_SEEK_HEAD || sh.dataSize <= 0 || sh.dataSize > MAX_SECTION_READ_BYTES) return
@@ -211,7 +264,7 @@ internal object MediaContainerProbe {
                         }
                     }
                     if (targetId > 0 && targetRelPos >= 0) {
-                        val targetAbs = segmentDataOffset + targetRelPos
+                        val targetAbs = segment.dataOffset + targetRelPos
                         if (targetId == ID_SEEK_HEAD) {
                             childSeekHeads += targetAbs
                         } else if (targetId !in located) {
@@ -226,9 +279,9 @@ internal object MediaContainerProbe {
         }
 
         // Scan top-level elements before first Cluster (bounded to <= 32 elements)
-        var scanPos = segmentDataOffset
+        var scanPos = segment.dataOffset
         var steps = 0
-        while (scanPos < segmentEnd && steps < 32) {
+        while (scanPos < segment.end && steps < 32) {
             steps++
             val el = reader.readElementHeader(scanPos) ?: break
             when (el.id) {
@@ -243,175 +296,159 @@ internal object MediaContainerProbe {
             if (next <= scanPos) break
             scanPos = next
         }
+        return located
+    }
 
-        var videoCodec: String? = null
+    private fun inspectMatroskaInfoSegmentLinking(reader: ByteSourceCursor, infoOff: Long): Boolean {
+        val hdr = reader.readElementHeader(infoOff) ?: return false
+        if (hdr.id != ID_INFO || hdr.dataSize !in 1..MAX_SECTION_READ_BYTES) return false
+        val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt()) ?: return false
+        var hasSegmentLinking = false
+        parseEbmlChildren(buf, 0, buf.size) { id, _, len ->
+            if (len > 0 && (id == ID_PREV_UID || id == ID_NEXT_UID || id == ID_SEGMENT_FAMILY)) {
+                hasSegmentLinking = true
+            }
+        }
+        return hasSegmentLinking
+    }
+
+    private fun inspectMatroskaVideoTrack(reader: ByteSourceCursor, tracksOff: Long): MatroskaVideoTrackInfo {
+        val hdr = reader.readElementHeader(tracksOff) ?: return MatroskaVideoTrackInfo()
+        if (hdr.id != ID_TRACKS || hdr.dataSize !in 1..MAX_SECTION_READ_BYTES) return MatroskaVideoTrackInfo()
+        val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt()) ?: return MatroskaVideoTrackInfo()
+        var result = MatroskaVideoTrackInfo()
+
+        parseEbmlChildren(buf, 0, buf.size) { id, start, len ->
+            if (id != ID_TRACK_ENTRY || result.videoCodec != null) return@parseEbmlChildren
+            result = parseMatroskaVideoTrackEntry(buf, start, start + len) ?: result
+        }
+        return result
+    }
+
+    private fun parseMatroskaVideoTrackEntry(
+        buf: ByteArray,
+        start: Int,
+        end: Int,
+    ): MatroskaVideoTrackInfo? {
+        var trackType = -1L
+        var codecId: String? = null
+        var codecPrivateStart = -1
+        var codecPrivateLen = 0
+        var trackDvProfile: Int? = null
+
+        parseEbmlChildren(buf, start, end) { subId, subStart, subLen ->
+            when (subId) {
+                ID_TRACK_TYPE -> trackType = readBigEndianUint(buf, subStart, subLen)
+                ID_CODEC_ID -> codecId = String(buf, subStart, subLen, StandardCharsets.US_ASCII).trim('\u0000')
+                ID_CODEC_PRIVATE -> {
+                    codecPrivateStart = subStart
+                    codecPrivateLen = subLen
+                }
+                ID_BLOCK_ADDITION_MAPPING -> {
+                    var addType = -1L
+                    var extraStart = -1
+                    var extraLen = 0
+                    parseEbmlChildren(buf, subStart, subStart + subLen) { bId, bStart, bLen ->
+                        when (bId) {
+                            ID_BLOCK_ADD_ID_TYPE -> addType = readBigEndianUint(buf, bStart, bLen)
+                            ID_BLOCK_ADD_ID_EXTRA_DATA -> {
+                                extraStart = bStart
+                                extraLen = bLen
+                            }
+                        }
+                    }
+                    if ((addType == DVCC_FOURCC || addType == DVVC_FOURCC) && extraLen >= 4 && extraStart >= 0) {
+                        // dvcC / dvvC byte 2: bits [7..1] = dv_profile
+                        trackDvProfile = (buf[extraStart + 2].toInt() and 0xFF) ushr 1
+                    }
+                }
+            }
+        }
+
+        // trackType == 1 => video；跳过静帧封面图轨（V_MJPEG/V_PNG/V_BMP 等）避免遮蔽主视频轨
+        val isStillImageCover = codecId?.uppercase() in STILL_IMAGE_VIDEO_CODECS
+        if (trackType != 1L || isStillImageCover) return null
+
         var isHi10P = false
-        var dvProfile: Int? = null
         var isAv1 = false
         var isVp9 = false
         var isVc1OrReal = false
+        when {
+            codecId == "V_MPEG4/ISO/AVC" && codecPrivateLen >= 4 && codecPrivateStart >= 0 &&
+                (buf[codecPrivateStart].toInt() and 0xFF) == 1 -> {
+                // AVCDecoderConfigurationRecord: byte[0]=1, byte[1]=AVCProfileIndication (110 = High 10)
+                val profileIdc = buf[codecPrivateStart + 1].toInt() and 0xFF
+                if (profileIdc == 110 || profileIdc == 122 || profileIdc == 244) {
+                    isHi10P = true
+                }
+            }
+            codecId == "V_AV1" -> isAv1 = true
+            codecId == "V_VP9" -> isVp9 = true
+            codecId?.startsWith("V_REAL/") == true -> isVc1OrReal = true
+            codecId == "V_MS/VFW/FOURCC" && codecPrivateLen >= 20 && codecPrivateStart >= 0 -> {
+                // BITMAPINFOHEADER biCompression at offset 16..19
+                val fourcc = String(buf, codecPrivateStart + 16, 4, StandardCharsets.US_ASCII).uppercase()
+                if (fourcc == "WVC1" || fourcc == "WMV3" || fourcc == "WMV2" || fourcc == "WMV1" || fourcc.startsWith("RV")) {
+                    isVc1OrReal = true
+                }
+            }
+        }
+        return MatroskaVideoTrackInfo(
+            videoCodec = codecId,
+            isHi10P = isHi10P,
+            dvProfile = trackDvProfile,
+            isAv1 = isAv1,
+            isVp9 = isVp9,
+            isVc1OrReal = isVc1OrReal,
+        )
+    }
+
+    private fun inspectMatroskaChapters(reader: ByteSourceCursor, chapOff: Long): MatroskaChaptersInfo {
+        val hdr = reader.readElementHeader(chapOff) ?: return MatroskaChaptersInfo()
+        if (hdr.id != ID_CHAPTERS || hdr.dataSize !in 1..MAX_SECTION_READ_BYTES) return MatroskaChaptersInfo()
+        val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt()) ?: return MatroskaChaptersInfo()
+
         var hasOrderedChapters = false
         var hasSegmentLinking = false
         val chapters = mutableListOf<ChapterInfo>()
-
-        // Inspect Info for segment linking
-        located[ID_INFO]?.let { infoOff ->
-            val hdr = reader.readElementHeader(infoOff)
-            if (hdr != null && hdr.id == ID_INFO && hdr.dataSize in 1..MAX_SECTION_READ_BYTES) {
-                val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt())
-                if (buf != null) {
-                    parseEbmlChildren(buf, 0, buf.size) { id, _, len ->
-                        if (len > 0 && (id == ID_PREV_UID || id == ID_NEXT_UID || id == ID_SEGMENT_FAMILY)) {
-                            hasSegmentLinking = true
+        parseEbmlChildren(buf, 0, buf.size) { id, start, len ->
+            if (id != ID_EDITION_ENTRY) return@parseEbmlChildren
+            parseEbmlChildren(buf, start, start + len) { subId, subStart, subLen ->
+                when (subId) {
+                    ID_EDITION_FLAG_ORDERED -> {
+                        if (readBigEndianUint(buf, subStart, subLen) == 1L) {
+                            hasOrderedChapters = true
                         }
                     }
-                }
-            }
-        }
-
-        // Inspect Tracks for video codec / Hi10P / DV / VC-1 / RealVideo / AV1
-        located[ID_TRACKS]?.let { tracksOff ->
-            val hdr = reader.readElementHeader(tracksOff)
-            if (hdr != null && hdr.id == ID_TRACKS && hdr.dataSize in 1..MAX_SECTION_READ_BYTES) {
-                val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt())
-                if (buf != null) {
-                    parseEbmlChildren(buf, 0, buf.size) { id, start, len ->
-                        if (id != ID_TRACK_ENTRY) return@parseEbmlChildren
-                        var trackType = -1L
-                        var codecId: String? = null
-                        var codecPrivateStart = -1
-                        var codecPrivateLen = 0
-                        var trackDvProfile: Int? = null
-
-                        parseEbmlChildren(buf, start, start + len) { subId, subStart, subLen ->
-                            when (subId) {
-                                ID_TRACK_TYPE -> trackType = readBigEndianUint(buf, subStart, subLen)
-                                ID_CODEC_ID -> codecId = String(buf, subStart, subLen, StandardCharsets.US_ASCII).trim('\u0000')
-                                ID_CODEC_PRIVATE -> {
-                                    codecPrivateStart = subStart
-                                    codecPrivateLen = subLen
-                                }
-                                ID_BLOCK_ADDITION_MAPPING -> {
-                                    var addType = -1L
-                                    var extraStart = -1
-                                    var extraLen = 0
-                                    parseEbmlChildren(buf, subStart, subStart + subLen) { bId, bStart, bLen ->
-                                        when (bId) {
-                                            ID_BLOCK_ADD_ID_TYPE -> addType = readBigEndianUint(buf, bStart, bLen)
-                                            ID_BLOCK_ADD_ID_EXTRA_DATA -> {
-                                                extraStart = bStart
-                                                extraLen = bLen
-                                            }
+                    ID_CHAPTER_ATOM -> {
+                        var timeStartNs = 0L
+                        var title: String? = null
+                        parseEbmlChildren(buf, subStart, subStart + subLen) { aId, aStart, aLen ->
+                            when (aId) {
+                                ID_CHAPTER_TIME_START -> timeStartNs = readBigEndianUint(buf, aStart, aLen)
+                                ID_CHAPTER_SEGMENT_UID -> if (aLen > 0) hasSegmentLinking = true
+                                ID_CHAPTER_DISPLAY -> {
+                                    parseEbmlChildren(buf, aStart, aStart + aLen) { dId, dStart, dLen ->
+                                        if (dId == ID_CHAP_STRING && title == null && dLen > 0) {
+                                            title = String(buf, dStart, dLen, StandardCharsets.UTF_8).trim('\u0000')
                                         }
                                     }
-                                    if ((addType == DVCC_FOURCC || addType == DVVC_FOURCC) && extraLen >= 4 && extraStart >= 0) {
-                                        // dvcC / dvvC byte 2: bits [7..1] = dv_profile
-                                        trackDvProfile = (buf[extraStart + 2].toInt() and 0xFF) ushr 1
-                                    }
                                 }
                             }
                         }
-
-                        // trackType == 1 => video；跳过静帧封面图轨（V_MJPEG/V_PNG/V_BMP 等）避免遮蔽主视频轨
-                        val isStillImageCover = codecId?.uppercase() in STILL_IMAGE_VIDEO_CODECS
-                        if (trackType == 1L && videoCodec == null && !isStillImageCover) {
-                            videoCodec = codecId
-                            if (trackDvProfile != null) dvProfile = trackDvProfile
-                            when {
-                                codecId == "V_MPEG4/ISO/AVC" && codecPrivateLen >= 4 && codecPrivateStart >= 0 &&
-                                    (buf[codecPrivateStart].toInt() and 0xFF) == 1 -> {
-                                    // AVCDecoderConfigurationRecord: byte[0]=1, byte[1]=AVCProfileIndication (110 = High 10)
-                                    val profileIdc = buf[codecPrivateStart + 1].toInt() and 0xFF
-                                    if (profileIdc == 110 || profileIdc == 122 || profileIdc == 244) {
-                                        isHi10P = true
-                                    }
-                                }
-                                codecId == "V_AV1" -> isAv1 = true
-                                codecId == "V_VP9" -> isVp9 = true
-                                codecId?.startsWith("V_REAL/") == true -> isVc1OrReal = true
-                                codecId == "V_MS/VFW/FOURCC" && codecPrivateLen >= 20 && codecPrivateStart >= 0 -> {
-                                    // BITMAPINFOHEADER biCompression at offset 16..19
-                                    val fourcc = String(buf, codecPrivateStart + 16, 4, StandardCharsets.US_ASCII).uppercase()
-                                    if (fourcc == "WVC1" || fourcc == "WMV3" || fourcc == "WMV2" || fourcc == "WMV1" || fourcc.startsWith("RV")) {
-                                        isVc1OrReal = true
-                                    }
-                                }
-                            }
-                        }
+                        chapters += ChapterInfo(
+                            index = chapters.size,
+                            title = title?.takeIf { it.isNotBlank() } ?: "Chapter ${chapters.size + 1}",
+                            timeMs = timeStartNs / 1_000_000L,
+                        )
                     }
                 }
             }
         }
-
-        // Inspect Chapters for ordered chapters / segment linking / chapter list
-        located[ID_CHAPTERS]?.let { chapOff ->
-            val hdr = reader.readElementHeader(chapOff)
-            if (hdr != null && hdr.id == ID_CHAPTERS && hdr.dataSize in 1..MAX_SECTION_READ_BYTES) {
-                val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt())
-                if (buf != null) {
-                    parseEbmlChildren(buf, 0, buf.size) { id, start, len ->
-                        if (id != ID_EDITION_ENTRY) return@parseEbmlChildren
-                        parseEbmlChildren(buf, start, start + len) { subId, subStart, subLen ->
-                            when (subId) {
-                                ID_EDITION_FLAG_ORDERED -> {
-                                    if (readBigEndianUint(buf, subStart, subLen) == 1L) {
-                                        hasOrderedChapters = true
-                                    }
-                                }
-                                ID_CHAPTER_ATOM -> {
-                                    var timeStartNs = 0L
-                                    var title: String? = null
-                                    parseEbmlChildren(buf, subStart, subStart + subLen) { aId, aStart, aLen ->
-                                        when (aId) {
-                                            ID_CHAPTER_TIME_START -> timeStartNs = readBigEndianUint(buf, aStart, aLen)
-                                            ID_CHAPTER_SEGMENT_UID -> if (aLen > 0) hasSegmentLinking = true
-                                            ID_CHAPTER_DISPLAY -> {
-                                                parseEbmlChildren(buf, aStart, aStart + aLen) { dId, dStart, dLen ->
-                                                    if (dId == ID_CHAP_STRING && title == null && dLen > 0) {
-                                                        title = String(buf, dStart, dLen, StandardCharsets.UTF_8).trim('\u0000')
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    chapters += ChapterInfo(
-                                        index = chapters.size,
-                                        title = title?.takeIf { it.isNotBlank() } ?: "Chapter ${chapters.size + 1}",
-                                        timeMs = timeStartNs / 1_000_000L,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Record Attachments offset + size without reading the attachment payloads yet
-        var attDataOffset: Long? = null
-        var attDataSize: Long? = null
-        located[ID_ATTACHMENTS]?.let { attOff ->
-            val hdr = reader.readElementHeader(attOff)
-            if (hdr != null && hdr.id == ID_ATTACHMENTS && hdr.dataSize > 0) {
-                attDataOffset = hdr.dataOffset
-                attDataSize = hdr.dataSize
-            }
-        }
-
-        return ContainerProbeResult(
-            containerKind = ProbedContainerKind.MATROSKA,
-            videoCodec = videoCodec,
-            isHi10P = isHi10P,
-            dolbyVisionProfile = dvProfile,
-            isAv1 = isAv1,
-            isVp9 = isVp9,
-            isVc1OrRealVideo = isVc1OrReal,
+        return MatroskaChaptersInfo(
             hasOrderedChapters = hasOrderedChapters,
             hasSegmentLinking = hasSegmentLinking,
-            hasEmbeddedFontsHint = attDataOffset != null,
-            attachmentsOffset = attDataOffset,
-            attachmentsSize = attDataSize,
-            chapters = chapters.sortedBy { it.timeMs },
+            chapters = chapters,
         )
     }
 

@@ -1,6 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.danmaku
 
-enum class DanmakuMode(val code: Int) {
+public enum class DanmakuMode(public val code: Int) {
     SCROLL(1),
     BOTTOM(4),
     TOP(5),
@@ -8,8 +8,8 @@ enum class DanmakuMode(val code: Int) {
     SPECIAL(7),
     ;
 
-    companion object {
-        fun fromCode(code: Int): DanmakuMode =
+    public companion object {
+        public fun fromCode(code: Int): DanmakuMode =
             entries.firstOrNull { it.code == code } ?: SCROLL
     }
 }
@@ -17,7 +17,7 @@ enum class DanmakuMode(val code: Int) {
 /**
  * 平台无关弹幕条（`sourceId` 为开放字符串，如 `"local_file"` 或任意第三方源标识，彻底替代封闭枚举）。
  */
-data class DanmakuItem(
+public data class DanmakuItem(
     val timeSec: Double,
     val mode: DanmakuMode,
     val colorRgb: Int,
@@ -27,25 +27,25 @@ data class DanmakuItem(
 )
 
 /** 弹幕显示与过滤数值范围单一真相源（供设置 UI、持久化校验与运行时引擎统一消费）。 */
-object DanmakuBounds {
-    const val OPACITY_MIN: Float = 0.2f
-    const val OPACITY_MAX: Float = 1.0f
-    const val FONT_SIZE_MIN: Float = 0f
-    const val FONT_SIZE_MAX: Float = 48f
-    const val DISPLAY_AREA_MIN: Float = 0.25f
-    const val DISPLAY_AREA_MAX: Float = 1.0f
-    const val SPEED_MIN: Float = 0.5f
-    const val SPEED_MAX: Float = 2.0f
-    const val STROKE_MIN: Float = 0f
-    const val STROKE_MAX: Float = 5f
-    const val MAX_ON_SCREEN_MIN: Int = 0
-    const val MAX_ON_SCREEN_MAX: Int = 120
-    const val TIME_OFFSET_MIN: Double = -60.0
-    const val TIME_OFFSET_MAX: Double = 60.0
-    const val MAX_BLOCKED_KEYWORDS: Int = 64
+public object DanmakuBounds {
+    public const val OPACITY_MIN: Float = 0.2f
+    public const val OPACITY_MAX: Float = 1.0f
+    public const val FONT_SIZE_MIN: Float = 0f
+    public const val FONT_SIZE_MAX: Float = 48f
+    public const val DISPLAY_AREA_MIN: Float = 0.25f
+    public const val DISPLAY_AREA_MAX: Float = 1.0f
+    public const val SPEED_MIN: Float = 0.5f
+    public const val SPEED_MAX: Float = 2.0f
+    public const val STROKE_MIN: Float = 0f
+    public const val STROKE_MAX: Float = 5f
+    public const val MAX_ON_SCREEN_MIN: Int = 0
+    public const val MAX_ON_SCREEN_MAX: Int = 120
+    public const val TIME_OFFSET_MIN: Double = -60.0
+    public const val TIME_OFFSET_MAX: Double = 60.0
+    public const val MAX_BLOCKED_KEYWORDS: Int = 64
 }
 
-data class DanmakuConfig(
+public data class DanmakuConfig(
     val enabled: Boolean = true,
     val opacity: Float = 1.0f,
     val fontSize: Float = 0f,
@@ -62,7 +62,7 @@ data class DanmakuConfig(
     val timeOffsetSec: Double = 0.0,
     val maxOnScreen: Int = 0,
 ) {
-    fun clamped(): DanmakuConfig = copy(
+    public fun clamped(): DanmakuConfig = copy(
         opacity = opacity.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.OPACITY_MIN, DanmakuBounds.OPACITY_MAX) ?: 1.0f,
         fontSize = fontSize.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.FONT_SIZE_MIN, DanmakuBounds.FONT_SIZE_MAX) ?: 0f,
         displayArea = displayArea.takeIf { it.isFinite() }?.coerceIn(DanmakuBounds.DISPLAY_AREA_MIN, DanmakuBounds.DISPLAY_AREA_MAX) ?: 0.75f,
@@ -73,7 +73,7 @@ data class DanmakuConfig(
     )
 }
 
-data class DanmakuPreprocessOptions(
+public data class DanmakuPreprocessOptions(
     val hideScroll: Boolean = false,
     val hideTop: Boolean = false,
     val hideBottom: Boolean = false,
@@ -82,7 +82,7 @@ data class DanmakuPreprocessOptions(
     val blockedKeywords: List<String> = emptyList(),
 )
 
-fun DanmakuConfig.toPreprocessOptions(): DanmakuPreprocessOptions = DanmakuPreprocessOptions(
+public fun DanmakuConfig.toPreprocessOptions(): DanmakuPreprocessOptions = DanmakuPreprocessOptions(
     hideScroll = hideScroll,
     hideTop = hideTop,
     hideBottom = hideBottom,
@@ -97,8 +97,8 @@ fun DanmakuConfig.toPreprocessOptions(): DanmakuPreprocessOptions = DanmakuPrepr
  * 2. 按 (mode, normalizedText) 分桶，在锚定 5 秒窗口内合并重复刷屏（输出 `原文 ×N`），
  *    仅折叠 `>= 3` 连续相同字符（保留 `100`≠`10`、`2022`≠`202`、`good`≠`god`）。
  */
-object DanmakuPreprocessor {
-    const val MERGE_WINDOW_SEC: Double = 5.0
+public object DanmakuPreprocessor {
+    public const val MERGE_WINDOW_SEC: Double = 5.0
     private const val WHITE_RGB: Int = 0xFFFFFF
 
     private data class BucketKey(
@@ -113,7 +113,7 @@ object DanmakuPreprocessor {
         var count: Int = 1,
     )
 
-    fun normalizeForDedup(text: String): String {
+    public fun normalizeForDedup(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""
         val lowered = trimmed.lowercase()
@@ -150,7 +150,7 @@ object DanmakuPreprocessor {
         return out.toString()
     }
 
-    fun preprocess(
+    public fun preprocess(
         entries: List<DanmakuItem>,
         options: DanmakuPreprocessOptions,
     ): List<DanmakuItem> {
@@ -233,17 +233,17 @@ object DanmakuPreprocessor {
     }
 }
 
-class ScrollLaneAllocator(private val laneCount: Int) {
+public class ScrollLaneAllocator(private val laneCount: Int) {
     private val enterTime = DoubleArray(laneCount) { Double.NEGATIVE_INFINITY }
     private val lastWidth = FloatArray(laneCount)
 
-    fun allocate(timeSec: Double, width: Float, speed: Float): Int {
+    public fun allocate(timeSec: Double, width: Float, speed: Float): Int {
         val lane = findAvailableLane(timeSec, speed)
         if (lane >= 0) occupy(lane, timeSec, width)
         return lane
     }
 
-    fun findAvailableLane(timeSec: Double, speed: Float): Int {
+    public fun findAvailableLane(timeSec: Double, speed: Float): Int {
         for (lane in 0 until laneCount) {
             val prev = enterTime[lane]
             if (prev.isInfinite() || (timeSec - prev) * speed >= lastWidth[lane]) {
@@ -253,28 +253,28 @@ class ScrollLaneAllocator(private val laneCount: Int) {
         return -1
     }
 
-    fun occupy(lane: Int, timeSec: Double, width: Float) {
+    public fun occupy(lane: Int, timeSec: Double, width: Float) {
         require(lane in 0 until laneCount) { "Scroll danmaku lane out of range: $lane" }
         enterTime[lane] = timeSec
         lastWidth[lane] = width
     }
 
-    fun reset() {
+    public fun reset() {
         enterTime.fill(Double.NEGATIVE_INFINITY)
         lastWidth.fill(0f)
     }
 }
 
-class FixedLaneAllocator(private val laneCount: Int) {
+public class FixedLaneAllocator(private val laneCount: Int) {
     private val occupiedUntil = DoubleArray(laneCount) { Double.NEGATIVE_INFINITY }
 
-    fun allocate(timeSec: Double, durationSec: Double): Int {
+    public fun allocate(timeSec: Double, durationSec: Double): Int {
         val lane = findAvailableLane(timeSec)
         if (lane >= 0) occupy(lane, timeSec, durationSec)
         return lane
     }
 
-    fun findAvailableLane(timeSec: Double): Int {
+    public fun findAvailableLane(timeSec: Double): Int {
         for (lane in 0 until laneCount) {
             if (occupiedUntil[lane] <= timeSec) {
                 return lane
@@ -283,12 +283,12 @@ class FixedLaneAllocator(private val laneCount: Int) {
         return -1
     }
 
-    fun occupy(lane: Int, timeSec: Double, durationSec: Double) {
+    public fun occupy(lane: Int, timeSec: Double, durationSec: Double) {
         require(lane in 0 until laneCount) { "Fixed danmaku lane out of range: $lane" }
         occupiedUntil[lane] = timeSec + durationSec
     }
 
-    fun reset() {
+    public fun reset() {
         occupiedUntil.fill(Double.NEGATIVE_INFINITY)
     }
 }

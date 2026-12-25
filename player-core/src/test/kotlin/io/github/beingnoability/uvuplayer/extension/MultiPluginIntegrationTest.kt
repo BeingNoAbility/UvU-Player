@@ -35,7 +35,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Phase 3 多插件并发集成测试：
+ * 多插件并发集成测试：
  * 覆盖 2 个 `PlayerExtension` + 1 个自定义 `MediaSourceProvider`（ServiceLoader 风格发现）、
  * 按键与弹窗关闭故障隔离、竖屏伴生 Tab 切换、TV 优先级与 OVERFLOW 溢出、动态设置侧栏标题、
  * 插件默认 HTTPS 强制策略与 sk-/AIza/X-API-Key 脱敏。

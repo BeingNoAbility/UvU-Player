@@ -3,8 +3,10 @@ package io.github.beingnoability.uvuplayer.local
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.github.beingnoability.uvuplayer.core.platform.Storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,20 +31,20 @@ private class ContentResolverPersistableUriGrantAccess(
     private val resolver = context.contentResolver
 
     override fun hasReadGrant(uri: String): Boolean = resolver.persistedUriPermissions.any {
-        it.uri == Uri.parse(uri) && it.isReadPermission
+        it.uri == uri.toUri() && it.isReadPermission
     }
 
     override fun takeReadGrant(uri: String) {
-        resolver.takePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        resolver.takePersistableUriPermission(uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     override fun releaseReadGrant(uri: String) {
-        resolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        resolver.releasePersistableUriPermission(uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
 
 private fun resolveSafTreeDisplayName(context: Context, uri: String): String {
-    val treeUri = Uri.parse(uri)
+    val treeUri = uri.toUri()
     return DocumentFile.fromTreeUri(context, treeUri)?.name
         ?: treeUri.lastPathSegment?.substringAfterLast('/')
         ?: treeUri.toString()
@@ -169,17 +171,16 @@ class AndroidLocalDirectoryRepository internal constructor(
 
     private suspend fun hasReferenceLockedSafely(uri: String): Boolean = try {
         loadAllLocked().any { it.uri == uri }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (_: Exception) {
         // 无法证明没有引用时保留 grant，宁可留下可回收授权也不破坏仍可用的本地目录。
         true
     }
 
     private fun releaseSafely(uri: String) {
-        try {
-            grantAccess.releaseReadGrant(uri)
-        } catch (_: Exception) {
-            // release 是提交后的 best-effort 清理；失败不回滚已经提交的业务数据。
-        }
+        // release 是提交后的 best-effort 清理；失败不回滚已经提交的业务数据。
+        runCatching { grantAccess.releaseReadGrant(uri) }
     }
 
     private suspend fun saveLocked(list: List<LocalDirectory>) {
@@ -203,7 +204,7 @@ class AndroidLocalDirectoryRepository internal constructor(
         fun directFilePathFrom(uri: String): String {
             val trimmed = uri.trim()
             return if (trimmed.startsWith("file://", ignoreCase = true)) {
-                Uri.parse(trimmed).path ?: trimmed.removePrefix("file://")
+                trimmed.toUri().path ?: trimmed.removePrefix("file://")
             } else {
                 trimmed
             }

@@ -163,16 +163,18 @@ class WebDavPropfindFallbackTest {
             val results = client(httpClient, baseUrl).searchFiles(
                 keyword = "TargetShow",
                 startPath = "/anime/",
-                depthLimit = 2,
-                searchTargets = setOf(WebDavSearchTarget.FOLDER, WebDavSearchTarget.VIDEO),
-                timeoutSeconds = 10,
-                requestIntervalMs = 0,
-                connectionId = "conn-1",
-                onResultFound = { r ->
-                    emittedOrder += r.file.name
-                    stopAfterFirst = true
-                },
-                onStopRequested = { stopAfterFirst },
+                options = WebDavSearchOptions(
+                    depthLimit = 2,
+                    searchTargets = setOf(WebDavSearchTarget.FOLDER, WebDavSearchTarget.VIDEO),
+                    timeoutSeconds = 10,
+                    requestIntervalMs = 0,
+                    connectionId = "conn-1",
+                    onResultFound = { r ->
+                        emittedOrder += r.file.name
+                        stopAfterFirst = true
+                    },
+                    onStopRequested = { stopAfterFirst },
+                ),
             )
 
             assertEquals(listOf("TargetShow"), results.map { it.file.name })
@@ -203,11 +205,13 @@ class WebDavPropfindFallbackTest {
             val results = client(httpClient, mountedBase).searchFiles(
                 keyword = "Suzume",
                 startPath = "/anime/",
-                depthLimit = 0,
-                searchTargets = setOf(WebDavSearchTarget.FOLDER),
-                timeoutSeconds = 10,
-                requestIntervalMs = 0,
-                connectionId = "conn-1",
+                options = WebDavSearchOptions(
+                    depthLimit = 0,
+                    searchTargets = setOf(WebDavSearchTarget.FOLDER),
+                    timeoutSeconds = 10,
+                    requestIntervalMs = 0,
+                    connectionId = "conn-1",
+                ),
             )
             assertEquals(1, results.size)
             assertEquals("Suzume/", results.single().relativePath)

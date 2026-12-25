@@ -21,22 +21,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android-core-and-apks:
-    name: Android Unit Tests, Contracts, Lint & R8 Release APKs
+  verify-gates:
+    uses: ./.github/workflows/reusable-verify-gates.yml
+
+  build-release-artifacts:
+    name: Build & Verify R8 Release APKs and Play Preview AAB
+    needs: [verify-gates]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Verify tracked libdovi native artifacts
-        run: |
-          test -f tools/libdovi/arm64-v8a/libdovi.so
-          test -f tools/libdovi/armeabi-v7a/libdovi.so
-
-      - name: Install python3-jsonschema for contract checks
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-jsonschema
 
       - name: Install Android SDK 37, NDK 29 and CMake 3.22.1
         run: |
@@ -55,121 +49,46 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run full Gradle unit test & lint suite
+      - name: Build R8 Release APKs (full & pure) and verify debug package suffix
         run: |
           ./gradlew --no-daemon \
-            :player-core-spi:testDebugUnitTest \
-            :player-core-ui-kit:testDebugUnitTest \
-            :ext-source-spi:test \
-            :ext-danmaku:testDebugUnitTest \
-            :ext-comment:testDebugUnitTest \
-            :source-dandanplay:test \
-            :source-bangumi:test \
-            :player-core:testDebugUnitTest \
-            :androidApp:testPureDebugUnitTest \
-            :androidApp:testPlayDebugUnitTest \
-            :androidApp:testFullDebugUnitTest \
-            :player-core-spi:lintDebug \
-            :player-core-ui-kit:lintDebug \
-            :ext-danmaku:lintDebug \
-            :ext-comment:lintDebug \
-            :player-core:lintDebug \
-            :androidApp:lintDebug \
-            :player-core:verifySqlDelightMigration \
-            :player-core:assembleDebugAndroidTest \
-            :androidApp:assembleFullDebugAndroidTest
-
-      - name: Run Android spec schema & golden fixture contract gate
-        run: ./scripts/check-contracts.sh --skip-gradle
-
-      - name: Verify Maven Central libmpv 1.1.0 SHA-256, ABI symbols & 16KB alignment
-        run: ./scripts/verify-libmpv-aar.sh
-
-      - name: Build R8 Release APKs (full & pure)
-        run: |
-          ./gradlew --no-daemon \
+            :androidApp:processFullDebugMainManifest \
             :androidApp:assembleFullRelease \
             :androidApp:assemblePureRelease \
             -Puvu.allowDebugReleaseSigning=true
 
-      - name: Verify R8 seeds preserve SPI & JNI bridges
-        run: |
-          SEEDS="androidApp/build/outputs/mapping/fullRelease/seeds.txt"
-          PURE_SEEDS="androidApp/build/outputs/mapping/pureRelease/seeds.txt"
-          test -f "$SEEDS"
-          test -f "$PURE_SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuPlayerExtension" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.ext.comment.android.CommentPlayerExtension" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.source.dandanplay.DandanplayDanmakuSourceFactory" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.source.bangumi.BangumiCommentSourceFactory" "$SEEDS"
-          ! grep -q "DanmakuPlayerExtension" "$PURE_SEEDS"
-          ! grep -q "CommentPlayerExtension" "$PURE_SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.media3.UvuFfmpegAudioRenderer" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvEventBridge" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvEventBridge: void eventEndFile(int,int)" "$SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine\$MpvLogBridge" "$SEEDS"
-          grep -q "dev.jdtech.mpv.MPVLib" "$SEEDS"
-          grep -q "dev.jdtech.mpv.MPVLib: int requestLogMessages(java.lang.String)" "$SEEDS"
-          test -f androidApp/build/outputs/apk/full/release/androidApp-full-arm64-v8a-release.apk
-          test -f androidApp/build/outputs/apk/full/release/androidApp-full-armeabi-v7a-release.apk
-          test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-arm64-v8a-release.apk
-          test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-armeabi-v7a-release.apk
-          FULL_MERGED="androidApp/build/intermediates/merged_manifest/fullRelease/processFullReleaseMainManifest/AndroidManifest.xml"
-          PURE_MERGED="androidApp/build/intermediates/merged_manifest/pureRelease/processPureReleaseMainManifest/AndroidManifest.xml"
           FULL_DEBUG_MERGED="androidApp/build/intermediates/merged_manifest/fullDebug/processFullDebugMainManifest/AndroidManifest.xml"
-          test -f "$FULL_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$FULL_MERGED"
-          test -f "$PURE_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$PURE_MERGED"
           test -f "$FULL_DEBUG_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github.debug"' "$FULL_DEBUG_MERGED"
 
-      - name: Build & verify Play Pure R8 AAB
+          python3 scripts/verify-artifacts.py \
+            --variant full \
+            --mode ci-preview \
+            --artifact androidApp/build/outputs/apk/full/release/androidApp-full-arm64-v8a-release.apk \
+            --artifact androidApp/build/outputs/apk/full/release/androidApp-full-armeabi-v7a-release.apk \
+            --seeds androidApp/build/outputs/mapping/fullRelease/seeds.txt \
+            --manifest androidApp/build/intermediates/merged_manifest/fullRelease/processFullReleaseMainManifest/AndroidManifest.xml
+
+          python3 scripts/verify-artifacts.py \
+            --variant pure \
+            --mode ci-preview \
+            --artifact androidApp/build/outputs/apk/pure/release/androidApp-pure-arm64-v8a-release.apk \
+            --artifact androidApp/build/outputs/apk/pure/release/androidApp-pure-armeabi-v7a-release.apk \
+            --seeds androidApp/build/outputs/mapping/pureRelease/seeds.txt \
+            --manifest androidApp/build/intermediates/merged_manifest/pureRelease/processPureReleaseMainManifest/AndroidManifest.xml
+
+      - name: Build & verify Play Pure R8 AAB (CI preview)
         run: |
           ./gradlew --no-daemon \
             :androidApp:bundlePlayRelease \
             -Puvu.playBundle=true \
             -Puvu.allowDebugReleaseSigning=true
 
-          MERGED="androidApp/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
-          test -f "$MERGED"
-          grep -q 'package="io.github.beingnoability.uvuplayer"' "$MERGED"
-          grep -q 'android.intent.category.LEANBACK_LAUNCHER' "$MERGED"
-          ! grep -q 'READ_MEDIA_VIDEO' "$MERGED"
-          ! grep -q 'READ_MEDIA_IMAGES' "$MERGED"
-
-          PLAY_SEEDS="androidApp/build/outputs/mapping/playRelease/seeds.txt"
-          test -f "$PLAY_SEEDS"
-          ! grep -q "DanmakuPlayerExtension" "$PLAY_SEEDS"
-          ! grep -q "CommentPlayerExtension" "$PLAY_SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge" "$PLAY_SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge" "$PLAY_SEEDS"
-          grep -q "io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge" "$PLAY_SEEDS"
-          grep -q "dev.jdtech.mpv.MPVLib" "$PLAY_SEEDS"
-
-          AAB="androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab"
-          test -f "$AAB"
-          python3 - "$AAB" <<'PY'
-          import sys, zipfile, struct
-          with zipfile.ZipFile(sys.argv[1]) as zf:
-              names = zf.namelist()
-              sos = sorted(n for n in names if n.endswith(".so"))
-              abis = sorted({n.split("/")[2] for n in sos if n.startswith("base/lib/")})
-              assert abis == ["arm64-v8a", "armeabi-v7a"], f"Unexpected ABIs: {abis}"
-              for n in sos:
-                  if "/arm64-v8a/" not in n:
-                      continue
-                  data = zf.read(n)
-                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
-                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
-                  for i in range(e_phnum):
-                      off = e_phoff + i * e_phentsize
-                      if struct.unpack_from("<I", data, off)[0] == 1:
-                          p_align = struct.unpack_from("<Q", data, off + 48)[0]
-                          assert p_align >= 0x4000 and (p_align % 0x4000 == 0), f"Bad align {hex(p_align)} in {n}"
-              assert any(n.startswith("BUNDLE-METADATA/com.android.tools.build.debugsymbols/") for n in names), "Missing native debug symbols"
-          print("OK: Play AAB manifest, ABIs, 16KB alignment & native debug symbols verified!")
-          PY
+          python3 scripts/verify-artifacts.py \
+            --variant play \
+            --mode ci-preview \
+            --artifact androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab \
+            --seeds androidApp/build/outputs/mapping/playRelease/seeds.txt \
+            --manifest androidApp/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml
 
       - name: Upload R8 Release APKs & Play AAB
         uses: actions/upload-artifact@v4

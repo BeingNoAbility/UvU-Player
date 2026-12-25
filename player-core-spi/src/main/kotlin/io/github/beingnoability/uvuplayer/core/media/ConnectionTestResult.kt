@@ -5,14 +5,14 @@ import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallbac
 import io.github.beingnoability.uvuplayer.spi.R
 
 /** 连接连通性诊断结果（供添加/编辑 WebDAV 与 SMB 表单实测并分类提示）。 */
-sealed interface ConnectionTestResult {
-    data object Success : ConnectionTestResult
-    data class TlsUntrusted(val detail: String? = null) : ConnectionTestResult
-    data class AuthFailed(val detail: String? = null) : ConnectionTestResult
-    data class Unreachable(val detail: String? = null) : ConnectionTestResult
+public sealed interface ConnectionTestResult {
+    public data object Success : ConnectionTestResult
+    public data class TlsUntrusted(val detail: String? = null) : ConnectionTestResult
+    public data class AuthFailed(val detail: String? = null) : ConnectionTestResult
+    public data class Unreachable(val detail: String? = null) : ConnectionTestResult
 }
 
-fun ConnectionTestResult.toDisplayMessage(
+public fun ConnectionTestResult.toDisplayMessage(
     context: Context,
     isWebDavHttps: Boolean = false,
 ): String = when (this) {
@@ -48,7 +48,7 @@ fun ConnectionTestResult.toDisplayMessage(
     )
 }
 
-fun ConnectionTestResult.toDisplayMessage(isWebDavHttps: Boolean = false): String = when (this) {
+public fun ConnectionTestResult.toDisplayMessage(isWebDavHttps: Boolean = false): String = when (this) {
     ConnectionTestResult.Success -> "Connection successful"
     is ConnectionTestResult.TlsUntrusted -> if (isWebDavHttps) {
         "Certificate not trusted: if this is a private NAS, enable \"Allow self-signed HTTPS certificates\" above and retry"

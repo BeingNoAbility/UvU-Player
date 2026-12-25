@@ -1,0 +1,73 @@
+name: Reusable Verify Gates
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  fast-gates:
+    name: Arch-Guard, C11 ASan/UBSan, 9-Module Tests, Zero-Warning Lint & Contracts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install python3-jsonschema and clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-jsonschema clang
+
+      - name: Install Android SDK 37, NDK 29 and CMake 3.22.1
+        run: |
+          (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1" >/dev/null
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Gate 1 (fast) & Gate 2 (full)
+        env:
+          UVU_GRADLE_ARGS: "--no-daemon"
+        run: |
+          ./scripts/verify-gates.sh --gate fast
+          ./scripts/verify-gates.sh --gate full
+
+  mutation-tests:
+    name: 64-Mutant Sandboxed 100%-Kill Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Android SDK 37, NDK 29 and CMake 3.22.1
+        run: |
+          (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1" >/dev/null
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Gate 3 (64-mutant sandboxed 100%-Kill)
+        run: ./scripts/verify-gates.sh --gate mutation

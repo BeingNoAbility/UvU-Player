@@ -7,6 +7,8 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
@@ -27,6 +29,15 @@ import java.io.InputStream
 internal object LocalContentSiblingBridge {
 
     internal const val FINGERPRINT_BYTES = 4096
+
+    // AUDIT: 仅做只读前缀匹配解析外部 FileProvider URI 路径，绝不硬编码写入 /sdcard
+    @android.annotation.SuppressLint("SdCardPath")
+    private const val SDCARD_PREFIX = "/sdcard/"
+
+    internal fun stripPrimaryStoragePrefix(normalized: String): String =
+        normalized
+            .removePrefix("/storage/emulated/0/")
+            .removePrefix(SDCARD_PREFIX)
 
     internal data class CandidateVolumePath(
         val volumeId: String, // "primary" 或外置卷 UUID
@@ -54,7 +65,7 @@ internal object LocalContentSiblingBridge {
         rawContentUri: String,
         repositoryProvider: (Context) -> LocalDirectoryRepository = LocalDirectoryRepositoryProvider::get,
     ): BridgedSiblingResult? {
-        val uri = runCatching { Uri.parse(rawContentUri) }.getOrNull() ?: return null
+        val uri = runCatching { rawContentUri.toUri() }.getOrNull() ?: return null
         if (!uri.scheme.equals("content", ignoreCase = true)) return null
         if (ExternalUriSecurityPolicy.isSelfOwnedContentUri(context, uri)) return null
 
@@ -74,7 +85,7 @@ internal object LocalContentSiblingBridge {
         val privatePrefixes = ExternalUriSecurityPolicy.collectPrivateDirPrefixes(context)
 
         // 1. 优先桥接至 UvU 已持久化授权的 SAF Tree（Android 11–16 & Play 纯净版均可用）
-        val persistedDirs = runCatching { repositoryProvider(context.applicationContext).loadAll() }
+        val persistedDirs = runSuspendCatching { repositoryProvider(context.applicationContext).loadAll() }
             .getOrDefault(emptyList())
         for (cand in candidates) {
             if (ExternalUriSecurityPolicy.isForbiddenPrivatePath(cand.absolutePath, pkg, privatePrefixes)) continue
@@ -154,9 +165,9 @@ internal object LocalContentSiblingBridge {
             val rel = decoded.substring(emulatedIdx + "/storage/emulated/0/".length).trim('/')
             buildSafeCandidate("primary", rel, "$cleanPrimaryRoot/$rel")?.let { results += it }
         }
-        val sdcardIdx = lower.indexOf("/sdcard/")
+        val sdcardIdx = lower.indexOf(SDCARD_PREFIX)
         if (sdcardIdx >= 0) {
-            val rel = decoded.substring(sdcardIdx + "/sdcard/".length).trim('/')
+            val rel = decoded.substring(sdcardIdx + SDCARD_PREFIX.length).trim('/')
             buildSafeCandidate("primary", rel, "$cleanPrimaryRoot/$rel")?.let { results += it }
         }
         val storageMatch = EXTERNAL_VOLUME_PATH_REGEX.find(decoded)
@@ -213,7 +224,7 @@ internal object LocalContentSiblingBridge {
     ): BridgedSiblingResult.SafTree? {
         for (dir in persistedDirs) {
             if (!dir.uri.startsWith("content://", ignoreCase = true)) continue
-            val treeUri = runCatching { Uri.parse(dir.uri) }.getOrNull() ?: continue
+            val treeUri = runCatching { dir.uri.toUri() }.getOrNull() ?: continue
             if (!DocumentsContract.isTreeUri(treeUri)) continue
             val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
             val (targetDocId, parentDocId) = matchCandidateInsideSafTree(treeDocId, candidate) ?: continue

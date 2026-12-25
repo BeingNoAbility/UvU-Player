@@ -1,8 +1,8 @@
 package io.github.beingnoability.uvuplayer.core.player
 
 import android.content.Context
-import android.net.Uri
 import android.view.Surface
+import androidx.core.net.toUri
 import dev.jdtech.mpv.MPVLib
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
@@ -14,8 +14,8 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuNativeLoader
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.platform.isOnAndroidMainThread
 import io.github.beingnoability.uvuplayer.platform.AppLogger
-import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
 import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSession
 import kotlinx.coroutines.CompletableDeferred
@@ -29,9 +29,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -110,7 +107,6 @@ class MpvPlayerEngine internal constructor(
         },
         isConstrainedMemory = { platformInfo.isConstrainedMemoryDevice },
         logger = logger,
-        ioDispatcher = ioDispatcher,
         androidContext = androidContext,
     )
 
@@ -175,8 +171,12 @@ class MpvPlayerEngine internal constructor(
         releaseAsync().await()
     }
 
-    override fun close() = runBlocking {
-        releaseAndAwait()
+    override fun close() {
+        if (isOnAndroidMainThread()) {
+            releaseAsync()
+        } else {
+            runBlocking { releaseAndAwait() }
+        }
     }
 
     override fun attachSurface(surface: Surface) { actor.postAction { onSurfaceAvailable(surface) } }
@@ -412,6 +412,12 @@ class MpvPlayerEngine internal constructor(
         }
     }
 
+    private sealed interface LoopbackFactoryResolution {
+        data class Ready(val factory: () -> MediaByteSource, val hasCreatedSession: Boolean) : LoopbackFactoryResolution
+        data object DirectPassthrough : LoopbackFactoryResolution
+        data object StaleAborted : LoopbackFactoryResolution
+    }
+
     private fun resolvePlayableUrlForMpv(source: PlaybackMediaSource, seq: Long): Pair<String, String?>? {
         if (seq != loadSeq.get() || releaseRequested.get()) return null
         // 本地直接文件路径直接给 libmpv（零回环拷贝，且原生支持同目录有序章节 MKV）
@@ -427,111 +433,135 @@ class MpvPlayerEngine internal constructor(
         } else {
             return null
         }
-        var createdSession: PlaybackByteSession? = null
-        val factory: (() -> MediaByteSource)? = when {
-            source.byteSessionFactory != null -> {
-                val session = source.byteSessionFactory.openSession()
-                val installed = synchronized(bridgeLock) {
-                    if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
-                        activeByteSession = session
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (!installed) {
-                    runCatching { session.abortSession() }
-                    runCatching { session.close() }
-                    return null
-                }
-                createdSession = session
-                val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) {
-                    PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
-                } else {
-                    PrefetchingMediaByteSource.DEFAULT_WINDOW_BYTES
-                }
-                { PrefetchingMediaByteSource(session.openMainByteSource(), prefetchBytes) }
-            }
-            source.url.startsWith("http://", ignoreCase = true) ||
-                source.url.startsWith("https://", ignoreCase = true) -> {
-                val client = PlaybackOkHttpFactory.createPlaybackClient(
-                    initialUrl = source.url,
-                    redirectPolicy = source.redirectPolicy,
-                    allowInsecureTls = source.allowInsecureTls,
-                    headers = source.headers,
-                )
-                val u = source.url
-                val hdrs = source.headers
-                val knownLen = source.fileSizeBytes ?: -1L
-                { HttpRangeByteSource(url = u, headers = hdrs, client = client, knownLength = knownLen) }
-            }
-            !source.contentUri.isNullOrBlank() && androidContext != null -> {
-                val ctx = androidContext
-                val uri = Uri.parse(source.contentUri)
-                val knownLen = source.fileSizeBytes ?: -1L
-                {
-                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) {
-                        ctx.localizedStringOrFallback(R.string.player_err_mpv_open_saf, "Unable to open SAF file")
-                    }
-                    SafParcelFdByteSource(pfd, if (knownLen > 0L) knownLen else pfd.statSize)
-                }
-            }
-            else -> null
-        }
 
-        if (factory == null) return source.url to null
+        val factoryRes = buildMainLoopbackFactory(source, seq)
+        val factory = when (factoryRes) {
+            is LoopbackFactoryResolution.Ready -> factoryRes.factory
+            LoopbackFactoryResolution.DirectPassthrough -> return source.url to null
+            LoopbackFactoryResolution.StaleAborted -> return null
+        }
         val mainExt = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
         val mainEntryId = "main_${loopbackEntrySeq.incrementAndGet()}" + if (mainExt.isNotEmpty()) ".$mainExt" else ".mkv"
         val mainLoopbackUrl = bridge.registerEntry(mainEntryId, sourceFactory = factory)
+        val playlistPath = registerOrderedChaptersPlaylist(bridge, source, mainEntryId, seq)
 
-        // 远程有序章节 / 片段链接 MKV：注册同目录 .mkv 兄弟文件并写入临时 .m3u 交给 --ordered-chapters-files
-        var playlistPath: String? = null
-        val opener = source.siblingByteSourceOpener
-        val cacheDir = androidContext?.cacheDir
-        if (opener != null && cacheDir != null && source.siblingNamesInDir.isNotEmpty()) {
-            val entryIds = mutableListOf(mainEntryId)
-            for (sibName in source.siblingNamesInDir) {
-                if (sibName == source.displayName) continue
-                if (!sibName.endsWith(".mkv", ignoreCase = true) && !sibName.endsWith(".mka", ignoreCase = true)) continue
-                val sibExt = sibName.substringAfterLast('.', "mkv").lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "mkv" }
-                val sibEntryId = "sib_${loopbackEntrySeq.incrementAndGet()}.$sibExt"
-                bridge.registerEntry(sibEntryId) {
-                    opener(sibName) ?: throw java.io.IOException(
-                        androidContext.localizedStringOrFallback(
-                            R.string.player_err_mpv_open_chapter_sibling,
-                            "Unable to open linked chapter file: $sibName",
-                            sibName,
-                        ),
-                    )
-                }
-                entryIds += sibEntryId
-            }
-            if (entryIds.size > 1) {
-                runCatching {
-                    val m3u = bridge.writeOrderedChaptersPlaylist(cacheDir, entryIds)
-                    val kept = synchronized(bridgeLock) {
-                        if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
-                            activePlaylistFile = m3u
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (kept) {
-                        playlistPath = m3u.absolutePath
-                    } else {
-                        runCatching { m3u.delete() }
-                    }
-                }
-            }
-        }
         if (seq != loadSeq.get() || releaseRequested.get()) {
-            if (createdSession != null) {
+            if (factoryRes.hasCreatedSession) {
                 closeDetachedLoopbackAndSession(detachLoopbackAndSessionLocked(expectedSeq = seq))
             }
             return null
         }
         return mainLoopbackUrl to playlistPath
+    }
+
+    private fun buildMainLoopbackFactory(source: PlaybackMediaSource, seq: Long): LoopbackFactoryResolution = when {
+        source.byteSessionFactory != null -> {
+            val session = source.byteSessionFactory.openSession()
+            val installed = synchronized(bridgeLock) {
+                if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
+                    activeByteSession = session
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!installed) {
+                runCatching { session.abortSession() }
+                runCatching { session.close() }
+                LoopbackFactoryResolution.StaleAborted
+            } else {
+                val prefetchBytes = if (platformInfo.isConstrainedMemoryDevice) {
+                    PrefetchingMediaByteSource.CONSTRAINED_WINDOW_BYTES
+                } else {
+                    PrefetchingMediaByteSource.DEFAULT_WINDOW_BYTES
+                }
+                LoopbackFactoryResolution.Ready(
+                    factory = { PrefetchingMediaByteSource(session.openMainByteSource(), prefetchBytes) },
+                    hasCreatedSession = true,
+                )
+            }
+        }
+        source.url.startsWith("http://", ignoreCase = true) ||
+            source.url.startsWith("https://", ignoreCase = true) -> {
+            val client = PlaybackOkHttpFactory.createPlaybackClient(
+                initialUrl = source.url,
+                redirectPolicy = source.redirectPolicy,
+                allowInsecureTls = source.allowInsecureTls,
+                headers = source.headers,
+            )
+            val u = source.url
+            val hdrs = source.headers
+            val knownLen = source.fileSizeBytes ?: -1L
+            LoopbackFactoryResolution.Ready(
+                factory = { HttpRangeByteSource(url = u, headers = hdrs, client = client, knownLength = knownLen) },
+                hasCreatedSession = false,
+            )
+        }
+        !source.contentUri.isNullOrBlank() && androidContext != null -> {
+            val ctx = androidContext
+            val uri = source.contentUri.toUri()
+            val knownLen = source.fileSizeBytes ?: -1L
+            LoopbackFactoryResolution.Ready(
+                factory = {
+                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) {
+                        ctx.localizedStringOrFallback(R.string.player_err_mpv_open_saf, "Unable to open SAF file")
+                    }
+                    SafParcelFdByteSource(pfd, if (knownLen > 0L) knownLen else pfd.statSize)
+                },
+                hasCreatedSession = false,
+            )
+        }
+        else -> LoopbackFactoryResolution.DirectPassthrough
+    }
+
+    private fun registerOrderedChaptersPlaylist(
+        bridge: LoopbackRangeBridge,
+        source: PlaybackMediaSource,
+        mainEntryId: String,
+        seq: Long,
+    ): String? {
+        // 远程有序章节 / 片段链接 MKV：注册同目录 .mkv 兄弟文件并写入临时 .m3u 交给 --ordered-chapters-files
+        val opener = source.siblingByteSourceOpener ?: return null
+        val cacheDir = androidContext?.cacheDir ?: return null
+        if (source.siblingNamesInDir.isEmpty()) return null
+
+        val entryIds = mutableListOf(mainEntryId)
+        for (sibName in source.siblingNamesInDir) {
+            if (sibName == source.displayName) continue
+            if (!sibName.endsWith(".mkv", ignoreCase = true) && !sibName.endsWith(".mka", ignoreCase = true)) continue
+            val sibExt = sibName.substringAfterLast('.', "mkv").lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "mkv" }
+            val sibEntryId = "sib_${loopbackEntrySeq.incrementAndGet()}.$sibExt"
+            bridge.registerEntry(sibEntryId) {
+                opener(sibName) ?: throw java.io.IOException(
+                    androidContext.localizedStringOrFallback(
+                        R.string.player_err_mpv_open_chapter_sibling,
+                        "Unable to open linked chapter file: $sibName",
+                        sibName,
+                    ),
+                )
+            }
+            entryIds += sibEntryId
+        }
+        if (entryIds.size <= 1) return null
+
+        var playlistPath: String? = null
+        runCatching {
+            val m3u = bridge.writeOrderedChaptersPlaylist(cacheDir, entryIds)
+            val kept = synchronized(bridgeLock) {
+                if (seq == loadSeq.get() && !releaseRequested.get() && bridgeOwnerSeq == seq) {
+                    activePlaylistFile = m3u
+                    true
+                } else {
+                    false
+                }
+            }
+            if (kept) {
+                playlistPath = m3u.absolutePath
+            } else {
+                runCatching { m3u.delete() }
+            }
+        }
+        return playlistPath
     }
 
     private fun resolveExternalAudiosForMpv(
@@ -547,7 +577,7 @@ class MpvPlayerEngine internal constructor(
             val targetUrl: String? = when {
                 !audio.contentUri.isNullOrBlank() && androidContext != null -> {
                     val ctx = androidContext
-                    val uri = Uri.parse(audio.contentUri)
+                    val uri = audio.contentUri.toUri()
                     val readable = runCatching {
                         ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } == true
                     }.getOrDefault(false)
@@ -586,7 +616,7 @@ class MpvPlayerEngine internal constructor(
                 }
                 else -> {
                     val path = if (audio.uriOrPath.startsWith("file://", ignoreCase = true)) {
-                        runCatching { Uri.parse(audio.uriOrPath).path }.getOrNull()
+                        runCatching { audio.uriOrPath.toUri().path }.getOrNull()
                     } else {
                         audio.uriOrPath
                     }
@@ -737,153 +767,4 @@ class MpvPlayerEngine internal constructor(
             logger?.log(levelStr, prefix, text)
         }
     }
-}
-
-private data class MpvLoadGateState(
-    val generation: Long = 0L,
-    val terminalStatus: PlaybackStatus? = null,
-)
-
-internal fun resolveMpvEndFileError(
-    recentLoadError: String?,
-    awaitingFileLoad: Boolean,
-    replacingFile: Boolean,
-    released: Boolean,
-    context: Context? = null,
-): String? {
-    val cleanedError = recentLoadError?.trim()?.takeIf { it.isNotEmpty() }
-    if (cleanedError != null && !replacingFile) return cleanedError
-    if (awaitingFileLoad && !replacingFile && !released) {
-        return context?.localizedStringOrFallback(
-            R.string.player_err_mpv_code_open_failed,
-            "Failed to open media",
-        ) ?: "Failed to open media"
-    }
-    return null
-}
-
-/** 无锁终态门：先写可见状态再发布终态信号（happens-before），迟到 FILE_LOADED 不得覆盖已发布的 ERROR。 */
-internal class MpvLoadReadyGate {
-    private val state = MutableStateFlow(MpvLoadGateState())
-
-    fun onLoadStarted() {
-        state.update { MpvLoadGateState(generation = it.generation + 1L) }
-    }
-
-    fun publishError(action: () -> Unit = {}): Long {
-        action()
-        return state.updateAndGet { it.copy(terminalStatus = PlaybackStatus.ERROR) }.generation
-    }
-
-    fun tryPublishReady(action: () -> Unit = {}): Boolean {
-        while (true) {
-            val current = state.value
-            if (current.terminalStatus == PlaybackStatus.ERROR) return false
-            action()
-            if (state.compareAndSet(current, current.copy(terminalStatus = PlaybackStatus.READY))) {
-                return true
-            }
-        }
-    }
-
-    fun shouldPublishTerminalEvent(): Boolean = state.value.terminalStatus != PlaybackStatus.ERROR
-
-    suspend fun awaitCurrentTerminal(): PlaybackStatus {
-        val current = state.value
-        val targetGeneration = if (current.generation > 0L) {
-            current.generation
-        } else {
-            state.first { it.generation > 0L }.generation
-        }
-        return state.first {
-            it.generation == targetGeneration && it.terminalStatus != null
-        }.terminalStatus!!
-    }
-}
-
-internal fun resolveUpdatedHdrInfo(
-    gamma: String?,
-    primaries: String?,
-    maxCll: Double,
-    existing: HdrInfo?,
-    colormatrix: String? = null,
-    dolbyVisionProfile: Int? = null,
-): HdrInfo? {
-    val effColormatrix = colormatrix?.takeIf { it.isNotBlank() } ?: existing?.colormatrix
-    val effDvProfile = dolbyVisionProfile ?: existing?.dolbyVisionProfile
-    val isDv = effColormatrix.equals("dolbyvision", ignoreCase = true) || effDvProfile != null
-    val isHdr = gamma == "pq" || gamma == "hlg" || isDv
-    return when {
-        isHdr -> HdrInfo(
-            isHDR = true,
-            gamma = gamma?.takeIf { it.isNotBlank() } ?: existing?.gamma,
-            primaries = primaries?.takeIf { it.isNotBlank() } ?: existing?.primaries,
-            maxCll = if (maxCll > 0.0) maxCll else (existing?.maxCll ?: 0.0),
-            colormatrix = effColormatrix,
-            dolbyVisionProfile = effDvProfile,
-        )
-        !gamma.isNullOrBlank() -> null
-        else -> existing
-    }
-}
-
-internal class MpvNativeFileReplaceTracker {
-    private var activeNativeFiles: Int = 0
-    private var pendingReplacedEndFiles: Int = 0
-    private var abortingOldSource: Boolean = false
-
-    val isReplacingActive: Boolean
-        get() = pendingReplacedEndFiles > 0 || abortingOldSource
-
-    fun onBeginSourceSwitch() {
-        if (activeNativeFiles > 0) abortingOldSource = true
-    }
-
-    fun onNativeLoadDispatched(): Boolean {
-        val replacing = activeNativeFiles > 0
-        pendingReplacedEndFiles = if (replacing) activeNativeFiles else 0
-        abortingOldSource = false
-        activeNativeFiles += 1
-        return replacing
-    }
-
-    fun onFileLoaded() {
-        pendingReplacedEndFiles = 0
-        abortingOldSource = false
-        activeNativeFiles = 1
-    }
-
-    fun onEndFile(): Boolean {
-        activeNativeFiles = (activeNativeFiles - 1).coerceAtLeast(0)
-        return when {
-            pendingReplacedEndFiles > 0 -> {
-                pendingReplacedEndFiles--
-                true
-            }
-            abortingOldSource -> {
-                abortingOldSource = false
-                true
-            }
-            else -> false
-        }
-    }
-}
-
-internal fun extractMpvLoadLogError(
-    prefix: String,
-    level: Int,
-    errorThresholdLevel: Int,
-    text: String,
-    awaitingFileLoad: Boolean,
-    replacingFile: Boolean,
-): String? {
-    if (!awaitingFileLoad || replacingFile || level > errorThresholdLevel) return null
-    val trimmed = text.trim()
-    if (trimmed.isEmpty() ||
-        trimmed.contains("property unavailable") ||
-        trimmed.contains("property not found")
-    ) {
-        return null
-    }
-    return if (prefix.isNotBlank()) "$prefix: $trimmed" else trimmed
 }

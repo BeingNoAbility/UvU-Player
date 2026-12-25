@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.scale
 import io.github.beingnoability.uvuplayer.util.Crypto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +91,7 @@ class PlaybackThumbnailStore(
         return try {
             val toEncode = if (bitmap.width > MAX_PERSIST_WIDTH_PX) {
                 val dstH = ((bitmap.height.toLong() * MAX_PERSIST_WIDTH_PX) / bitmap.width).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(bitmap, MAX_PERSIST_WIDTH_PX, dstH, true).also {
+                bitmap.scale(MAX_PERSIST_WIDTH_PX, dstH).also {
                     if (it !== bitmap) scaled = it
                 }
             } else {

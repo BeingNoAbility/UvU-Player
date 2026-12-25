@@ -50,6 +50,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -377,6 +378,51 @@ class DualEngineMultiSubtitleAndRaceTest {
             assertTrue("Async sibling load must NEVER hijack user-selected subtitle", engine.addedSubtitles.isEmpty())
         } finally {
             rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SubtitleEngine resetForNewMedia increments mediaGeneration and rejects stale external subtitle registration`() {
+        val cacheDir = Files.createTempDirectory("uvu_sub_gen_test").toFile()
+        try {
+            SubtitleEngine(
+                context = fakeContext(cacheDir),
+                isConstrainedMemory = false,
+            ).use { subtitleEngine ->
+                val gen0 = subtitleEngine.currentMediaGeneration()
+                subtitleEngine.resetForNewMedia()
+                val gen1 = subtitleEngine.currentMediaGeneration()
+                assertTrue("resetForNewMedia must strictly increment mediaGeneration", gen1 > gen0)
+
+                val staleTrackId = subtitleEngine.addExternalSubtitle(
+                    source = ExternalSubtitleSource(displayName = "stale.ass", localPath = "/tmp/stale.ass"),
+                    selectImmediately = false,
+                    expectedMediaGeneration = gen0,
+                )
+                assertNull("Stale mediaGeneration registration must be rejected", staleTrackId)
+                assertTrue(
+                    "Rejected stale subtitle must not be added to external tracks",
+                    subtitleEngine.externalTrackInfos().isEmpty(),
+                )
+
+                val currentTrackId = subtitleEngine.addExternalSubtitle(
+                    source = ExternalSubtitleSource(displayName = "current.ass", localPath = "/tmp/current.ass"),
+                    selectImmediately = false,
+                    expectedMediaGeneration = gen1,
+                )
+                assertNotNull("Current mediaGeneration registration must succeed", currentTrackId)
+                assertEquals(1, subtitleEngine.externalTrackInfos().size)
+
+                subtitleEngine.resetForNewMedia()
+                val gen2 = subtitleEngine.currentMediaGeneration()
+                assertTrue("Subsequent resetForNewMedia must increment mediaGeneration", gen2 > gen1)
+                assertTrue(
+                    "resetForNewMedia must clear registered external tracks",
+                    subtitleEngine.externalTrackInfos().isEmpty(),
+                )
+            }
+        } finally {
+            cacheDir.deleteRecursively()
         }
     }
 }

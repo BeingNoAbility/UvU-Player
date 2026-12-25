@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.backup
 
 import android.content.Context
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.AppLanguage
 import io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
@@ -683,7 +684,7 @@ class UvuBackupManager(
                 allowInsecureTls = item.allowInsecureTls,
                 customHeaders = if (effectiveRestoreSecrets) item.customHeaders else (existing?.customHeaders ?: emptyMap()),
             )
-            val saved = runCatching {
+            val saved = runSuspendCatching {
                 if (existing != null) {
                     webDavRepository.update(merged, allowCleartext = true)
                 } else {
@@ -719,7 +720,7 @@ class UvuBackupManager(
                 domain = item.domain,
                 requireEncryption = item.requireEncryption,
             )
-            val saved = runCatching {
+            val saved = runSuspendCatching {
                 if (existing != null) smbRepository.update(merged) else smbRepository.add(merged)
                 true
             }.getOrDefault(false)
@@ -734,7 +735,7 @@ class UvuBackupManager(
         // Merge pinned folders (preserve original createdAt timestamp)
         var restoredPins = 0
         payload.pinnedFolders.forEach { pin ->
-            runCatching {
+            runSuspendCatching {
                 pinnedFolderRepository.pin(
                     providerId = pin.providerId,
                     sourceId = pin.sourceId,
@@ -770,7 +771,7 @@ class UvuBackupManager(
             0
         } else {
             val doBatch: suspend () -> Int = {
-                runCatching {
+                runSuspendCatching {
                     playbackRecordRepository.upsertAll(recordsToUpsert)
                     recordsToUpsert.size
                 }.getOrDefault(0)

@@ -31,6 +31,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 
+internal data class SmbSearchOptions(
+    val maxDepth: Int,
+    val maxResults: Int = 500,
+    val timeoutMs: Long = 30_000L,
+    val connectionId: String = "",
+    val onProgress: ((searched: Int, found: Int) -> Unit)? = null,
+    val onResultFound: ((WebDavSearchResult) -> Unit)? = null,
+    val onStopRequested: (() -> Boolean)? = null,
+)
+
 internal interface SmbAbortable {
     fun abort()
 }
@@ -108,21 +118,16 @@ internal class AndroidSmbClient(
     fun searchRecursive(
         startPath: String,
         keyword: String,
-        maxDepth: Int,
-        maxResults: Int = 500,
-        timeoutMs: Long = 30_000L,
-        connectionId: String = connection.id,
-        onProgress: ((searched: Int, found: Int) -> Unit)? = null,
-        onResultFound: ((WebDavSearchResult) -> Unit)? = null,
-        onStopRequested: (() -> Boolean)? = null,
+        options: SmbSearchOptions,
     ): List<WebDavSearchResult> {
         val kw = keyword.trim().lowercase()
-        if (kw.isEmpty() || maxResults <= 0) return emptyList()
+        if (kw.isEmpty() || options.maxResults <= 0) return emptyList()
 
-        val effectiveDepth = maxDepth.coerceIn(0, 5)
+        val effectiveDepth = options.maxDepth.coerceIn(0, 5)
+        val effectiveConnectionId = options.connectionId.ifEmpty { connection.id }
         val normalizedStart = normalizePath(startPath)
         val startPrefixSlash = normalizedStart.replace('\\', '/')
-        val deadlineMs = if (timeoutMs > 0L) System.currentTimeMillis() + timeoutMs else Long.MAX_VALUE
+        val deadlineMs = if (options.timeoutMs > 0L) System.currentTimeMillis() + options.timeoutMs else Long.MAX_VALUE
 
         return withShare { share ->
             val results = mutableListOf<WebDavSearchResult>()
@@ -134,9 +139,9 @@ internal class AndroidSmbClient(
 
             fun shouldStop(): Boolean =
                 aborted ||
-                    onStopRequested?.invoke() == true ||
+                    options.onStopRequested?.invoke() == true ||
                     System.currentTimeMillis() >= deadlineMs ||
-                    results.size >= maxResults
+                    results.size >= options.maxResults
 
             while (queue.isNotEmpty() && !shouldStop()) {
                 val (currentDir, depth) = queue.removeFirst()
@@ -149,7 +154,7 @@ internal class AndroidSmbClient(
                     }
                     continue
                 }
-                if (aborted || onStopRequested?.invoke() == true) break
+                if (aborted || options.onStopRequested?.invoke() == true) break
                 searched += entries.size
 
                 for (entry in entries) {
@@ -161,11 +166,11 @@ internal class AndroidSmbClient(
                             file = entry,
                             fullPath = entry.path,
                             relativePath = if (entry.isDirectory && rel.isNotEmpty()) "$rel/" else rel,
-                            connectionId = connectionId,
+                            connectionId = effectiveConnectionId,
                         )
                         results.add(found)
-                        onResultFound?.invoke(found)
-                        onProgress?.invoke(searched, results.size)
+                        options.onResultFound?.invoke(found)
+                        options.onProgress?.invoke(searched, results.size)
                     }
                     if (entry.isDirectory && depth < effectiveDepth && !shouldStop()) {
                         val childNorm = normalizePath(entry.path)
@@ -174,7 +179,7 @@ internal class AndroidSmbClient(
                         }
                     }
                 }
-                onProgress?.invoke(searched, results.size)
+                options.onProgress?.invoke(searched, results.size)
             }
             results
         }
@@ -552,8 +557,9 @@ internal class ShutdownAwareSocketFactory(
     internal fun activeSocketCountForTest(): Int = activeSockets.size
 
     private fun trackSocket(raw: Socket): ShutdownOnCloseSocket {
-        lateinit var wrapped: ShutdownOnCloseSocket
-        wrapped = ShutdownOnCloseSocket(raw) { activeSockets.remove(wrapped) }
+        val holder = arrayOfNulls<ShutdownOnCloseSocket>(1)
+        val wrapped = ShutdownOnCloseSocket(raw) { holder[0]?.let(activeSockets::remove) }
+        holder[0] = wrapped
         activeSockets.add(wrapped)
         if (aborted) {
             runCatching { wrapped.close() }

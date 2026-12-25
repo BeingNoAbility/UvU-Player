@@ -128,6 +128,25 @@ class ExternalInteropSecurityAndRoutingTest {
         // Enforces 32-header cap
         val many = (1..40).associate { "X-Header-$it" to "v$it" }
         assertEquals(ExternalHeaderSanitizer.MAX_HEADERS, ExternalHeaderSanitizer.sanitize(many).size)
+
+        // Enforces 8 KiB total encoded byte budget even when header count is well below MAX_HEADERS
+        val largeByteHeaders = (1..5).associate { "X-Pad-$it" to "a".repeat(2_200) }
+        val bounded = ExternalHeaderSanitizer.sanitize(largeByteHeaders)
+        val totalEncodedBytes = bounded.entries.sumOf { (k, v) ->
+            k.toByteArray(Charsets.UTF_8).size + v.toByteArray(Charsets.UTF_8).size
+        }
+        assertTrue("Expected total bytes <= MAX_TOTAL_BYTES, got $totalEncodedBytes", totalEncodedBytes <= ExternalHeaderSanitizer.MAX_TOTAL_BYTES)
+        assertEquals(3, bounded.size)
+    }
+
+    @Test
+    fun `DirectNetworkUriParser rejects control characters and forbidden schemes`() {
+        assertNull(DirectNetworkUriParser.parse("https://example.com/a\r\nb.mkv"))
+        assertNull(DirectNetworkUriParser.parse("https://example.com/a\u0000b.mkv"))
+        assertNull(DirectNetworkUriParser.parse("file:///etc/passwd"))
+        assertNull(DirectNetworkUriParser.parse("file://localhost/etc/passwd"))
+        assertNull(DirectNetworkUriParser.parse("ftp://example.com/v.mkv"))
+        assertNull(DirectNetworkUriParser.parse("javascript:alert(1)"))
     }
 
     @Test

@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import io.github.beingnoability.uvuplayer.core.media.AddSourceChoice
 import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.extension.SidecarFile
@@ -106,13 +107,13 @@ class WebDavMediaSourceProvider(
     ): Pair<String, String?>? {
         val e = rawError.lowercase()
         return when {
-            "webdav 凭据" in e || "webdav credential" in e ->
+            PlayerCjkLexicon.containsAnyToken(e, PlayerCjkLexicon.WEBDAV_CREDENTIAL_ERROR_TOKENS) ->
                 str(R.string.player_err_webdav_cred_title, "WebDAV credentials expired") to
                     str(
                         R.string.player_err_webdav_cred_hint,
                         "Return to Media Sources, edit the connection, and re-enter your password",
                     )
-            "webdav 连接不存在" in e || "webdav connection" in e ->
+            PlayerCjkLexicon.containsAnyToken(e, PlayerCjkLexicon.WEBDAV_CONN_MISSING_ERROR_TOKENS) ->
                 str(R.string.player_err_webdav_conn_title, "WebDAV connection unavailable") to
                     str(
                         R.string.player_err_webdav_conn_hint,
@@ -235,14 +236,16 @@ class WebDavMediaSourceProvider(
             webDavUrlsHaveSameOrigin(matchedConn.baseUrl, media.url)
 
         return@withContext io.github.beingnoability.uvuplayer.core.media.HttpRangeMediaWindowStreamer.stream(
-            url = media.url,
-            headers = headers,
-            hintSize = media.fileSizeBytes,
-            offset = offset,
-            maxBytes = maxBytes,
-            allowInsecureTls = allowInsecureTls,
-            redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
-            baseClient = okHttpClientProvider(media.url, allowInsecureTls),
+            request = io.github.beingnoability.uvuplayer.core.media.HttpRangeStreamRequest(
+                url = media.url,
+                headers = headers,
+                hintSize = media.fileSizeBytes,
+                offset = offset,
+                maxBytes = maxBytes,
+                allowInsecureTls = allowInsecureTls,
+                redirectPolicy = HttpRedirectPolicy.FOLLOW_LIMITED,
+                baseClient = okHttpClientProvider(media.url, allowInsecureTls),
+            ),
             onChunk = onChunk,
         )
     }

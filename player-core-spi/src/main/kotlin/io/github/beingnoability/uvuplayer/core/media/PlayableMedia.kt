@@ -5,20 +5,20 @@ import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 /**
  * 单次播放器会话内的有界选集队列。队列只在应用进程内传递，不进入 Intent/SavedState。
  */
-data class PlaybackQueue(
+public data class PlaybackQueue(
     val items: List<PlayableMedia>,
     val currentIndex: Int,
 ) {
     init {
-        require(items.isNotEmpty()) { "播放队列不能为空" }
-        require(currentIndex in items.indices) { "当前播放索引越界" }
+        require(items.isNotEmpty()) { "Playback queue must not be empty" }
+        require(currentIndex in items.indices) { "Current playback index is out of bounds" }
     }
 }
 
 /**
  * 可播放媒体。播放器核心只关注定位、认证头、重定向策略与文件队列，不携带刮削或插件业务字段。
  */
-data class PlayableMedia(
+public data class PlayableMedia(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val title: String,
@@ -37,13 +37,13 @@ data class PlayableMedia(
             "queueSize=${playbackQueue?.items?.size ?: 0})"
 }
 
-fun PlayableMedia.withPlaybackQueue(
+public fun PlayableMedia.withPlaybackQueue(
     orderedMedia: List<PlayableMedia>,
     currentIndex: Int,
     maxItems: Int = 500,
 ): PlayableMedia {
-    require(maxItems > 0) { "播放队列上限必须为正数" }
-    require(currentIndex in orderedMedia.indices) { "当前媒体不在播放队列内" }
+    require(maxItems > 0) { "Playback queue maxItems must be positive" }
+    require(currentIndex in orderedMedia.indices) { "Current media index is out of bounds for playback queue" }
     val windowStart = (currentIndex - maxItems / 2)
         .coerceAtLeast(0)
         .coerceAtMost((orderedMedia.size - maxItems).coerceAtLeast(0))

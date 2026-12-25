@@ -76,7 +76,7 @@ class FolderCoverEngineTest {
     fun `rejects oversized payload and spoofed bytes, caches 404 persistently for 24h, and stores hashed filenames`() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("uvu-cover-test").toFile()
         try {
-            var now = 1_700_000_000_000L
+            val now = 1_700_000_000_000L
             val mem = ConcurrentHashMap<String, String>()
             val calls = AtomicInteger(0)
             val engine = FolderCoverEngine<String>(

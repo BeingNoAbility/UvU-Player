@@ -54,160 +54,178 @@ internal fun rememberDiscoveredSmbServices(enabled: Boolean = true): State<List<
             context.getSystemService(Context.NSD_SERVICE) as? NsdManager
         }.getOrNull() ?: return@DisposableEffect onDispose { }
 
-        val lock = Any()
-        var disposed = false
-        val discovered = LinkedHashMap<String, DiscoveredSmbService>()
-        val resolveQueue = ArrayDeque<NsdServiceInfo>()
-        var resolvingLegacy = false
-        val api34Callbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
-        // 使用永不关闭的 MainExecutor 包装：Android 14+ NsdManager 在 unregisterServiceInfoCallback 后
-        // 仍会在 ConnectivityThread 异步投递 onServiceInfoCallbackUnregistered，绝不可使用会被 shutdown 的线程池否则触发 RejectedExecutionException
-        val mainExecutor = ContextCompat.getMainExecutor(context)
-        val safeCallbackExecutor = Executor { runnable ->
-            runCatching {
-                mainExecutor.execute {
-                    val stillActive = synchronized(lock) { !disposed }
-                    if (stillActive) runCatching(runnable::run)
-                }
-            }
-        }
-
-        fun publishLocked() {
-            val snapshot = discovered.values.sortedBy { it.serviceName.lowercase() }
+        val session = SmbNsdDiscoverySession(context, nsdManager) { snapshot ->
             servicesState.value = snapshot
         }
+        session.start()
+        onDispose { session.stop() }
+    }
 
-        fun recordResolved(serviceName: String, host: String?, port: Int) {
-            val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() } ?: return
-            val validPort = port.takeIf { it in 1..65535 } ?: 445
-            synchronized(lock) {
-                if (disposed) return
-                val key = serviceName.lowercase()
-                discovered[key] = DiscoveredSmbService(
-                    serviceName = serviceName,
-                    host = cleanHost,
-                    port = validPort,
-                )
-                publishLocked()
-            }
-        }
+    return servicesState
+}
 
-        fun drainLegacyResolveQueueLocked() {
-            if (disposed || resolvingLegacy) return
-            val next = resolveQueue.removeFirstOrNull() ?: return
-            resolvingLegacy = true
-            @Suppress("DEPRECATION")
-            val resolveListener = object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    synchronized(lock) {
-                        resolvingLegacy = false
-                        drainLegacyResolveQueueLocked()
-                    }
-                }
+private class SmbNsdDiscoverySession(
+    context: Context,
+    private val nsdManager: NsdManager,
+    private val onServicesUpdated: (List<DiscoveredSmbService>) -> Unit,
+) {
+    private val lock = Any()
+    private var disposed = false
+    private var started = false
+    private val discovered = LinkedHashMap<String, DiscoveredSmbService>()
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolvingLegacy = false
+    private val api34Callbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
 
-                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                    val hostAddr = serviceInfo.host?.let { selectPreferredSmbHostAddress(listOf(it)) }
-                    recordResolved(serviceInfo.serviceName.orEmpty(), hostAddr, serviceInfo.port)
-                    synchronized(lock) {
-                        resolvingLegacy = false
-                        drainLegacyResolveQueueLocked()
-                    }
-                }
-            }
-            val started = runCatching {
-                @Suppress("DEPRECATION")
-                nsdManager.resolveService(next, resolveListener)
-            }.isSuccess
-            if (!started) {
-                resolvingLegacy = false
-                drainLegacyResolveQueueLocked()
-            }
-        }
-
-        val discoveryListener = object : NsdManager.DiscoveryListener {
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                runCatching { nsdManager.stopServiceDiscovery(this) }
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                runCatching { nsdManager.stopServiceDiscovery(this) }
-            }
-
-            override fun onDiscoveryStarted(serviceType: String) = Unit
-
-            override fun onDiscoveryStopped(serviceType: String) = Unit
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                val svcName = serviceInfo.serviceName?.takeIf { it.isNotBlank() } ?: return
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val callback = object : NsdManager.ServiceInfoCallback {
-                        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
-
-                        override fun onServiceUpdated(info: NsdServiceInfo) {
-                            val host = selectPreferredSmbHostAddress(info.hostAddresses)
-                            recordResolved(info.serviceName.orEmpty().ifBlank { svcName }, host, info.port)
-                        }
-
-                        override fun onServiceLost() {
-                            synchronized(lock) {
-                                if (!disposed && discovered.remove(svcName.lowercase()) != null) {
-                                    publishLocked()
-                                }
-                            }
-                        }
-
-                        override fun onServiceInfoCallbackUnregistered() = Unit
-                    }
-                    synchronized(lock) {
-                        if (disposed) return
-                        api34Callbacks += callback
-                    }
-                    runCatching {
-                        nsdManager.registerServiceInfoCallback(serviceInfo, safeCallbackExecutor, callback)
-                    }
-                } else {
-                    synchronized(lock) {
-                        if (disposed) return
-                        if (resolveQueue.none { it.serviceName == svcName }) {
-                            resolveQueue.addLast(serviceInfo)
-                        }
-                        drainLegacyResolveQueueLocked()
-                    }
-                }
-            }
-
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                val svcName = serviceInfo.serviceName ?: return
-                synchronized(lock) {
-                    if (!disposed && discovered.remove(svcName.lowercase()) != null) {
-                        publishLocked()
-                    }
-                }
-            }
-        }
-
-        val started = runCatching {
-            nsdManager.discoverServices(SMB_NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-        }.isSuccess
-
-        onDispose {
-            val callbacksToUnregister = synchronized(lock) {
-                disposed = true
-                resolveQueue.clear()
-                api34Callbacks.toList().also { api34Callbacks.clear() }
-            }
-            if (started) {
-                runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
-            }
-            if (Build.VERSION.SDK_INT >= 34) {
-                callbacksToUnregister.forEach { cb ->
-                    runCatching { nsdManager.unregisterServiceInfoCallback(cb) }
-                }
+    // 使用永不关闭的 MainExecutor 包装：Android 14+ NsdManager 在 unregisterServiceInfoCallback 后
+    // 仍会在 ConnectivityThread 异步投递 onServiceInfoCallbackUnregistered，绝不可使用会被 shutdown 的线程池否则触发 RejectedExecutionException
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
+    private val safeCallbackExecutor = Executor { runnable ->
+        runCatching {
+            mainExecutor.execute {
+                val stillActive = synchronized(lock) { !disposed }
+                if (stillActive) runCatching(runnable::run)
             }
         }
     }
 
-    return servicesState
+    private val discoveryListener = object : NsdManager.DiscoveryListener {
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+            runCatching { nsdManager.stopServiceDiscovery(this) }
+        }
+
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+            runCatching { nsdManager.stopServiceDiscovery(this) }
+        }
+
+        override fun onDiscoveryStarted(serviceType: String) = Unit
+
+        override fun onDiscoveryStopped(serviceType: String) = Unit
+
+        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+            val svcName = serviceInfo.serviceName?.takeIf { it.isNotBlank() } ?: return
+            if (Build.VERSION.SDK_INT >= 34) {
+                registerApi34Callback(serviceInfo, svcName)
+            } else {
+                synchronized(lock) {
+                    if (disposed) return
+                    if (resolveQueue.none { it.serviceName == svcName }) {
+                        resolveQueue.addLast(serviceInfo)
+                    }
+                    drainLegacyResolveQueueLocked()
+                }
+            }
+        }
+
+        override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+            val svcName = serviceInfo.serviceName ?: return
+            removeService(svcName)
+        }
+    }
+
+    fun start() {
+        started = runCatching {
+            nsdManager.discoverServices(SMB_NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        }.isSuccess
+    }
+
+    fun stop() {
+        val callbacksToUnregister = synchronized(lock) {
+            disposed = true
+            resolveQueue.clear()
+            api34Callbacks.toList().also { api34Callbacks.clear() }
+        }
+        if (started) {
+            runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            callbacksToUnregister.forEach { cb ->
+                runCatching { nsdManager.unregisterServiceInfoCallback(cb) }
+            }
+        }
+    }
+
+    private fun publishLocked() {
+        onServicesUpdated(discovered.values.sortedBy { it.serviceName.lowercase() })
+    }
+
+    private fun recordResolved(serviceName: String, host: String?, port: Int) {
+        val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val validPort = port.takeIf { it in 1..65535 } ?: 445
+        synchronized(lock) {
+            if (disposed) return
+            val key = serviceName.lowercase()
+            discovered[key] = DiscoveredSmbService(
+                serviceName = serviceName,
+                host = cleanHost,
+                port = validPort,
+            )
+            publishLocked()
+        }
+    }
+
+    private fun removeService(serviceName: String) {
+        synchronized(lock) {
+            if (!disposed && discovered.remove(serviceName.lowercase()) != null) {
+                publishLocked()
+            }
+        }
+    }
+
+    private fun registerApi34Callback(serviceInfo: NsdServiceInfo, svcName: String) {
+        if (Build.VERSION.SDK_INT < 34) return
+        val callback = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+
+            override fun onServiceUpdated(info: NsdServiceInfo) {
+                val host = selectPreferredSmbHostAddress(info.hostAddresses)
+                recordResolved(info.serviceName.orEmpty().ifBlank { svcName }, host, info.port)
+            }
+
+            override fun onServiceLost() = removeService(svcName)
+
+            override fun onServiceInfoCallbackUnregistered() = Unit
+        }
+        synchronized(lock) {
+            if (disposed) return
+            api34Callbacks += callback
+        }
+        runCatching {
+            nsdManager.registerServiceInfoCallback(serviceInfo, safeCallbackExecutor, callback)
+        }
+    }
+
+    private fun drainLegacyResolveQueueLocked() {
+        if (disposed || resolvingLegacy) return
+        val next = resolveQueue.removeFirstOrNull() ?: return
+        resolvingLegacy = true
+        @Suppress("DEPRECATION")
+        val resolveListener = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                synchronized(lock) {
+                    resolvingLegacy = false
+                    drainLegacyResolveQueueLocked()
+                }
+            }
+
+            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                val hostAddr = serviceInfo.host?.let { selectPreferredSmbHostAddress(listOf(it)) }
+                recordResolved(serviceInfo.serviceName.orEmpty(), hostAddr, serviceInfo.port)
+                synchronized(lock) {
+                    resolvingLegacy = false
+                    drainLegacyResolveQueueLocked()
+                }
+            }
+        }
+        val startedResolve = runCatching {
+            @Suppress("DEPRECATION")
+            nsdManager.resolveService(next, resolveListener)
+        }.isSuccess
+        if (!startedResolve) {
+            resolvingLegacy = false
+            drainLegacyResolveQueueLocked()
+        }
+    }
 }
 
 private const val SMB_NSD_SERVICE_TYPE = "_smb._tcp."

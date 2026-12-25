@@ -52,13 +52,15 @@ class SmbSource(
                 smb.searchRecursive(
                     startPath = startPath,
                     keyword = keyword,
-                    maxDepth = depthLimit,
-                    maxResults = maxResults,
-                    timeoutMs = timeoutMs,
-                    connectionId = connection.id,
-                    onProgress = onProgress,
-                    onResultFound = onResultFound,
-                    onStopRequested = onStopRequested,
+                    options = SmbSearchOptions(
+                        maxDepth = depthLimit,
+                        maxResults = maxResults,
+                        timeoutMs = timeoutMs,
+                        connectionId = connection.id,
+                        onProgress = onProgress,
+                        onResultFound = onResultFound,
+                        onStopRequested = onStopRequested,
+                    ),
                 )
             } finally {
                 cancelHandle?.dispose()

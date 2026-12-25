@@ -126,7 +126,7 @@ class ExternalDanmakuAttachmentTest {
                     override suspend fun putString(key: String, value: String) {}
                     override suspend fun remove(key: String) {}
                 }
-                override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
+                override val cacheDir: File = File(System.getProperty("java.io.tmpdir") ?: ".")
                 override val sharedProxyUrlFlow: StateFlow<String> = MutableStateFlow("")
                 override fun httpClient(
                     insecureOriginUrls: Set<String>,

@@ -118,118 +118,7 @@ fun StorageSectionSlot(
     }
 
     suspend fun recompute(): List<StorageBucketUiEntry> {
-        val built = withContext(Dispatchers.IO) {
-            val extBuckets = PlayerExtensionHost.allStorageCacheBuckets(context)
-            buildList {
-                add(
-                    StorageBucketUiEntry(
-                        id = "temp_files",
-                        title = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_temp_title,
-                            "Playback temp cache",
-                        ),
-                        subtitle = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_temp_subtitle,
-                            "Temporary buffers, subtitles, and frame captures",
-                        ),
-                        sizeBytes = sizeOfTempFiles(context),
-                        includeInClearAll = true,
-                        requiresConfirm = false,
-                        clearAction = { withContext(Dispatchers.IO) { clearTempFiles(context) } },
-                    ),
-                )
-                add(
-                    StorageBucketUiEntry(
-                        id = "diagnostic_logs",
-                        title = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_logs_title,
-                            "Diagnostic log files",
-                        ),
-                        subtitle = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_logs_subtitle,
-                            "Local troubleshooting logs",
-                        ),
-                        sizeBytes = logger.logsSize(),
-                        includeInClearAll = true,
-                        requiresConfirm = false,
-                        clearAction = { withContext(Dispatchers.IO) { logger.clearLogs() } },
-                    ),
-                )
-                extBuckets.forEach { extBucket ->
-                    val size = runSuspendCatching { extBucket.computeSizeBytes() }.getOrDefault(0L).coerceAtLeast(0L)
-                    add(
-                        StorageBucketUiEntry(
-                            id = "ext:${extBucket.id}",
-                            title = extBucket.title,
-                            subtitle = extBucket.subtitle,
-                            sizeBytes = size,
-                            includeInClearAll = extBucket.includeInClearAll,
-                            requiresConfirm = extBucket.requiresConfirm || !extBucket.includeInClearAll,
-                            clearAction = extBucket.clear,
-                        ),
-                    )
-                }
-                add(
-                    StorageBucketUiEntry(
-                        id = "folder_covers",
-                        title = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_folder_covers_title,
-                            "Folder cover cache",
-                        ),
-                        subtitle = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_folder_covers_subtitle,
-                            "Cached folder thumbnails for grid view",
-                        ),
-                        sizeBytes = FolderCoverRepositoryProvider.get(context).diskCacheBytes(),
-                        includeInClearAll = true,
-                        requiresConfirm = false,
-                        clearAction = {
-                            withContext(Dispatchers.IO) {
-                                FolderCoverRepositoryProvider.get(context).clearAllCaches()
-                            }
-                        },
-                    ),
-                )
-                add(
-                    StorageBucketUiEntry(
-                        id = "playback_thumbnails",
-                        title = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_thumbs_title,
-                            "Continue Watching thumbnails",
-                        ),
-                        subtitle = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_thumbs_subtitle,
-                            "History cover frames (recaptured on next playback)",
-                        ),
-                        sizeBytes = PlaybackThumbnailStoreProvider.get(context).totalBytes(),
-                        includeInClearAll = false,
-                        requiresConfirm = true,
-                        clearAction = {
-                            withContext(Dispatchers.IO) {
-                                PlaybackThumbnailStoreProvider.get(context).deleteAll()
-                            }
-                        },
-                    ),
-                )
-                add(
-                    StorageBucketUiEntry(
-                        id = "subtitle_fonts",
-                        title = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_fonts_title,
-                            "Imported subtitle fonts",
-                        ),
-                        subtitle = context.localizedStringOrFallback(
-                            R.string.ui_storage_bucket_fonts_subtitle,
-                            "Manually imported custom fonts (must re-import if cleared)",
-                        ),
-                        sizeBytes = SystemFonts.fontDir(context).listFiles()?.sumOf { it.length() } ?: 0L,
-                        includeInClearAll = false,
-                        requiresConfirm = true,
-                        clearAction = { withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) } },
-                    ),
-                )
-            }
-        }
+        val built = loadStorageBucketEntries(context, logger)
         entries = built
         totalSize = built.sumOf { it.sizeBytes }
         clearableSize = built.filter { it.includeInClearAll }.sumOf { it.sizeBytes }
@@ -260,166 +149,347 @@ fun StorageSectionSlot(
         }
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(stringResource(R.string.ui_storage_header_title), style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    stringResource(
-                        R.string.ui_storage_header_summary,
-                        formatStorageBytes(clearableSize),
-                        formatStorageBytes(totalSize),
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // TV 端即使 0 B 也保持 enabled = true 防右栏焦点锁死，点击给出轻量提示
-            FilledTonalButton(
-                enabled = isTv || clearableSize > 0L,
-                onClick = {
-                    if (clearableSize <= 0L) {
-                        showMessage?.invoke(
-                            context.localizedStringOrFallback(
-                                R.string.ui_storage_nothing_to_clear,
-                                "No cache available to quick clear",
-                            ),
-                        )
-                    } else {
-                        showClearAllConfirm = true
-                    }
-                },
-                modifier = Modifier
-                    .then(
-                        if (firstActionFocusRequester != null) {
-                            Modifier.focusRequester(firstActionFocusRequester)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .tvFocusHighlight(),
-            ) {
-                Text(stringResource(R.string.ui_storage_clear_all))
-            }
-        }
-
-        UvUAdvancedFoldout(
-            title = stringResource(R.string.ui_storage_manage_by_item),
-            summary = if (entries.isEmpty()) {
-                stringResource(R.string.ui_loading)
-            } else {
-                stringResource(R.string.ui_storage_manage_summary, entries.size)
-            },
-            expanded = detailsExpanded,
-            onToggle = { detailsExpanded = !detailsExpanded },
-        ) {
-            entries.forEachIndexed { idx, entry ->
-                key(entry.id) {
-                    if (idx > 0) UvUSettingDivider()
-                    val rowFocusModifier = if (isTv) {
-                        bucketFocusRequesters[entry.id]?.let { Modifier.focusRequester(it) } ?: Modifier
-                    } else {
-                        Modifier
-                    }
-                    UvUActionRow(
-                        title = entry.title,
-                        subtitle = entry.subtitle,
-                        trailingText = if (entry.sizeBytes > 0L) {
-                            FileFormatUtil.formatSize(entry.sizeBytes)
-                        } else {
-                            stringResource(R.string.ui_storage_empty_badge)
-                        },
-                        enabled = isTv || entry.sizeBytes > 0L,
-                        onClick = {
-                            if (entry.sizeBytes <= 0L) {
-                                showMessage?.invoke(
-                                    context.localizedStringOrFallback(
-                                        R.string.ui_storage_already_empty,
-                                        "${entry.title} is already empty",
-                                        entry.title,
-                                    ),
-                                )
-                            } else if (entry.requiresConfirm) {
-                                pendingConfirmEntry = entry
-                            } else {
-                                scope.launch {
-                                    entry.clearAction()
-                                    recompute()
-                                    showMessage?.invoke(
-                                        context.localizedStringOrFallback(
-                                            R.string.ui_storage_cleared_item,
-                                            "Cleared ${entry.title}",
-                                            entry.title,
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                        modifier = rowFocusModifier,
-                    )
-                }
+    fun refocusClearAllButton() {
+        if (isTv && firstActionFocusRequester != null) {
+            scope.launch {
+                withFrameNanos { }
+                runCatching { firstActionFocusRequester.requestFocus() }
             }
         }
     }
 
+    Column(Modifier.fillMaxWidth()) {
+        StorageSummaryHeaderRow(
+            clearableSize = clearableSize,
+            totalSize = totalSize,
+            isTv = isTv,
+            firstActionFocusRequester = firstActionFocusRequester,
+            onClearAllClick = {
+                if (clearableSize <= 0L) {
+                    showMessage?.invoke(
+                        context.localizedStringOrFallback(R.string.ui_storage_nothing_to_clear, "No cache available to quick clear"),
+                    )
+                } else {
+                    showClearAllConfirm = true
+                }
+            },
+        )
+
+        StorageBucketListFoldout(
+            entries = entries,
+            detailsExpanded = detailsExpanded,
+            isTv = isTv,
+            bucketFocusRequesters = bucketFocusRequesters,
+            onToggleExpanded = { detailsExpanded = !detailsExpanded },
+            onBucketClick = { entry ->
+                handleStorageBucketClick(
+                    entry = entry,
+                    context = context,
+                    scope = scope,
+                    recompute = ::recompute,
+                    onRequestConfirm = { pendingConfirmEntry = it },
+                    showMessage = showMessage,
+                )
+            },
+        )
+    }
+
+    StorageClearDialogs(
+        showClearAllConfirm = showClearAllConfirm,
+        clearAllTitles = clearAllTitles,
+        pendingConfirmEntry = pendingConfirmEntry,
+        onDismissClearAll = {
+            showClearAllConfirm = false
+            refocusClearAllButton()
+        },
+        onConfirmClearAll = {
+            showClearAllConfirm = false
+            scope.launch {
+                entries.filter { it.includeInClearAll }.forEach { bucket ->
+                    runSuspendCatching { bucket.clearAction() }
+                }
+                recompute()
+                showMessage?.invoke(
+                    context.localizedStringOrFallback(R.string.ui_storage_clear_all_done, "Quick clear completed"),
+                )
+                refocusClearAllButton()
+            }
+        },
+        onDismissSingle = { bucketId ->
+            pendingConfirmEntry = null
+            pendingRefocusBucketId = bucketId
+        },
+        onConfirmSingle = { target ->
+            pendingConfirmEntry = null
+            scope.launch {
+                runSuspendCatching { target.clearAction() }
+                recompute()
+                showMessage?.invoke(
+                    context.localizedStringOrFallback(R.string.ui_storage_cleared_item, "Cleared ${target.title}", target.title),
+                )
+                pendingRefocusBucketId = target.id
+            }
+        },
+    )
+}
+
+private fun handleStorageBucketClick(
+    entry: StorageBucketUiEntry,
+    context: Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    recompute: suspend () -> List<StorageBucketUiEntry>,
+    onRequestConfirm: (StorageBucketUiEntry) -> Unit,
+    showMessage: ((String) -> Unit)?,
+) {
+    if (entry.sizeBytes <= 0L) {
+        showMessage?.invoke(
+            context.localizedStringOrFallback(R.string.ui_storage_already_empty, "${entry.title} is already empty", entry.title),
+        )
+    } else if (entry.requiresConfirm) {
+        onRequestConfirm(entry)
+    } else {
+        scope.launch {
+            entry.clearAction()
+            recompute()
+            showMessage?.invoke(
+                context.localizedStringOrFallback(R.string.ui_storage_cleared_item, "Cleared ${entry.title}", entry.title),
+            )
+        }
+    }
+}
+
+private suspend fun loadStorageBucketEntries(
+    context: Context,
+    logger: AppLogger,
+): List<StorageBucketUiEntry> = withContext(Dispatchers.IO) {
+    val extBuckets = PlayerExtensionHost.allStorageCacheBuckets(context)
+    buildList {
+        add(
+            StorageBucketUiEntry(
+                id = "temp_files",
+                title = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_temp_title,
+                    "Playback temp cache",
+                ),
+                subtitle = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_temp_subtitle,
+                    "Temporary buffers, subtitles, and frame captures",
+                ),
+                sizeBytes = sizeOfTempFiles(context),
+                includeInClearAll = true,
+                requiresConfirm = false,
+                clearAction = { withContext(Dispatchers.IO) { clearTempFiles(context) } },
+            ),
+        )
+        add(
+            StorageBucketUiEntry(
+                id = "diagnostic_logs",
+                title = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_logs_title,
+                    "Diagnostic log files",
+                ),
+                subtitle = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_logs_subtitle,
+                    "Local troubleshooting logs",
+                ),
+                sizeBytes = logger.logsSize(),
+                includeInClearAll = true,
+                requiresConfirm = false,
+                clearAction = { withContext(Dispatchers.IO) { logger.clearLogs() } },
+            ),
+        )
+        extBuckets.forEach { extBucket ->
+            val size = runSuspendCatching { extBucket.computeSizeBytes() }.getOrDefault(0L).coerceAtLeast(0L)
+            add(
+                StorageBucketUiEntry(
+                    id = "ext:${extBucket.id}",
+                    title = extBucket.title,
+                    subtitle = extBucket.subtitle,
+                    sizeBytes = size,
+                    includeInClearAll = extBucket.includeInClearAll,
+                    requiresConfirm = extBucket.requiresConfirm || !extBucket.includeInClearAll,
+                    clearAction = extBucket.clear,
+                ),
+            )
+        }
+        add(
+            StorageBucketUiEntry(
+                id = "folder_covers",
+                title = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_folder_covers_title,
+                    "Folder cover cache",
+                ),
+                subtitle = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_folder_covers_subtitle,
+                    "Cached folder thumbnails for grid view",
+                ),
+                sizeBytes = FolderCoverRepositoryProvider.get(context).diskCacheBytes(),
+                includeInClearAll = true,
+                requiresConfirm = false,
+                clearAction = {
+                    withContext(Dispatchers.IO) {
+                        FolderCoverRepositoryProvider.get(context).clearAllCaches()
+                    }
+                },
+            ),
+        )
+        add(
+            StorageBucketUiEntry(
+                id = "playback_thumbnails",
+                title = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_thumbs_title,
+                    "Continue Watching thumbnails",
+                ),
+                subtitle = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_thumbs_subtitle,
+                    "History cover frames (recaptured on next playback)",
+                ),
+                sizeBytes = PlaybackThumbnailStoreProvider.get(context).totalBytes(),
+                includeInClearAll = false,
+                requiresConfirm = true,
+                clearAction = {
+                    withContext(Dispatchers.IO) {
+                        PlaybackThumbnailStoreProvider.get(context).deleteAll()
+                    }
+                },
+            ),
+        )
+        add(
+            StorageBucketUiEntry(
+                id = "subtitle_fonts",
+                title = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_fonts_title,
+                    "Imported subtitle fonts",
+                ),
+                subtitle = context.localizedStringOrFallback(
+                    R.string.ui_storage_bucket_fonts_subtitle,
+                    "Manually imported custom fonts (must re-import if cleared)",
+                ),
+                sizeBytes = SystemFonts.fontDir(context).listFiles()?.sumOf { it.length() } ?: 0L,
+                includeInClearAll = false,
+                requiresConfirm = true,
+                clearAction = { withContext(Dispatchers.IO) { SystemFonts.clearFonts(context) } },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun StorageSummaryHeaderRow(
+    clearableSize: Long,
+    totalSize: Long,
+    isTv: Boolean,
+    firstActionFocusRequester: FocusRequester?,
+    onClearAllClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(stringResource(R.string.ui_storage_header_title), style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                stringResource(
+                    R.string.ui_storage_header_summary,
+                    formatStorageBytes(clearableSize),
+                    formatStorageBytes(totalSize),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // TV 端即使 0 B 也保持 enabled = true 防右栏焦点锁死，点击给出轻量提示
+        FilledTonalButton(
+            enabled = isTv || clearableSize > 0L,
+            onClick = onClearAllClick,
+            modifier = Modifier
+                .then(
+                    if (firstActionFocusRequester != null) {
+                        Modifier.focusRequester(firstActionFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                )
+                .tvFocusHighlight(),
+        ) {
+            Text(stringResource(R.string.ui_storage_clear_all))
+        }
+    }
+}
+
+@Composable
+private fun StorageBucketListFoldout(
+    entries: List<StorageBucketUiEntry>,
+    detailsExpanded: Boolean,
+    isTv: Boolean,
+    bucketFocusRequesters: Map<String, FocusRequester>,
+    onToggleExpanded: () -> Unit,
+    onBucketClick: (StorageBucketUiEntry) -> Unit,
+) {
+    UvUAdvancedFoldout(
+        title = stringResource(R.string.ui_storage_manage_by_item),
+        summary = if (entries.isEmpty()) {
+            stringResource(R.string.ui_loading)
+        } else {
+            stringResource(R.string.ui_storage_manage_summary, entries.size)
+        },
+        expanded = detailsExpanded,
+        onToggle = onToggleExpanded,
+    ) {
+        entries.forEachIndexed { idx, entry ->
+            key(entry.id) {
+                if (idx > 0) UvUSettingDivider()
+                val rowFocusModifier = if (isTv) {
+                    bucketFocusRequesters[entry.id]?.let { Modifier.focusRequester(it) } ?: Modifier
+                } else {
+                    Modifier
+                }
+                UvUActionRow(
+                    title = entry.title,
+                    subtitle = entry.subtitle,
+                    trailingText = if (entry.sizeBytes > 0L) {
+                        FileFormatUtil.formatSize(entry.sizeBytes)
+                    } else {
+                        stringResource(R.string.ui_storage_empty_badge)
+                    },
+                    enabled = isTv || entry.sizeBytes > 0L,
+                    onClick = { onBucketClick(entry) },
+                    modifier = rowFocusModifier,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageClearDialogs(
+    showClearAllConfirm: Boolean,
+    clearAllTitles: List<String>,
+    pendingConfirmEntry: StorageBucketUiEntry?,
+    onDismissClearAll: () -> Unit,
+    onConfirmClearAll: () -> Unit,
+    onDismissSingle: (String) -> Unit,
+    onConfirmSingle: (StorageBucketUiEntry) -> Unit,
+) {
     if (showClearAllConfirm) {
         val joinedTitles = clearAllTitles.joinToString(stringResource(R.string.ui_list_separator))
         AlertDialog(
-            onDismissRequest = {
-                showClearAllConfirm = false
-                if (isTv && firstActionFocusRequester != null) {
-                    scope.launch {
-                        withFrameNanos { }
-                        runCatching { firstActionFocusRequester.requestFocus() }
-                    }
-                }
-            },
+            onDismissRequest = onDismissClearAll,
             title = { Text(stringResource(R.string.ui_storage_clear_all)) },
-            text = {
-                Text(stringResource(R.string.ui_storage_clear_all_body, joinedTitles))
-            },
+            text = { Text(stringResource(R.string.ui_storage_clear_all_body, joinedTitles)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        showClearAllConfirm = false
-                        scope.launch {
-                            entries.filter { it.includeInClearAll }.forEach { bucket ->
-                                runSuspendCatching { bucket.clearAction() }
-                            }
-                            recompute()
-                            showMessage?.invoke(
-                                context.localizedStringOrFallback(
-                                    R.string.ui_storage_clear_all_done,
-                                    "Quick clear completed",
-                                ),
-                            )
-                            if (isTv && firstActionFocusRequester != null) {
-                                withFrameNanos { }
-                                runCatching { firstActionFocusRequester.requestFocus() }
-                            }
-                        }
-                    },
+                    onClick = onConfirmClearAll,
                     modifier = Modifier.tvFocusHighlight(),
                 ) { Text(stringResource(R.string.ui_action_clear_cache)) }
             },
             dismissButton = {
                 TextButton(
-                    onClick = {
-                        showClearAllConfirm = false
-                        if (isTv && firstActionFocusRequester != null) {
-                            scope.launch {
-                                withFrameNanos { }
-                                runCatching { firstActionFocusRequester.requestFocus() }
-                            }
-                        }
-                    },
+                    onClick = onDismissClearAll,
                     modifier = Modifier.tvFocusHighlight(),
                 ) { Text(stringResource(R.string.ui_action_cancel)) }
             },
@@ -428,10 +498,7 @@ fun StorageSectionSlot(
 
     pendingConfirmEntry?.let { target ->
         AlertDialog(
-            onDismissRequest = {
-                pendingConfirmEntry = null
-                pendingRefocusBucketId = target.id
-            },
+            onDismissRequest = { onDismissSingle(target.id) },
             title = { Text(stringResource(R.string.ui_storage_clear_item_title, target.title)) },
             text = {
                 Text(
@@ -445,30 +512,13 @@ fun StorageSectionSlot(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        pendingConfirmEntry = null
-                        scope.launch {
-                            runSuspendCatching { target.clearAction() }
-                            recompute()
-                            showMessage?.invoke(
-                                context.localizedStringOrFallback(
-                                    R.string.ui_storage_cleared_item,
-                                    "Cleared ${target.title}",
-                                    target.title,
-                                ),
-                            )
-                            pendingRefocusBucketId = target.id
-                        }
-                    },
+                    onClick = { onConfirmSingle(target) },
                     modifier = Modifier.tvFocusHighlight(),
                 ) { Text(stringResource(R.string.ui_storage_confirm_clear), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(
-                    onClick = {
-                        pendingConfirmEntry = null
-                        pendingRefocusBucketId = target.id
-                    },
+                    onClick = { onDismissSingle(target.id) },
                     modifier = Modifier.tvFocusHighlight(),
                 ) { Text(stringResource(R.string.ui_action_cancel)) }
             },

@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.comment.android
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.NamespacedStorage
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.security.NamespacedSecretStorage
@@ -253,7 +254,7 @@ internal class CommentSourceRegistry(
             val schema = reg.source.settingsSchema
             if (schema.isEmpty()) continue
             val snap = SourceSettingsPersistence.load(schema, reg.kvStore, reg.secretStore)
-            runCatching { reg.source.onSettingsChanged(snap.values, snap.secrets) }
+            runSuspendCatching { reg.source.onSettingsChanged(snap.values, snap.secrets) }
         }
     }
 
@@ -293,8 +294,8 @@ internal class CommentSourceRegistry(
     }
 
     suspend fun clearAllSourceMemoryCaches() {
-        registeredById.values.forEach { reg ->
-            runCatching { reg.source.clearMemoryCache() }
+        for (reg in registeredById.values) {
+            runSuspendCatching { reg.source.clearMemoryCache() }
         }
     }
 

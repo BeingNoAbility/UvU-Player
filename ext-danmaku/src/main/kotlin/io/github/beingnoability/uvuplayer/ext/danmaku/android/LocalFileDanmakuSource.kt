@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.danmaku.android
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuManualMatchMode
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchContext
@@ -262,16 +263,16 @@ class LocalFileDanmakuSource(
                         if (loc != null && hop < MAX_EXTERNAL_DANMAKU_REDIRECTS) {
                             nextRedirect = runCatching { URI(currentUrl).resolve(loc).toString().substringBefore('#') }.getOrNull()
                         }
-                        runCatching { response.bodyAsChannel().cancel(null) }
+                        runSuspendCatching { response.bodyAsChannel().cancel(null) }
                         return@execute true
                     }
                     if (code !in 200..299) {
-                        runCatching { response.bodyAsChannel().cancel(null) }
+                        runSuspendCatching { response.bodyAsChannel().cancel(null) }
                         return@execute false
                     }
                     val contentLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                     if (contentLen != null && contentLen > MAX_SIDECAR_DANMAKU_BYTES) {
-                        runCatching { response.bodyAsChannel().cancel(null) }
+                        runSuspendCatching { response.bodyAsChannel().cancel(null) }
                         return@execute false
                     }
                     val channel = response.bodyAsChannel()

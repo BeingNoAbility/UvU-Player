@@ -50,7 +50,6 @@ private fun isPropstatSuccess(statusText: String?): Boolean {
  * 仅在状态为 2xx（或省略 <status>）时按“仅覆盖本块实际出现的标签”合并。
  */
 fun parsePropfindResponse(xml: String): List<MediaEntry> {
-    val entries = mutableListOf<MediaEntry>()
     val factory = XmlPullParserFactory.newInstance()
     // 启用 namespace aware，使 getName() 返回不带前缀的 local name，
     // 从而兼容各种前缀写法（D: / d: / 无前缀）
@@ -58,37 +57,162 @@ fun parsePropfindResponse(xml: String): List<MediaEntry> {
     val parser = factory.newPullParser()
     parser.setInput(StringReader(xml))
 
+    val accumulator = PropfindResponseAccumulator()
+    while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+        when (parser.eventType) {
+            XmlPullParser.START_TAG -> accumulator.onStartTag(parser.name)
+            XmlPullParser.TEXT -> accumulator.onText(parser.text)
+            XmlPullParser.END_TAG -> accumulator.onEndTag(parser.name)
+        }
+        parser.next()
+    }
+    return accumulator.entries
+}
+
+private class PropfindResponseAccumulator {
+    val entries = mutableListOf<MediaEntry>()
+
     // ---- 当前 response 块累积状态 ----
-    var currentHref: String? = null
-    var currentDisplayName: String? = null
-    var currentContentLength: Long = 0
-    var currentLastModified: Long = 0
-    var isCollection = false
+    private var currentHref: String? = null
+    private var currentDisplayName: String? = null
+    private var currentContentLength: Long = 0
+    private var currentLastModified: Long = 0
+    private var isCollection = false
 
     // ---- 当前 propstat 块暂存状态 ----
-    var propstatStatus: String? = null
-    var psHasDisplayName = false
-    var psDisplayName: String? = null
-    var psHasContentLength = false
-    var psContentLength = 0L
-    var psHasLastModified = false
-    var psLastModified = 0L
-    var psHasResourcetype = false
-    var psIsCollection = false
+    private var propstatStatus: String? = null
+    private var psHasDisplayName = false
+    private var psDisplayName: String? = null
+    private var psHasContentLength = false
+    private var psContentLength = 0L
+    private var psHasLastModified = false
+    private var psLastModified = 0L
+    private var psHasResourcetype = false
+    private var psIsCollection = false
 
     // ---- 状态标记，用于判断当前处于 XML 树的哪一层 ----
-    var insideResponse = false
-    var insidePropstat = false
-    var insideProp = false
-    var insideResourcetype = false
+    private var insideResponse = false
+    private var insidePropstat = false
+    private var insideProp = false
+    private var insideResourcetype = false
 
     // textBuf 累积 TEXT 事件内容（某些解析器可能分多次发出 TEXT）
-    val textBuf = StringBuilder()
+    private val textBuf = StringBuilder()
 
-    fun collectedText(): String = textBuf.toString()
-    fun resetText() { textBuf.clear() }
+    fun onStartTag(name: String) {
+        when (name) {
+            "response" -> {
+                insideResponse = true
+                insidePropstat = false
+                insideProp = false
+                insideResourcetype = false
+                currentHref = null
+                currentDisplayName = null
+                currentContentLength = 0
+                currentLastModified = 0
+                isCollection = false
+                resetPropstat()
+                textBuf.clear()
+            }
+            "href" -> {
+                if (insideResponse && !insidePropstat && !insideProp) textBuf.clear()
+            }
+            "propstat" -> {
+                if (insideResponse) {
+                    insidePropstat = true
+                    resetPropstat()
+                }
+            }
+            "status" -> {
+                if (insidePropstat && !insideProp) textBuf.clear()
+            }
+            "prop" -> {
+                if (insideResponse) {
+                    if (!insidePropstat) resetPropstat()
+                    insideProp = true
+                }
+            }
+            "displayname", "getcontentlength", "getlastmodified" -> {
+                if (insideProp) textBuf.clear()
+            }
+            "resourcetype" -> {
+                if (insideProp) {
+                    insideResourcetype = true
+                    psHasResourcetype = true
+                    psIsCollection = false
+                }
+            }
+            "collection" -> {
+                if (insideResourcetype) psIsCollection = true
+            }
+        }
+    }
 
-    fun resetPropstat() {
+    fun onText(text: String) {
+        textBuf.append(text)
+    }
+
+    fun onEndTag(name: String) {
+        when (name) {
+            "href" -> {
+                if (insideResponse && !insidePropstat && !insideProp) {
+                    currentHref = textBuf.toString().trim()
+                }
+                textBuf.clear()
+            }
+            "status" -> {
+                if (insidePropstat && !insideProp) {
+                    propstatStatus = textBuf.toString().trim()
+                }
+                textBuf.clear()
+            }
+            "displayname" -> {
+                if (insideProp) {
+                    psHasDisplayName = true
+                    psDisplayName = textBuf.toString().trim()
+                }
+                textBuf.clear()
+            }
+            "getcontentlength" -> {
+                if (insideProp) {
+                    psHasContentLength = true
+                    psContentLength = textBuf.toString().trim().toLongOrNull() ?: 0L
+                }
+                textBuf.clear()
+            }
+            "getlastmodified" -> {
+                if (insideProp) {
+                    psHasLastModified = true
+                    psLastModified = parsePropfindDate(textBuf.toString())
+                }
+                textBuf.clear()
+            }
+            "resourcetype" -> insideResourcetype = false
+            "prop" -> {
+                if (insideProp && !insidePropstat) {
+                    commitPropstat()
+                }
+                insideProp = false
+            }
+            "propstat" -> {
+                if (insidePropstat) {
+                    commitPropstat()
+                    insidePropstat = false
+                    insideProp = false
+                    insideResourcetype = false
+                }
+            }
+            "response" -> {
+                commitResponse()
+                insideResponse = false
+                insidePropstat = false
+                insideProp = false
+                insideResourcetype = false
+            }
+        }
+    }
+
+    private fun resetPropstat() {
         propstatStatus = null
         psHasDisplayName = false
         psDisplayName = null
@@ -100,7 +224,7 @@ fun parsePropfindResponse(xml: String): List<MediaEntry> {
         psIsCollection = false
     }
 
-    fun commitPropstat() {
+    private fun commitPropstat() {
         if (isPropstatSuccess(propstatStatus)) {
             if (psHasDisplayName) currentDisplayName = psDisplayName
             if (psHasContentLength) currentContentLength = psContentLength
@@ -116,11 +240,9 @@ fun parsePropfindResponse(xml: String): List<MediaEntry> {
      * 注意：不跳过第一个 response。许多 WebDAV 服务器会将请求 URL 自身作为
      * 第一个 response 返回，但此处全部返回，由调用方根据业务逻辑决定是否过滤。
      */
-    fun commitResponse() {
+    private fun commitResponse() {
         val href = currentHref ?: return
         // name 优先用 displayname；缺失或「空标签」(<displayname></displayname>)都回退 href 末段。
-        // ifBlank{null} 关键: 某些服务器返回空 displayname(非缺失), 原 `?:` 只对 null 兜底, 空串会穿透 ->
-        // entry.name="" 被调用方过滤 -> 整目录显示为空。合并兜底后空串与缺失等价处理。
         val name = currentDisplayName?.ifBlank { null }
             ?: href.trimEnd('/').substringAfterLast('/')
                 .ifEmpty { href }
@@ -131,8 +253,8 @@ fun parsePropfindResponse(xml: String): List<MediaEntry> {
                 path = href, // path 直接使用 href 原始值
                 isDirectory = isCollection,
                 size = currentContentLength,
-                lastModified = currentLastModified
-            )
+                lastModified = currentLastModified,
+            ),
         )
 
         currentHref = null
@@ -142,127 +264,4 @@ fun parsePropfindResponse(xml: String): List<MediaEntry> {
         isCollection = false
         resetPropstat()
     }
-
-    // ---- 主解析循环 ----
-    while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-        when (parser.eventType) {
-            XmlPullParser.START_TAG -> {
-                // getName() 返回 local name（不带命名空间前缀）
-                when (parser.name) {
-                    "response" -> {
-                        insideResponse = true
-                        insidePropstat = false
-                        insideProp = false
-                        insideResourcetype = false
-                        currentHref = null
-                        currentDisplayName = null
-                        currentContentLength = 0
-                        currentLastModified = 0
-                        isCollection = false
-                        resetPropstat()
-                        resetText()
-                    }
-                    "href" -> {
-                        if (insideResponse && !insidePropstat && !insideProp) resetText()
-                    }
-                    "propstat" -> {
-                        if (insideResponse) {
-                            insidePropstat = true
-                            resetPropstat()
-                        }
-                    }
-                    "status" -> {
-                        if (insidePropstat && !insideProp) resetText()
-                    }
-                    "prop" -> {
-                        if (insideResponse) {
-                            if (!insidePropstat) resetPropstat()
-                            insideProp = true
-                        }
-                    }
-                    "displayname" -> if (insideProp) resetText()
-                    "getcontentlength" -> if (insideProp) resetText()
-                    "getlastmodified" -> if (insideProp) resetText()
-                    "resourcetype" -> {
-                        if (insideProp) {
-                            insideResourcetype = true
-                            psHasResourcetype = true
-                            psIsCollection = false
-                        }
-                    }
-                    "collection" -> {
-                        if (insideResourcetype) psIsCollection = true
-                    }
-                }
-            }
-
-            XmlPullParser.TEXT -> {
-                // 累积文本值，应对解析器将文本拆分成多个 TEXT 事件的情况
-                textBuf.append(parser.text)
-            }
-
-            XmlPullParser.END_TAG -> {
-                when (parser.name) {
-                    "href" -> {
-                        if (insideResponse && !insidePropstat && !insideProp) {
-                            currentHref = collectedText().trim()
-                        }
-                        resetText()
-                    }
-                    "status" -> {
-                        if (insidePropstat && !insideProp) {
-                            propstatStatus = collectedText().trim()
-                        }
-                        resetText()
-                    }
-                    "displayname" -> {
-                        if (insideProp) {
-                            psHasDisplayName = true
-                            psDisplayName = collectedText().trim()
-                        }
-                        resetText()
-                    }
-                    "getcontentlength" -> {
-                        if (insideProp) {
-                            psHasContentLength = true
-                            psContentLength = collectedText().trim().toLongOrNull() ?: 0L
-                        }
-                        resetText()
-                    }
-                    "getlastmodified" -> {
-                        if (insideProp) {
-                            psHasLastModified = true
-                            psLastModified = parsePropfindDate(collectedText())
-                        }
-                        resetText()
-                    }
-                    "resourcetype" -> insideResourcetype = false
-                    "prop" -> {
-                        if (insideProp && !insidePropstat) {
-                            commitPropstat()
-                        }
-                        insideProp = false
-                    }
-                    "propstat" -> {
-                        if (insidePropstat) {
-                            commitPropstat()
-                            insidePropstat = false
-                            insideProp = false
-                            insideResourcetype = false
-                        }
-                    }
-                    "response" -> {
-                        commitResponse()
-                        insideResponse = false
-                        insidePropstat = false
-                        insideProp = false
-                        insideResourcetype = false
-                    }
-                }
-            }
-        }
-        parser.next()
-    }
-
-    return entries
 }

@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.ui.player
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
@@ -448,7 +449,7 @@ internal class SubtitleAndTrackCoordinator(
         }
         val contentUri = sub.contentUri?.takeIf { it.startsWith("content://", ignoreCase = true) }
         if (contentUri != null) {
-            val parsedUri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return@withContext null
+            val parsedUri = runCatching { contentUri.toUri() }.getOrNull() ?: return@withContext null
             if (ExternalUriSecurityPolicy.isSelfOwnedContentUri(appContext, parsedUri)) return@withContext null
             if (isGraphics) {
                 val readable = runCatching {

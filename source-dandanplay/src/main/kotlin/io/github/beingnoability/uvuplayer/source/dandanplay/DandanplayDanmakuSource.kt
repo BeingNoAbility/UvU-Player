@@ -342,21 +342,23 @@ class DandanplayDanmakuSource(
         }
         val attempt = runWithOptionalOfficialFallback { _, matcher ->
             matcher.match(
-                fileName = context.fileName,
-                urlOrPath = context.logicalPath.ifBlank { context.fileName },
-                config = DandanplayMatchConfig(
-                    tmdbIdMatchPattern = cfg.tmdbPattern,
-                    matchOrder = cfg.matchOrder,
+                DandanplayMatchQuery(
+                    fileName = context.fileName,
+                    urlOrPath = context.logicalPath.ifBlank { context.fileName },
+                    config = DandanplayMatchConfig(
+                        tmdbIdMatchPattern = cfg.tmdbPattern,
+                        matchOrder = cfg.matchOrder,
+                    ),
+                    hashProvider = hashProvider,
+                    databaseTmdbId = databaseTmdbId,
+                    seasonHint = context.seasonHint,
+                    episodeHint = context.episodeHint,
+                    episodeOrdinalHint = context.episodeOrdinalHint,
+                    bangumiEpisodeOffset = context.episodeOffsetHint,
+                    databaseBangumiSubjectId = databaseBangumiId,
+                    seriesTitleHint = context.seriesTitleHint,
+                    signals = context.signals,
                 ),
-                hashProvider = hashProvider,
-                databaseTmdbId = databaseTmdbId,
-                seasonHint = context.seasonHint,
-                episodeHint = context.episodeHint,
-                episodeOrdinalHint = context.episodeOrdinalHint,
-                bangumiEpisodeOffset = context.episodeOffsetHint,
-                databaseBangumiSubjectId = databaseBangumiId,
-                seriesTitleHint = context.seriesTitleHint,
-                signals = context.signals,
             )
         }
         val err = attempt.exceptionOrNull()?.let(::classifyError)
@@ -402,15 +404,17 @@ class DandanplayDanmakuSource(
         val sig = context.signals
         val located = matcher.locateEpisode(
             episodes = bgm.episodes,
-            fileName = context.fileName,
-            episodeHint = context.episodeHint,
-            bangumiEpisodeOffset = binding.episodeOffset.toLong(),
-            allowFileNameFallback = binding.episodeOffset == 0,
-            siblingMinEpisode = sig.siblingMinEpisode,
-            isSpecial = sig.isSpecial,
-            specialIndex = sig.specialIndex,
-            episodeDecimalHint = sig.episodeDecimalHint,
-            strictOffset = binding.episodeOffset != 0,
+            locate = EpisodeLocateContext(
+                fileName = context.fileName,
+                episodeHint = context.episodeHint,
+                bangumiEpisodeOffset = binding.episodeOffset.toLong(),
+                allowFileNameFallback = binding.episodeOffset == 0,
+                siblingMinEpisode = sig.siblingMinEpisode,
+                isSpecial = sig.isSpecial,
+                specialIndex = sig.specialIndex,
+                episodeDecimalHint = sig.episodeDecimalHint,
+                strictOffset = binding.episodeOffset != 0,
+            ),
         ) ?: return DanmakuMatchOutcome()
         val originKind = if (binding.manual) MatchOriginKind.MANUAL else MatchOriginKind.FOLDER_CACHE
         return DanmakuMatchOutcome(
@@ -439,24 +443,28 @@ class DandanplayDanmakuSource(
             val bySubject = bgmSubjectId?.let { subjectId ->
                 matcher.matchByBangumiSubject(
                     subjectId = subjectId,
-                    fileName = context.fileName,
+                    locate = EpisodeLocateContext(
+                        fileName = context.fileName,
+                        episodeHint = context.episodeHint,
+                        bangumiEpisodeOffset = context.episodeOffsetHint,
+                        isSpecial = sig.isSpecial,
+                        specialIndex = sig.specialIndex,
+                        episodeDecimalHint = sig.episodeDecimalHint,
+                    ),
                     seriesTitleHint = hintTitle,
                     season = context.seasonHint,
-                    episodeHint = context.episodeHint,
-                    bangumiEpisodeOffset = context.episodeOffsetHint,
-                    isSpecial = sig.isSpecial,
-                    specialIndex = sig.specialIndex,
-                    episodeDecimalHint = sig.episodeDecimalHint,
                 )
             }
             bySubject ?: hintTitle?.let { officialTitle ->
                 matcher.matchByFileName(
-                    fileName = context.fileName,
-                    seasonHint = context.seasonHint,
-                    episodeHint = context.episodeHint,
-                    bangumiEpisodeOffset = context.episodeOffsetHint,
-                    seriesTitleHint = officialTitle,
-                    signals = sig,
+                    DandanplayMatchQuery(
+                        fileName = context.fileName,
+                        seasonHint = context.seasonHint,
+                        episodeHint = context.episodeHint,
+                        bangumiEpisodeOffset = context.episodeOffsetHint,
+                        seriesTitleHint = officialTitle,
+                        signals = sig,
+                    ),
                 )
             }
         }

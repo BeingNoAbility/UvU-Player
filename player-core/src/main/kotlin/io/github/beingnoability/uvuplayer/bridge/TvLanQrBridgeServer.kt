@@ -1,5 +1,8 @@
 package io.github.beingnoability.uvuplayer.bridge
 
+import io.github.beingnoability.uvuplayer.platform.isOnAndroidMainThread
+import kotlinx.coroutines.CancellationException
+
 import io.github.beingnoability.uvuplayer.backup.InvalidBackupPassphraseException
 import io.github.beingnoability.uvuplayer.backup.minBackupPassphraseLength
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
@@ -329,6 +332,7 @@ class TvLanQrBridgeServer(
             }
             val bodyBytes = readExactBytes(input, contentLength)
 
+            check(!isOnAndroidMainThread()) { "TvLanQrBridgeServer must handle sockets off the Android main thread" }
             kotlinx.coroutines.runBlocking {
                 if (isBinaryBackupImport) {
                     val passphrase = runCatching {
@@ -386,6 +390,8 @@ class TvLanQrBridgeServer(
                     try {
                         callbacks.saveWebDav(conn)
                         writeCompletedJsonAndClose(socket, "webdav_saved", """{"ok":true,"action":"webdav_saved"}""")
+                    } catch (c: CancellationException) {
+                        throw c
                     } catch (t: Throwable) {
                         writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Save failed")))
                     }
@@ -416,6 +422,8 @@ class TvLanQrBridgeServer(
                     try {
                         callbacks.saveSmb(conn)
                         writeCompletedJsonAndClose(socket, "smb_saved", """{"ok":true,"action":"smb_saved"}""")
+                    } catch (c: CancellationException) {
+                        throw c
                     } catch (t: Throwable) {
                         writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Save failed")))
                     }
@@ -438,6 +446,8 @@ class TvLanQrBridgeServer(
         }
         val bytes = try {
             callbacks.exportBackup(req.passphrase, req.includeSecrets)
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             writeJson(socket, 500, errorJson(redactSensitiveText(t.message ?: "Export failed")))
             return
@@ -476,6 +486,8 @@ class TvLanQrBridgeServer(
             )
         } catch (_: InvalidBackupPassphraseException) {
             writeJson(socket, 400, """{"ok":false,"error":"Incorrect passphrase or tampered backup"}""")
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Import failed")))
         }
@@ -505,6 +517,8 @@ class TvLanQrBridgeServer(
             )
         } catch (_: InvalidBackupPassphraseException) {
             writeJson(socket, 400, """{"ok":false,"error":"Incorrect passphrase or tampered backup"}""")
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             writeJson(socket, 400, errorJson(redactSensitiveText(t.message ?: "Import failed")))
         }
@@ -513,6 +527,8 @@ class TvLanQrBridgeServer(
     private suspend fun handleDiagnosticsDownload(socket: Socket) {
         val zipBytes = try {
             callbacks.exportDiagnosticsZip()
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             writeJson(socket, 500, errorJson(redactSensitiveText(t.message ?: "Diagnostics export failed")))
             return
@@ -718,246 +734,18 @@ class TvLanQrBridgeServer(
 
 /**
  * 零外部 CDN 离线双语（`zh-CN` / `en`）手机伴侣网页：
- * 默认跟随 TV 语言并提供顶栏一键 `中 / EN` 切换；所有凭据与口令严格经由 HTTP `POST` 请求体提交。
+ * 模板存放于 Java classpath 资源 `/bridge/tv_bridge_webapp.html`，在纯 JVM 单测与 Android APK/AAB 中均无缝加载。
  */
 internal object TvBridgeWebAppHtml {
-    fun render(token: String, nonce: String, initialLang: String): String = """<!doctype html>
-<html lang="$initialLang">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>UvU Player · TV Companion</title>
-<style>
-:root{color-scheme:dark light;--bg:#111318;--card:#1b1f27;--bd:#2e3542;--fg:#e8ecf2;--mut:#9aa4b5;--pri:#6ea8fe;--ok:#52c41a;--err:#ff6b6b;}
-@media(prefers-color-scheme:light){:root{--bg:#f5f7fb;--card:#fff;--bd:#dce1ea;--fg:#181c24;--mut:#5f6b7c;--pri:#1a66ff;}}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:16px}
-.wrap{max-width:520px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
-h1{font-size:18px;margin:0}.lang{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 10px;cursor:pointer}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:14px}
-.tabs{display:flex;gap:8px;margin-bottom:14px}.tab{flex:1;padding:10px 8px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--fg);cursor:pointer;font-weight:600}
-.tab.active{background:var(--pri);color:#fff;border-color:var(--pri)}
-label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
-input[type=text],input[type=password],input[type=number],input[type=file]{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);font-size:15px}
-.chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;color:var(--fg)}.chk input{width:18px;height:18px}
-.row{display:flex;gap:8px;margin-top:14px}.btn{flex:1;padding:11px 14px;border:none;border-radius:10px;background:var(--pri);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
-.btn.sec{background:transparent;border:1px solid var(--bd);color:var(--fg)}.msg{margin-top:10px;font-size:13px;white-space:pre-wrap}.msg.ok{color:var(--ok)}.msg.err{color:var(--err)}
-.hide{display:none}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="hdr">
-    <h1 data-i18n="title">UvU Player TV Companion</h1>
-    <button class="lang" id="langBtn">中 / EN</button>
-  </div>
-  <div class="card">
-    <label for="pin" data-i18n="pinLabel">TV 6-digit PIN</label>
-    <input id="pin" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"/>
-  </div>
-  <div class="tabs">
-    <button class="tab active" data-tab="source" data-i18n="tabSource">Media Source</button>
-    <button class="tab" data-tab="backup" data-i18n="tabBackup">Backup / Restore</button>
-    <button class="tab" data-tab="diag" data-i18n="tabDiag">Diagnostics</button>
-  </div>
+    private val template: String by lazy {
+        val stream = requireNotNull(
+            TvBridgeWebAppHtml::class.java.getResourceAsStream("/bridge/tv_bridge_webapp.html"),
+        ) { "Missing classpath resource: /bridge/tv_bridge_webapp.html" }
+        stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
 
-  <div class="card" id="pane-source">
-    <div class="tabs">
-      <button class="tab active" data-kind="webdav">WebDAV</button>
-      <button class="tab" data-kind="smb">SMB 2/3</button>
-    </div>
-    <label data-i18n="nameLabel">Display Name (optional)</label>
-    <input id="s-name" type="text"/>
-    <div id="f-webdav">
-      <label data-i18n="davUrl">WebDAV URL (https:// or http://)</label>
-      <input id="s-url" type="text" placeholder="https://nas.local:5006/dav"/>
-      <div class="msg err hide" id="dav-http-warn" data-i18n="httpWarn">Warning: plain http:// sends credentials unencrypted. Use only on a trusted LAN.</div>
-      <label class="chk"><input id="s-tls" type="checkbox"/><span data-i18n="allowTls">Allow self-signed HTTPS certificate</span></label>
-    </div>
-    <div id="f-smb" class="hide">
-      <label data-i18n="smbHost">Host / IP</label>
-      <input id="s-host" type="text" placeholder="nas.local"/>
-      <label data-i18n="smbPort">Port</label>
-      <input id="s-port" type="number" value="445"/>
-      <label data-i18n="smbShare">Share Name</label>
-      <input id="s-share" type="text" placeholder="Media"/>
-      <label data-i18n="smbDomain">Domain (optional)</label>
-      <input id="s-domain" type="text"/>
-      <label class="chk"><input id="s-enc" type="checkbox"/><span data-i18n="smbEnc">Require SMB3 encryption</span></label>
-    </div>
-    <label data-i18n="userLabel">Username (blank for guest/anonymous)</label>
-    <input id="s-user" type="text"/>
-    <label data-i18n="passLabel">Password</label>
-    <input id="s-pass" type="password"/>
-    <div class="row">
-      <button class="btn sec" id="btnTest" data-i18n="btnTest">Test</button>
-      <button class="btn" id="btnPush" data-i18n="btnPush">Push to TV</button>
-    </div>
-    <div class="msg" id="msg-source"></div>
-  </div>
-
-  <div class="card hide" id="pane-backup">
-    <h3 style="margin-top:0" data-i18n="expTitle">Export Encrypted Backup (.uvubak)</h3>
-    <label data-i18n="passphrase">Encryption Passphrase (min 10 chars with secrets / 8 without)</label>
-    <input id="exp-pass" type="password"/>
-    <label class="chk"><input id="exp-sec" type="checkbox" checked/><span data-i18n="incSec">Include server passwords &amp; plugin tokens</span></label>
-    <div class="row"><button class="btn" id="btnExp" data-i18n="btnExp">Download Backup</button></div>
-    <div class="msg" id="msg-exp"></div>
-    <hr style="border:none;border-top:1px solid var(--bd);margin:18px 0"/>
-    <h3 style="margin-top:0" data-i18n="impTitle">Import Encrypted Backup</h3>
-    <label data-i18n="pickFile">Select .uvubak file</label>
-    <input id="imp-file" type="file" accept=".uvubak,application/octet-stream,*/*"/>
-    <label data-i18n="impPassphrase">Encryption Passphrase</label>
-    <input id="imp-pass" type="password"/>
-    <label class="chk"><input id="imp-sec" type="checkbox" checked/><span data-i18n="resSec">Restore passwords &amp; plugin tokens (if included)</span></label>
-    <div class="row"><button class="btn" id="btnImp" data-i18n="btnImp">Upload &amp; Restore</button></div>
-    <div class="msg" id="msg-imp"></div>
-  </div>
-
-  <div class="card hide" id="pane-diag">
-    <p style="margin-top:0;color:var(--mut);font-size:14px" data-i18n="diagDesc">Downloads a redacted ZIP containing device info, crash ring logs, and diagnostic logs. Passwords and tokens are stripped.</p>
-    <div class="row"><button class="btn" id="btnDiag" data-i18n="btnDiag">Download Diagnostics (.zip)</button></div>
-    <div class="msg" id="msg-diag"></div>
-  </div>
-</div>
-<script nonce="$nonce">
-const TOKEN = ${"\"$token\""};
-const I18N = {
-  en: {
-    title:"UvU Player · TV Companion", pinLabel:"TV 6-digit PIN (shown on TV screen)",
-    tabSource:"Media Source", tabBackup:"Backup / Restore", tabDiag:"Diagnostics",
-    nameLabel:"Display Name (optional)", davUrl:"WebDAV URL (https:// or http://)",
-    httpWarn:"Warning: plain http:// transmits passwords unencrypted. Use only on a trusted LAN.",
-    allowTls:"Allow self-signed HTTPS certificate", smbHost:"Host / IP", smbPort:"Port",
-    smbShare:"Share Name", smbDomain:"Domain (optional)", smbEnc:"Require SMB3 encryption",
-    userLabel:"Username (leave blank for guest)", passLabel:"Password",
-    btnTest:"Test", btnPush:"Save to TV", expTitle:"Export Encrypted Backup (.uvubak)",
-    impTitle:"Import Backup to TV", passphrase:"Backup Passphrase (min 10 chars with secrets / 8 without)",
-    impPassphrase:"Backup Passphrase",
-    incSec:"Include server passwords & plugin tokens", resSec:"Restore passwords & tokens (if included)",
-    pickFile:"Choose .uvubak file", btnExp:"Download Backup", btnImp:"Upload & Restore",
-    diagDesc:"Downloads a redacted ZIP with device info, crash ring buffer, and logs (credentials, hosts, and media paths stripped).",
-    btnDiag:"Download Diagnostics (.zip)", needPin:"Please enter the 6-digit PIN shown on TV.",
-    working:"Working...", saved:"Saved to TV! Bridge closed.", imported:"Backup restored to TV! Bridge closed.",
-    downloaded:"Download started."
-  },
-  zh: {
-    title:"UvU Player · 电视扫码助手", pinLabel:"电视屏幕上的 6 位 PIN 码",
-    tabSource:"推送媒体源", tabBackup:"备份与恢复", tabDiag:"诊断日志",
-    nameLabel:"显示名称（可选）", davUrl:"WebDAV 地址（https:// 或 http://）",
-    httpWarn:"风险提示：明文 http:// 会以未加密方式传输账号密码，仅建议在受信任的局域网使用。",
-    allowTls:"允许自签 HTTPS 证书", smbHost:"主机地址 / IP", smbPort:"端口",
-    smbShare:"共享目录名", smbDomain:"域（可选）", smbEnc:"强制 SMB3 加密",
-    userLabel:"用户名（留空使用匿名/Guest）", passLabel:"密码",
-    btnTest:"测试连接", btnPush:"推送保存到电视", expTitle:"导出加密备份（.uvubak）",
-    impTitle:"上传备份恢复到电视", passphrase:"备份加密口令（含密码至少 10 位，仅结构至少 8 位）",
-    impPassphrase:"备份加密口令",
-    incSec:"包含媒体源密码与插件令牌", resSec:"恢复密码与插件令牌（若备份包含）",
-    pickFile:"选择 .uvubak 备份文件", btnExp:"导出并下载备份", btnImp:"上传并恢复到电视",
-    diagDesc:"下载已脱敏的诊断日志包（含设备信息、崩溃环缓存与应用日志，已剔除密码、主机与媒体路径）。",
-    btnDiag:"下载脱敏诊断包（.zip）", needPin:"请先输入电视屏幕上显示的 6 位 PIN 码。",
-    working:"正在处理...", saved:"已成功保存到电视，临时桥已自动关闭。", imported:"备份已恢复到电视，临时桥已自动关闭。",
-    downloaded:"已开始下载。"
-  }
-};
-let lang = "$initialLang" === "zh" ? "zh" : "en";
-let sourceKind = "webdav";
-function t(k){ return (I18N[lang]||I18N.en)[k] || k; }
-function applyLang(){
-  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
-}
-applyLang();
-function updateHttpWarn(){
-  const v = (document.getElementById("s-url").value || "").trim().toLowerCase();
-  document.getElementById("dav-http-warn").classList.toggle("hide", !v.startsWith("http://"));
-}
-document.getElementById("s-url").oninput = updateHttpWarn;
-document.getElementById("langBtn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; applyLang(); };
-document.querySelectorAll(".tab[data-tab]").forEach(btn => btn.onclick = () => {
-  document.querySelectorAll(".tab[data-tab]").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
-  ["source","backup","diag"].forEach(p => document.getElementById("pane-"+p).classList.toggle("hide", p !== btn.dataset.tab));
-});
-document.querySelectorAll(".tab[data-kind]").forEach(btn => btn.onclick = () => {
-  document.querySelectorAll(".tab[data-kind]").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
-  sourceKind = btn.dataset.kind;
-  document.getElementById("f-webdav").classList.toggle("hide", sourceKind !== "webdav");
-  document.getElementById("f-smb").classList.toggle("hide", sourceKind !== "smb");
-});
-function setMsg(id, text, ok){ const el = document.getElementById(id); el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
-function getPin(msgId){ const p = document.getElementById("pin").value.trim(); if(p.length !== 6){ setMsg(msgId, t("needPin"), false); return null; } return p; }
-async function postJson(url, pin, body){
-  const res = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json","X-UvU-Token":TOKEN,"X-UvU-Pin":pin}, body:JSON.stringify(body)});
-  const data = await res.json().catch(()=>({ok:false,error:"HTTP "+res.status}));
-  return {status:res.status, data};
-}
-function collectSource(){
-  return {
-    kind:sourceKind, name:document.getElementById("s-name").value,
-    baseUrl:document.getElementById("s-url").value, allowInsecureTls:document.getElementById("s-tls").checked,
-    host:document.getElementById("s-host").value, port:parseInt(document.getElementById("s-port").value||"445",10),
-    share:document.getElementById("s-share").value, domain:document.getElementById("s-domain").value,
-    requireEncryption:document.getElementById("s-enc").checked,
-    username:document.getElementById("s-user").value, password:document.getElementById("s-pass").value
-  };
-}
-document.getElementById("btnTest").onclick = async () => {
-  const pin = getPin("msg-source"); if(!pin) return;
-  setMsg("msg-source", t("working"), true);
-  const {data} = await postJson("/api/test-source", pin, collectSource());
-  setMsg("msg-source", data.message || data.error || String(data.ok), !!data.ok);
-};
-document.getElementById("btnPush").onclick = async () => {
-  const pin = getPin("msg-source"); if(!pin) return;
-  setMsg("msg-source", t("working"), true);
-  const {data} = await postJson("/api/push-source", pin, collectSource());
-  setMsg("msg-source", data.ok ? t("saved") : (data.error || "Failed"), !!data.ok);
-};
-document.getElementById("btnExp").onclick = async () => {
-  const pin = getPin("msg-exp"); if(!pin) return;
-  setMsg("msg-exp", t("working"), true);
-  const res = await fetch("/api/backup/export", {
-    method:"POST", headers:{"Content-Type":"application/json","X-UvU-Token":TOKEN,"X-UvU-Pin":pin},
-    body:JSON.stringify({passphrase:document.getElementById("exp-pass").value, includeSecrets:document.getElementById("exp-sec").checked})
-  });
-  if(!res.ok){ const d = await res.json().catch(()=>({})); setMsg("msg-exp", d.error||("HTTP "+res.status), false); return; }
-  const blob = await res.blob();
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "uvu-backup.uvubak"; a.click();
-  setMsg("msg-exp", t("downloaded"), true);
-};
-document.getElementById("btnImp").onclick = async () => {
-  const pin = getPin("msg-imp"); if(!pin) return;
-  const f = document.getElementById("imp-file").files[0];
-  if(!f){ setMsg("msg-imp", t("pickFile"), false); return; }
-  setMsg("msg-imp", t("working"), true);
-  const passBytes = new TextEncoder().encode(document.getElementById("imp-pass").value);
-  let passBin = ""; for(let i=0;i<passBytes.length;i++) passBin += String.fromCharCode(passBytes[i]);
-  const res = await fetch("/api/backup/import", {
-    method:"POST",
-    headers:{
-      "Content-Type":"application/octet-stream",
-      "X-UvU-Token":TOKEN,
-      "X-UvU-Pin":pin,
-      "X-UvU-Passphrase-B64":btoa(passBin),
-      "X-UvU-Restore-Secrets":String(document.getElementById("imp-sec").checked)
-    },
-    body:f
-  });
-  const data = await res.json().catch(()=>({ok:false,error:"HTTP "+res.status}));
-  setMsg("msg-imp", data.ok ? (t("imported") + (data.summary ? "\n"+data.summary : "")) : (data.error || "Failed"), !!data.ok);
-};
-document.getElementById("btnDiag").onclick = async () => {
-  const pin = getPin("msg-diag"); if(!pin) return;
-  setMsg("msg-diag", t("working"), true);
-  const res = await fetch("/api/diagnostics/download", {
-    method:"POST", headers:{"Content-Type":"application/json","X-UvU-Token":TOKEN,"X-UvU-Pin":pin}, body:"{}"
-  });
-  if(!res.ok){ const d = await res.json().catch(()=>({})); setMsg("msg-diag", d.error||("HTTP "+res.status), false); return; }
-  const blob = await res.blob();
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "uvu-diagnostics.zip"; a.click();
-  setMsg("msg-diag", t("downloaded"), true);
-};
-</script>
-</body>
-</html>"""
+    fun render(token: String, nonce: String, initialLang: String): String = template
+        .replace("{{INITIAL_LANG}}", initialLang)
+        .replace("{{NONCE}}", nonce)
+        .replace("{{TOKEN}}", token)
 }

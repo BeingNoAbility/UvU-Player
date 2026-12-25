@@ -62,10 +62,10 @@ class BangumiCommentProvider(
                 while (offset < total && pages++ < MAX_EPISODE_PAGES) {
                     val page = api.getEpisodes(subjectId, MAX_EPISODE_PAGE_SIZE, offset)
                     if (page.data.size > MAX_EPISODE_PAGE_SIZE) {
-                        throw BangumiCommentContractException("Bangumi 集数索引单页超过上限")
+                        throw BangumiCommentContractException("Bangumi episode index page size exceeded limit")
                     }
                     if (page.data.any { it.subject_id != subjectId }) {
-                        throw BangumiCommentContractException("Bangumi 集数索引 subject 不一致")
+                        throw BangumiCommentContractException("Bangumi episode index subject ID mismatch")
                     }
                     total = page.total.coerceAtLeast(0)
                     val mapped = page.data.mapNotNull { dto -> dto.takeIf { it.id > 0 }?.toRef() }
@@ -89,7 +89,7 @@ class BangumiCommentProvider(
                         thread.mainID != episodeId || thread.replies.any { it.mainID != episodeId }
                     }
                 ) {
-                    throw BangumiCommentContractException("Bangumi 单集评论或回复 mainID 不一致")
+                    throw BangumiCommentContractException("Bangumi episode comment or reply mainID mismatch")
                 }
                 val usedOfficialFallback = payload.usedOfficialFallback
                 mutableUsedOfficialFallback.value = usedOfficialFallback
@@ -164,5 +164,5 @@ class BangumiCommentProvider(
     }
 }
 
-class BangumiCommentsDisabledException : CancellationException("Bangumi 评论区已被番剧识别开关禁用")
+class BangumiCommentsDisabledException : CancellationException("Bangumi comments are disabled")
 class BangumiCommentContractException(message: String) : Exception(message)

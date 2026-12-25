@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,6 +54,7 @@ import io.github.beingnoability.uvuplayer.ext.comment.CommentSource
 import io.github.beingnoability.uvuplayer.ext.comment.CommentSubjectCandidate
 import io.github.beingnoability.uvuplayer.ext.comment.android.R
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
+import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.Dispatchers
@@ -167,59 +169,22 @@ internal fun CommentSubjectPickerDialog(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.size(10.dp))
-                val downTarget = when {
-                    chips.isNotEmpty() -> firstChipRequester
-                    results.isNotEmpty() -> firstResultRequester
-                    else -> null
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TvFriendlyOutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = {
-                            Text(
-                                if (source.capabilities.supportsDirectSubjectIdSearch) {
-                                    stringResource(R.string.cm_picker_label_with_id)
-                                } else {
-                                    stringResource(R.string.cm_picker_label)
-                                },
-                            )
-                        },
-                        singleLine = true,
-                        downFocusRequester = downTarget,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                        modifier = Modifier.weight(1f).focusRequester(searchFieldFocusRequester),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Button(onClick = { doSearch() }, enabled = isTv || !loading, modifier = Modifier.tvFocusHighlight()) {
-                        Text(stringResource(R.string.cm_search))
-                    }
-                }
+                CommentSubjectSearchRow(
+                    query = query,
+                    supportsDirectId = source.capabilities.supportsDirectSubjectIdSearch,
+                    loading = loading,
+                    isTv = isTv,
+                    fieldRequester = searchFieldFocusRequester,
+                    downFocusRequester = when {
+                        chips.isNotEmpty() -> firstChipRequester
+                        results.isNotEmpty() -> firstResultRequester
+                        else -> null
+                    },
+                    onQueryChange = { query = it },
+                    onSearch = { doSearch() },
+                )
                 if (chips.isNotEmpty()) {
-                    Spacer(Modifier.size(8.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().focusGroup(),
-                    ) {
-                        itemsIndexed(chips, key = { _, q -> q }) { idx, candQuery ->
-                            FilterChip(
-                                selected = query.trim().equals(candQuery, ignoreCase = true),
-                                onClick = { doSearch(candQuery) },
-                                label = {
-                                    Text(
-                                        text = candQuery,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 160.dp),
-                                    )
-                                },
-                                modifier = Modifier
-                                    .then(if (idx == 0) Modifier.focusRequester(firstChipRequester) else Modifier)
-                                    .tvFocusHighlight(),
-                            )
-                        }
-                    }
+                    CommentSubjectQueryChips(chips, query, firstChipRequester) { doSearch(it) }
                 }
                 error?.let {
                     Spacer(Modifier.size(6.dp))
@@ -231,53 +196,145 @@ internal fun CommentSubjectPickerDialog(
                         CircularProgressIndicator(Modifier.size(28.dp))
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        itemsIndexed(results, key = { _, c -> c.subjectId }) { idx, candidate ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (idx == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
-                                    .tvFocusHighlight()
-                                    .clickable { onConfirm(candidate) }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(candidate.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val epCountLabel = candidate.episodeCount?.takeIf { it > 0 }?.let {
-                                        stringResource(R.string.cm_picker_episode_count, it)
-                                    }
-                                    val meta = buildList {
-                                        add("ID:${candidate.subjectId}")
-                                        candidate.date?.takeIf { it.isNotBlank() }?.let(::add)
-                                        epCountLabel?.let(::add)
-                                    }.joinToString(" · ")
-                                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                            }
-                        }
-                    }
+                    CommentSubjectResultsList(
+                        results = results,
+                        firstResultRequester = firstResultRequester,
+                        onConfirm = onConfirm,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().focusGroup(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (isManuallyCleared) {
-                        TextButton(onClick = onResetAutoMatch, modifier = Modifier.tvFocusHighlight()) {
-                            Text(stringResource(R.string.cm_reset_auto_action))
-                        }
-                    } else {
-                        TextButton(onClick = onClearMatch, modifier = Modifier.tvFocusHighlight()) {
-                            Text(stringResource(R.string.cm_clear_action), color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
-                        Text(stringResource(R.string.cm_cancel))
-                    }
-                }
+                CommentSubjectPickerFooter(isManuallyCleared, onResetAutoMatch, onClearMatch, onDismiss)
             }
+        }
+    }
+}
+
+@Composable
+private fun CommentSubjectSearchRow(
+    query: String,
+    supportsDirectId: Boolean,
+    loading: Boolean,
+    isTv: Boolean,
+    fieldRequester: FocusRequester,
+    downFocusRequester: FocusRequester?,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TvFriendlyOutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f).focusRequester(fieldRequester),
+            label = {
+                Text(
+                    if (supportsDirectId) stringResource(R.string.cm_picker_label_with_id)
+                    else stringResource(R.string.cm_picker_label),
+                )
+            },
+            config = TvTextFieldConfig(
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                downFocusRequester = downFocusRequester,
+            ),
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = onSearch, enabled = isTv || !loading, modifier = Modifier.tvFocusHighlight()) {
+            Text(stringResource(R.string.cm_search))
+        }
+    }
+}
+
+@Composable
+private fun CommentSubjectQueryChips(
+    chips: List<String>,
+    currentQuery: String,
+    firstChipRequester: FocusRequester,
+    onSelectChip: (String) -> Unit,
+) {
+    Spacer(Modifier.size(8.dp))
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().focusGroup(),
+    ) {
+        itemsIndexed(chips, key = { _, q -> q }) { idx, candQuery ->
+            FilterChip(
+                selected = currentQuery.trim().equals(candQuery, ignoreCase = true),
+                onClick = { onSelectChip(candQuery) },
+                label = {
+                    Text(
+                        text = candQuery,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
+                    )
+                },
+                modifier = Modifier
+                    .then(if (idx == 0) Modifier.focusRequester(firstChipRequester) else Modifier)
+                    .tvFocusHighlight(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommentSubjectResultsList(
+    results: List<CommentSubjectCandidate>,
+    firstResultRequester: FocusRequester,
+    onConfirm: (CommentSubjectCandidate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        itemsIndexed(results, key = { _, c -> c.subjectId }) { idx, candidate ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (idx == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
+                    .tvFocusHighlight()
+                    .clickable { onConfirm(candidate) }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(candidate.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val epCountLabel = candidate.episodeCount?.takeIf { it > 0 }?.let {
+                        pluralStringResource(R.plurals.cm_picker_episode_count, it, it)
+                    }
+                    val meta = buildList {
+                        add("ID:${candidate.subjectId}")
+                        candidate.date?.takeIf { it.isNotBlank() }?.let(::add)
+                        epCountLabel?.let(::add)
+                    }.joinToString(" · ")
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentSubjectPickerFooter(
+    isManuallyCleared: Boolean,
+    onResetAutoMatch: () -> Unit,
+    onClearMatch: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().focusGroup(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isManuallyCleared) {
+            TextButton(onClick = onResetAutoMatch, modifier = Modifier.tvFocusHighlight()) {
+                Text(stringResource(R.string.cm_reset_auto_action))
+            }
+        } else {
+            TextButton(onClick = onClearMatch, modifier = Modifier.tvFocusHighlight()) {
+                Text(stringResource(R.string.cm_clear_action), color = MaterialTheme.colorScheme.error)
+            }
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+            Text(stringResource(R.string.cm_cancel))
         }
     }
 }

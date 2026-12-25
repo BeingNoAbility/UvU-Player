@@ -1,27 +1,21 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
 import io.github.beingnoability.uvuplayer.core.io.LocalFileByteSource
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling
-import io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
-import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
-import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
-import io.github.beingnoability.uvuplayer.core.media.SiblingFileNameResolver
-import io.github.beingnoability.uvuplayer.core.media.SiblingMediaContext
-import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media3.ContainerProbeResult
 import io.github.beingnoability.uvuplayer.core.media3.MediaContainerProbe
 import io.github.beingnoability.uvuplayer.core.media3.ProbedContainerKind
@@ -30,7 +24,6 @@ import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreser
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.ExternalAudioSource
-import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
@@ -40,30 +33,11 @@ import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerConfig
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
-import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
 import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
-import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
-import io.github.beingnoability.uvuplayer.domain.LoggingPrefs
-import io.github.beingnoability.uvuplayer.domain.PlaybackPrefs
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import io.github.beingnoability.uvuplayer.domain.SettingBounds
-import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
-import io.github.beingnoability.uvuplayer.domain.SubtitlePrefs
-import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
-import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
-import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
-import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
-import io.github.beingnoability.uvuplayer.extension.ExtensionSubtitleText
-import io.github.beingnoability.uvuplayer.extension.ExternalMediaAttachment
-import io.github.beingnoability.uvuplayer.extension.MediaFingerprintResult
-import io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext
-import io.github.beingnoability.uvuplayer.extension.MediaWindowStreamer
-import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
-import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
-import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
-import io.github.beingnoability.uvuplayer.extension.SessionSignalBus
 import io.github.beingnoability.uvuplayer.extension.StreamPrefixHashProvider
-import io.github.beingnoability.uvuplayer.extension.sanitizeExtensionHttpHeaders
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.platform.PlatformInfo
@@ -71,7 +45,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -79,289 +52,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-
-data class PlayerLaunchRequest(
-    val rawUrl: String,
-    val title: String,
-    val contentUri: String? = null,
-    val mediaKey: String? = null,
-    val sourceKind: MediaSourceKind = MediaSourceKind.EXTERNAL,
-    val providerId: String = sourceKind.name,
-    val fileSizeBytes: Long? = null,
-    val metadataBag: PlaybackMetadataBag? = null,
-    val queue: PlaybackQueue? = null,
-    val initialPositionMs: Long = 0L,
-    val launchSessionToken: String? = null,
-    val explicitStartPositionMs: Long? = null,
-    val persistHistoryOverride: Boolean? = null,
-) {
-    override fun toString(): String =
-        "PlayerLaunchRequest(rawUrl=<redacted>, title=$title, providerId=$providerId, mediaKey=$mediaKey, queueSize=${queue?.items?.size ?: 0})"
-
-    companion object {
-        fun fromQueueItem(
-            item: PlayableMedia,
-            updatedQueue: PlaybackQueue,
-            launchSessionToken: String? = null,
-            persistHistoryOverride: Boolean? = null,
-        ): PlayerLaunchRequest =
-            PlayerLaunchRequest(
-                rawUrl = item.url,
-                title = item.title,
-                contentUri = item.contentUri,
-                mediaKey = item.mediaKey,
-                sourceKind = item.sourceKind,
-                providerId = item.providerId,
-                fileSizeBytes = item.fileSizeBytes,
-                metadataBag = item.metadataBag,
-                queue = updatedQueue,
-                initialPositionMs = 0L,
-                launchSessionToken = launchSessionToken,
-                explicitStartPositionMs = null,
-                persistHistoryOverride = persistHistoryOverride,
-            )
-    }
-}
-
-data class PlayerSessionSettings(
-    val playback: PlaybackPrefs = PlaybackPrefs(),
-    val subtitle: SubtitlePrefs = SubtitlePrefs(),
-    val logging: LoggingPrefs = LoggingPrefs(),
-    val recordPlaybackHistory: Boolean = true,
-) {
-    fun toSubtitleStyleConfig(): SubtitleStyleConfig = subtitle.toSubtitleStyleConfig()
-
-    /** 将全局设置更新合并到当前会话设置中，保留会话内临时覆盖项直到对应全局项真正变更。 */
-    fun mergeGlobalUpdate(
-        previousGlobal: PlayerSessionSettings?,
-        incoming: PlayerSessionSettings,
-    ): PlayerSessionSettings {
-        if (previousGlobal == null) return incoming
-        val prevP = previousGlobal.playback
-        val incP = incoming.playback
-        val curP = playback
-        val prevS = previousGlobal.subtitle
-        val incS = incoming.subtitle
-        val curS = subtitle
-        return incoming.copy(
-            playback = incP.copy(
-                hwdec = if (incP.hwdec != prevP.hwdec) incP.hwdec else curP.hwdec,
-                audioOutput = if (incP.audioOutput != prevP.audioOutput) incP.audioOutput else curP.audioOutput,
-                audioVolumeBoostPercent = if (incP.audioVolumeBoostPercent != prevP.audioVolumeBoostPercent) {
-                    incP.audioVolumeBoostPercent
-                } else {
-                    curP.audioVolumeBoostPercent
-                },
-                nightAudioDrc = if (incP.nightAudioDrc != prevP.nightAudioDrc) incP.nightAudioDrc else curP.nightAudioDrc,
-            ),
-            subtitle = incS.copy(
-                scale = if (incS.scale != prevS.scale) incS.scale else curS.scale,
-                color = if (incS.color != prevS.color) incS.color else curS.color,
-                borderSize = if (incS.borderSize != prevS.borderSize) incS.borderSize else curS.borderSize,
-                bold = if (incS.bold != prevS.bold) incS.bold else curS.bold,
-                styleOverride = if (incS.styleOverride != prevS.styleOverride) incS.styleOverride else curS.styleOverride,
-                position = if (incS.position != prevS.position) incS.position else curS.position,
-                backgroundBox = if (incS.backgroundBox != prevS.backgroundBox) incS.backgroundBox else curS.backgroundBox,
-                secondaryPosition = if (incS.secondaryPosition != prevS.secondaryPosition) {
-                    incS.secondaryPosition
-                } else {
-                    curS.secondaryPosition
-                },
-                secondaryScale = if (incS.secondaryScale != prevS.secondaryScale) {
-                    incS.secondaryScale
-                } else {
-                    curS.secondaryScale
-                },
-                hdrOverlayBrightness = if (incS.hdrOverlayBrightness != prevS.hdrOverlayBrightness) {
-                    incS.hdrOverlayBrightness
-                } else {
-                    curS.hdrOverlayBrightness
-                },
-                extensionOverlayAboveSubtitles = if (incS.extensionOverlayAboveSubtitles != prevS.extensionOverlayAboveSubtitles) {
-                    incS.extensionOverlayAboveSubtitles
-                } else {
-                    curS.extensionOverlayAboveSubtitles
-                },
-            ),
-        )
-    }
-}
-
-class PickLocalFileRequest(
-    val mimeTypes: Array<String>,
-    val onUriSelected: (String) -> Unit,
-)
-
-data class PreparedEpisodeInfo(
-    val playUrl: String,
-    val recordUrl: String,
-    val recordKey: String,
-    val recordTitle: String,
-    val playTitle: String,
-    val headers: Map<String, String>,
-    val httpRedirectPolicy: HttpRedirectPolicy,
-    val contentUri: String?,
-    val mediaKey: String?,
-    val sourceKind: MediaSourceKind,
-    val providerId: String,
-    val extensionSourceKind: ExtensionSourceKind = ExtensionSourceKind.EXTERNAL_INTENT,
-    val stableRemoteKey: String? = null,
-    val fileSizeBytes: Long?,
-    val metadataBag: PlaybackMetadataBag?,
-    val initialPositionMs: Long,
-    val logicalPath: String = "",
-    val preparedTarget: PreparedPlaybackTarget? = null,
-    val byteSessionFactory: PlaybackByteSessionFactory? = null,
-    val allowInsecureTls: Boolean = false,
-    val launchSessionToken: String? = null,
-    val externalAttachments: List<ExternalMediaAttachment> = emptyList(),
-    val persistHistoryOverride: Boolean? = null,
-) {
-    override fun toString(): String =
-        "PreparedEpisodeInfo(recordKey=$recordKey, providerId=$providerId, playTitle=$playTitle, headers=<redacted>)"
-}
-
-/** 单次会话双向切核覆盖（不改动全局 `EnginePreference`）。`ForceMpv(profile = null)` 表示在切核前按需快速探测 DV5。 */
-sealed interface SessionEngineOverride {
-    data object ForceMedia3 : SessionEngineOverride
-    data class ForceMpv(val profile: MpvLaunchProfile? = null) : SessionEngineOverride
-}
-
-data class PlayerSessionUiState(
-    val currentRequest: PlayerLaunchRequest? = null,
-    val prepared: PreparedEpisodeInfo? = null,
-    val queue: PlaybackQueue? = null,
-    val credentialError: String? = null,
-    val isPreparing: Boolean = false,
-    val resumeReady: Boolean = false,
-    val controllers: Map<String, ExtensionSessionController> = emptyMap(),
-    val toastMessage: String? = null,
-    val userPickedSubtitle: Boolean = false,
-    val userPickedAudio: Boolean = false,
-    val siblingSubs: List<SiblingSubtitleLoader.Candidate> = emptyList(),
-    val showSiblingSubDialog: Boolean = false,
-    val siblingSubDialogForSecondary: Boolean = false,
-    val showEpisodeSheet: Boolean = false,
-    val currentHwdec: String = "mediacodec",
-    val currentAudioOutput: String = "audiotrack",
-    val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
-    val subScale: Float = 1.0f,
-    val subColor: String = "#FFFFFFFF",
-    val subBorder: Float = 2.0f,
-    val subBold: Boolean = false,
-    val subStyleOverride: String = "no",
-    val subPosition: Int = 100,
-    val subBackgroundBox: Boolean = false,
-    val secondarySubName: String? = null,
-    val secondarySubPosition: Int = 0,
-    val secondarySubScale: Float = 0.85f,
-    val subDelaySec: Double = 0.0,
-    val audioDelayMs: Long = 0L,
-    val audioVolumeBoostPercent: Int = 100,
-    val nightAudioDrc: Boolean = false,
-    val hdrOverlayBrightness: Float = 0.72f,
-    val extensionOverlayAboveSubtitles: Boolean = true,
-    val recordPlaybackHistory: Boolean = true,
-    val videoAspectMode: io.github.beingnoability.uvuplayer.core.player.VideoAspectMode =
-        io.github.beingnoability.uvuplayer.core.player.VideoAspectMode.FIT,
-    val activeVideoZoom: Float = 1f,
-    val activeSideDrawerExtId: String? = null,
-    val selectedPortraitCompanionExtId: String? = null,
-    val autoNextCountdownSec: Int? = null,
-    val autoNextTargetTitle: String? = null,
-    val autoNextTargetIndex: Int? = null,
-    val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
-    val sleepTimerRemainingSec: Int? = null,
-    val episodeGeneration: Long = 0L,
-) {
-    fun syncFromSettings(previous: PlayerSessionSettings, effective: PlayerSessionSettings): PlayerSessionUiState {
-        val initialized = currentRequest != null
-        val prevP = previous.playback
-        val effP = effective.playback
-        val prevS = previous.subtitle
-        val effS = effective.subtitle
-        return copy(
-            currentHwdec = if (!initialized || prevP.hwdec != effP.hwdec) effP.hwdec else currentHwdec,
-            currentAudioOutput = if (!initialized || prevP.audioOutput != effP.audioOutput) effP.audioOutput else currentAudioOutput,
-            tvRefreshRateMode = effP.tvRefreshRateMode,
-            subScale = if (!initialized || prevS.scale != effS.scale) effS.scale else subScale,
-            subColor = if (!initialized || prevS.color != effS.color) effS.color else subColor,
-            subBorder = if (!initialized || prevS.borderSize != effS.borderSize) effS.borderSize else subBorder,
-            subBold = if (!initialized || prevS.bold != effS.bold) effS.bold else subBold,
-            subStyleOverride = if (!initialized || prevS.styleOverride != effS.styleOverride) {
-                effS.styleOverride
-            } else {
-                subStyleOverride
-            },
-            subPosition = if (!initialized || prevS.position != effS.position) effS.position else subPosition,
-            subBackgroundBox = if (!initialized || prevS.backgroundBox != effS.backgroundBox) {
-                effS.backgroundBox
-            } else {
-                subBackgroundBox
-            },
-            secondarySubPosition = if (!initialized || prevS.secondaryPosition != effS.secondaryPosition) {
-                effS.secondaryPosition
-            } else {
-                secondarySubPosition
-            },
-            secondarySubScale = if (!initialized || prevS.secondaryScale != effS.secondaryScale) {
-                effS.secondaryScale
-            } else {
-                secondarySubScale
-            },
-            hdrOverlayBrightness = effS.hdrOverlayBrightness,
-            audioVolumeBoostPercent = if (!initialized || prevP.audioVolumeBoostPercent != effP.audioVolumeBoostPercent) {
-                effP.audioVolumeBoostPercent
-            } else {
-                audioVolumeBoostPercent
-            },
-            nightAudioDrc = if (!initialized || prevP.nightAudioDrc != effP.nightAudioDrc) {
-                effP.nightAudioDrc
-            } else {
-                nightAudioDrc
-            },
-            extensionOverlayAboveSubtitles = effS.extensionOverlayAboveSubtitles,
-            recordPlaybackHistory = effective.recordPlaybackHistory,
-        )
-    }
-
-    companion object {
-        fun forNewEpisode(
-            request: PlayerLaunchRequest,
-            requestId: Long,
-            settings: PlayerSessionSettings,
-            preservedToast: String?,
-            sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
-            sleepTimerRemainingSec: Int? = null,
-        ): PlayerSessionUiState = PlayerSessionUiState(
-            currentRequest = request,
-            queue = request.queue,
-            isPreparing = true,
-            currentHwdec = settings.playback.hwdec,
-            currentAudioOutput = settings.playback.audioOutput,
-            tvRefreshRateMode = settings.playback.tvRefreshRateMode,
-            subScale = settings.subtitle.scale,
-            subColor = settings.subtitle.color,
-            subBorder = settings.subtitle.borderSize,
-            subBold = settings.subtitle.bold,
-            subStyleOverride = settings.subtitle.styleOverride,
-            subPosition = settings.subtitle.position,
-            subBackgroundBox = settings.subtitle.backgroundBox,
-            secondarySubName = null,
-            secondarySubPosition = settings.subtitle.secondaryPosition,
-            secondarySubScale = settings.subtitle.secondaryScale,
-            hdrOverlayBrightness = settings.subtitle.hdrOverlayBrightness,
-            audioVolumeBoostPercent = settings.playback.audioVolumeBoostPercent,
-            nightAudioDrc = settings.playback.nightAudioDrc,
-            extensionOverlayAboveSubtitles = settings.subtitle.extensionOverlayAboveSubtitles,
-            recordPlaybackHistory = settings.recordPlaybackHistory,
-            sleepTimerMode = sleepTimerMode,
-            sleepTimerRemainingSec = sleepTimerRemainingSec,
-            episodeGeneration = requestId,
-            toastMessage = preservedToast,
-        )
-    }
-}
 
 private const val SESSION_LOAD_WAIT_TIMEOUT_MS = 30_000L
 private const val PRE_PLAY_PROBE_TIMEOUT_MS = 1_500L
@@ -400,15 +90,16 @@ internal suspend fun awaitMediaMetadataReady(
 }
 
 /**
- * 剧集准备、`<50ms` 容器轻探测、确定性双核路由、播前异常应用内透明回退、续播起播与插件会话挂载协作类。
+ * 剧集准备、`<50ms` 容器轻探测、确定性双核路由、播前异常应用内透明回退与续播起播协作类。
  */
 internal class EpisodeLoader(
     private val appContext: Context,
     private val engine: SwitchablePlaybackEngine,
     private val platformInfo: PlatformInfo,
     private val progressCoordinator: PlaybackProgressCoordinator,
-    private val hashProvider: StreamPrefixHashProvider = StreamPrefixHashProvider(context = appContext),
+    hashProvider: StreamPrefixHashProvider = StreamPrefixHashProvider(context = appContext),
 ) {
+    private val extensionBridge = PlayerExtensionSessionBridge(appContext, engine, hashProvider)
     @Volatile private var pendingRuntimeFallbackProfile: MpvLaunchProfile? = null
 
     fun notifyRuntimeFallbackNeeded(profile: MpvLaunchProfile) {
@@ -504,54 +195,14 @@ internal class EpisodeLoader(
             if (!engine.needsInit()) {
                 engine.beginSourceSwitch()
             }
-
-            when (engineOverride) {
-                is SessionEngineOverride.ForceMpv -> {
-                    val probeForOverride = if (engineOverride.profile == null && !platformInfo.hdrCapabilities.canDecodeDv5Hardware) {
-                        withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
-                            withContext(Dispatchers.IO) { probeMediaContainer(prepared) }
-                        } ?: ContainerProbeResult()
-                    } else {
-                        ContainerProbeResult()
-                    }
-                    val resolvedProfile = engineOverride.profile ?: if (
-                        probeForOverride.dolbyVisionProfile == 5 && !platformInfo.hdrCapabilities.canDecodeDv5Hardware
-                    ) {
-                        MpvLaunchProfile.DV5_TONEMAP
-                    } else {
-                        MpvLaunchProfile.COMPAT_SW
-                    }
-                    val orderedSiblings = if (isMkvMediaCandidate(prepared)) {
-                        withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
-                            withContext(Dispatchers.IO) {
-                                listProviderOrderedChapterSiblings(prepared)
-                            }
-                        }.orEmpty()
-                    } else {
-                        emptyList()
-                    }
-                    val reuseProbe = probeForOverride.takeIf { it.containerKind != ProbedContainerKind.UNKNOWN }
-                    val mediaSource = withOrderedChapterSiblings(baseSource, orderedSiblings).copy(
-                        mpvProfile = resolvedProfile,
-                        probeResult = reuseProbe,
-                    )
-                    engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, resolvedProfile)
-                    if (hadNonZeroZoom) {
-                        engine.setVideoZoom(1.0f)
-                    }
-                    engine.load(mediaSource)
-                    return@runSuspendCatching PlaybackEngineKind.MPV to mediaSource
-                }
-                SessionEngineOverride.ForceMedia3 -> {
-                    val mediaSource = baseSource.copy(mpvProfile = MpvLaunchProfile.COMPAT_SW)
-                    engine.ensureEngine(PlaybackEngineKind.MEDIA3, playerConfig, MpvLaunchProfile.COMPAT_SW)
-                    if (hadNonZeroZoom) {
-                        engine.setVideoZoom(1.0f)
-                    }
-                    engine.load(mediaSource)
-                    return@runSuspendCatching PlaybackEngineKind.MEDIA3 to mediaSource
-                }
-                null -> Unit
+            if (engineOverride != null) {
+                return@runSuspendCatching loadWithEngineOverride(
+                    prepared = prepared,
+                    playerConfig = playerConfig,
+                    baseSource = baseSource,
+                    hadNonZeroZoom = hadNonZeroZoom,
+                    engineOverride = engineOverride,
+                )
             }
 
             // 1. 仅在 AUTO 模式且非 HLS/DASH 自适应流时执行 <50ms 容器轻探测决定主核或兼容核
@@ -588,9 +239,7 @@ internal class EpisodeLoader(
                     (enginePref == EnginePreference.MPV && isMkvMediaCandidate(prepared)))
             val orderedSiblings = if (shouldScanSiblings) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
-                    withContext(Dispatchers.IO) {
-                        listProviderOrderedChapterSiblings(prepared)
-                    }
+                    withContext(Dispatchers.IO) { listProviderOrderedChapterSiblings(prepared) }
                 }.orEmpty()
             } else {
                 emptyList()
@@ -601,65 +250,98 @@ internal class EpisodeLoader(
                 probeResult = reuseProbe,
             )
             engine.ensureEngine(decision.engineKind, playerConfig, decision.mpvProfile)
-            if (hadNonZeroZoom) {
-                engine.setVideoZoom(1.0f)
-            }
+            if (hadNonZeroZoom) engine.setVideoZoom(1.0f)
             engine.load(mediaSource)
             decision.engineKind to mediaSource
         }
     }
 
-    suspend fun completeResumeSeekAndStart(
+    private suspend fun loadWithEngineOverride(
         prepared: PreparedEpisodeInfo,
-        settings: PlayerSessionSettings,
-        loadedKind: PlaybackEngineKind,
-        mediaSource: PlaybackMediaSource,
-        isRequestActive: () -> Boolean,
-        logger: AppLogger?,
-        onShowToast: (String) -> Unit,
-        onSeekEvent: (Long) -> Unit,
-        onResumeApplied: (Long?) -> Unit,
-        engineOverride: SessionEngineOverride? = null,
-        explicitResumeMs: Long? = null,
-    ): Boolean {
-        var readyState = withTimeoutOrNull(SESSION_LOAD_WAIT_TIMEOUT_MS) {
-            engine.awaitCurrentLoadTerminal()
-        }
-        if (!isRequestActive()) return false
-
-        // 播前失败或首帧前运行期防漏网触发：AUTO 模式下透明应用内切换至瘦身 MPV 兼容核（ForceMedia3 单次覆盖时抑制弹回）
-        val runtimeFallbackProfile = pendingRuntimeFallbackProfile
-        pendingRuntimeFallbackProfile = null
-        val shouldFallbackToMpv = engineOverride !is SessionEngineOverride.ForceMedia3 &&
-            loadedKind == PlaybackEngineKind.MEDIA3 &&
-            settings.playback.enginePreference == EnginePreference.AUTO &&
-            (runtimeFallbackProfile != null ||
-                (readyState == PlaybackStatus.ERROR && isFallbackEligibleError(engine.state.value.error)))
-
-        if (shouldFallbackToMpv) {
-            val fallbackProfile = runtimeFallbackProfile ?: MpvLaunchProfile.COMPAT_SW
-            logger?.appEvent("Router", "Auto in-app fallback Media3 -> MPV ($fallbackProfile): ${engine.state.value.error}", LogLevel.WARN)
-            PlaybackDiagLog.fallback(
-                from = PlaybackEngineKind.MEDIA3,
-                to = PlaybackEngineKind.MPV,
-                stage = if (runtimeFallbackProfile != null) "tracks" else "preparing",
-                profile = fallbackProfile,
-            )
-            onShowToast(
-                appContext.localizedStringOrFallback(
-                    R.string.player_toast_auto_fallback_mpv,
-                    "Switched automatically to Compatibility Engine",
-                ),
-            )
-            val playerConfig = buildRuntimePlayerConfig(settings)
-            val fallbackSiblings = if (isMkvMediaCandidate(prepared)) {
+        playerConfig: PlayerConfig,
+        baseSource: PlaybackMediaSource,
+        hadNonZeroZoom: Boolean,
+        engineOverride: SessionEngineOverride,
+    ): Pair<PlaybackEngineKind, PlaybackMediaSource> = when (engineOverride) {
+        is SessionEngineOverride.ForceMpv -> {
+            val probeForOverride = if (engineOverride.profile == null && !platformInfo.hdrCapabilities.canDecodeDv5Hardware) {
+                withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { probeMediaContainer(prepared) }
+                } ?: ContainerProbeResult()
+            } else {
+                ContainerProbeResult()
+            }
+            val resolvedProfile = engineOverride.profile ?: if (
+                probeForOverride.dolbyVisionProfile == 5 && !platformInfo.hdrCapabilities.canDecodeDv5Hardware
+            ) {
+                MpvLaunchProfile.DV5_TONEMAP
+            } else {
+                MpvLaunchProfile.COMPAT_SW
+            }
+            val orderedSiblings = if (isMkvMediaCandidate(prepared)) {
                 withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) { listProviderOrderedChapterSiblings(prepared) }
                 }.orEmpty()
             } else {
                 emptyList()
             }
-            val fallbackSource = withOrderedChapterSiblings(mediaSource, fallbackSiblings)
+            val reuseProbe = probeForOverride.takeIf { it.containerKind != ProbedContainerKind.UNKNOWN }
+            val mediaSource = withOrderedChapterSiblings(baseSource, orderedSiblings).copy(
+                mpvProfile = resolvedProfile,
+                probeResult = reuseProbe,
+            )
+            engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, resolvedProfile)
+            if (hadNonZeroZoom) engine.setVideoZoom(1.0f)
+            engine.load(mediaSource)
+            PlaybackEngineKind.MPV to mediaSource
+        }
+        SessionEngineOverride.ForceMedia3 -> {
+            val mediaSource = baseSource.copy(mpvProfile = MpvLaunchProfile.COMPAT_SW)
+            engine.ensureEngine(PlaybackEngineKind.MEDIA3, playerConfig, MpvLaunchProfile.COMPAT_SW)
+            if (hadNonZeroZoom) engine.setVideoZoom(1.0f)
+            engine.load(mediaSource)
+            PlaybackEngineKind.MEDIA3 to mediaSource
+        }
+    }
+
+    suspend fun completeResumeSeekAndStart(context: ResumeSeekContext): Boolean {
+        var readyState = withTimeoutOrNull(SESSION_LOAD_WAIT_TIMEOUT_MS) {
+            engine.awaitCurrentLoadTerminal()
+        }
+        if (!context.isRequestActive()) return false
+
+        val runtimeFallbackProfile = pendingRuntimeFallbackProfile
+        pendingRuntimeFallbackProfile = null
+        val shouldFallbackToMpv = context.engineOverride !is SessionEngineOverride.ForceMedia3 &&
+            context.loadedKind == PlaybackEngineKind.MEDIA3 &&
+            context.settings.playback.enginePreference == EnginePreference.AUTO &&
+            (runtimeFallbackProfile != null ||
+                (readyState == PlaybackStatus.ERROR && isFallbackEligibleError(engine.state.value.error)))
+
+        if (shouldFallbackToMpv) {
+            val fallbackProfile = runtimeFallbackProfile ?: MpvLaunchProfile.COMPAT_SW
+            context.logger?.appEvent("Router", "Auto in-app fallback Media3 -> MPV ($fallbackProfile): ${engine.state.value.error}", LogLevel.WARN)
+            PlaybackDiagLog.fallback(
+                from = PlaybackEngineKind.MEDIA3,
+                to = PlaybackEngineKind.MPV,
+                stage = if (runtimeFallbackProfile != null) "tracks" else "preparing",
+                profile = fallbackProfile,
+            )
+            context.onShowToast(
+                appContext.localizedStringOrFallback(
+                    R.string.player_toast_auto_fallback_mpv,
+                    "Switched automatically to Compatibility Engine",
+                ),
+            )
+            val playerConfig = buildRuntimePlayerConfig(context.settings)
+            val fallbackSiblings = if (isMkvMediaCandidate(context.prepared)) {
+                withTimeoutOrNull(PRE_PLAY_PROBE_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { listProviderOrderedChapterSiblings(context.prepared) }
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+            val fallbackSource = withOrderedChapterSiblings(context.mediaSource, fallbackSiblings)
                 .copy(mpvProfile = fallbackProfile)
             engine.ensureEngine(PlaybackEngineKind.MPV, playerConfig, fallbackProfile)
             engine.load(fallbackSource)
@@ -667,54 +349,162 @@ internal class EpisodeLoader(
             readyState = withTimeoutOrNull(SESSION_LOAD_WAIT_TIMEOUT_MS) {
                 engine.awaitCurrentLoadTerminal()
             }
-            if (!isRequestActive()) return false
+            if (!context.isRequestActive()) return false
         }
 
         if (readyState == null) {
-            engine.forceError(
-                appContext.localizedStringOrFallback(
-                    R.string.player_err_load_timeout,
-                    "Load timed out",
-                ),
-            )
+            engine.forceError(appContext.localizedStringOrFallback(R.string.player_err_load_timeout, "Load timed out"))
             return false
         }
         if (readyState == PlaybackStatus.ERROR) return false
 
-        val resumePosition = progressCoordinator.readResumePositionMs(prepared, explicitResumeMs)
+        val resumePosition = progressCoordinator.readResumePositionMs(context.prepared, context.explicitResumeMs)
         var startPositionMs: Long? = null
         if (resumePosition != null) {
-            awaitMediaMetadataReady(
-                stateFlow = engine.state,
-                mediaInfoFlow = engine.mediaInfo,
-                totalTimeoutMs = RESUME_METADATA_WAIT_TIMEOUT_MS,
-            )
-            if (!isRequestActive()) return false
-            if (engine.state.value.status != PlaybackStatus.ERROR) {
-                startPositionMs = resumePosition
-            }
+            awaitMediaMetadataReady(engine.state, engine.mediaInfo, RESUME_METADATA_WAIT_TIMEOUT_MS)
+            if (!context.isRequestActive()) return false
+            if (engine.state.value.status != PlaybackStatus.ERROR) startPositionMs = resumePosition
         }
-        if (!isRequestActive() || engine.state.value.status == PlaybackStatus.ERROR) return false
+        if (!context.isRequestActive() || engine.state.value.status == PlaybackStatus.ERROR) return false
 
         val started = engine.startPlaybackAt(startPositionMs, autoUnpause = false)
-        if (!isRequestActive()) return false
+        if (!context.isRequestActive()) return false
         if (!started) {
             if (engine.state.value.status != PlaybackStatus.ERROR) {
                 engine.forceError(
-                    appContext.localizedStringOrFallback(
-                        R.string.player_err_engine_unavailable,
-                        "Playback engine unavailable",
-                    ),
+                    appContext.localizedStringOrFallback(R.string.player_err_engine_unavailable, "Playback engine unavailable"),
                 )
             }
             return false
         }
-        if (startPositionMs != null) {
-            onSeekEvent(startPositionMs)
-        }
-        onResumeApplied(startPositionMs)
+        if (startPositionMs != null) context.onSeekEvent(startPositionMs)
+        context.onResumeApplied(startPositionMs)
         return true
     }
+
+    suspend fun attachExtensions(
+        prepared: PreparedEpisodeInfo,
+        queue: PlaybackQueue? = null,
+        persistHistory: Boolean = true,
+        hooks: ExtensionAttachHooks,
+    ): Map<String, ExtensionSessionController>? =
+        extensionBridge.attachExtensions(prepared, queue, persistHistory, hooks)
+
+    suspend fun executeEpisodePipeline(
+        scope: CoroutineScope,
+        request: PlayerLaunchRequest,
+        settings: PlayerSessionSettings,
+        flows: EpisodePipelineFlows,
+        options: EpisodePipelineOptions,
+        isRequestActive: () -> Boolean,
+        callbacks: EpisodePipelineCallbacks,
+    ): Pair<ActiveEpisodeSnapshot, PreparedEpisodeInfo>? {
+        val (_, prepared) = prepareEpisode(request).getOrElse { err ->
+            if (isRequestActive()) {
+                callbacks.onError(
+                    err.message ?: appContext.localizedStringOrFallback(
+                        R.string.player_err_load_credentials,
+                        "Failed to load playback credentials",
+                    ),
+                )
+            }
+            return null
+        }
+        if (!isRequestActive()) return null
+
+        val episodeSnapshot = ActiveEpisodeSnapshot.from(prepared)
+        callbacks.onPrepared(prepared)
+
+        val (loadedKind, mediaSource) = loadIntoEngine(
+            prepared = prepared,
+            settings = settings,
+            queue = request.queue,
+            hadNonZeroZoom = options.hadNonZeroZoom,
+            logger = options.logger,
+            engineOverride = options.engineOverride,
+        ).getOrElse { err ->
+            callbacks.onError(
+                err.message ?: appContext.localizedStringOrFallback(
+                    R.string.player_err_load_source,
+                    "Failed to load media source",
+                ),
+            )
+            return null
+        }
+        if (!isRequestActive()) return null
+        progressCoordinator.activateEpisode(episodeSnapshot)
+
+        if (!options.skipExtensionAttach) {
+            val effectivePersistHistory = settings.recordPlaybackHistory && prepared.persistHistoryOverride != false
+            val attachJob = scope.launch {
+                val created = extensionBridge.attachExtensions(
+                    prepared = prepared,
+                    queue = request.queue,
+                    persistHistory = effectivePersistHistory,
+                    hooks = ExtensionAttachHooks(
+                        siblingFileNamesFlow = flows.siblingFileNamesFlow,
+                        overlayBrightnessFlow = flows.overlayBrightnessFlow,
+                        mediaInfoFlow = flows.mediaInfoFlow,
+                        isRequestActive = isRequestActive,
+                        playbackSnapshotFlow = flows.playbackSnapshotFlow,
+                        seekEvents = flows.seekEvents,
+                        isTvDevice = options.isTvDevice,
+                        logger = options.logger,
+                        onSeekTo = callbacks.onSeekTo,
+                        onShowToast = callbacks.onShowToast,
+                        onPickLocalFile = callbacks.onPickLocalFile,
+                        onReadActiveOrSiblingTextSubtitle = { maxBytes ->
+                            callbacks.onReadActiveOrSiblingTextSubtitle(prepared, maxBytes)
+                        },
+                        onAttachGeneratedSubtitle = callbacks.onAttachGeneratedSubtitle,
+                    ),
+                )
+                if (created != null && isRequestActive()) callbacks.onControllersAttached(created)
+            }
+            callbacks.onAttachJobStarted(attachJob)
+        }
+
+        val started = completeResumeSeekAndStart(
+            ResumeSeekContext(
+                prepared = prepared,
+                settings = settings,
+                loadedKind = loadedKind,
+                mediaSource = mediaSource,
+                isRequestActive = isRequestActive,
+                logger = options.logger,
+                onShowToast = callbacks.onShowToast,
+                onSeekEvent = callbacks.onSeekEvent,
+                onResumeApplied = callbacks.onResumeApplied,
+                engineOverride = options.engineOverride,
+                explicitResumeMs = options.explicitResumeMs,
+            ),
+        )
+        return if (started && isRequestActive()) episodeSnapshot to prepared else null
+    }
+
+    internal fun buildRuntimePlayerConfig(settings: PlayerSessionSettings): PlayerConfig = PlayerConfig(
+        hwdec = settings.playback.hwdec,
+        audioOutput = settings.playback.audioOutput,
+        audioPassthroughMode = settings.playback.audioPassthroughMode,
+        cacheSize = if (platformInfo.isConstrainedMemoryDevice) {
+            settings.playback.cacheSize.coerceAtMost(SettingBounds.CONSTRAINED_MEMORY_CACHE_MAX_MIB)
+        } else {
+            settings.playback.cacheSize
+        },
+        enableLogs = settings.logging.enableLogs,
+        logLevel = settings.logging.logLevel,
+        subtitleFont = settings.subtitle.font,
+        subtitleFontDir = settings.subtitle.fontDir,
+        subtitleScale = settings.subtitle.scale,
+        subtitleColor = settings.subtitle.color,
+        subtitleBorderSize = settings.subtitle.borderSize,
+        subtitleBold = settings.subtitle.bold,
+        subtitleStyleOverride = settings.subtitle.styleOverride,
+        subtitlePosition = settings.subtitle.position,
+        subtitleBackgroundBox = settings.subtitle.backgroundBox,
+        secondarySubtitlePosition = settings.subtitle.secondaryPosition,
+        secondarySubtitleScale = settings.subtitle.secondaryScale,
+    )
 
     private fun isFallbackEligibleError(errorMsg: String?): Boolean = isSwitchEngineEligibleError(errorMsg)
 
@@ -772,13 +562,13 @@ internal class EpisodeLoader(
         }
         val contentUri = prepared.contentUri?.takeIf { it.startsWith("content://", ignoreCase = true) }
         if (contentUri != null) {
-            val pfd = runCatching { appContext.contentResolver.openFileDescriptor(Uri.parse(contentUri), "r") }.getOrNull()
+            val pfd = runCatching { appContext.contentResolver.openFileDescriptor(contentUri.toUri(), "r") }.getOrNull()
                 ?: return null
             val len = prepared.fileSizeBytes?.takeIf { it > 0L } ?: pfd.statSize
             return Triple(SafParcelFdByteSource(pfd, len), {}, {})
         }
         val path = when {
-            prepared.playUrl.startsWith("file://", ignoreCase = true) -> Uri.parse(prepared.playUrl).path
+            prepared.playUrl.startsWith("file://", ignoreCase = true) -> prepared.playUrl.toUri().path
             prepared.playUrl.startsWith("/") -> prepared.playUrl
             else -> null
         }
@@ -882,334 +672,10 @@ internal class EpisodeLoader(
         )
     }
 
-    suspend fun attachExtensions(
-        prepared: PreparedEpisodeInfo,
-        queue: PlaybackQueue? = null,
-        persistHistory: Boolean = true,
-        siblingFileNamesFlow: StateFlow<List<String>>,
-        overlayBrightnessFlow: StateFlow<Float>,
-        mediaInfoFlow: StateFlow<ExtensionMediaInfo?>,
-        isRequestActive: () -> Boolean,
-        playbackSnapshotFlow: StateFlow<PlaybackStatusSnapshot>,
-        seekEvents: SharedFlow<Long>,
-        isTvDevice: Boolean,
-        logger: AppLogger?,
-        onSeekTo: (Long) -> Unit,
-        onShowToast: (String) -> Unit,
-        onPickLocalFile: (Array<String>, (String) -> Unit) -> Unit,
-        onReadActiveOrSiblingTextSubtitle: suspend (maxBytes: Long) -> ExtensionSubtitleText? = { null },
-        onAttachGeneratedSubtitle: suspend (
-            displayName: String,
-            format: String,
-            content: String,
-            asSecondary: Boolean,
-        ) -> Boolean = { _, _, _, _ -> false },
-    ): Map<String, ExtensionSessionController>? {
-        PlayerExtensionHost.ensureInitialized {
-            SettingsRepositoryProvider.extensionHostServices(appContext)
-        }
-        if (!PlayerExtensionHost.initialized.value) {
-            PlayerExtensionHost.initialized.first { it }
-        }
-        if (!isRequestActive()) return null
-
-        val extensions = PlayerExtensionHost.extensions.value
-        val mediaContext = buildMediaPlaybackContext(prepared, queue, persistHistory)
-        val sessionSignalBus = DefaultSessionSignalBus()
-        val fingerprintCache = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<MediaFingerprintResult?>>()
-        val session = object : ExtensionPlayerSession {
-            override val context: Context = appContext
-            override val media: MediaPlaybackContext = mediaContext
-            override val signalBus: SessionSignalBus = sessionSignalBus
-            override suspend fun getOrComputeFingerprint(
-                cacheKey: String,
-                compute: suspend (MediaWindowStreamer) -> MediaFingerprintResult?,
-            ): MediaFingerprintResult? {
-                val key = cacheKey.trim()
-                if (key.isEmpty()) return compute(mediaContext.streamMediaWindow)
-                while (true) {
-                    val existing = fingerprintCache[key]
-                    if (existing != null) {
-                        val awaited = try {
-                            existing.await()
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (_: Throwable) {
-                            null
-                        }
-                        if (awaited != null) return awaited
-                        // Leader failed or returned null; evicted by leader, retry once if still absent
-                        if (fingerprintCache[key] === existing) {
-                            fingerprintCache.remove(key, existing)
-                        }
-                        return null
-                    }
-                    val created = kotlinx.coroutines.CompletableDeferred<MediaFingerprintResult?>()
-                    if (fingerprintCache.putIfAbsent(key, created) != null) continue
-                    try {
-                        val computed = compute(mediaContext.streamMediaWindow)
-                        if (computed == null) {
-                            fingerprintCache.remove(key, created)
-                        }
-                        created.complete(computed)
-                        return computed
-                    } catch (err: Throwable) {
-                        fingerprintCache.remove(key, created)
-                        created.completeExceptionally(err)
-                        throw err
-                    }
-                }
-            }
-            override val positionMs: StateFlow<Long> = engine.position
-            override val playbackState: StateFlow<PlaybackStatusSnapshot> = playbackSnapshotFlow
-            override val mediaInfo: StateFlow<ExtensionMediaInfo?> = mediaInfoFlow
-            override val seekEvents = seekEvents
-            override val siblingFileNamesFlow: StateFlow<List<String>> = siblingFileNamesFlow
-            override val overlayBrightness: StateFlow<Float> = overlayBrightnessFlow
-            override val isTvDevice: Boolean = isTvDevice
-            override fun seekTo(targetPositionMs: Long) = onSeekTo(targetPositionMs)
-            override fun showToast(message: String) = onShowToast(message)
-            override fun pickLocalExternalFile(mimeTypes: Array<String>, onUriSelected: (String) -> Unit) {
-                onPickLocalFile(mimeTypes, onUriSelected)
-            }
-            override suspend fun readActiveOrSiblingTextSubtitle(maxBytes: Long): ExtensionSubtitleText? =
-                onReadActiveOrSiblingTextSubtitle(maxBytes)
-            override suspend fun attachGeneratedSubtitle(
-                displayName: String,
-                format: String,
-                content: String,
-                asSecondary: Boolean,
-            ): Boolean = onAttachGeneratedSubtitle(displayName, format, content, asSecondary)
-        }
-        val created = LinkedHashMap<String, ExtensionSessionController>(extensions.size)
-        extensions.forEach { ext ->
-            runCatching { ext.createSession(session) }
-                .onSuccess { ctrl -> created[ext.id] = ctrl }
-                .onFailure { err ->
-                    logger?.appEvent("extension", "Failed to initialize extension session id=${ext.id}: ${err.message}", LogLevel.WARN)
-                }
-        }
-        if (!isRequestActive()) {
-            created.values.forEach { runCatching { it.release() } }
-            return null
-        }
-        return created
-    }
-
-    private fun buildMediaPlaybackContext(
-        prepared: PreparedEpisodeInfo,
-        queue: PlaybackQueue?,
-        persistHistory: Boolean = true,
-    ): MediaPlaybackContext {
-        val mediaIdentityUrl = prepared.recordUrl.ifBlank { prepared.playUrl }
-        val currentPlayable = PlayableMedia(
-            url = mediaIdentityUrl,
-            headers = prepared.headers,
-            title = prepared.recordTitle,
-            sourceKind = prepared.sourceKind,
-            providerId = prepared.providerId,
-            contentUri = prepared.contentUri,
-            mediaKey = prepared.recordKey,
-            fileSizeBytes = prepared.fileSizeBytes,
-            metadataBag = prepared.metadataBag,
-        )
-        // 对 EXTERNAL 签名直链（如 Alist/OpenList/Jellyfin），插件可见的 urlOrPath 保持脱敏 mediaIdentityUrl，
-        // 内部流式 16 MiB 前缀哈希使用保留完整查询签名的 prepared.playUrl 发起 Range 请求。
-        val streamPlayable = if (prepared.providerId == io.github.beingnoability.uvuplayer.core.media.ExternalMediaSourceProvider.PROVIDER_ID &&
-            prepared.playUrl.isNotBlank() &&
-            prepared.playUrl != mediaIdentityUrl
-        ) {
-            currentPlayable.copy(url = prepared.playUrl)
-        } else {
-            currentPlayable
-        }
-        val resolvedMetadataBag = prepared.metadataBag?.copy(
-            sourceProviderId = prepared.metadataBag.sourceProviderId ?: prepared.providerId,
-        ) ?: PlaybackMetadataBag(sourceProviderId = prepared.providerId)
-        val siblingFileNames = extractExtensionSiblingNames(queue)
-        return MediaPlaybackContext(
-            mediaKey = prepared.recordKey,
-            fileName = prepared.recordTitle,
-            urlOrPath = mediaIdentityUrl,
-            stableRemoteKey = prepared.stableRemoteKey,
-            sourceKind = prepared.extensionSourceKind,
-            fileSizeBytes = prepared.fileSizeBytes,
-            contentUri = prepared.contentUri,
-            httpHeaders = sanitizeExtensionHttpHeaders(prepared.headers),
-            sourceProviderId = prepared.providerId,
-            metadataBag = resolvedMetadataBag,
-            logicalPath = prepared.logicalPath,
-            siblingFileNames = siblingFileNames,
-            persistHistory = persistHistory,
-            streamMediaWindow = MediaWindowStreamer { offset, maxBytes, onChunk ->
-                hashProvider.streamMediaWindow(streamPlayable, offset, maxBytes, onChunk)
-            },
-            loadSiblingSidecar = { suffixes, maxBytes ->
-                val provider = MediaSourceRegistry.find(prepared.providerId)
-                val fileNameHint = SiblingFileNameResolver.resolveSiblingFileName(
-                    playUrl = prepared.playUrl.ifBlank { prepared.recordUrl },
-                    contentUri = prepared.contentUri,
-                    fallbackTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
-                    contentResolver = appContext.contentResolver,
-                )
-                val siblingCtx = SiblingMediaContext(
-                    mediaKey = prepared.mediaKey ?: prepared.recordKey,
-                    contentUri = prepared.contentUri,
-                    playUrl = prepared.playUrl,
-                    recordUrl = prepared.recordUrl,
-                    videoTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
-                    fileNameHint = fileNameHint,
-                    headers = prepared.headers,
-                    allowInsecureTls = prepared.allowInsecureTls,
-                    launchSessionToken = prepared.launchSessionToken,
-                    fileSizeBytes = prepared.fileSizeBytes,
-                )
-                provider?.loadSiblingSidecar(appContext, siblingCtx, suffixes, maxBytes)
-            },
-            externalAttachments = prepared.externalAttachments,
-        )
-    }
-
-    suspend fun executeEpisodePipeline(
-        scope: CoroutineScope,
-        request: PlayerLaunchRequest,
-        settings: PlayerSessionSettings,
-        hadNonZeroZoom: Boolean,
-        siblingFileNamesFlow: StateFlow<List<String>>,
-        overlayBrightnessFlow: StateFlow<Float>,
-        mediaInfoFlow: StateFlow<ExtensionMediaInfo?>,
-        isRequestActive: () -> Boolean,
-        playbackSnapshotFlow: StateFlow<PlaybackStatusSnapshot>,
-        seekEvents: SharedFlow<Long>,
-        isTvDevice: Boolean,
-        logger: AppLogger?,
-        skipExtensionAttach: Boolean = false,
-        onPrepared: (PreparedEpisodeInfo) -> Unit,
-        onError: (String) -> Unit,
-        onAttachJobStarted: (Job) -> Unit,
-        onControllersAttached: (Map<String, ExtensionSessionController>) -> Unit,
-        onSeekEvent: (Long) -> Unit,
-        onResumeApplied: (Long?) -> Unit,
-        onSeekTo: (Long) -> Unit,
-        onShowToast: (String) -> Unit,
-        onPickLocalFile: (Array<String>, (String) -> Unit) -> Unit,
-        onReadActiveOrSiblingTextSubtitle: suspend (PreparedEpisodeInfo, Long) -> ExtensionSubtitleText? = { _, _ -> null },
-        onAttachGeneratedSubtitle: suspend (
-            displayName: String,
-            format: String,
-            content: String,
-            asSecondary: Boolean,
-        ) -> Boolean = { _, _, _, _ -> false },
-        engineOverride: SessionEngineOverride? = null,
-        explicitResumeMs: Long? = null,
-    ): Pair<ActiveEpisodeSnapshot, PreparedEpisodeInfo>? {
-        val (_, prepared) = prepareEpisode(request).getOrElse { err ->
-            if (isRequestActive()) {
-                onError(
-                    err.message ?: appContext.localizedStringOrFallback(
-                        R.string.player_err_load_credentials,
-                        "Failed to load playback credentials",
-                    ),
-                )
-            }
-            return null
-        }
-        if (!isRequestActive()) return null
-
-        val episodeSnapshot = ActiveEpisodeSnapshot.from(prepared)
-        onPrepared(prepared)
-
-        val (loadedKind, mediaSource) = loadIntoEngine(
-            prepared = prepared,
-            settings = settings,
-            queue = request.queue,
-            hadNonZeroZoom = hadNonZeroZoom,
-            logger = logger,
-            engineOverride = engineOverride,
-        ).getOrElse { err ->
-            onError(
-                err.message ?: appContext.localizedStringOrFallback(
-                    R.string.player_err_load_source,
-                    "Failed to load media source",
-                ),
-            )
-            return null
-        }
-        if (!isRequestActive()) return null
-        progressCoordinator.activateEpisode(episodeSnapshot)
-
-        if (!skipExtensionAttach) {
-            val effectivePersistHistory = settings.recordPlaybackHistory && prepared.persistHistoryOverride != false
-            val attachJob = scope.launch {
-                val created = attachExtensions(
-                    prepared = prepared,
-                    queue = request.queue,
-                    persistHistory = effectivePersistHistory,
-                    siblingFileNamesFlow = siblingFileNamesFlow,
-                    overlayBrightnessFlow = overlayBrightnessFlow,
-                    mediaInfoFlow = mediaInfoFlow,
-                    isRequestActive = isRequestActive,
-                    playbackSnapshotFlow = playbackSnapshotFlow,
-                    seekEvents = seekEvents,
-                    isTvDevice = isTvDevice,
-                    logger = logger,
-                    onSeekTo = onSeekTo,
-                    onShowToast = onShowToast,
-                    onPickLocalFile = onPickLocalFile,
-                    onReadActiveOrSiblingTextSubtitle = { maxBytes -> onReadActiveOrSiblingTextSubtitle(prepared, maxBytes) },
-                    onAttachGeneratedSubtitle = onAttachGeneratedSubtitle,
-                )
-                if (created != null && isRequestActive()) onControllersAttached(created)
-            }
-            onAttachJobStarted(attachJob)
-        }
-
-        val started = completeResumeSeekAndStart(
-            prepared = prepared,
-            settings = settings,
-            loadedKind = loadedKind,
-            mediaSource = mediaSource,
-            isRequestActive = isRequestActive,
-            logger = logger,
-            onShowToast = onShowToast,
-            onSeekEvent = onSeekEvent,
-            onResumeApplied = onResumeApplied,
-            engineOverride = engineOverride,
-            explicitResumeMs = explicitResumeMs,
-        )
-        return if (started && isRequestActive()) episodeSnapshot to prepared else null
-    }
-
-    internal fun buildRuntimePlayerConfig(settings: PlayerSessionSettings): PlayerConfig = PlayerConfig(
-        hwdec = settings.playback.hwdec,
-        audioOutput = settings.playback.audioOutput,
-        audioPassthroughMode = settings.playback.audioPassthroughMode,
-        cacheSize = if (platformInfo.isConstrainedMemoryDevice) {
-            settings.playback.cacheSize.coerceAtMost(SettingBounds.CONSTRAINED_MEMORY_CACHE_MAX_MIB)
-        } else {
-            settings.playback.cacheSize
-        },
-        enableLogs = settings.logging.enableLogs,
-        logLevel = settings.logging.logLevel,
-        subtitleFont = settings.subtitle.font,
-        subtitleFontDir = settings.subtitle.fontDir,
-        subtitleScale = settings.subtitle.scale,
-        subtitleColor = settings.subtitle.color,
-        subtitleBorderSize = settings.subtitle.borderSize,
-        subtitleBold = settings.subtitle.bold,
-        subtitleStyleOverride = settings.subtitle.styleOverride,
-        subtitlePosition = settings.subtitle.position,
-        subtitleBackgroundBox = settings.subtitle.backgroundBox,
-        secondarySubtitlePosition = settings.subtitle.secondaryPosition,
-        secondarySubtitleScale = settings.subtitle.secondaryScale,
-    )
-
     internal companion object {
         internal fun extractExtensionSiblingNames(queue: PlaybackQueue?): List<String> = queue?.items
             ?.asSequence()
-            ?.map { item ->
-                item.title.ifBlank { item.url.substringBefore('?').substringAfterLast('/') }
-            }
+            ?.map { item -> item.title.ifBlank { item.url.substringBefore('?').substringAfterLast('/') } }
             ?.filter { it.isNotBlank() }
             ?.take(MAX_EXTENSION_SIBLING_FILES)
             ?.toList()
@@ -1222,9 +688,7 @@ internal class EpisodeLoader(
 
         /** 严守隐私红线：UvUDiag `container=` 仅允许探测枚举或固定容器白名单扩展名，绝不将无扩展名片名中的 `.` 后文本写入 logcat。 */
         internal fun resolveDiagContainerLabel(kind: ProbedContainerKind, playTitle: String): String {
-            if (kind != ProbedContainerKind.UNKNOWN) {
-                return kind.name.lowercase()
-            }
+            if (kind != ProbedContainerKind.UNKNOWN) return kind.name.lowercase()
             val dotIdx = playTitle.lastIndexOf('.')
             if (dotIdx in 1 until playTitle.lastIndex) {
                 val ext = playTitle.substring(dotIdx + 1).trim().lowercase()
@@ -1262,16 +726,5 @@ internal class EpisodeLoader(
 internal fun isSwitchEngineEligibleError(errorMsg: String?): Boolean {
     val lower = errorMsg.orEmpty().lowercase()
     if (lower.isBlank()) return false
-    val nonEligibleTokens = listOf(
-        "超时", "timeout", "timed out",
-        "401", "403", "404", "410",
-        "拒绝访问", "凭据", "密码", "认证", "unauthorized", "forbidden", "access denied",
-        "denied access", "credential", "password", "authentication",
-        "连接失败", "无法连接", "网络", "network", "unknownhost", "unreachable", "connection refused",
-        "connection failed", "cannot connect",
-        "tls", "ssl", "证书", "certificate", "handshake", "pkix", "trust anchor",
-        "enoent", "文件不存在", "找不到文件", "no such file", "file not found", "does not exist",
-        "来源插件未安装", "source plugin not installed",
-    )
-    return nonEligibleTokens.none { it in lower }
+    return !PlayerCjkLexicon.containsAnyToken(lower, PlayerCjkLexicon.SWITCH_ENGINE_NON_ELIGIBLE_ERROR_TOKENS)
 }

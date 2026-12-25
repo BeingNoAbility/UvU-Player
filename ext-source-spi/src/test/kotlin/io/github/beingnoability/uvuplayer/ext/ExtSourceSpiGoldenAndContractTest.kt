@@ -110,7 +110,8 @@ class ExtSourceSpiGoldenAndContractTest {
             assertEquals(expected["isHeterogeneousFolder"]!!.jsonPrimitive.boolean, sig.isHeterogeneousFolder, "$name isHeterogeneousFolder")
             assertEquals(expected["isGenericFolder"]!!.jsonPrimitive.boolean, sig.isGenericFolder, "$name isGenericFolder")
             assertEquals(expected["firstQuery"]!!.jsonPrimitive.content, sig.queryCandidates.firstOrNull(), "$name firstQuery")
-            expected.strOrNull("queryContains")?.let { needle ->
+            if ("queryContains" in expected) {
+                val needle = assertNotNull(expected.strOrNull("queryContains"), "$name queryContains must not be null")
                 assertEquals(true, needle in sig.queryCandidates, "$name queryContains=$needle got=${sig.queryCandidates}")
             }
             if ("partHint" in expected) {

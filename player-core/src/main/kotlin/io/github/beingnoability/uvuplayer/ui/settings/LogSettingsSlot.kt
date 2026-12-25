@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
@@ -122,7 +123,7 @@ fun LogSettingsSlot(
         UvUSettingDivider()
         if (supportsSafTree) {
             val dirDisplay = logging.logDirUri?.let {
-                runCatching { Uri.parse(it).lastPathSegment ?: it }.getOrDefault(it)
+                runCatching { it.toUri().lastPathSegment ?: it }.getOrDefault(it)
             } ?: stringResource(R.string.ui_log_dir_unset)
             UvUActionRow(
                 title = stringResource(R.string.ui_log_dir_title),

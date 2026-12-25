@@ -107,16 +107,18 @@ class DandanplayGoldenAndSourceTest {
                 }
                 val found = matcher.locateEpisode(
                     episodes = episodes,
-                    fileName = c["fileName"]!!.jsonPrimitive.content,
-                    episodeHint = c.intOrNull("episodeHint"),
-                    episodeOrdinalHint = c.intOrNull("episodeOrdinalHint"),
-                    bangumiEpisodeOffset = c["bangumiEpisodeOffset"]!!.jsonPrimitive.long,
-                    allowReverseOffset = c["allowReverseOffset"]!!.jsonPrimitive.boolean,
-                    allowFileNameFallback = c["allowFileNameFallback"]!!.jsonPrimitive.boolean,
-                    siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
-                    isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false,
-                    specialIndex = c.intOrNull("specialIndex"),
-                    episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
+                    locate = EpisodeLocateContext(
+                        fileName = c["fileName"]!!.jsonPrimitive.content,
+                        episodeHint = c.intOrNull("episodeHint"),
+                        episodeOrdinalHint = c.intOrNull("episodeOrdinalHint"),
+                        bangumiEpisodeOffset = c["bangumiEpisodeOffset"]!!.jsonPrimitive.long,
+                        allowReverseOffset = c["allowReverseOffset"]!!.jsonPrimitive.boolean,
+                        allowFileNameFallback = c["allowFileNameFallback"]!!.jsonPrimitive.boolean,
+                        siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
+                        isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false,
+                        specialIndex = c.intOrNull("specialIndex"),
+                        episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
+                    ),
                 )
                 assertEquals(c.longOrNull("expectedEpisodeId"), found?.episodeId, c["name"]!!.jsonPrimitive.content)
             }

@@ -1,8 +1,17 @@
 package io.github.beingnoability.uvuplayer.ext.comment.android
 
+import io.github.beingnoability.uvuplayer.ext.comment.CommentAttributionContext
+import io.github.beingnoability.uvuplayer.ext.comment.CommentAttributionOrigin
+import io.github.beingnoability.uvuplayer.ext.comment.CommentAttributionResult
+import io.github.beingnoability.uvuplayer.ext.identity.EpisodeNumberExtractor
+import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
+import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
+import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
+import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueBatch
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.currentTimeMillis
+import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -308,4 +317,77 @@ class CommentBindingStore(
         private const val MAX_INDEX = 400
         const val DEFAULT_AUTO_TTL_MS = 14L * 24L * 60L * 60L * 1_000L
     }
+}
+
+internal fun emptyCommentAttributionResult(
+    sourceId: String,
+    origin: CommentAttributionOrigin,
+    confidence: MatchConfidence = MatchConfidence.HIGH,
+): CommentAttributionResult = CommentAttributionResult(
+    sourceId = sourceId,
+    subjectId = null,
+    episodeId = null,
+    episodeSort = null,
+    episodeTitle = null,
+    subjectTitle = null,
+    origin = origin,
+    confidence = confidence,
+)
+
+internal fun CommentEpisodeBinding.toCachedAttributionResult(sourceId: String): CommentAttributionResult =
+    CommentAttributionResult(
+        sourceId = sourceId,
+        subjectId = subjectId,
+        episodeId = episodeId,
+        episodeSort = episodeSort,
+        episodeTitle = episodeTitle,
+        subjectTitle = subjectTitle.takeIf { it.isNotBlank() },
+        origin = if (manual) CommentAttributionOrigin.MANUAL_OVERRIDE else CommentAttributionOrigin.LOCAL_CACHE,
+    )
+
+internal fun resolveCommentSeasonHint(
+    bag: PlaybackMetadataBag,
+    signals: MediaIdentitySignals,
+    cleanedFileName: String,
+): Int? = bag.seriesTitle?.let(MediaIdentityParser::extractExplicitSeason)
+    ?: signals.seasonHint
+    ?: MediaIdentityParser.extractExplicitSeason(cleanedFileName)
+    ?: EpisodeNumberExtractor.extractSeason(cleanedFileName)
+
+internal fun resolveCommentEpisodeHint(
+    bag: PlaybackMetadataBag,
+    signals: MediaIdentitySignals,
+    cleanedFileName: String,
+): Int? {
+    if (signals.isSpecial || signals.episodeDecimalHint != null) return null
+    return bag.episodeNumber?.takeIf { it > 0 }
+        ?: signals.episodeHint
+        ?: EpisodeNumberExtractor.extractEpisode(cleanedFileName)
+}
+
+internal fun buildRemoteCommentAttributionContext(
+    mediaCacheKey: String,
+    cleanedFileName: String,
+    signals: MediaIdentitySignals,
+    bag: PlaybackMetadataBag,
+    busHints: Map<String, String>,
+    folderCacheKey: String?,
+): CommentAttributionContext {
+    val mergedHints = buildMap {
+        putAll(busHints)
+        if (StandardHintKeys.SERIES_TITLE !in this) {
+            bag.seriesTitle?.takeIf { it.isNotBlank() }?.let { put(StandardHintKeys.SERIES_TITLE, it) }
+        }
+    }
+    return CommentAttributionContext(
+        mediaCacheKey = mediaCacheKey,
+        fileName = cleanedFileName,
+        signals = signals,
+        episodeHint = resolveCommentEpisodeHint(bag, signals, cleanedFileName),
+        seasonHint = resolveCommentSeasonHint(bag, signals, cleanedFileName),
+        episodeOffsetHint = bag.episodeOffset?.toLong() ?: 0L,
+        externalIds = bag.externalIds,
+        externalHints = mergedHints,
+        folderCacheKey = folderCacheKey,
+    )
 }

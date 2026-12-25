@@ -1,192 +1,16 @@
 package io.github.beingnoability.uvuplayer.source.bangumi
 
 import io.github.beingnoability.uvuplayer.ext.identity.EpisodeNumberExtractor
+import io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint
 import io.github.beingnoability.uvuplayer.ext.identity.MediaFormHint
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
-import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
-import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.currentTimeMillis
 import io.github.beingnoability.uvuplayer.ext.runtime.runSourceCatching
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
-import kotlin.math.abs
-import kotlin.math.log10
-import kotlin.math.roundToInt
 import kotlin.time.TimeSource
-
-enum class BangumiAttributionSource {
-    MANUAL_OVERRIDE,
-    MANUAL_EMPTY,
-    EXTERNAL_METADATA,
-    LOCAL_CACHE,
-    DANDAN_BRIDGE,
-    BANGUMI_SEARCH,
-}
-
-data class StandaloneAttributionRequest(
-    val fileName: String,
-    val dandanAnimeTitle: String? = null,
-    val dandanAnimeId: Long? = null,
-    val dandanBangumiUrl: String? = null,
-    val episodeHint: Int? = null,
-    val seasonHint: Int? = null,
-    val externalSubjectId: Long? = null,
-    val manualSubjectId: Long? = null,
-    val signals: MediaIdentitySignals? = null,
-    val folderCacheKey: String? = null,
-)
-
-data class StandaloneAttributionResult(
-    val subjectId: Long?,
-    val episodeId: Long?,
-    val episodeSort: Double?,
-    val episodeTitle: String?,
-    val animeTitle: String?,
-    val source: BangumiAttributionSource,
-    val conflict: Boolean,
-    val candidates: List<BangumiCandidate>,
-    val subjectConflict: Boolean = false,
-    val episodeConflict: Boolean = false,
-)
-
-@Serializable
-data class FolderConsensusCacheEntry(
-    val subjectId: Long,
-    val animeTitle: String = "",
-    val mediaForm: String = MediaFormHint.UNKNOWN.name,
-    val dandanAnimeId: Long = 0L,
-    val sampleFileTitle: String = "",
-    val subjectType: Int? = null,
-    val manual: Boolean = false,
-    val updatedAt: Long,
-    val expiresAt: Long? = null,
-)
-
-private val BANGUMI_SUBJECT_URL_REGEX = Regex("""(?i)(?:bgm\.tv|bangumi\.tv|chii\.in)/subject/(\d+)""")
-
-/** 从 Dandanplay `bangumiUrl`（如 `https://bangumi.tv/subject/400602`）提取精确 Bangumi subjectId。 */
-fun extractBangumiSubjectIdFromUrl(url: String?): Long? {
-    val raw = url?.trim().orEmpty()
-    if (raw.isEmpty()) return null
-    return BANGUMI_SUBJECT_URL_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L }
-}
-
-class BangumiAttributionCacheRepository(
-    private val storage: SourceKeyValueStore = InMemorySourceKeyValueStore(),
-    private val nowMillis: () -> Long = ::currentTimeMillis,
-) {
-    private val folderKey = "bangumi_folder_consensus_cache"
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val folderSerializer = MapSerializer(String.serializer(), FolderConsensusCacheEntry.serializer())
-    private val mutex = Mutex()
-
-    suspend fun loadFolder(folderCacheKey: String): FolderConsensusCacheEntry? {
-        if (folderCacheKey.isBlank()) return null
-        val entry = loadAllFolders()[folderCacheKey] ?: return null
-        if (isCacheExpired(entry.manual, entry.updatedAt, entry.expiresAt, nowMillis())) {
-            clearFolderIfAuto(folderCacheKey)
-            return null
-        }
-        return entry
-    }
-
-    suspend fun saveFolder(
-        folderCacheKey: String,
-        subjectId: Long,
-        animeTitle: String = "",
-        mediaForm: MediaFormHint = MediaFormHint.UNKNOWN,
-        dandanAnimeId: Long = 0L,
-        sampleFileTitle: String = "",
-        manual: Boolean = false,
-        subjectType: Int? = null,
-        ttlMillis: Long? = null,
-    ) {
-        if (folderCacheKey.isBlank() || subjectId <= 0L) return
-        mutex.withLock {
-            val map = loadAllFolders().toMutableMap()
-            val existing = map[folderCacheKey]
-            if (existing != null && existing.manual && !manual) return
-            val now = nowMillis()
-            val effectiveExpiresAt = if (manual) null else now + (ttlMillis ?: DEFAULT_AUTO_TTL_MS)
-            map[folderCacheKey] = FolderConsensusCacheEntry(
-                subjectId = subjectId,
-                animeTitle = animeTitle,
-                mediaForm = mediaForm.name,
-                dandanAnimeId = dandanAnimeId,
-                sampleFileTitle = sampleFileTitle,
-                subjectType = subjectType?.takeIf { it > 0 },
-                manual = manual,
-                updatedAt = now,
-                expiresAt = effectiveExpiresAt,
-            )
-            val trimmed = if (map.size > MAX_FOLDER_ENTRIES) {
-                map.entries.sortedByDescending { it.value.updatedAt }.take(MAX_FOLDER_ENTRIES).associate { it.key to it.value }
-            } else {
-                map
-            }
-            storage.putString(folderKey, json.encodeToString(folderSerializer, trimmed))
-        }
-    }
-
-    suspend fun clearFolder(folderCacheKey: String) {
-        if (folderCacheKey.isBlank()) return
-        mutex.withLock {
-            val map = loadAllFolders().toMutableMap()
-            if (map.remove(folderCacheKey) != null) {
-                storage.putString(folderKey, json.encodeToString(folderSerializer, map))
-            }
-        }
-    }
-
-    /** 仅删除非手动目录共识（单集删历史时严禁误杀用户手动目录绑定）。 */
-    suspend fun clearFolderIfAuto(folderCacheKey: String) {
-        if (folderCacheKey.isBlank()) return
-        mutex.withLock {
-            val map = loadAllFolders().toMutableMap()
-            val existing = map[folderCacheKey] ?: return
-            if (existing.manual) return
-            map.remove(folderCacheKey)
-            storage.putString(folderKey, json.encodeToString(folderSerializer, map))
-        }
-    }
-
-    suspend fun clearAll() {
-        mutex.withLock {
-            storage.remove(folderKey)
-        }
-    }
-
-    private suspend fun loadAllFolders(): Map<String, FolderConsensusCacheEntry> {
-        val raw = storage.getString(folderKey) ?: return emptyMap()
-        return runCatching { json.decodeFromString(folderSerializer, raw) }.getOrDefault(emptyMap())
-    }
-
-    companion object {
-        private const val MAX_FOLDER_ENTRIES = 200
-        const val DEFAULT_AUTO_TTL_MS = 14L * 24L * 60L * 60L * 1_000L
-        const val SHORT_AUTO_TTL_MS = 24L * 60L * 60L * 1_000L
-        private const val EPOCH_2020_MS = 1_577_836_800_000L
-
-        internal fun isCacheExpired(
-            manual: Boolean,
-            updatedAtMs: Long,
-            expiresAtMs: Long?,
-            nowMs: Long,
-        ): Boolean {
-            if (manual) return false
-            if (expiresAtMs != null) return nowMs > expiresAtMs
-            return updatedAtMs > EPOCH_2020_MS && nowMs - updatedAtMs > DEFAULT_AUTO_TTL_MS
-        }
-    }
-}
 
 /**
  * 结构化独立 Bangumi 归因引擎：
@@ -249,8 +73,67 @@ class StandaloneBangumiAttributionResolver(
         }
     }
 
+    private data class ResolveContext(
+        val signals: MediaIdentitySignals?,
+        val siblingMinEp: Int?,
+        val episodeNumber: Int?,
+        val episodeSpec: BangumiEpisodeLocateSpec,
+        val fallbackSortValue: Double?,
+        val targetSeason: Int?,
+        val allowedTypes: List<Int>,
+    )
+
+    private sealed interface UrlBridgeOutcome {
+        data class Matched(val result: StandaloneAttributionResult) : UrlBridgeOutcome
+        data object TypeMismatch : UrlBridgeOutcome
+        data object NotApplicable : UrlBridgeOutcome
+    }
+
+    private data class SearchBatchOutcome(
+        val primaryQuery: String,
+        val allCandidates: List<BangumiCandidate>,
+        val bestSelection: BangumiSelectionResult,
+    )
+
+    private data class RefinedCandidateSelection(
+        val chosen: BangumiCandidate?,
+        val conflict: Boolean,
+        val preloadedEpisodes: Pair<Long, List<BangumiEpisodeRef>>?,
+    )
+
     suspend fun resolve(request: StandaloneAttributionRequest): StandaloneAttributionResult {
         val budget = HttpBudget()
+        val ctx = buildResolveContext(request)
+
+        resolveManualOrExternalAnchor(request, ctx, budget)?.let { return it }
+        resolveFromFolderCache(request, ctx, budget)?.let { return it }
+
+        var dandanTitle = request.dandanAnimeTitle?.trim()?.takeIf { it.isNotEmpty() }
+        when (val bridge = resolveFromExternalUrlBridge(request, ctx, dandanTitle, budget)) {
+            is UrlBridgeOutcome.Matched -> return bridge.result
+            UrlBridgeOutcome.TypeMismatch -> dandanTitle = null
+            UrlBridgeOutcome.NotApplicable -> Unit
+        }
+
+        val searchQueries = buildSearchQueries(request, ctx, dandanTitle)
+        if (searchQueries.isEmpty()) {
+            return StandaloneAttributionResult(
+                subjectId = null,
+                episodeId = null,
+                episodeSort = ctx.episodeNumber?.toDouble(),
+                episodeTitle = null,
+                animeTitle = null,
+                source = BangumiAttributionSource.BANGUMI_SEARCH,
+                conflict = false,
+                candidates = emptyList(),
+            )
+        }
+        val searchOutcome = executeBoundedSearch(searchQueries, ctx, budget)
+        val refined = refineSelectionWithEpisodesAndSequels(searchOutcome.bestSelection, ctx, budget)
+        return commitSearchResult(request, ctx, searchOutcome, refined, dandanTitle, budget)
+    }
+
+    private fun buildResolveContext(request: StandaloneAttributionRequest): ResolveContext {
         val signals = request.signals
         val siblingMinEp = signals?.siblingMinEpisode
         val fileSpecial = if (signals == null) EpisodeNumberExtractor.extractSpecialInfo(request.fileName) else null
@@ -269,44 +152,58 @@ class StandaloneBangumiAttributionResolver(
         }
         val allowZero = rawEpisodeNumber == 0
         val episodeNumber = rawEpisodeNumber?.takeIf { it > 0 }
-        val episodeQueryNumber = rawEpisodeNumber
-        val fallbackSortValue = episodeDecimalHint ?: rawEpisodeNumber?.toDouble()
         val targetSeason = request.seasonHint?.takeIf { it > 0 }
             ?: signals?.seasonHint?.takeIf { it > 0 }
             ?: request.dandanAnimeTitle?.let(MediaIdentityParser::extractExplicitSeason)
             ?: EpisodeNumberExtractor.extractSeason(request.fileName)
+        val allowedTypes = signals?.categoryHint?.primaryBangumiTypes() ?: listOf(BANGUMI_ANIME_TYPE)
+        val episodeSpec = BangumiEpisodeLocateSpec(
+            episodeNumber = rawEpisodeNumber,
+            allowCumulativeSortFallback = true,
+            siblingMinEpisode = siblingMinEp,
+            allowZero = allowZero,
+            isSpecial = isSpecial,
+            specialIndex = specialIndex,
+            episodeDecimalHint = episodeDecimalHint,
+        )
+        return ResolveContext(
+            signals = signals,
+            siblingMinEp = siblingMinEp,
+            episodeNumber = episodeNumber,
+            episodeSpec = episodeSpec,
+            fallbackSortValue = episodeDecimalHint ?: rawEpisodeNumber?.toDouble(),
+            targetSeason = targetSeason,
+            allowedTypes = allowedTypes,
+        )
+    }
 
-        // 1. 手动覆盖最高优先级
+    private suspend fun resolveManualOrExternalAnchor(
+        request: StandaloneAttributionRequest,
+        ctx: ResolveContext,
+        budget: HttpBudget,
+    ): StandaloneAttributionResult? {
         request.manualSubjectId?.takeIf { it > 0L }?.let { manualId ->
-            val subject = if (budget.spend()) {
-                runSourceCatching { catalog.getSubject(manualId) }.also { budget.markRateLimitedIfNeeded(it.exceptionOrNull()) }.getOrNull()
-            } else null
-            val (mapped, epConflict) = resolveEpisode(
-                subjectId = manualId,
-                episodeNumber = episodeQueryNumber,
-                siblingMinEpisode = siblingMinEp,
-                budget = budget,
-                allowZero = allowZero,
-                isSpecial = isSpecial,
-                specialIndex = specialIndex,
-                episodeDecimalHint = episodeDecimalHint,
-            )
-            if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(subject, signals), manual = true)) {
+            val subject = fetchSubjectWithBudget(manualId, budget)
+            val (mapped, epConflict) = resolveEpisode(manualId, ctx.episodeSpec, budget)
+            val folderKey = request.folderCacheKey
+            if (folderKey != null && canWriteFolderCache(folderKey, ctx.signals, inferMediaForm(subject, ctx.signals), manual = true)) {
                 cacheRepository.saveFolder(
-                    folderCacheKey = request.folderCacheKey!!,
-                    subjectId = manualId,
-                    animeTitle = subject?.title.orEmpty(),
-                    mediaForm = inferMediaForm(subject, signals),
-                    dandanAnimeId = request.dandanAnimeId ?: 0L,
-                    sampleFileTitle = extractSampleFileTitle(signals),
-                    manual = true,
-                    subjectType = subject?.type,
+                    FolderConsensusSaveRequest(
+                        folderCacheKey = folderKey,
+                        subjectId = manualId,
+                        animeTitle = subject?.title.orEmpty(),
+                        mediaForm = inferMediaForm(subject, ctx.signals),
+                        dandanAnimeId = request.dandanAnimeId ?: 0L,
+                        sampleFileTitle = extractSampleFileTitle(ctx.signals),
+                        manual = true,
+                        subjectType = subject?.type,
+                    ),
                 )
             }
             return StandaloneAttributionResult(
                 subjectId = manualId,
                 episodeId = mapped?.id,
-                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
+                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: ctx.fallbackSortValue,
                 episodeTitle = mapped?.title,
                 animeTitle = subject?.title ?: request.dandanAnimeTitle,
                 source = BangumiAttributionSource.MANUAL_OVERRIDE,
@@ -317,25 +214,14 @@ class StandaloneBangumiAttributionResolver(
             )
         }
 
-        // Tier 2（外部插件元数据 ID）：绝不写入 manual=true 强制锁定缓存
+        // 外部插件元数据 ID：绝不写入 manual=true 强制锁定缓存
         request.externalSubjectId?.takeIf { it > 0L }?.let { externalId ->
-            val subject = if (budget.spend()) {
-                runSourceCatching { catalog.getSubject(externalId) }.also { budget.markRateLimitedIfNeeded(it.exceptionOrNull()) }.getOrNull()
-            } else null
-            val (mapped, epConflict) = resolveEpisode(
-                subjectId = externalId,
-                episodeNumber = episodeQueryNumber,
-                siblingMinEpisode = siblingMinEp,
-                budget = budget,
-                allowZero = allowZero,
-                isSpecial = isSpecial,
-                specialIndex = specialIndex,
-                episodeDecimalHint = episodeDecimalHint,
-            )
+            val subject = fetchSubjectWithBudget(externalId, budget)
+            val (mapped, epConflict) = resolveEpisode(externalId, ctx.episodeSpec, budget)
             return StandaloneAttributionResult(
                 subjectId = externalId,
                 episodeId = mapped?.id,
-                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
+                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: ctx.fallbackSortValue,
                 episodeTitle = mapped?.title,
                 animeTitle = subject?.title ?: request.dandanAnimeTitle,
                 source = BangumiAttributionSource.EXTERNAL_METADATA,
@@ -345,161 +231,142 @@ class StandaloneBangumiAttributionResolver(
                 episodeConflict = epConflict,
             )
         }
+        return null
+    }
 
-        val allowedTypes = signals?.categoryHint?.primaryBangumiTypes() ?: listOf(BANGUMI_ANIME_TYPE)
+    private suspend fun resolveFromFolderCache(
+        request: StandaloneAttributionRequest,
+        ctx: ResolveContext,
+        budget: HttpBudget,
+    ): StandaloneAttributionResult? {
+        val folderKey = request.folderCacheKey?.takeIf { it.isNotBlank() } ?: return null
+        val signals = ctx.signals ?: return null
+        if (signals.isGenericFolder || signals.isHeterogeneousFolder) return null
+        val folderCached = cacheRepository.loadFolder(folderKey) ?: return null
+        if (folderCached.subjectId <= 0L || !shouldUseFolderConsensusEntry(folderCached, signals)) return null
+        val folderCompatible = folderCached.manual || isAutoCacheTypeCompatible(
+            cachedSubjectType = folderCached.subjectType,
+            allowedTypes = ctx.allowedTypes,
+            onEvict = { cacheRepository.clearFolder(folderKey) },
+        )
+        if (!folderCompatible) return null
 
-        // Tier 4（安全作用域目录共识缓存：严格护栏防异构/形态冲突/跨季溢出/错类旧缓存）
-        if (!request.folderCacheKey.isNullOrBlank() && signals != null && !signals.isGenericFolder && !signals.isHeterogeneousFolder) {
-            val folderCached = cacheRepository.loadFolder(request.folderCacheKey)
-            if (folderCached != null && folderCached.subjectId > 0L && shouldUseFolderConsensusEntry(folderCached, signals)) {
-                val folderCompatible = folderCached.manual || isAutoCacheTypeCompatible(
-                    cachedSubjectType = folderCached.subjectType,
-                    allowedTypes = allowedTypes,
-                    onEvict = { cacheRepository.clearFolder(request.folderCacheKey) },
-                )
-                if (folderCompatible) {
-                    val (mapped, epConflict) = resolveEpisode(
-                        subjectId = folderCached.subjectId,
-                        episodeNumber = episodeQueryNumber,
-                        siblingMinEpisode = siblingMinEp,
-                        budget = budget,
-                        allowZero = allowZero,
-                        isSpecial = isSpecial,
-                        specialIndex = specialIndex,
-                        episodeDecimalHint = episodeDecimalHint,
-                    )
-                    if (mapped != null || episodeNumber == null || commentProvider == null) {
-                        return StandaloneAttributionResult(
-                            subjectId = folderCached.subjectId,
-                            episodeId = mapped?.id,
-                            episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
-                            episodeTitle = mapped?.title,
-                            animeTitle = folderCached.animeTitle.ifBlank { request.dandanAnimeTitle },
-                            source = BangumiAttributionSource.LOCAL_CACHE,
-                            conflict = epConflict,
-                            candidates = emptyList(),
-                            subjectConflict = false,
-                            episodeConflict = epConflict,
-                        )
-                    }
-                    // 集号超出缓存条目范围（如合并多季目录）：尝试沿 /subjects 续集游走接续
-                    val walked = walkSequelsForEpisode(folderCached.subjectId, episodeNumber, siblingMinEp, signals.mediaFormHint, budget)
-                    if (walked != null) {
-                        val (walkedSubject, walkedEp) = walked
-                        return StandaloneAttributionResult(
-                            subjectId = walkedSubject.subjectId,
-                            episodeId = walkedEp.id,
-                            episodeSort = walkedEp.episodeNumber ?: walkedEp.sort,
-                            episodeTitle = walkedEp.title,
-                            animeTitle = walkedSubject.title,
-                            source = BangumiAttributionSource.LOCAL_CACHE,
-                            conflict = false,
-                            candidates = listOf(walkedSubject),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Tier 5（外部跨源只读线索提供的 Bangumi 条目 URL 精确直桥，如 https://bangumi.tv/subject/400602）
-        val dandanBangumiUrl = request.dandanBangumiUrl
-        var dandanTitle = request.dandanAnimeTitle?.trim()?.takeIf { it.isNotEmpty() }
-        val bridgedSubjectId = extractBangumiSubjectIdFromUrl(dandanBangumiUrl)
-        if (bridgedSubjectId != null) {
-            val subject = if (budget.spend()) {
-                runSourceCatching { catalog.getSubject(bridgedSubjectId) }.also { budget.markRateLimitedIfNeeded(it.exceptionOrNull()) }.getOrNull()
-            } else null
-            // 强类型护栏：电视剧(type=6)目录绝不误桥接至弹弹play 动画条目(type=2)或未证实类型的直桥 ID
-            val bridgeTypeMismatch = if (BANGUMI_ANIME_TYPE !in allowedTypes) {
-                subject?.type == null || subject.type !in allowedTypes
-            } else {
-                subject?.type != null && subject.type !in allowedTypes
-            }
-            if (bridgeTypeMismatch) {
-                dandanTitle = null
-            } else {
-                val (mapped, epConflict) = resolveEpisode(
-                    subjectId = bridgedSubjectId,
-                    episodeNumber = episodeQueryNumber,
-                    siblingMinEpisode = siblingMinEp,
-                    budget = budget,
-                    allowZero = allowZero,
-                    isSpecial = isSpecial,
-                    specialIndex = specialIndex,
-                    episodeDecimalHint = episodeDecimalHint,
-                )
-                val resolvedTitle = subject?.title ?: dandanTitle
-                val autoTtl = computeAutoCacheTtlMillis(subject?.date, conflict = epConflict)
-                if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(subject, signals), manual = false)) {
-                    cacheRepository.saveFolder(
-                        folderCacheKey = request.folderCacheKey!!,
-                        subjectId = bridgedSubjectId,
-                        animeTitle = resolvedTitle.orEmpty(),
-                        mediaForm = inferMediaForm(subject, signals),
-                        dandanAnimeId = request.dandanAnimeId ?: 0L,
-                        sampleFileTitle = extractSampleFileTitle(signals),
-                        manual = false,
-                        subjectType = subject?.type,
-                        ttlMillis = autoTtl,
-                    )
-                }
-                return StandaloneAttributionResult(
-                    subjectId = bridgedSubjectId,
-                    episodeId = mapped?.id,
-                    episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
-                    episodeTitle = mapped?.title,
-                    animeTitle = resolvedTitle,
-                    source = BangumiAttributionSource.DANDAN_BRIDGE,
-                    conflict = epConflict,
-                    candidates = listOfNotNull(subject),
-                    subjectConflict = false,
-                    episodeConflict = epConflict,
-                )
-            }
-        }
-
-        // Stage 3：有界多查询检索（<=3 次，前置过滤相机/录屏/纯数字噪音名避免无意义搜索，高分早停）
-        val searchQueries = buildList {
-            dandanTitle?.let(::add)
-            signals?.queryCandidates?.forEach(::add)
-            if (isEmpty()) {
-                MediaIdentityParser.cleanSearchKeyword(request.fileName).takeIf { it.isNotBlank() }?.let(::add)
-            }
-        }.map(String::trim)
-            .filter { it.isNotEmpty() && !isNoiseVideoQuery(it) }
-            .distinct()
-            .take(MAX_SEARCH_QUERIES)
-
-        if (searchQueries.isEmpty()) {
+        val (mapped, epConflict) = resolveEpisode(folderCached.subjectId, ctx.episodeSpec, budget)
+        if (mapped != null || ctx.episodeNumber == null || commentProvider == null) {
             return StandaloneAttributionResult(
-                subjectId = null,
-                episodeId = null,
-                episodeSort = episodeNumber?.toDouble(),
-                episodeTitle = null,
-                animeTitle = null,
-                source = BangumiAttributionSource.BANGUMI_SEARCH,
-                conflict = false,
+                subjectId = folderCached.subjectId,
+                episodeId = mapped?.id,
+                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: ctx.fallbackSortValue,
+                episodeTitle = mapped?.title,
+                animeTitle = folderCached.animeTitle.ifBlank { request.dandanAnimeTitle },
+                source = BangumiAttributionSource.LOCAL_CACHE,
+                conflict = epConflict,
                 candidates = emptyList(),
+                subjectConflict = false,
+                episodeConflict = epConflict,
             )
         }
+        val walked = walkSequelsForEpisode(folderCached.subjectId, ctx.episodeNumber, ctx.siblingMinEp, signals.mediaFormHint, budget)
+            ?: return null
+        val (walkedSubject, walkedEp) = walked
+        return StandaloneAttributionResult(
+            subjectId = walkedSubject.subjectId,
+            episodeId = walkedEp.id,
+            episodeSort = walkedEp.episodeNumber ?: walkedEp.sort,
+            episodeTitle = walkedEp.title,
+            animeTitle = walkedSubject.title,
+            source = BangumiAttributionSource.LOCAL_CACHE,
+            conflict = false,
+            candidates = listOf(walkedSubject),
+        )
+    }
 
+    private suspend fun resolveFromExternalUrlBridge(
+        request: StandaloneAttributionRequest,
+        ctx: ResolveContext,
+        dandanTitle: String?,
+        budget: HttpBudget,
+    ): UrlBridgeOutcome {
+        val bridgedSubjectId = extractBangumiSubjectIdFromUrl(request.dandanBangumiUrl) ?: return UrlBridgeOutcome.NotApplicable
+        val subject = fetchSubjectWithBudget(bridgedSubjectId, budget)
+        // 强类型护栏：电视剧(type=6)目录绝不误桥接至弹弹play 动画条目(type=2)或未证实类型的直桥 ID
+        val bridgeTypeMismatch = if (BANGUMI_ANIME_TYPE !in ctx.allowedTypes) {
+            subject?.type == null || subject.type !in ctx.allowedTypes
+        } else {
+            subject?.type != null && subject.type !in ctx.allowedTypes
+        }
+        if (bridgeTypeMismatch) return UrlBridgeOutcome.TypeMismatch
+
+        val (mapped, epConflict) = resolveEpisode(bridgedSubjectId, ctx.episodeSpec, budget)
+        val resolvedTitle = subject?.title ?: dandanTitle
+        val autoTtl = BangumiCandidateScoring.computeAutoCacheTtlMillis(subject?.date, conflict = epConflict)
+        val folderKey = request.folderCacheKey
+        if (folderKey != null && canWriteFolderCache(folderKey, ctx.signals, inferMediaForm(subject, ctx.signals), manual = false)) {
+            cacheRepository.saveFolder(
+                FolderConsensusSaveRequest(
+                    folderCacheKey = folderKey,
+                    subjectId = bridgedSubjectId,
+                    animeTitle = resolvedTitle.orEmpty(),
+                    mediaForm = inferMediaForm(subject, ctx.signals),
+                    dandanAnimeId = request.dandanAnimeId ?: 0L,
+                    sampleFileTitle = extractSampleFileTitle(ctx.signals),
+                    manual = false,
+                    subjectType = subject?.type,
+                    ttlMillis = autoTtl,
+                ),
+            )
+        }
+        return UrlBridgeOutcome.Matched(
+            StandaloneAttributionResult(
+                subjectId = bridgedSubjectId,
+                episodeId = mapped?.id,
+                episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: ctx.fallbackSortValue,
+                episodeTitle = mapped?.title,
+                animeTitle = resolvedTitle,
+                source = BangumiAttributionSource.DANDAN_BRIDGE,
+                conflict = epConflict,
+                candidates = listOfNotNull(subject),
+                subjectConflict = false,
+                episodeConflict = epConflict,
+            ),
+        )
+    }
+
+    private fun buildSearchQueries(
+        request: StandaloneAttributionRequest,
+        ctx: ResolveContext,
+        dandanTitle: String?,
+    ): List<String> = buildList {
+        dandanTitle?.let(::add)
+        ctx.signals?.queryCandidates?.forEach(::add)
+        if (isEmpty()) {
+            MediaIdentityParser.cleanSearchKeyword(request.fileName).takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }.map(String::trim)
+        .filter { it.isNotEmpty() && !BangumiCandidateScoring.isNoiseVideoQuery(it) }
+        .distinct()
+        .take(MAX_SEARCH_QUERIES)
+
+    private suspend fun executeBoundedSearch(
+        searchQueries: List<String>,
+        ctx: ResolveContext,
+        budget: HttpBudget,
+    ): SearchBatchOutcome {
         val mergedById = linkedMapOf<Long, BangumiCandidate>()
         val primaryQuery = searchQueries.first()
-        var bestSelection = SelectionResult(null, conflict = false)
+        var bestSelection = BangumiSelectionResult(null, conflict = false)
         var hadSuccessfulSearch = false
         var lastSearchError: Throwable? = null
 
         for (query in searchQueries) {
             if (mergedById.isNotEmpty() && budget.isSoftTimeExhausted()) break
             if (!budget.spend()) break
-            val boundedOutcome = if (mergedById.isNotEmpty()) {
-                // 已有候选后的追查严格受剩余硬预算约束，防止慢请求突破宿主 22s 上限导致已拿到的候选被整包丢弃
-                budget.bounded { runSourceCatching { catalog.search(query, limit = 20, types = allowedTypes) } }
+            val res = if (mergedById.isNotEmpty()) {
+                budget.bounded { runSourceCatching { catalog.search(query, limit = 20, types = ctx.allowedTypes) } }
                     ?: break
             } else {
-                runSourceCatching { catalog.search(query, limit = 20, types = allowedTypes) }
+                runSourceCatching { catalog.search(query, limit = 20, types = ctx.allowedTypes) }
             }
-            val res = boundedOutcome
             if (res.isSuccess) {
                 hadSuccessfulSearch = true
             } else {
@@ -507,33 +374,29 @@ class StandaloneBangumiAttributionResolver(
                 budget.markRateLimitedIfNeeded(lastSearchError)
             }
             val found = res.getOrDefault(emptyList())
-                .filter { it.subjectId > 0L && (it.type == null || it.type in allowedTypes) }
-            for (cand in found) {
-                mergedById.putIfAbsent(cand.subjectId, cand)
-            }
+                .filter { it.subjectId > 0L && (it.type == null || it.type in ctx.allowedTypes) }
+            for (cand in found) mergedById.putIfAbsent(cand.subjectId, cand)
             if (mergedById.isNotEmpty()) {
-                val probe = disambiguateCandidates(
+                bestSelection = BangumiCandidateScoring.disambiguateCandidates(
                     candidates = mergedById.values.toList(),
                     queryTitle = primaryQuery,
-                    targetSeason = targetSeason,
-                    episodeNumber = episodeNumber,
-                    signals = signals,
-                    allowedTypes = allowedTypes,
+                    targetSeason = ctx.targetSeason,
+                    episodeNumber = ctx.episodeNumber,
+                    signals = ctx.signals,
+                    allowedTypes = ctx.allowedTypes,
                 )
-                bestSelection = probe
-                if (probe.chosen != null && !probe.conflict && probe.topScore >= EARLY_STOP_SCORE && probe.margin >= EARLY_STOP_MARGIN) {
+                if (bestSelection.chosen != null && !bestSelection.conflict &&
+                    bestSelection.topScore >= EARLY_STOP_SCORE && bestSelection.margin >= EARLY_STOP_MARGIN
+                ) {
                     break
                 }
-                // 软墙钟预算耗尽且已收集到疑似候选：立刻停止后续关键词串行检索，避免卡死在识别中
-                if (budget.isSoftTimeExhausted()) {
-                    break
-                }
+                if (budget.isSoftTimeExhausted()) break
             }
         }
 
         // AUTO 目录若动画无果且非网关模式，尝试 type=6 真人剧兜底 1 次
-        if (mergedById.isEmpty() && signals != null && allowedTypes == listOf(BANGUMI_ANIME_TYPE) &&
-            signals.categoryHint == io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint.AUTO &&
+        if (mergedById.isEmpty() && ctx.signals != null && ctx.allowedTypes == listOf(BANGUMI_ANIME_TYPE) &&
+            ctx.signals.categoryHint == MediaCategoryHint.AUTO &&
             catalog.supportsRelatedSubjects && !budget.isSoftTimeExhausted() && budget.spend()
         ) {
             val realRes = runSourceCatching { catalog.search(primaryQuery, limit = 10, types = listOf(BANGUMI_REAL_TYPE)) }
@@ -547,12 +410,12 @@ class StandaloneBangumiAttributionResolver(
                 .filter { it.subjectId > 0L && it.type == BANGUMI_REAL_TYPE }
                 .forEach { mergedById.putIfAbsent(it.subjectId, it) }
             if (mergedById.isNotEmpty()) {
-                bestSelection = disambiguateCandidates(
+                bestSelection = BangumiCandidateScoring.disambiguateCandidates(
                     candidates = mergedById.values.toList(),
                     queryTitle = primaryQuery,
-                    targetSeason = targetSeason,
-                    episodeNumber = episodeNumber,
-                    signals = signals,
+                    targetSeason = ctx.targetSeason,
+                    episodeNumber = ctx.episodeNumber,
+                    signals = ctx.signals,
                     allowedTypes = listOf(BANGUMI_REAL_TYPE),
                 )
             }
@@ -561,53 +424,65 @@ class StandaloneBangumiAttributionResolver(
         if (mergedById.isEmpty() && !hadSuccessfulSearch && lastSearchError != null) {
             throw lastSearchError
         }
+        return SearchBatchOutcome(primaryQuery, mergedById.values.toList(), bestSelection)
+    }
 
-        val allCandidates = mergedById.values.toList()
+    private suspend fun refineSelectionWithEpisodesAndSequels(
+        bestSelection: BangumiSelectionResult,
+        ctx: ResolveContext,
+        budget: HttpBudget,
+    ): RefinedCandidateSelection {
         var chosen = bestSelection.chosen
         var conflict = bestSelection.conflict
+        var preloadedEpisodes: Pair<Long, List<BangumiEpisodeRef>>? = null
 
         // Top-2 并发 /episodes 集号核验（仅当分差 < 60 且 ep >= 15，且软预算未耗尽）
-        var preloadedEpisodes: Pair<Long, List<BangumiEpisodeRef>>? = null
-        if (chosen != null && commentProvider != null && episodeNumber != null && episodeNumber >= 15 &&
-            bestSelection.rankedTopTwo.size == 2 && bestSelection.margin < 60 && !budget.isSoftTimeExhausted() && budget.canSpend()
+        val epNum = ctx.episodeNumber
+        if (chosen != null && commentProvider != null && epNum != null && epNum >= 15 &&
+            bestSelection.rankedTopTwo.size == 2 && bestSelection.margin < 60 &&
+            !budget.isSoftTimeExhausted() && budget.canSpend() && budget.spend() && budget.spend()
         ) {
             val c1 = bestSelection.rankedTopTwo[0]
             val c2 = bestSelection.rankedTopTwo[1]
-            if (budget.spend() && budget.spend()) {
-                val pair = budget.bounded {
-                    coroutineScope {
-                        val d1 = async { runSourceCatching { commentProvider.resolveEpisodes(c1.subjectId) } }
-                        val d2 = async { runSourceCatching { commentProvider.resolveEpisodes(c2.subjectId) } }
-                        d1.await() to d2.await()
-                    }
+            val pair = budget.bounded {
+                coroutineScope {
+                    val d1 = async { runSourceCatching { commentProvider.resolveEpisodes(c1.subjectId) } }
+                    val d2 = async { runSourceCatching { commentProvider.resolveEpisodes(c2.subjectId) } }
+                    d1.await() to d2.await()
                 }
-                if (pair != null) {
-                    val (r1, r2) = pair
-                    budget.markRateLimitedIfNeeded(r1.exceptionOrNull())
-                    budget.markRateLimitedIfNeeded(r2.exceptionOrNull())
-                    val eps1 = r1.getOrDefault(emptyList())
-                    val eps2 = r2.getOrDefault(emptyList())
-                    val m1 = resolveEpisodeFromList(eps1, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
-                    val m2 = resolveEpisodeFromList(eps2, episodeNumber, allowCumulativeSortFallback = true, siblingMinEpisode = siblingMinEp).first
-                    if (m1 != null && m2 == null) {
-                        chosen = c1
-                        conflict = false
-                        preloadedEpisodes = c1.subjectId to eps1
-                    } else if (m2 != null && m1 == null) {
-                        chosen = c2
-                        conflict = false
-                        preloadedEpisodes = c2.subjectId to eps2
-                    }
+            }
+            if (pair != null) {
+                val (r1, r2) = pair
+                budget.markRateLimitedIfNeeded(r1.exceptionOrNull())
+                budget.markRateLimitedIfNeeded(r2.exceptionOrNull())
+                val eps1 = r1.getOrDefault(emptyList())
+                val eps2 = r2.getOrDefault(emptyList())
+                val probeSpec = BangumiEpisodeLocateSpec(
+                    episodeNumber = epNum,
+                    allowCumulativeSortFallback = true,
+                    siblingMinEpisode = ctx.siblingMinEp,
+                )
+                val m1 = BangumiCandidateScoring.resolveEpisodeFromList(eps1, probeSpec).first
+                val m2 = BangumiCandidateScoring.resolveEpisodeFromList(eps2, probeSpec).first
+                if (m1 != null && m2 == null) {
+                    chosen = c1
+                    conflict = false
+                    preloadedEpisodes = c1.subjectId to eps1
+                } else if (m2 != null && m1 == null) {
+                    chosen = c2
+                    conflict = false
+                    preloadedEpisodes = c2.subjectId to eps2
                 }
             }
         }
 
         // 场景 A：季号 > 1 仍落回 S1 时沿 /v0/subjects/{id}/subjects 续集游走
+        val targetSeason = ctx.targetSeason
         if (chosen != null && catalog.supportsRelatedSubjects && targetSeason != null && targetSeason > 1 && !budget.isSoftTimeExhausted()) {
-            val chosenSeason = extractCandidateSeason(chosen) ?: 1
+            val chosenSeason = BangumiCandidateScoring.extractCandidateSeason(chosen) ?: 1
             if (chosenSeason < targetSeason) {
                 val hops = (targetSeason - chosenSeason).coerceAtMost(MAX_SEQUEL_HOPS)
-                val walked = walkSequelsByHops(chosen.subjectId, hops, signals?.mediaFormHint ?: MediaFormHint.UNKNOWN, budget)
+                val walked = walkSequelsByHops(chosen.subjectId, hops, ctx.signals?.mediaFormHint ?: MediaFormHint.UNKNOWN, budget)
                 if (walked != null) {
                     chosen = walked
                     conflict = false
@@ -615,35 +490,41 @@ class StandaloneBangumiAttributionResolver(
                 }
             }
         }
+        return RefinedCandidateSelection(chosen, conflict, preloadedEpisodes)
+    }
+
+    private suspend fun commitSearchResult(
+        request: StandaloneAttributionRequest,
+        ctx: ResolveContext,
+        searchOutcome: SearchBatchOutcome,
+        refined: RefinedCandidateSelection,
+        dandanTitle: String?,
+        budget: HttpBudget,
+    ): StandaloneAttributionResult {
+        var chosen = refined.chosen
+        var conflict = refined.conflict
+        val preloaded = refined.preloadedEpisodes
 
         var (mapped, epConflict) = when {
             chosen == null || conflict -> null to false
-            preloadedEpisodes != null && preloadedEpisodes.first == chosen.subjectId ->
-                resolveEpisodeFromList(
-                    episodes = preloadedEpisodes.second,
-                    episodeNumber = episodeQueryNumber,
-                    allowCumulativeSortFallback = true,
-                    siblingMinEpisode = siblingMinEp,
-                    allowZero = allowZero,
-                    isSpecial = isSpecial,
-                    specialIndex = specialIndex,
-                    episodeDecimalHint = episodeDecimalHint,
-                )
-            else -> resolveEpisode(
-                subjectId = chosen.subjectId,
-                episodeNumber = episodeQueryNumber,
-                siblingMinEpisode = siblingMinEp,
-                budget = budget,
-                allowZero = allowZero,
-                isSpecial = isSpecial,
-                specialIndex = specialIndex,
-                episodeDecimalHint = episodeDecimalHint,
-            )
+            preloaded != null && preloaded.first == chosen.subjectId ->
+                BangumiCandidateScoring.resolveEpisodeFromList(preloaded.second, ctx.episodeSpec)
+            else -> resolveEpisode(chosen.subjectId, ctx.episodeSpec, budget)
         }
 
         // 场景 B：集号溢出当前季条目时沿 /v0/subjects/{id}/subjects 续集游走并核验 /episodes
-        if (chosen != null && !conflict && mapped == null && episodeNumber != null && episodeNumber > 1 && !isSpecial && episodeDecimalHint == null && catalog.supportsRelatedSubjects && !budget.isSoftTimeExhausted()) {
-            val walked = walkSequelsForEpisode(chosen.subjectId, episodeNumber, siblingMinEp, signals?.mediaFormHint ?: MediaFormHint.UNKNOWN, budget)
+        val epNum = ctx.episodeNumber
+        if (chosen != null && !conflict && mapped == null && epNum != null && epNum > 1 &&
+            !ctx.episodeSpec.isSpecial && ctx.episodeSpec.episodeDecimalHint == null &&
+            catalog.supportsRelatedSubjects && !budget.isSoftTimeExhausted()
+        ) {
+            val walked = walkSequelsForEpisode(
+                chosen.subjectId,
+                epNum,
+                ctx.siblingMinEp,
+                ctx.signals?.mediaFormHint ?: MediaFormHint.UNKNOWN,
+                budget,
+            )
             if (walked != null) {
                 chosen = walked.first
                 mapped = walked.second
@@ -652,39 +533,45 @@ class StandaloneBangumiAttributionResolver(
             }
         }
 
-        val source = if (dandanTitle != null) {
-            BangumiAttributionSource.DANDAN_BRIDGE
-        } else {
-            BangumiAttributionSource.BANGUMI_SEARCH
-        }
+        val source = if (dandanTitle != null) BangumiAttributionSource.DANDAN_BRIDGE else BangumiAttributionSource.BANGUMI_SEARCH
         if (chosen != null && !conflict) {
-            val autoTtl = computeAutoCacheTtlMillis(chosen.date, conflict = conflict || epConflict)
-            if (canWriteFolderCache(request.folderCacheKey, signals, inferMediaForm(chosen, signals), manual = false)) {
+            val autoTtl = BangumiCandidateScoring.computeAutoCacheTtlMillis(chosen.date, conflict = conflict || epConflict)
+            val folderKey = request.folderCacheKey
+            if (folderKey != null && canWriteFolderCache(folderKey, ctx.signals, inferMediaForm(chosen, ctx.signals), manual = false)) {
                 cacheRepository.saveFolder(
-                    folderCacheKey = request.folderCacheKey!!,
-                    subjectId = chosen.subjectId,
-                    animeTitle = chosen.title,
-                    mediaForm = inferMediaForm(chosen, signals),
-                    dandanAnimeId = request.dandanAnimeId ?: 0L,
-                    sampleFileTitle = extractSampleFileTitle(signals),
-                    manual = false,
-                    subjectType = chosen.type,
-                    ttlMillis = autoTtl,
+                    FolderConsensusSaveRequest(
+                        folderCacheKey = folderKey,
+                        subjectId = chosen.subjectId,
+                        animeTitle = chosen.title,
+                        mediaForm = inferMediaForm(chosen, ctx.signals),
+                        dandanAnimeId = request.dandanAnimeId ?: 0L,
+                        sampleFileTitle = extractSampleFileTitle(ctx.signals),
+                        manual = false,
+                        subjectType = chosen.type,
+                        ttlMillis = autoTtl,
+                    ),
                 )
             }
         }
         return StandaloneAttributionResult(
             subjectId = chosen?.subjectId,
             episodeId = mapped?.id,
-            episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: fallbackSortValue,
+            episodeSort = mapped?.episodeNumber ?: mapped?.sort ?: ctx.fallbackSortValue,
             episodeTitle = mapped?.title,
-            animeTitle = chosen?.title ?: if (chosen != null) primaryQuery else null,
+            animeTitle = chosen?.title ?: if (chosen != null) searchOutcome.primaryQuery else null,
             source = source,
             conflict = conflict || epConflict,
-            candidates = allCandidates,
+            candidates = searchOutcome.allCandidates,
             subjectConflict = conflict,
             episodeConflict = epConflict,
         )
+    }
+
+    private suspend fun fetchSubjectWithBudget(subjectId: Long, budget: HttpBudget): BangumiCandidate? {
+        if (!budget.spend()) return null
+        return runSourceCatching { catalog.getSubject(subjectId) }
+            .also { budget.markRateLimitedIfNeeded(it.exceptionOrNull()) }
+            .getOrNull()
     }
 
     /** 校验非手动自动缓存条目与当前目录 `allowedTypes` 的类型一致性（零网络回填，不匹配或缺失类型立即驱逐）。 */
@@ -702,30 +589,15 @@ class StandaloneBangumiAttributionResolver(
 
     private suspend fun resolveEpisode(
         subjectId: Long,
-        episodeNumber: Int?,
-        siblingMinEpisode: Int?,
+        spec: BangumiEpisodeLocateSpec,
         budget: HttpBudget,
-        allowZero: Boolean = false,
-        isSpecial: Boolean = false,
-        specialIndex: Int? = null,
-        episodeDecimalHint: Double? = null,
     ): Pair<BangumiEpisodeRef?, Boolean> {
         if (commentProvider == null) return null to false
         if (!budget.spend()) return null to false
         val res = budget.bounded { runSourceCatching { commentProvider.resolveEpisodes(subjectId) } }
             ?: return null to false
         budget.markRateLimitedIfNeeded(res.exceptionOrNull())
-        val episodes = res.getOrNull().orEmpty()
-        return resolveEpisodeFromList(
-            episodes = episodes,
-            episodeNumber = episodeNumber,
-            allowCumulativeSortFallback = true,
-            siblingMinEpisode = siblingMinEpisode,
-            allowZero = allowZero,
-            isSpecial = isSpecial,
-            specialIndex = specialIndex,
-            episodeDecimalHint = episodeDecimalHint,
-        )
+        return BangumiCandidateScoring.resolveEpisodeFromList(res.getOrNull().orEmpty(), spec)
     }
 
     private suspend fun walkSequelsByHops(
@@ -745,20 +617,14 @@ class StandaloneBangumiAttributionResolver(
             val next = pickBestSequel(related, visited, formHint) ?: return lastCandidate
             visited += next.id
             currentId = next.id
-            val fetchedSubject = if (budget.spend()) {
-                runSourceCatching { catalog.getSubject(next.id) }
-                    .also { budget.markRateLimitedIfNeeded(it.exceptionOrNull()) }
-                    .getOrNull()
-            } else {
-                null
-            }
+            val fetchedSubject = fetchSubjectWithBudget(next.id, budget)
             lastCandidate = fetchedSubject ?: BangumiCandidate(
-                    subjectId = next.id,
-                    title = next.displayTitle,
-                    originalTitle = next.name.takeIf { it.isNotBlank() && it != next.nameCn },
-                    type = next.type,
-                    sources = setOf(BangumiCandidateSource.SEQUEL_GRAPH),
-                )
+                subjectId = next.id,
+                title = next.displayTitle,
+                originalTitle = next.name.takeIf { it.isNotBlank() && it != next.nameCn },
+                type = next.type,
+                sources = setOf(BangumiCandidateSource.SEQUEL_GRAPH),
+            )
         }
         return lastCandidate
     }
@@ -773,6 +639,11 @@ class StandaloneBangumiAttributionResolver(
         if (!catalog.supportsRelatedSubjects || commentProvider == null) return null
         var currentId = startSubjectId
         val visited = hashSetOf(startSubjectId)
+        val spec = BangumiEpisodeLocateSpec(
+            episodeNumber = episodeNumber,
+            allowCumulativeSortFallback = true,
+            siblingMinEpisode = siblingMinEpisode,
+        )
         repeat(MAX_SEQUEL_HOPS) {
             if (!budget.spend()) return null
             val related = runSourceCatching { catalog.getRelatedSubjects(currentId) }
@@ -781,7 +652,7 @@ class StandaloneBangumiAttributionResolver(
             val next = pickBestSequel(related, visited, formHint) ?: return null
             visited += next.id
             currentId = next.id
-            val (mapped, _) = resolveEpisode(next.id, episodeNumber, siblingMinEpisode, budget)
+            val (mapped, _) = resolveEpisode(next.id, spec, budget)
             if (mapped != null) {
                 val cand = BangumiCandidate(
                     subjectId = next.id,
@@ -802,7 +673,7 @@ class StandaloneBangumiAttributionResolver(
         formHint: MediaFormHint,
     ): BangumiRelatedSubject? {
         val sequels = related
-            .filter { it.relation == "续集" && it.id > 0L && it.id !in visited }
+            .filter { it.relation == BangumiCjkLexicon.RELATION_SEQUEL && it.id > 0L && it.id !in visited }
             .sortedWith(
                 compareBy<BangumiRelatedSubject> { it.date.isNullOrBlank() }
                     .thenBy { it.date.orEmpty() }
@@ -812,8 +683,7 @@ class StandaloneBangumiAttributionResolver(
         if (sequels.size == 1) return sequels.single()
         val wantMovie = formHint == MediaFormHint.MOVIE
         return sequels.firstOrNull { item ->
-            val isMovieTitle = item.displayTitle.contains("剧场版") || item.name.contains("劇場版") || item.name.contains("Movie", ignoreCase = true)
-            isMovieTitle == wantMovie
+            BangumiCjkLexicon.isMovieTitle(item.displayTitle, item.name) == wantMovie
         } ?: sequels.first()
     }
 
@@ -846,14 +716,13 @@ class StandaloneBangumiAttributionResolver(
         if (cachedForm == MediaFormHint.MOVIE && signals.episodeHint != null && signals.regularSiblingCount >= 3) {
             return false
         }
-        // 若当前文件名本身含明确片名（非裸 01.mkv），校验其与缓存条目/目录根名/样本文件名一致；
-        // 允许中文目录/中文条目命中罗马音或英文发布组文件名（如 鬼灭之刃/Kimetsu no Yaiba），同时拦截同文字体系的异质片名冲突。
         val fileOnlySignals = MediaIdentityParser.parse(signals.fileName)
         val fileTitle = fileOnlySignals.seriesRoot
         if (fileTitle.isNotBlank()) {
-            val overlapCached = hasTitleOverlap(fileTitle, entry.animeTitle)
-            val overlapRoot = hasTitleOverlap(fileTitle, signals.seriesRoot)
-            val overlapSample = entry.sampleFileTitle.isNotBlank() && hasTitleOverlap(fileTitle, entry.sampleFileTitle)
+            val overlapCached = BangumiCandidateScoring.hasTitleOverlap(fileTitle, entry.animeTitle)
+            val overlapRoot = BangumiCandidateScoring.hasTitleOverlap(fileTitle, signals.seriesRoot)
+            val overlapSample = entry.sampleFileTitle.isNotBlank() &&
+                BangumiCandidateScoring.hasTitleOverlap(fileTitle, entry.sampleFileTitle)
             if (!overlapCached && !overlapRoot && !overlapSample) {
                 val fileIsPureLatin = isPureLatinTitle(fileTitle)
                 val sameScriptConflict = if (fileIsPureLatin) {
@@ -875,16 +744,16 @@ class StandaloneBangumiAttributionResolver(
     }
 
     private fun isPureLatinTitle(raw: String): Boolean {
-        val norm = normalizeTitle(raw)
+        val norm = BangumiCandidateScoring.normalizeTitle(raw)
         return norm.isNotEmpty() && norm.all { it in 'a'..'z' || it in '0'..'9' }
     }
 
     private fun inferMediaForm(subject: BangumiCandidate?, signals: MediaIdentitySignals?): MediaFormHint {
         val platform = subject?.platform?.trim().orEmpty()
         return when {
-            platform in MOVIE_PLATFORMS -> MediaFormHint.MOVIE
+            platform in BangumiCandidateScoring.MOVIE_PLATFORMS -> MediaFormHint.MOVIE
             platform == "OVA" -> MediaFormHint.OVA
-            platform in TV_SERIES_PLATFORMS -> MediaFormHint.TV
+            platform in BangumiCandidateScoring.TV_SERIES_PLATFORMS -> MediaFormHint.TV
             signals != null && signals.mediaFormHint != MediaFormHint.UNKNOWN -> signals.mediaFormHint
             else -> MediaFormHint.UNKNOWN
         }
@@ -903,69 +772,8 @@ class StandaloneBangumiAttributionResolver(
         private const val EARLY_STOP_SCORE = 130
         private const val EARLY_STOP_MARGIN = 40
 
-        internal fun resolveEpisodeFromList(
-            episodes: List<BangumiEpisodeRef>,
-            episodeNumber: Int?,
-            allowCumulativeSortFallback: Boolean = false,
-            siblingMinEpisode: Int? = null,
-            allowZero: Boolean = false,
-            isSpecial: Boolean = false,
-            specialIndex: Int? = null,
-            episodeDecimalHint: Double? = null,
-        ): Pair<BangumiEpisodeRef?, Boolean> {
-            if (isSpecial) {
-                return when (
-                    val mapping = mapBangumiEpisode(
-                        localEpisodeNumber = 0L,
-                        remoteEpisodes = episodes,
-                        isSpecial = true,
-                        specialIndex = specialIndex,
-                    )
-                ) {
-                    is BangumiEpisodeMapping.Mapped -> mapping.episode to false
-                    is BangumiEpisodeMapping.Conflict -> null to true
-                    else -> null to false
-                }
-            }
-            if (episodeDecimalHint != null) {
-                return when (
-                    val mapping = mapBangumiEpisode(
-                        localEpisodeNumber = 0L,
-                        remoteEpisodes = episodes,
-                        episodeDecimalHint = episodeDecimalHint,
-                    )
-                ) {
-                    is BangumiEpisodeMapping.Mapped -> mapping.episode to false
-                    is BangumiEpisodeMapping.Conflict -> null to true
-                    else -> null to false
-                }
-            }
-            if (episodeNumber == null) {
-                return episodes.firstOrNull { it.id > 0L && it.type == 0 } to false
-            }
-            if (episodeNumber < 0 || (episodeNumber == 0 && !allowZero)) return null to false
-            return when (
-                val mapping = mapBangumiEpisode(
-                    localEpisodeNumber = episodeNumber.toLong(),
-                    remoteEpisodes = episodes,
-                    allowCumulativeSortFallback = allowCumulativeSortFallback,
-                    siblingMinEpisode = siblingMinEpisode,
-                    allowZero = allowZero,
-                )
-            ) {
-                is BangumiEpisodeMapping.Mapped -> mapping.episode to false
-                is BangumiEpisodeMapping.Conflict -> null to true
-                else -> null to false
-            }
-        }
-
-        internal data class SelectionResult(
-            val chosen: BangumiCandidate?,
-            val conflict: Boolean,
-            val topScore: Int = 0,
-            val margin: Int = 0,
-            val rankedTopTwo: List<BangumiCandidate> = emptyList(),
-        )
+        internal fun resolveEpisodeFromList(episodes: List<BangumiEpisodeRef>, spec: BangumiEpisodeLocateSpec): Pair<BangumiEpisodeRef?, Boolean> =
+            BangumiCandidateScoring.resolveEpisodeFromList(episodes, spec)
 
         internal fun disambiguateCandidates(
             candidates: List<BangumiCandidate>,
@@ -974,343 +782,14 @@ class StandaloneBangumiAttributionResolver(
             episodeNumber: Int?,
             signals: MediaIdentitySignals? = null,
             allowedTypes: List<Int> = listOf(BANGUMI_ANIME_TYPE),
-        ): SelectionResult {
-            val valid = candidates.filter { it.subjectId > 0L && (it.type == null || it.type in allowedTypes) }
-            if (valid.isEmpty()) return SelectionResult(null, conflict = false)
+        ): BangumiSelectionResult =
+            BangumiCandidateScoring.disambiguateCandidates(candidates, queryTitle, targetSeason, episodeNumber, signals, allowedTypes)
 
-            // 低置信度拦截：
-            // 1) 若全部查询词均为相机/录屏/杂片噪音名（IMG_/VID_/DSC_/ScreenRecording/纯数字/demo/test），标 conflict=true 静音不自动绑定，保留候选；
-            // 2) 如果所有候选与查询词及 seriesRoot 均零重合，诚实拒绑；
-            // 3) 保留英文/罗马音番剧（如 Violet Evergarden / Frieren）走服务端别名检索，但单候选零字面重合且无结构佐证低分时标 conflict=true。
-            val referenceTitles = listOfNotNull(queryTitle.takeIf { it.isNotBlank() }, signals?.seriesRoot?.takeIf { it.isNotBlank() }).distinct()
-            if (referenceTitles.isNotEmpty() && referenceTitles.all(::isNoiseVideoQuery)) {
-                return SelectionResult(
-                    chosen = valid.first(),
-                    conflict = true,
-                    topScore = 0,
-                    margin = 0,
-                    rankedTopTwo = valid.take(2),
-                )
-            }
-            val plausible = if (referenceTitles.isNotEmpty()) {
-                val matched = valid.filter { cand -> isTitlePlausibleForReferences(cand, referenceTitles) }
-                if (matched.isEmpty()) return SelectionResult(null, conflict = false)
-                if (signals != null || targetSeason != null) matched else valid
-            } else {
-                valid
-            }
+        internal fun extractCandidatePart(c: BangumiCandidate): Int? = BangumiCandidateScoring.extractCandidatePart(c)
 
-            if (plausible.size == 1) {
-                val only = plausible.single()
-                val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                val hasDirectOverlap = referenceTitles.any { ref ->
-                    hasTitleOverlap(ref, only.title) || (!only.originalTitle.isNullOrBlank() && hasTitleOverlap(ref, only.originalTitle))
-                }
-                val hasCorroboration = only.platform != null ||
-                    only.episodeCount != null ||
-                    only.ratingTotal != null ||
-                    !only.date.isNullOrBlank() ||
-                    signals?.seasonHint != null ||
-                    signals?.episodeHint != null ||
-                    signals?.yearHint != null
-                val lowConfidenceSingle = referenceTitles.isNotEmpty() && !hasDirectOverlap && !hasCorroboration && s < 10
-                return SelectionResult(
-                    chosen = only,
-                    conflict = lowConfidenceSingle,
-                    topScore = s,
-                    margin = s,
-                    rankedTopTwo = listOf(only),
-                )
-            }
+        internal fun computeAutoCacheTtlMillis(airDate: String?, conflict: Boolean, nowMs: Long = currentTimeMillis()): Long =
+            BangumiCandidateScoring.computeAutoCacheTtlMillis(airDate, conflict, nowMs)
 
-            val normQuery = normalizeTitle(queryTitle)
-            // 1. 季号筛选（targetSeason==1 时保留无季标条目与显式第1季条目，绝不让字面「第一季」抹杀无后缀原版第一季！）
-            val seasonFiltered = if (targetSeason != null) {
-                if (targetSeason == 1) {
-                    val s1Pool = plausible.filter {
-                        val s = extractCandidateSeason(it)
-                        s == null || s == 1
-                    }
-                    if (s1Pool.size == 1) {
-                        val only = s1Pool.single()
-                        val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                        return SelectionResult(only, conflict = false, topScore = s, margin = s, rankedTopTwo = listOf(only))
-                    }
-                    s1Pool.ifEmpty { plausible }
-                } else {
-                    val exactSeason = plausible.filter { extractCandidateSeason(it) == targetSeason }
-                    when {
-                        exactSeason.size == 1 -> {
-                            val only = exactSeason.single()
-                            val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                            return SelectionResult(only, conflict = false, topScore = s, margin = s, rankedTopTwo = listOf(only))
-                        }
-                        exactSeason.isNotEmpty() -> exactSeason
-                        else -> plausible
-                    }
-                }
-            } else {
-                plausible
-            }
-
-            // 2. 精确标题匹配（含繁简折叠）
-            val exactTitleMatches = seasonFiltered.filter { c ->
-                normalizeTitle(c.title) == normQuery ||
-                    c.originalTitle?.let(::normalizeTitle) == normQuery
-            }
-            if (exactTitleMatches.size == 1) {
-                val only = exactTitleMatches.single()
-                val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                return SelectionResult(only, conflict = false, topScore = s, margin = s, rankedTopTwo = listOf(only))
-            }
-
-            val pool = exactTitleMatches.ifEmpty { seasonFiltered }
-            // 3. 集数容量兜底排除明显过短剧集条目（如仅 1 话 PV/SP）
-            val episodeFiltered = if (episodeNumber != null && episodeNumber > 1 && signals?.mediaFormHint != MediaFormHint.MOVIE) {
-                pool.filter { c -> c.episodeCount == null || c.episodeCount == 0 || c.episodeCount >= episodeNumber }
-                    .ifEmpty { pool }
-            } else {
-                pool
-            }
-            if (episodeFiltered.size == 1) {
-                val only = episodeFiltered.single()
-                val s = scoreCandidate(only, queryTitle, targetSeason, episodeNumber, signals)
-                return SelectionResult(only, conflict = false, topScore = s, margin = s, rankedTopTwo = listOf(only))
-            }
-
-            // 4. 6 维加权复合评分
-            val scored = episodeFiltered.map { c ->
-                c to scoreCandidate(c, queryTitle, targetSeason, episodeNumber, signals)
-            }.sortedByDescending { it.second }
-            val top = scored[0]
-            val second = scored[1]
-            val margin = top.second - second.second
-            val hasRichMetadata = signals != null ||
-                top.first.platform != null || top.first.ratingTotal != null ||
-                second.first.platform != null || second.first.ratingTotal != null
-            val isDecisive = hasRichMetadata && margin >= DECISIVE_SCORE_MARGIN
-            return SelectionResult(
-                chosen = top.first,
-                conflict = !isDecisive,
-                topScore = top.second,
-                margin = margin,
-                rankedTopTwo = listOf(top.first, second.first),
-            )
-        }
-
-        private fun scoreCandidate(
-            candidate: BangumiCandidate,
-            queryTitle: String,
-            targetSeason: Int?,
-            episodeNumber: Int?,
-            signals: MediaIdentitySignals?,
-        ): Int {
-            var score = 0
-            val normQuery = normalizeTitle(queryTitle)
-            val titleNorm = normalizeTitle(candidate.title)
-            val origNorm = candidate.originalTitle?.let(::normalizeTitle).orEmpty()
-
-            // 维度 1：繁简折叠标题重合度
-            score += when {
-                normQuery.isNotEmpty() && (titleNorm == normQuery || origNorm == normQuery) -> 100
-                normQuery.isNotEmpty() && (titleNorm.contains(normQuery) || origNorm.contains(normQuery)) -> 50
-                normQuery.isNotEmpty() && (normQuery.contains(titleNorm) && titleNorm.length >= 2) -> 35
-                else -> (charOverlapRatio(normQuery, titleNorm) * 35.0).roundToInt()
-            }
-
-            // 维度 2：篇章副标题 + 季标 + 最终季
-            val arc = signals?.arcSubtitle?.let(::normalizeTitle)?.takeIf { it.isNotEmpty() }
-            if (arc != null) {
-                if (titleNorm.contains(arc) || origNorm.contains(arc)) score += 65
-            }
-            if (signals?.isFinalSeason == true) {
-                val folded = MediaIdentityParser.foldCjkVariants(candidate.title + " " + candidate.originalTitle.orEmpty()).lowercase()
-                if (folded.contains("最终季") || folded.contains("完结篇") || folded.contains("final")) {
-                    score += 75
-                }
-            }
-            if (targetSeason != null) {
-                val explicit = extractCandidateSeason(candidate)
-                if (explicit == targetSeason) score += 80
-                else if (targetSeason == 1 && explicit == null) score += 30
-                else if (explicit != null && explicit != targetSeason) score -= 45
-            }
-            val targetPart = signals?.partHint
-            if (targetPart != null) {
-                val candPart = extractCandidatePart(candidate)
-                when {
-                    candPart == targetPart -> score += 65
-                    targetPart == 1 && candPart == null -> score += 20
-                    candPart != null && candPart != targetPart -> score -= 40
-                }
-            }
-
-            // 维度 3：platform 作品形态与同目录容量一致性（仅当 candidate.platform 非空或 signals 明确指定形态时生效）
-            val platform = candidate.platform?.trim().orEmpty()
-            val wantMovie = signals?.mediaFormHint == MediaFormHint.MOVIE
-            val wantOva = signals?.mediaFormHint == MediaFormHint.OVA
-            val wantTv = signals?.mediaFormHint == MediaFormHint.TV ||
-                (signals != null && signals.regularSiblingCount >= 3 && !wantMovie && !wantOva) ||
-                ((episodeNumber ?: 0) >= 2 && !wantMovie && !wantOva) ||
-                (signals != null && signals.categoryHint == io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint.REAL &&
-                    !wantMovie && !wantOva && (signals.seasonHint != null || episodeNumber != null))
-            if (platform.isNotEmpty()) {
-                when {
-                    wantMovie && platform in MOVIE_PLATFORMS -> score += 50
-                    wantMovie && platform in TV_SERIES_PLATFORMS -> score -= 25
-                    wantOva && platform == "OVA" -> score += 45
-                    wantTv && platform in TV_SERIES_PLATFORMS -> score += 25
-                    wantTv && platform in MOVIE_PLATFORMS -> score -= 45
-                }
-            } else if (wantMovie) {
-                val foldedTitle = MediaIdentityParser.foldCjkVariants(candidate.title)
-                if (foldedTitle.contains("剧场版") || foldedTitle.contains("Movie", ignoreCase = true)) {
-                    score += 35
-                }
-            }
-
-            // 维度 4：集数容量
-            val epCount = candidate.episodeCount ?: 0
-            if (epCount > 1) {
-                score += 10
-                if (episodeNumber != null && episodeNumber > 1 && epCount >= episodeNumber) {
-                    score += 10
-                }
-            } else if (wantMovie && epCount == 1) {
-                score += 10
-            }
-
-            // 维度 5：年份邻近度
-            val targetYear = signals?.yearHint
-            val candYear = candidate.date?.take(4)?.toIntOrNull()
-            if (targetYear != null && candYear != null) {
-                val diff = abs(targetYear - candYear)
-                score += when {
-                    diff == 0 -> 25
-                    diff == 1 -> 12
-                    diff > 3 -> -15
-                    else -> 0
-                }
-            }
-
-            // 维度 6：ratingTotal 温和热度平局打破（最多 +12，无 ratingTotal 时 +0 保持原有冲突判定）
-            val ratingTotal = candidate.ratingTotal
-            if (ratingTotal != null && ratingTotal > 0) {
-                score += (log10(ratingTotal.toDouble() + 1.0) * 3.0).roundToInt().coerceIn(0, 12)
-            }
-            return score
-        }
-
-        private fun extractCandidateSeason(c: BangumiCandidate): Int? =
-            MediaIdentityParser.extractExplicitSeason(c.title)
-                ?: c.originalTitle?.let(MediaIdentityParser::extractExplicitSeason)
-
-        private val CANDIDATE_PART_REGEX = Regex(
-            """(?i)(?:\b(?:part|cour)\s*[.\-_]?\s*(0?[1-9]|II|III|IV)\b|第\s*([1-4一二三四])\s*(?:部分|クール))""",
-        )
-        private val CANDIDATE_PART2_TEXT_REGEX = Regex("""(下半|後編|后编|後篇|后篇|第2クール|2nd\s+cour|(?:^|[\s._\-(\[【])(?:后|後)半(?:$|[\s._\-)\]】季篇]))""", RegexOption.IGNORE_CASE)
-        private val CANDIDATE_PART1_TEXT_REGEX = Regex("""(上半|前編|前编|前篇|第1クール|1st\s+cour|(?:^|[\s._\-(\[【])前半(?:$|[\s._\-)\]】季篇]))""", RegexOption.IGNORE_CASE)
-
-        internal fun extractCandidatePart(c: BangumiCandidate): Int? {
-            fun parseRaw(raw: String?): Int? {
-                val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-                val m = CANDIDATE_PART_REGEX.find(s)
-                if (m != null) {
-                    val tok = m.groupValues[1].ifEmpty { m.groupValues[2] }.uppercase()
-                    return when (tok) {
-                        "I", "1", "01", "一" -> 1
-                        "II", "2", "02", "二" -> 2
-                        "III", "3", "03", "三" -> 3
-                        "IV", "4", "04", "四" -> 4
-                        else -> tok.toIntOrNull()?.takeIf { it in 1..9 }
-                    }
-                }
-                if (CANDIDATE_PART2_TEXT_REGEX.containsMatchIn(s)) return 2
-                if (CANDIDATE_PART1_TEXT_REGEX.containsMatchIn(s)) return 1
-                return null
-            }
-            return parseRaw(c.title) ?: parseRaw(c.originalTitle)
-        }
-
-        internal fun computeAutoCacheTtlMillis(
-            airDate: String?,
-            conflict: Boolean,
-            nowMs: Long = currentTimeMillis(),
-        ): Long {
-            if (conflict) return BangumiAttributionCacheRepository.SHORT_AUTO_TTL_MS
-            val airedMs = parseIsoDateApproxMillis(airDate) ?: return BangumiAttributionCacheRepository.DEFAULT_AUTO_TTL_MS
-            val ageMs = nowMs - airedMs
-            // 开播不足 180 天的新番使用 24h 短 TTL（及时同步分集/续作更新）
-            return if (ageMs < NEW_ANIME_WINDOW_MS) {
-                BangumiAttributionCacheRepository.SHORT_AUTO_TTL_MS
-            } else {
-                BangumiAttributionCacheRepository.DEFAULT_AUTO_TTL_MS
-            }
-        }
-
-        private fun parseIsoDateApproxMillis(raw: String?): Long? {
-            val s = raw?.trim()?.takeIf { it.length >= 10 } ?: return null
-            val year = s.substring(0, 4).toIntOrNull() ?: return null
-            val month = s.substring(5, 7).toIntOrNull()?.takeIf { it in 1..12 } ?: return null
-            val day = s.substring(8, 10).toIntOrNull()?.takeIf { it in 1..31 } ?: return null
-            return runCatching {
-                java.time.LocalDate.of(year, month, day)
-                    .atStartOfDay(java.time.ZoneOffset.UTC)
-                    .toInstant()
-                    .toEpochMilli()
-            }.getOrNull()
-        }
-
-        private const val NEW_ANIME_WINDOW_MS = 180L * 24L * 60L * 60L * 1_000L
-
-        private val NOISE_VIDEO_QUERY_REGEX = Regex(
-            "(?i)^(?:img|vid|dsc|pxl|mov|mvi|rec|mvimg|wx_camera|screen[_\\s-]?record(?:ing)?|camera|video|movie|clip|demo|test|sample)[_\\s\\-0-9]*$|^\\d{4,}$",
-        )
-
-        internal fun isNoiseVideoQuery(raw: String): Boolean {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return true
-            if (NOISE_VIDEO_QUERY_REGEX.matches(trimmed)) return true
-            val norm = normalizeTitle(trimmed)
-            return norm.isEmpty() || norm.all { it.isDigit() }
-        }
-
-        private fun isTitlePlausibleForReferences(candidate: BangumiCandidate, references: List<String>): Boolean {
-            for (ref in references) {
-                if (isNoiseVideoQuery(ref)) continue
-                if (hasTitleOverlap(ref, candidate.title)) return true
-                if (!candidate.originalTitle.isNullOrBlank() && hasTitleOverlap(ref, candidate.originalTitle)) return true
-                // 纯 ASCII 合法番名/缩写（如 EVA、Violet Evergarden、Suzume、Frieren）交由 Bangumi 服务端别名检索，不误拒中文/日文主标题
-                val normRef = normalizeTitle(ref)
-                if (normRef.isNotEmpty() && normRef.all { it in 'a'..'z' || it in '0'..'9' }) return true
-            }
-            // 若条目没有中文译名而只有日文假名标题，不误拒 Bangumi 服务端已搜出的结果
-            val hasKanaOnly = candidate.title.any { it in '\u3040'..'\u30FF' } &&
-                (candidate.originalTitle == null || candidate.title == candidate.originalTitle)
-            return hasKanaOnly
-        }
-
-        private fun hasTitleOverlap(a: String, b: String): Boolean {
-            val na = normalizeTitle(a)
-            val nb = normalizeTitle(b)
-            if (na.isEmpty() || nb.isEmpty()) return false
-            if (na == nb || na.contains(nb) || nb.contains(na)) return true
-            return charOverlapRatio(na, nb) >= 0.34
-        }
-
-        private fun charOverlapRatio(a: String, b: String): Double {
-            if (a.isEmpty() || b.isEmpty()) return 0.0
-            val setA = a.toSet()
-            val setB = b.toSet()
-            val common = setA.count { it in setB }
-            return common.toDouble() / minOf(setA.size, setB.size).toDouble()
-        }
-
-        private fun normalizeTitle(raw: String): String =
-            MediaIdentityParser.normalizeForMatch(raw)
-
-        private const val DECISIVE_SCORE_MARGIN = 35
-        private val MOVIE_PLATFORMS = setOf("剧场版", "电影")
-        private val TV_SERIES_PLATFORMS = setOf("TV", "WEB", "日剧", "美剧", "华语剧", "欧美剧", "韩剧", "英剧", "港剧", "台剧", "电视剧", "网剧")
+        internal fun isNoiseVideoQuery(raw: String): Boolean = BangumiCandidateScoring.isNoiseVideoQuery(raw)
     }
 }

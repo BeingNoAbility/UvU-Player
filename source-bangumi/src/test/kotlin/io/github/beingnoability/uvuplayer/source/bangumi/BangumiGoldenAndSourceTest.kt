@@ -28,6 +28,7 @@ import java.util.ServiceLoader
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BangumiGoldenAndSourceTest {
@@ -117,13 +118,15 @@ class BangumiGoldenAndSourceTest {
             val isSpecial = (c["isSpecial"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.boolean ?: false
             val (epRef, conflict) = StandaloneBangumiAttributionResolver.resolveEpisodeFromList(
                 episodes = episodes,
-                episodeNumber = c.intOrNull("episodeHint"),
-                allowCumulativeSortFallback = allowSortFallback,
-                siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
-                allowZero = allowZero,
-                isSpecial = isSpecial,
-                specialIndex = c.intOrNull("specialIndex"),
-                episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
+                spec = BangumiEpisodeLocateSpec(
+                    episodeNumber = c.intOrNull("episodeHint"),
+                    allowCumulativeSortFallback = allowSortFallback,
+                    siblingMinEpisode = c.intOrNull("siblingMinEpisode"),
+                    allowZero = allowZero,
+                    isSpecial = isSpecial,
+                    specialIndex = c.intOrNull("specialIndex"),
+                    episodeDecimalHint = c.doubleOrNull("episodeDecimalHint"),
+                ),
             )
             assertEquals(c.longOrNull("expectedEpisodeId"), epRef?.id, c["name"]!!.jsonPrimitive.content)
             assertEquals(c["expectedConflict"]!!.jsonPrimitive.boolean, conflict, c["name"]!!.jsonPrimitive.content)
@@ -138,24 +141,30 @@ class BangumiGoldenAndSourceTest {
             val base = c["imageBaseUrl"]!!.jsonPrimitive.content
             val parsed = BangumiBbCodeParser.parse(c["input"]!!.jsonPrimitive.content, base)
             assertEquals(c["expectedHasSpoiler"]!!.jsonPrimitive.boolean, parsed.hasSpoiler, c["name"]!!.jsonPrimitive.content)
-            (c["expectedEmojis"] as? JsonArray)?.let { expected ->
+            if ("expectedEmojis" in c) {
+                val expected = c["expectedEmojis"]!!.jsonArray
                 val emojiNodes = parsed.nodes.filterIsInstance<CommentRichTextNode.Emoji>()
                 assertEquals(expected.map { it.jsonPrimitive.content }, emojiNodes.map { it.code }, c["name"]!!.jsonPrimitive.content)
                 emojiNodes.forEach { emoji ->
                     if (bangumiEmojiImagePath(emoji.code) != null) {
                         assertTrue(emoji.imageUrl?.startsWith(base.trimEnd('/')) == true, "Emoji ${emoji.code} must carry resolved imageUrl")
+                    } else {
+                        assertNull(emoji.imageUrl, "Text emoji ${emoji.code} must not carry imageUrl")
                     }
                 }
             }
-            (c["expectedLinks"] as? JsonArray)?.let { expected ->
+            if ("expectedLinks" in c) {
+                val expected = c["expectedLinks"]!!.jsonArray
                 val links = parsed.nodes.filterIsInstance<CommentRichTextNode.Link>().map { it.url }
                 assertEquals(expected.map { it.jsonPrimitive.content }, links, c["name"]!!.jsonPrimitive.content)
             }
-            (c["expectedImageUrls"] as? JsonArray)?.let { expected ->
+            if ("expectedImageUrls" in c) {
+                val expected = c["expectedImageUrls"]!!.jsonArray
                 val imgs = parsed.nodes.filterIsInstance<CommentRichTextNode.ImagePlaceholder>().map { it.url }
                 assertEquals(expected.map { (it as? JsonPrimitive)?.takeUnless { p -> p is JsonNull }?.content }, imgs)
             }
-            (c["expectedPlainContains"] as? JsonArray)?.let { expected ->
+            if ("expectedPlainContains" in c) {
+                val expected = c["expectedPlainContains"]!!.jsonArray
                 val plain = parsed.collectPlain()
                 for (sub in expected) {
                     assertTrue(plain.contains(sub.jsonPrimitive.content), "missing ${sub.jsonPrimitive.content} in $plain")

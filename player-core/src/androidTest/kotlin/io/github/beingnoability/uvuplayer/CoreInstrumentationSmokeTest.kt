@@ -11,6 +11,8 @@ import io.github.beingnoability.uvuplayer.backup.BackupWebDavConnectionV1
 import io.github.beingnoability.uvuplayer.backup.UvuBackupCodec
 import io.github.beingnoability.uvuplayer.backup.UvuBackupPayloadV1
 import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
+import io.github.beingnoability.uvuplayer.core.nativebridge.AssFrameGeometry
+import io.github.beingnoability.uvuplayer.core.nativebridge.AssStyleOverrideSpec
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuLibAssBridge
@@ -82,50 +84,56 @@ class CoreInstrumentationSmokeTest {
         try {
             UvuLibAssBridge.setFrameGeometry(
                 handle = handle,
-                frameW = 640,
-                frameH = 360,
-                storageW = 640,
-                storageH = 360,
-                marginT = 0,
-                marginB = 0,
-                marginL = 0,
-                marginR = 0,
-                useMargins = false,
-                par = 1.0,
+                geometry = AssFrameGeometry(
+                    frameW = 640,
+                    frameH = 360,
+                    storageW = 640,
+                    storageH = 360,
+                    marginT = 0,
+                    marginB = 0,
+                    marginL = 0,
+                    marginR = 0,
+                    useMargins = false,
+                    par = 1.0,
+                ),
             )
             // Primary style with BorderStyle=3 + translucent dark box + sub-pos=90 (linePosition=10.0)
             UvuLibAssBridge.setStyleOverride(
                 handle = handle,
-                mode = UvuLibAssBridge.OVERRIDE_MODE_FORCE,
-                fontScale = 1.0,
-                fontName = null,
-                fontSize = 28.0,
-                primaryColorAssRgba = 0xFFFFFF00.toInt(),
-                outlineColorAssRgba = 0x00000099,
-                backColorAssRgba = 0x00000000,
-                bold = false,
-                outline = 3.5,
-                shadow = 0.0,
-                borderStyle = 3,
-                marginV = 12,
-                linePosition = 10.0,
+                style = AssStyleOverrideSpec(
+                    mode = UvuLibAssBridge.OVERRIDE_MODE_FORCE,
+                    fontScale = 1.0,
+                    fontName = null,
+                    fontSize = 28.0,
+                    primaryColorAssRgba = 0xFFFFFF00.toInt(),
+                    outlineColorAssRgba = 0x00000099,
+                    backColorAssRgba = 0x00000000,
+                    bold = false,
+                    outline = 3.5,
+                    shadow = 0.0,
+                    borderStyle = 3,
+                    marginV = 12,
+                    linePosition = 10.0,
+                ),
             )
             // Secondary style near top (sub-pos=10 -> linePosition=90.0)
             UvuLibAssBridge.setSecondaryStyleOverride(
                 handle = handle,
-                mode = UvuLibAssBridge.OVERRIDE_MODE_FORCE,
-                fontScale = 0.85,
-                fontName = null,
-                fontSize = 24.0,
-                primaryColorAssRgba = 0xFFFFFF00.toInt(),
-                outlineColorAssRgba = 0x00000000,
-                backColorAssRgba = 0x00000080,
-                bold = false,
-                outline = 2.0,
-                shadow = 0.0,
-                borderStyle = 1,
-                marginV = 12,
-                linePosition = 90.0,
+                style = AssStyleOverrideSpec(
+                    mode = UvuLibAssBridge.OVERRIDE_MODE_FORCE,
+                    fontScale = 0.85,
+                    fontName = null,
+                    fontSize = 24.0,
+                    primaryColorAssRgba = 0xFFFFFF00.toInt(),
+                    outlineColorAssRgba = 0x00000000,
+                    backColorAssRgba = 0x00000080,
+                    bold = false,
+                    outline = 2.0,
+                    shadow = 0.0,
+                    borderStyle = 1,
+                    marginV = 12,
+                    linePosition = 90.0,
+                ),
             )
 
             val primaryAss = """

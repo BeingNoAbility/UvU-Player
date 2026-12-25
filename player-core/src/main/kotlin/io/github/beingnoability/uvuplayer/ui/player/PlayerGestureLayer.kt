@@ -4,13 +4,19 @@ import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,13 +31,21 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
-import io.github.beingnoability.uvuplayer.util.formatTimeMs
+import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -58,6 +72,27 @@ internal class PlayerGestureState {
     val systemVolumePct: Int
         get() = (volumeVal * 100).toInt()
 }
+
+internal data class PlayerGestureConfig(
+    val isTv: Boolean,
+    val showControls: Boolean,
+    val showInfoPanel: Boolean,
+    val activeSideDrawerExtId: String?,
+    val isPortraitOrientation: Boolean,
+    val presentation: PlayerPresentation,
+    val longPressSpeed: Float,
+    val playbackState: PlayerState,
+    val chapters: List<ChapterInfo> = emptyList(),
+    val isScreenLocked: Boolean = false,
+    val isInPipMode: Boolean = false,
+)
+
+internal data class PlayerGestureCallbacks(
+    val onToggleControls: (Boolean) -> Unit,
+    val onDismissInfoPanel: () -> Unit,
+    val onRenewControlsDeadline: () -> Unit,
+    val onLockedTap: () -> Unit = {},
+)
 
 @Composable
 internal fun rememberPlayerGestureState(): PlayerGestureState {
@@ -113,34 +148,69 @@ internal fun resolveDoubleTapZone(tapX: Float, width: Float): DoubleTapZone {
 
 private const val DOUBLE_TAP_SEEK_DELTA_MS = 10_000L
 
+private class TapGestureTracker {
+    var lastTapTimeMs: Long = 0L
+    var lastTapZone: DoubleTapZone? = null
+    var doubleTapSeekState: DoubleTapSeekState = DoubleTapSeekState()
+    var pendingSingleTap: Job? = null
+    var doubleTapHintJob: Job? = null
+
+    fun cancelPendingSingleTap() {
+        pendingSingleTap?.cancel()
+        pendingSingleTap = null
+    }
+
+    fun dispose() {
+        cancelPendingSingleTap()
+        doubleTapHintJob?.cancel()
+        doubleTapHintJob = null
+    }
+}
+
+private class GestureDispatchHost(
+    val gestureState: PlayerGestureState,
+    val viewModel: PlayerSessionViewModel,
+    val activity: Activity?,
+    val audioManager: AudioManager?,
+    val maxVolume: Int,
+    val scope: CoroutineScope,
+    val haptic: HapticFeedback,
+    val configProvider: () -> PlayerGestureConfig,
+    val callbacksProvider: () -> PlayerGestureCallbacks,
+)
+
+private class ActiveDragSession(
+    val pressTime: Long,
+    val startX: Float,
+    val downY: Float,
+    val isLeftSide: Boolean,
+    val downInVerticalDeadZone: Boolean,
+    val baseBrightness: Float,
+    val baseVolume: Float,
+    var dragged: Boolean = false,
+    var longPressFired: Boolean = false,
+    var consumedByChild: Boolean = false,
+    var gestureOwner: PlayerGestureOwner = PlayerGestureOwner.SINGLE,
+    var prevRate: Float = 1f,
+    var prevX: Float = startX,
+    var dragAxis: Int = 0,
+)
+
 /**
  * 播放器手势识别容器（单击显隐 HUD、三区双击快进退/播停、水平拖动跳转、左右垂直拖动亮度/音量、长按倍速、双指节流缩放、防误触锁屏拦截）。
- * 对全部易变状态使用 [rememberUpdatedState]，确保 `pointerInput(isTv)` 不因 HUD 切换或状态更新中途重启。
+ * 对全部易变状态使用 [rememberUpdatedState]，确保 `pointerInput(config.isTv, viewModel)` 不因 HUD 切换或状态更新中途重启。
  */
 @Composable
 internal fun PlayerGestureContainer(
-    isTv: Boolean,
     gestureState: PlayerGestureState,
+    config: PlayerGestureConfig,
+    callbacks: PlayerGestureCallbacks,
     viewModel: PlayerSessionViewModel,
     activity: Activity?,
-    showControls: Boolean,
-    showInfoPanel: Boolean,
-    activeSideDrawerExtId: String?,
-    isPortraitOrientation: Boolean,
-    presentation: PlayerPresentation,
-    longPressSpeed: Float,
-    playbackState: PlayerState,
-    chapters: List<io.github.beingnoability.uvuplayer.core.player.ChapterInfo> = emptyList(),
-    isScreenLocked: Boolean = false,
-    isInPipMode: Boolean = false,
-    onLockedTap: () -> Unit = {},
-    onToggleControls: (Boolean) -> Unit,
-    onDismissInfoPanel: () -> Unit,
-    onRenewControlsDeadline: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    if (isTv || isInPipMode) {
+    if (config.isTv || config.isInPipMode) {
         Box(modifier = modifier, content = content)
         return
     }
@@ -150,324 +220,412 @@ internal fun PlayerGestureContainer(
     val haptic = LocalHapticFeedback.current
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val maxVolume = remember(audioManager) { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15 }
+    val tapTracker = remember { TapGestureTracker() }
 
-    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
-    var lastTapZone by remember { mutableStateOf<DoubleTapZone?>(null) }
-    var doubleTapSeekState by remember { mutableStateOf(DoubleTapSeekState()) }
-    var pendingSingleTap by remember { mutableStateOf<Job?>(null) }
-    var doubleTapHintJob by remember { mutableStateOf<Job?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            pendingSingleTap?.cancel()
-            pendingSingleTap = null
-            doubleTapHintJob?.cancel()
-            doubleTapHintJob = null
-        }
+    DisposableEffect(tapTracker) {
+        onDispose { tapTracker.dispose() }
     }
 
-    val latestShowControls by rememberUpdatedState(showControls)
-    val latestShowInfoPanel by rememberUpdatedState(showInfoPanel)
-    val latestActiveSideDrawerExtId by rememberUpdatedState(activeSideDrawerExtId)
-    val latestIsPortraitOrientation by rememberUpdatedState(isPortraitOrientation)
-    val latestPresentation by rememberUpdatedState(presentation)
-    val latestLongPressSpeed by rememberUpdatedState(longPressSpeed)
-    val latestState by rememberUpdatedState(playbackState)
-    val latestChapters by rememberUpdatedState(chapters)
-    val latestIsScreenLocked by rememberUpdatedState(isScreenLocked)
-    val latestOnLockedTap by rememberUpdatedState(onLockedTap)
-    val latestOnToggleControls by rememberUpdatedState(onToggleControls)
-    val latestOnDismissInfoPanel by rememberUpdatedState(onDismissInfoPanel)
-    val latestOnRenewControlsDeadline by rememberUpdatedState(onRenewControlsDeadline)
+    val latestConfig by rememberUpdatedState(config)
+    val latestCallbacks by rememberUpdatedState(callbacks)
+    val host = remember(gestureState, viewModel, activity, audioManager, maxVolume, scope, haptic) {
+        GestureDispatchHost(
+            gestureState = gestureState,
+            viewModel = viewModel,
+            activity = activity,
+            audioManager = audioManager,
+            maxVolume = maxVolume,
+            scope = scope,
+            haptic = haptic,
+            configProvider = { latestConfig },
+            callbacksProvider = { latestCallbacks },
+        )
+    }
 
-    val gestureModifier = Modifier.pointerInput(isTv, viewModel) {
+    val gestureModifier = Modifier.pointerInput(config.isTv, viewModel) {
         val touchSlop = viewConfiguration.touchSlop
-        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
-        val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
         val topDeadZonePx = 28.dp.toPx()
         val bottomDeadZonePx = 28.dp.toPx()
 
         awaitPointerEventScope {
             while (true) {
                 val down = awaitPointerEvent().changes.firstOrNull { it.pressed } ?: continue
-                if (down.isConsumed || latestActiveSideDrawerExtId != null) {
+                val currentConfig = host.configProvider()
+                if (down.isConsumed || currentConfig.activeSideDrawerExtId != null) continue
+                if (currentConfig.isScreenLocked) {
+                    handleLockedPointerGesture(down, touchSlop) { host.callbacksProvider().onLockedTap() }
                     continue
                 }
-                if (latestIsScreenLocked) {
-                    var movedWhileLocked = false
-                    val lockStartX = down.position.x
-                    val lockStartY = down.position.y
-                    while (true) {
-                        val lockEvent = awaitPointerEvent()
-                        if (lockEvent.changes.any { it.isConsumed }) {
-                            if (lockEvent.changes.none { it.pressed }) break
-                            continue
-                        }
-                        val ch = lockEvent.changes.firstOrNull() ?: continue
-                        if (abs(ch.position.x - lockStartX) > touchSlop || abs(ch.position.y - lockStartY) > touchSlop) {
-                            movedWhileLocked = true
-                        }
-                        if (!ch.pressed) {
-                            if (!movedWhileLocked) latestOnLockedTap()
-                            break
-                        }
-                    }
-                    continue
-                }
-                val pressTime = System.currentTimeMillis()
-                val startX = down.position.x
-                val downY = down.position.y
-                val isLeftSide = startX < size.width / 2f
-                val downInVerticalDeadZone = shouldBlockPlayerGesture(
-                    presentation = latestPresentation,
-                    intent = PlayerGestureIntent.VERTICAL_DRAG,
-                    isPortraitOrientation = latestIsPortraitOrientation,
-                    downY = downY,
-                    height = size.height.toFloat(),
-                    topDeadZone = topDeadZonePx,
-                    bottomDeadZone = bottomDeadZonePx,
+                handleActivePointerGesture(
+                    down = down,
+                    host = host,
+                    tapTracker = tapTracker,
+                    topDeadZonePx = topDeadZonePx,
+                    bottomDeadZonePx = bottomDeadZonePx,
                 )
-                var dragged = false
-                var longPressFired = false
-                var consumedByChild = false
-                var gestureOwner = PlayerGestureOwner.SINGLE
-                var prevRate = 1f
-                val baseBrightness = if (isLeftSide) gestureState.brightnessVal else 0f
-                val baseVolume = if (!isLeftSide) gestureState.volumeVal else 0f
-                gestureState.seekBaseMs = viewModel.engine.position.value
-                var prevX = startX
-                var dragAxis = 0
+            }
+        }
+    }
+    Box(modifier = modifier.then(gestureModifier), content = content)
+}
 
-                while (true) {
-                    val event = if (!latestShowControls && !latestShowInfoPanel && !dragged && !longPressFired && !consumedByChild) {
-                        val remaining = longPressTimeout - (System.currentTimeMillis() - pressTime)
-                        if (remaining <= 0) null else withTimeoutOrNull(remaining) { awaitPointerEvent() }
-                    } else {
-                        awaitPointerEvent()
+private suspend fun AwaitPointerEventScope.handleLockedPointerGesture(
+    down: PointerInputChange,
+    touchSlop: Float,
+    onLockedTap: () -> Unit,
+) {
+    var movedWhileLocked = false
+    val lockStartX = down.position.x
+    val lockStartY = down.position.y
+    while (true) {
+        val lockEvent = awaitPointerEvent()
+        if (lockEvent.changes.any { it.isConsumed }) {
+            if (lockEvent.changes.none { it.pressed }) break
+            continue
+        }
+        val ch = lockEvent.changes.firstOrNull() ?: continue
+        if (abs(ch.position.x - lockStartX) > touchSlop || abs(ch.position.y - lockStartY) > touchSlop) {
+            movedWhileLocked = true
+        }
+        if (!ch.pressed) {
+            if (!movedWhileLocked) onLockedTap()
+            break
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.handleActivePointerGesture(
+    down: PointerInputChange,
+    host: GestureDispatchHost,
+    tapTracker: TapGestureTracker,
+    topDeadZonePx: Float,
+    bottomDeadZonePx: Float,
+) {
+    val touchSlop = viewConfiguration.touchSlop
+    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+    val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+    val initialConfig = host.configProvider()
+    val startX = down.position.x
+    val downY = down.position.y
+    val isLeftSide = startX < size.width / 2f
+    val session = ActiveDragSession(
+        pressTime = System.currentTimeMillis(),
+        startX = startX,
+        downY = downY,
+        isLeftSide = isLeftSide,
+        downInVerticalDeadZone = shouldBlockPlayerGesture(
+            presentation = initialConfig.presentation,
+            intent = PlayerGestureIntent.VERTICAL_DRAG,
+            isPortraitOrientation = initialConfig.isPortraitOrientation,
+            downY = downY,
+            height = size.height.toFloat(),
+            topDeadZone = topDeadZonePx,
+            bottomDeadZone = bottomDeadZonePx,
+        ),
+        baseBrightness = if (isLeftSide) host.gestureState.brightnessVal else 0f,
+        baseVolume = if (!isLeftSide) host.gestureState.volumeVal else 0f,
+    )
+    host.gestureState.seekBaseMs = host.viewModel.engine.position.value
+
+    while (true) {
+        val cfg = host.configProvider()
+        val canLongPress = !cfg.showControls && !cfg.showInfoPanel &&
+            !session.dragged && !session.longPressFired && !session.consumedByChild
+        val event = if (canLongPress) {
+            val remaining = longPressTimeout - (System.currentTimeMillis() - session.pressTime)
+            if (remaining <= 0) null else withTimeoutOrNull(remaining) { awaitPointerEvent() }
+        } else {
+            awaitPointerEvent()
+        }
+        if (event == null) {
+            activateLongPressSpeed(host, session, cfg)
+            continue
+        }
+        if (event.changes.any { it.isConsumed }) {
+            if (handleChildConsumedEvent(host, session, tapTracker, event.changes.none { it.pressed })) break
+            continue
+        }
+        val pressedCount = event.changes.count { it.pressed }
+        val nextOwner = resolvePlayerGestureOwner(session.gestureOwner, pressedCount)
+        if (session.gestureOwner == PlayerGestureOwner.SINGLE && nextOwner == PlayerGestureOwner.TRANSFORM) {
+            transitionToTransformOwner(host, session, tapTracker, nextOwner)
+        }
+        if (session.gestureOwner == PlayerGestureOwner.TRANSFORM) {
+            val zoom = event.calculateZoom()
+            if (zoom != 1f) host.viewModel.applyPinchZoomFactor(zoom)
+            event.changes.forEach { it.consume() }
+            if (pressedCount == 0) {
+                host.viewModel.finishPinchZoom()
+                host.callbacksProvider().onRenewControlsDeadline()
+                break
+            }
+            continue
+        }
+        val change = event.changes.firstOrNull() ?: continue
+        if (!change.pressed) {
+            handlePointerRelease(
+                host = host,
+                session = session,
+                tapTracker = tapTracker,
+                widthPx = size.width.toFloat(),
+                doubleTapTimeout = doubleTapTimeout,
+            )
+            break
+        }
+        handleSingleFingerMove(
+            host = host,
+            session = session,
+            change = change,
+            touchSlop = touchSlop,
+            widthPx = size.width.toFloat(),
+            heightPx = size.height.toFloat(),
+        )
+    }
+}
+
+private fun activateLongPressSpeed(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    cfg: PlayerGestureConfig,
+) {
+    session.prevRate = cfg.playbackState.rate
+    host.viewModel.selectSpeed(cfg.longPressSpeed)
+    host.haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    host.gestureState.longPressActive = true
+    session.longPressFired = true
+    host.gestureState.showBrightness = false
+    host.gestureState.showVolume = false
+}
+
+private fun handleChildConsumedEvent(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    tapTracker: TapGestureTracker,
+    allReleased: Boolean,
+): Boolean {
+    session.consumedByChild = true
+    tapTracker.cancelPendingSingleTap()
+    tapTracker.lastTapTimeMs = 0L
+    if (session.longPressFired) {
+        host.viewModel.selectSpeed(session.prevRate)
+        host.gestureState.longPressActive = false
+        session.longPressFired = false
+    }
+    host.gestureState.seeking = false
+    host.gestureState.showBrightness = false
+    host.gestureState.showVolume = false
+    if (allReleased) {
+        host.callbacksProvider().onRenewControlsDeadline()
+        return true
+    }
+    return false
+}
+
+private fun transitionToTransformOwner(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    tapTracker: TapGestureTracker,
+    nextOwner: PlayerGestureOwner,
+) {
+    session.gestureOwner = nextOwner
+    tapTracker.cancelPendingSingleTap()
+    tapTracker.lastTapTimeMs = 0L
+    if (session.longPressFired) {
+        host.viewModel.selectSpeed(session.prevRate)
+        host.gestureState.longPressActive = false
+        session.longPressFired = false
+    }
+    if (host.gestureState.seeking) {
+        host.gestureState.seekTargetMs = host.gestureState.seekBaseMs
+        host.gestureState.seeking = false
+    }
+    if (session.dragAxis == 2 && session.isLeftSide) {
+        host.gestureState.brightnessVal = session.baseBrightness
+        host.activity?.window?.let { w ->
+            w.attributes = w.attributes.apply { screenBrightness = session.baseBrightness }
+        }
+    } else if (session.dragAxis == 2) {
+        host.gestureState.volumeVal = session.baseVolume
+        host.audioManager?.setStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            (session.baseVolume * host.maxVolume).toInt().coerceIn(0, host.maxVolume),
+            0,
+        )
+    }
+    host.gestureState.showBrightness = false
+    host.gestureState.showVolume = false
+    session.dragged = true
+    host.callbacksProvider().onRenewControlsDeadline()
+}
+
+private fun handlePointerRelease(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    tapTracker: TapGestureTracker,
+    widthPx: Float,
+    doubleTapTimeout: Long,
+) {
+    val callbacks = host.callbacksProvider()
+    if (session.consumedByChild) {
+        callbacks.onRenewControlsDeadline()
+        return
+    }
+    if (session.longPressFired) {
+        host.viewModel.selectSpeed(session.prevRate)
+        host.gestureState.longPressActive = false
+    } else if (shouldHandlePlayerSurfaceTap(
+            consumedByChild = session.consumedByChild,
+            dragged = session.dragged,
+            longPressFired = session.longPressFired,
+        )
+    ) {
+        handleSurfaceTap(host, session, tapTracker, widthPx, doubleTapTimeout)
+    }
+    if (host.gestureState.seeking) {
+        host.viewModel.performSeekTo(host.gestureState.seekTargetMs)
+        host.gestureState.seeking = false
+    }
+    host.gestureState.showBrightness = false
+    host.gestureState.showVolume = false
+    callbacks.onRenewControlsDeadline()
+}
+
+private fun handleSurfaceTap(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    tapTracker: TapGestureTracker,
+    widthPx: Float,
+    doubleTapTimeout: Long,
+) {
+    val cfg = host.configProvider()
+    val callbacks = host.callbacksProvider()
+    if (cfg.showInfoPanel) {
+        callbacks.onDismissInfoPanel()
+        return
+    }
+    val now = System.currentTimeMillis()
+    val zone = resolveDoubleTapZone(session.startX, widthPx)
+    val inContinuation = (zone == DoubleTapZone.LEFT_REWIND || zone == DoubleTapZone.RIGHT_FORWARD) &&
+        tapTracker.doubleTapSeekState.activeZone == zone &&
+        now <= tapTracker.doubleTapSeekState.windowExpiresAtMs
+    val isDoubleTap = now - tapTracker.lastTapTimeMs < doubleTapTimeout && tapTracker.lastTapZone == zone
+    if (inContinuation || isDoubleTap) {
+        tapTracker.cancelPendingSingleTap()
+        when (zone) {
+            DoubleTapZone.LEFT_REWIND,
+            DoubleTapZone.RIGHT_FORWARD,
+            -> {
+                val nextSeek = advanceDoubleTapSeek(
+                    current = tapTracker.doubleTapSeekState,
+                    zone = zone,
+                    nowMs = now,
+                    currentPositionMs = host.viewModel.engine.position.value,
+                    durationMs = cfg.playbackState.durationMs,
+                    stepDeltaMs = DOUBLE_TAP_SEEK_DELTA_MS,
+                )
+                tapTracker.doubleTapSeekState = nextSeek
+                host.viewModel.performSeekTo(nextSeek.targetMs)
+                host.gestureState.doubleTapHint = formatSeekPreviewLabel(
+                    targetMs = nextSeek.targetMs,
+                    deltaMs = nextSeek.accumulatedDeltaMs,
+                    chapters = cfg.chapters,
+                )
+                tapTracker.doubleTapHintJob?.cancel()
+                tapTracker.doubleTapHintJob = host.scope.launch {
+                    delay(750L)
+                    host.gestureState.doubleTapHint = null
+                }
+                tapTracker.lastTapTimeMs = now
+                tapTracker.lastTapZone = zone
+            }
+            DoubleTapZone.CENTER_PLAY_PAUSE -> {
+                tapTracker.doubleTapSeekState = DoubleTapSeekState()
+                if (cfg.playbackState.paused) host.viewModel.requestPlay() else host.viewModel.requestPause()
+                tapTracker.lastTapTimeMs = 0L
+                tapTracker.lastTapZone = null
+            }
+        }
+    } else {
+        tapTracker.doubleTapSeekState = DoubleTapSeekState()
+        tapTracker.lastTapTimeMs = now
+        tapTracker.lastTapZone = zone
+        tapTracker.cancelPendingSingleTap()
+        tapTracker.pendingSingleTap = host.scope.launch {
+            delay(doubleTapTimeout)
+            host.callbacksProvider().onToggleControls(!host.configProvider().showControls)
+            tapTracker.pendingSingleTap = null
+        }
+    }
+}
+
+private fun handleSingleFingerMove(
+    host: GestureDispatchHost,
+    session: ActiveDragSession,
+    change: PointerInputChange,
+    touchSlop: Float,
+    widthPx: Float,
+    heightPx: Float,
+) {
+    val dx = change.position.x - session.startX
+    val dy = change.position.y - session.downY
+    val moved = abs(dx) > touchSlop || abs(dy) > touchSlop
+    if (!moved || session.longPressFired) return
+
+    val incX = change.position.x - session.prevX
+    session.prevX = change.position.x
+    val cfg = host.configProvider()
+    if (!session.dragged) {
+        session.dragged = true
+        if (!cfg.showInfoPanel) {
+            session.dragAxis = when {
+                abs(dx) >= abs(dy) -> 1
+                session.downInVerticalDeadZone -> 3
+                else -> 2
+            }
+            if (session.dragAxis == 1) {
+                host.gestureState.seeking = true
+                host.gestureState.seekTargetMs = host.gestureState.seekBaseMs
+            } else if (session.dragAxis == 2 && session.isLeftSide) {
+                host.gestureState.brightnessVal = session.baseBrightness
+                host.gestureState.showBrightness = true
+            } else if (session.dragAxis == 2) {
+                host.gestureState.volumeVal = session.baseVolume
+                host.gestureState.showVolume = true
+            }
+            session.prevX = change.position.x
+        }
+    } else if (!cfg.showInfoPanel) {
+        when (session.dragAxis) {
+            1 -> if (abs(incX) >= 8f) {
+                val durationMs = cfg.playbackState.durationMs
+                val rangeMs = durationMs.coerceAtMost(90_000L)
+                val delta = (incX / widthPx * rangeMs).toLong()
+                host.gestureState.seekTargetMs = (host.gestureState.seekTargetMs + delta).coerceIn(0L, durationMs)
+            }
+            2 -> {
+                val totalDy = change.position.y - session.downY
+                if (session.isLeftSide) {
+                    val b = (session.baseBrightness - totalDy / heightPx).coerceIn(0f, 1f)
+                    if (abs(b - host.gestureState.brightnessVal) >= 0.005f) {
+                        host.gestureState.brightnessVal = b
+                        host.activity?.window?.let { w ->
+                            w.attributes = w.attributes.apply { screenBrightness = b }
+                        }
                     }
-                    if (event == null) {
-                        prevRate = latestState.rate
-                        viewModel.selectSpeed(latestLongPressSpeed)
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        gestureState.longPressActive = true
-                        longPressFired = true
-                        gestureState.showBrightness = false
-                        gestureState.showVolume = false
-                        continue
-                    }
-                    if (event.changes.any { it.isConsumed }) {
-                        consumedByChild = true
-                        pendingSingleTap?.cancel()
-                        pendingSingleTap = null
-                        lastTapTimeMs = 0L
-                        if (longPressFired) {
-                            viewModel.selectSpeed(prevRate)
-                            gestureState.longPressActive = false
-                            longPressFired = false
-                        }
-                        gestureState.seeking = false
-                        gestureState.showBrightness = false
-                        gestureState.showVolume = false
-                        if (event.changes.none { it.pressed }) {
-                            latestOnRenewControlsDeadline()
-                            break
-                        }
-                        continue
-                    }
-                    val pressedCount = event.changes.count { it.pressed }
-                    val nextOwner = resolvePlayerGestureOwner(gestureOwner, pressedCount)
-                    if (gestureOwner == PlayerGestureOwner.SINGLE && nextOwner == PlayerGestureOwner.TRANSFORM) {
-                        gestureOwner = nextOwner
-                        pendingSingleTap?.cancel()
-                        pendingSingleTap = null
-                        lastTapTimeMs = 0L
-                        if (longPressFired) {
-                            viewModel.selectSpeed(prevRate)
-                            gestureState.longPressActive = false
-                            longPressFired = false
-                        }
-                        if (gestureState.seeking) {
-                            gestureState.seekTargetMs = gestureState.seekBaseMs
-                            gestureState.seeking = false
-                        }
-                        if (dragAxis == 2 && isLeftSide) {
-                            gestureState.brightnessVal = baseBrightness
-                            activity?.window?.let { w ->
-                                w.attributes = w.attributes.apply { screenBrightness = baseBrightness }
-                            }
-                        } else if (dragAxis == 2) {
-                            gestureState.volumeVal = baseVolume
-                            audioManager?.setStreamVolume(
-                                AudioManager.STREAM_MUSIC,
-                                (baseVolume * maxVolume).toInt().coerceIn(0, maxVolume),
-                                0,
-                            )
-                        }
-                        gestureState.showBrightness = false
-                        gestureState.showVolume = false
-                        dragged = true
-                        latestOnRenewControlsDeadline()
-                    }
-                    if (gestureOwner == PlayerGestureOwner.TRANSFORM) {
-                        val zoom = event.calculateZoom()
-                        if (zoom != 1f) {
-                            viewModel.applyPinchZoomFactor(zoom)
-                        }
-                        event.changes.forEach { it.consume() }
-                        if (pressedCount == 0) {
-                            viewModel.finishPinchZoom()
-                            latestOnRenewControlsDeadline()
-                            break
-                        }
-                        continue
-                    }
-                    val change = event.changes.firstOrNull() ?: continue
-                    if (!change.pressed) {
-                        if (consumedByChild) {
-                            latestOnRenewControlsDeadline()
-                            break
-                        }
-                        if (longPressFired) {
-                            viewModel.selectSpeed(prevRate)
-                            gestureState.longPressActive = false
-                        } else if (shouldHandlePlayerSurfaceTap(
-                                consumedByChild = consumedByChild,
-                                dragged = dragged,
-                                longPressFired = longPressFired,
-                            )
-                        ) {
-                            if (latestShowInfoPanel) {
-                                latestOnDismissInfoPanel()
-                            } else {
-                                val now = System.currentTimeMillis()
-                                val zone = resolveDoubleTapZone(startX, size.width.toFloat())
-                                val inContinuation = (zone == DoubleTapZone.LEFT_REWIND || zone == DoubleTapZone.RIGHT_FORWARD) &&
-                                    doubleTapSeekState.activeZone == zone &&
-                                    now <= doubleTapSeekState.windowExpiresAtMs
-                                val isDoubleTap = now - lastTapTimeMs < doubleTapTimeout && lastTapZone == zone
-                                if (inContinuation || isDoubleTap) {
-                                    pendingSingleTap?.cancel()
-                                    pendingSingleTap = null
-                                    when (zone) {
-                                        DoubleTapZone.LEFT_REWIND,
-                                        DoubleTapZone.RIGHT_FORWARD,
-                                        -> {
-                                            val nextSeek = advanceDoubleTapSeek(
-                                                current = doubleTapSeekState,
-                                                zone = zone,
-                                                nowMs = now,
-                                                currentPositionMs = viewModel.engine.position.value,
-                                                durationMs = latestState.durationMs,
-                                                stepDeltaMs = DOUBLE_TAP_SEEK_DELTA_MS,
-                                            )
-                                            doubleTapSeekState = nextSeek
-                                            viewModel.performSeekTo(nextSeek.targetMs)
-                                            gestureState.doubleTapHint = formatSeekPreviewLabel(
-                                                targetMs = nextSeek.targetMs,
-                                                deltaMs = nextSeek.accumulatedDeltaMs,
-                                                chapters = latestChapters,
-                                            )
-                                            doubleTapHintJob?.cancel()
-                                            doubleTapHintJob = scope.launch {
-                                                delay(750L)
-                                                gestureState.doubleTapHint = null
-                                            }
-                                            lastTapTimeMs = now
-                                            lastTapZone = zone
-                                        }
-                                        DoubleTapZone.CENTER_PLAY_PAUSE -> {
-                                            doubleTapSeekState = DoubleTapSeekState()
-                                            if (latestState.paused) viewModel.requestPlay() else viewModel.requestPause()
-                                            lastTapTimeMs = 0L
-                                            lastTapZone = null
-                                        }
-                                    }
-                                } else {
-                                    doubleTapSeekState = DoubleTapSeekState()
-                                    lastTapTimeMs = now
-                                    lastTapZone = zone
-                                    pendingSingleTap?.cancel()
-                                    pendingSingleTap = scope.launch {
-                                        delay(doubleTapTimeout)
-                                        latestOnToggleControls(!latestShowControls)
-                                        pendingSingleTap = null
-                                    }
-                                }
-                            }
-                        }
-                        if (gestureState.seeking) {
-                            viewModel.performSeekTo(gestureState.seekTargetMs)
-                            gestureState.seeking = false
-                        }
-                        gestureState.showBrightness = false
-                        gestureState.showVolume = false
-                        latestOnRenewControlsDeadline()
-                        break
-                    }
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - downY
-                    val moved = abs(dx) > touchSlop || abs(dy) > touchSlop
-                    if (moved && !longPressFired) {
-                        val incX = change.position.x - prevX
-                        prevX = change.position.x
-                        if (!dragged) {
-                            dragged = true
-                            if (!latestShowInfoPanel) {
-                                dragAxis = when {
-                                    abs(dx) >= abs(dy) -> 1
-                                    downInVerticalDeadZone -> 3
-                                    else -> 2
-                                }
-                                if (dragAxis == 1) {
-                                    gestureState.seeking = true
-                                    gestureState.seekTargetMs = gestureState.seekBaseMs
-                                } else if (dragAxis == 2 && isLeftSide) {
-                                    gestureState.brightnessVal = baseBrightness
-                                    gestureState.showBrightness = true
-                                } else if (dragAxis == 2) {
-                                    gestureState.volumeVal = baseVolume
-                                    gestureState.showVolume = true
-                                }
-                                prevX = change.position.x
-                            }
-                        } else if (!latestShowInfoPanel) {
-                            when (dragAxis) {
-                                1 -> if (abs(incX) >= 8f) {
-                                    val durationMs = latestState.durationMs
-                                    val rangeMs = durationMs.coerceAtMost(90_000L)
-                                    val delta = (incX / size.width.toFloat() * rangeMs).toLong()
-                                    gestureState.seekTargetMs = (gestureState.seekTargetMs + delta).coerceIn(0L, durationMs)
-                                }
-                                2 -> {
-                                    val totalDy = change.position.y - downY
-                                    if (isLeftSide) {
-                                        val b = (baseBrightness - totalDy / size.height).coerceIn(0f, 1f)
-                                        if (abs(b - gestureState.brightnessVal) >= 0.005f) {
-                                            gestureState.brightnessVal = b
-                                            activity?.window?.let { w ->
-                                                w.attributes = w.attributes.apply { screenBrightness = b }
-                                            }
-                                        }
-                                    } else {
-                                        val v = (baseVolume - totalDy / size.height).coerceIn(0f, 1f)
-                                        if (abs(v - gestureState.volumeVal) >= 0.01f) {
-                                            gestureState.volumeVal = v
-                                            audioManager?.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                (v * maxVolume).toInt().coerceIn(0, maxVolume),
-                                                0,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                } else {
+                    val v = (session.baseVolume - totalDy / heightPx).coerceIn(0f, 1f)
+                    if (abs(v - host.gestureState.volumeVal) >= 0.01f) {
+                        host.gestureState.volumeVal = v
+                        host.audioManager?.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            (v * host.maxVolume).toInt().coerceIn(0, host.maxVolume),
+                            0,
+                        )
                     }
                 }
             }
         }
     }
-    Box(modifier = modifier.then(gestureModifier), content = content)
 }
 
 /** 视频视口内拖动/长按提示浮标；竖屏伴生紧凑模式下居中显示避免 `-80.dp` 裁切。 */
@@ -476,7 +634,7 @@ internal fun BoxScope.PlayerGestureHints(
     gestureState: PlayerGestureState,
     longPressSpeed: Float,
     isPortraitCompanion: Boolean,
-    chapters: List<io.github.beingnoability.uvuplayer.core.player.ChapterInfo> = emptyList(),
+    chapters: List<ChapterInfo> = emptyList(),
 ) {
     val dragHintOffsetY = if (isPortraitCompanion) 0.dp else (-80).dp
     if (gestureState.longPressActive) {
@@ -523,6 +681,28 @@ internal fun shouldHandlePlayerSurfaceTap(
     dragged: Boolean,
     longPressFired: Boolean,
 ): Boolean = !consumedByChild && !dragged && !longPressFired
+
+@Composable
+internal fun GestureHint(
+    text: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
+    val overlay = UvUDesignTokens.overlay
+    val spacing = UvUDesignTokens.spacing
+    Row(
+        modifier = modifier
+            .padding(top = spacing.xl)
+            .background(overlay.chipSurface, shape = RoundedCornerShape(12.dp))
+            .padding(horizontal = spacing.lg, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = overlay.primaryContent, modifier = Modifier.padding(end = spacing.sm))
+        }
+        Text(text, color = overlay.primaryContent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
 
 /** 本地缓存双指缩放值并节流（>= 50ms 或变化 >= 0.01f），消除每帧 getPropertyDouble 阻塞与队列拥塞。 */
 internal class VideoZoomThrottleState {

@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -35,6 +36,7 @@ import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.domain.SettingsLoadState
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
+import io.github.beingnoability.uvuplayer.domain.StartupHome
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
@@ -81,7 +83,6 @@ fun App(
     val loadState by dependencies.settingsRepository.loadState.collectAsState()
     val scope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
-    val appContext = LocalContext.current.applicationContext
 
     UvUTheme(
         isTv = isTv,
@@ -106,176 +107,215 @@ fun App(
                         onDisagree = onExitApp,
                     )
                 } else {
-                    val navController = rememberNavController()
-                    val popBackToHome: () -> Unit = {
-                        navController.popBackStack<HomeRoute>(inclusive = false)
-                    }
-                    val navigateFromHome: (Any) -> Unit = { destination ->
-                        if (navController.currentBackStackEntry?.destination?.hasRoute<HomeRoute>() == true) {
-                            navController.navigate(destination) {
-                                launchSingleTop = true
-                            }
-                        }
-                    }
-
-                    val density = LocalDensity.current
-                    val phoneEnterOffsetPx = remember(density) { with(density) { 28.dp.roundToPx() } }
-                    val phoneExitOffsetPx = remember(density) { with(density) { 16.dp.roundToPx() } }
-
-                    // 显式背景底面 + 克制转场：彻底消除 NavHost 默认 700ms 跨淡与暗窗透灰闪屏
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        NavHost(
-                            navController = navController,
-                            startDestination = HomeRoute,
-                            modifier = Modifier.fillMaxSize(),
-                            enterTransition = {
-                                if (isTv) {
-                                    fadeIn(tween(UvUMotion.TV_NAV_ENTER_MS))
-                                } else {
-                                    slideInHorizontally(
-                                        animationSpec = tween(UvUMotion.PHONE_NAV_ENTER_MS, easing = FastOutSlowInEasing),
-                                        initialOffsetX = { phoneEnterOffsetPx },
-                                    ) + fadeIn(tween(UvUMotion.PHONE_NAV_ENTER_MS))
-                                }
-                            },
-                            exitTransition = {
-                                if (isTv) {
-                                    fadeOut(tween(UvUMotion.TV_NAV_EXIT_MS))
-                                } else {
-                                    // 旧页保持不透明仅微移，避免透出窗口底色产生灰闪
-                                    slideOutHorizontally(
-                                        animationSpec = tween(UvUMotion.PHONE_NAV_ENTER_MS, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { -phoneExitOffsetPx },
-                                    )
-                                }
-                            },
-                            popEnterTransition = {
-                                if (isTv) {
-                                    fadeIn(tween(UvUMotion.TV_NAV_ENTER_MS))
-                                } else {
-                                    slideInHorizontally(
-                                        animationSpec = tween(UvUMotion.PHONE_NAV_EXIT_MS, easing = FastOutSlowInEasing),
-                                        initialOffsetX = { -phoneExitOffsetPx },
-                                    )
-                                }
-                            },
-                            popExitTransition = {
-                                if (isTv) {
-                                    fadeOut(tween(UvUMotion.TV_NAV_EXIT_MS))
-                                } else {
-                                    slideOutHorizontally(
-                                        animationSpec = tween(UvUMotion.PHONE_NAV_EXIT_MS, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { phoneEnterOffsetPx },
-                                    ) + fadeOut(tween(UvUMotion.PHONE_NAV_EXIT_MS))
-                                }
-                            },
-                        ) {
-                        composable<HomeRoute> { homeEntry ->
-                            val mediaSourceViewModel: MediaSourceViewModel = viewModel(
-                                viewModelStoreOwner = homeEntry,
-                                factory = remember(appContext) { MediaSourceViewModelFactory(appContext) },
-                            )
-                            val recentPlayViewModel: RecentPlayViewModel = viewModel(
-                                viewModelStoreOwner = homeEntry,
-                                factory = remember(dependencies.playbackRepository, appContext) {
-                                    RecentPlayViewModelFactory(
-                                        playbackRepo = dependencies.playbackRepository,
-                                        thumbnailStore = PlaybackThumbnailStoreProvider.get(appContext),
-                                    )
-                                },
-                            )
-                            var selectedTab by rememberSaveable {
-                                mutableStateOf(
-                                    resolveStartupHomeTab(
-                                        settings.appearance.startupHome,
-                                        settings.appearance.recordPlaybackHistory,
-                                    ),
-                                )
-                            }
-                            LaunchedEffect(settings.appearance.recordPlaybackHistory) {
-                                if (!settings.appearance.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
-                                    selectedTab = HomeTab.MEDIA_SOURCE
-                                }
-                            }
-                            val effectiveTab = if (!settings.appearance.recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
-                                HomeTab.MEDIA_SOURCE
-                            } else {
-                                selectedTab
-                            }
-
-                            HomeNavShell(
-                                selectedTab = effectiveTab,
-                                onSelectTab = { selectedTab = it },
-                                isTv = isTv,
-                                showRecentTab = settings.appearance.recordPlaybackHistory,
-                            ) { padding ->
-                                val holder = rememberSaveableStateHolder()
-                                Box(Modifier.fillMaxSize().padding(padding)) {
-                                    holder.SaveableStateProvider(effectiveTab.name) {
-                                        when (effectiveTab) {
-                                            HomeTab.MEDIA_SOURCE -> MediaSourceScreen(
-                                                onOpenBrowser = { providerId, itemId, initialPath ->
-                                                    navigateFromHome(
-                                                        MediaBrowserRoute.create(providerId, itemId, initialPath),
-                                                    )
-                                                },
-                                                mediaSourceViewModel = mediaSourceViewModel,
-                                                buildInfo = dependencies.buildInfo,
-                                            )
-                                            HomeTab.RECENT -> RecentPlayScreen(
-                                                onPlay = onPlay,
-                                                playbackRepo = dependencies.playbackRepository,
-                                                recentPlayViewModel = recentPlayViewModel,
-                                                onNavigateToMediaSource = { selectedTab = HomeTab.MEDIA_SOURCE },
-                                            )
-                                            HomeTab.SETTINGS -> SettingsScreen(
-                                                repository = dependencies.settingsRepository,
-                                                appLogger = dependencies.appLogger,
-                                                isTv = isTv,
-                                                buildInfo = dependencies.buildInfo,
-                                                onOpenAbout = {
-                                                    navigateFromHome(AboutRoute)
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        composable<MediaBrowserRoute> { entry ->
-                            val route = entry.toRoute<MediaBrowserRoute>()
-                            val providerId = remember(route) { route.decodeProviderId() }
-                            val rawItemId = remember(route) { route.decodeItemId() }
-                            val initialPath = remember(route) { route.decodeInitialPath() }
-                            val provider = MediaSourceRegistry.find(providerId)
-                            if (provider == null) {
-                                LaunchedEffect(route) { popBackToHome() }
-                            } else {
-                                provider.BrowserContent(
-                                    itemId = rawItemId,
-                                    initialPath = initialPath,
-                                    onPlay = onPlay,
-                                    onExit = popBackToHome,
-                                )
-                            }
-                        }
-
-                        composable<AboutRoute> {
-                            AboutScreen(
-                                buildInfo = dependencies.buildInfo,
-                                isTv = isTv,
-                                onBack = popBackToHome,
-                            )
-                        }
-                    }
-                    }
+                    AppNavHost(
+                        dependencies = dependencies,
+                        startupHome = settings.appearance.startupHome,
+                        recordPlaybackHistory = settings.appearance.recordPlaybackHistory,
+                        isTv = isTv,
+                        onPlay = onPlay,
+                    )
                 }
             }
         }
         SettingsWriteFailureDialog(dependencies.settingsRepository)
+    }
+}
+
+@Composable
+private fun AppNavHost(
+    dependencies: AppDependencies,
+    startupHome: StartupHome,
+    recordPlaybackHistory: Boolean,
+    isTv: Boolean,
+    onPlay: (PlayableMedia) -> Unit,
+) {
+    val navController = rememberNavController()
+    val popBackToHome: () -> Unit = {
+        navController.popBackStack<HomeRoute>(inclusive = false)
+    }
+    val navigateFromHome: (Any) -> Unit = { destination ->
+        if (navController.currentBackStackEntry?.destination?.hasRoute<HomeRoute>() == true) {
+            navController.navigate(destination) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val density = LocalDensity.current
+    val phoneEnterOffsetPx = remember(density) { with(density) { 28.dp.roundToPx() } }
+    val phoneExitOffsetPx = remember(density) { with(density) { 16.dp.roundToPx() } }
+
+    // 显式背景底面 + 克制转场：彻底消除 NavHost 默认 700ms 跨淡与暗窗透灰闪屏
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        NavHost(
+            navController = navController,
+            startDestination = HomeRoute,
+            modifier = Modifier.fillMaxSize(),
+            enterTransition = {
+                if (isTv) {
+                    fadeIn(tween(UvUMotion.TV_NAV_ENTER_MS))
+                } else {
+                    slideInHorizontally(
+                        animationSpec = tween(UvUMotion.PHONE_NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                        initialOffsetX = { phoneEnterOffsetPx },
+                    ) + fadeIn(tween(UvUMotion.PHONE_NAV_ENTER_MS))
+                }
+            },
+            exitTransition = {
+                if (isTv) {
+                    fadeOut(tween(UvUMotion.TV_NAV_EXIT_MS))
+                } else {
+                    // 旧页保持不透明仅微移，避免透出窗口底色产生灰闪
+                    slideOutHorizontally(
+                        animationSpec = tween(UvUMotion.PHONE_NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                        targetOffsetX = { -phoneExitOffsetPx },
+                    )
+                }
+            },
+            popEnterTransition = {
+                if (isTv) {
+                    fadeIn(tween(UvUMotion.TV_NAV_ENTER_MS))
+                } else {
+                    slideInHorizontally(
+                        animationSpec = tween(UvUMotion.PHONE_NAV_EXIT_MS, easing = FastOutSlowInEasing),
+                        initialOffsetX = { -phoneExitOffsetPx },
+                    )
+                }
+            },
+            popExitTransition = {
+                if (isTv) {
+                    fadeOut(tween(UvUMotion.TV_NAV_EXIT_MS))
+                } else {
+                    slideOutHorizontally(
+                        animationSpec = tween(UvUMotion.PHONE_NAV_EXIT_MS, easing = FastOutSlowInEasing),
+                        targetOffsetX = { phoneEnterOffsetPx },
+                    ) + fadeOut(tween(UvUMotion.PHONE_NAV_EXIT_MS))
+                }
+            },
+        ) {
+            composable<HomeRoute> { homeEntry ->
+                AppHomeDestination(
+                    homeEntry = homeEntry,
+                    dependencies = dependencies,
+                    startupHome = startupHome,
+                    recordPlaybackHistory = recordPlaybackHistory,
+                    isTv = isTv,
+                    onPlay = onPlay,
+                    onNavigateFromHome = navigateFromHome,
+                )
+            }
+
+            composable<MediaBrowserRoute> { entry ->
+                val route = entry.toRoute<MediaBrowserRoute>()
+                val providerId = remember(route) { route.decodeProviderId() }
+                val rawItemId = remember(route) { route.decodeItemId() }
+                val initialPath = remember(route) { route.decodeInitialPath() }
+                val provider = MediaSourceRegistry.find(providerId)
+                if (provider == null) {
+                    LaunchedEffect(route) { popBackToHome() }
+                } else {
+                    provider.BrowserContent(
+                        itemId = rawItemId,
+                        initialPath = initialPath,
+                        onPlay = onPlay,
+                        onExit = popBackToHome,
+                    )
+                }
+            }
+
+            composable<AboutRoute> {
+                AboutScreen(
+                    buildInfo = dependencies.buildInfo,
+                    isTv = isTv,
+                    onBack = popBackToHome,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppHomeDestination(
+    homeEntry: NavBackStackEntry,
+    dependencies: AppDependencies,
+    startupHome: StartupHome,
+    recordPlaybackHistory: Boolean,
+    isTv: Boolean,
+    onPlay: (PlayableMedia) -> Unit,
+    onNavigateFromHome: (Any) -> Unit,
+) {
+    val appContext = LocalContext.current.applicationContext
+    val mediaSourceViewModel: MediaSourceViewModel = viewModel(
+        viewModelStoreOwner = homeEntry,
+        factory = remember(appContext) { MediaSourceViewModelFactory(appContext) },
+    )
+    val recentPlayViewModel: RecentPlayViewModel = viewModel(
+        viewModelStoreOwner = homeEntry,
+        factory = remember(dependencies.playbackRepository, appContext) {
+            RecentPlayViewModelFactory(
+                playbackRepo = dependencies.playbackRepository,
+                thumbnailStore = PlaybackThumbnailStoreProvider.get(appContext),
+            )
+        },
+    )
+    var selectedTab by rememberSaveable {
+        mutableStateOf(
+            resolveStartupHomeTab(
+                startupHome,
+                recordPlaybackHistory,
+            ),
+        )
+    }
+    LaunchedEffect(recordPlaybackHistory) {
+        if (!recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
+            selectedTab = HomeTab.MEDIA_SOURCE
+        }
+    }
+    val effectiveTab = if (!recordPlaybackHistory && selectedTab == HomeTab.RECENT) {
+        HomeTab.MEDIA_SOURCE
+    } else {
+        selectedTab
+    }
+
+    HomeNavShell(
+        selectedTab = effectiveTab,
+        onSelectTab = { selectedTab = it },
+        isTv = isTv,
+        showRecentTab = recordPlaybackHistory,
+    ) { padding ->
+        val holder = rememberSaveableStateHolder()
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            holder.SaveableStateProvider(effectiveTab.name) {
+                when (effectiveTab) {
+                    HomeTab.MEDIA_SOURCE -> MediaSourceScreen(
+                        onOpenBrowser = { providerId, itemId, initialPath ->
+                            onNavigateFromHome(
+                                MediaBrowserRoute.create(providerId, itemId, initialPath),
+                            )
+                        },
+                        mediaSourceViewModel = mediaSourceViewModel,
+                        buildInfo = dependencies.buildInfo,
+                    )
+                    HomeTab.RECENT -> RecentPlayScreen(
+                        onPlay = onPlay,
+                        playbackRepo = dependencies.playbackRepository,
+                        recentPlayViewModel = recentPlayViewModel,
+                        onNavigateToMediaSource = { selectedTab = HomeTab.MEDIA_SOURCE },
+                    )
+                    HomeTab.SETTINGS -> SettingsScreen(
+                        repository = dependencies.settingsRepository,
+                        appLogger = dependencies.appLogger,
+                        isTv = isTv,
+                        buildInfo = dependencies.buildInfo,
+                        onOpenAbout = {
+                            onNavigateFromHome(AboutRoute)
+                        },
+                    )
+                }
+            }
+        }
     }
 }

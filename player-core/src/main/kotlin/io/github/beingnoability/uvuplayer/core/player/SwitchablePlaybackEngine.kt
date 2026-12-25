@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.core.player
 
 import android.view.Surface
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +129,7 @@ class SwitchablePlaybackEngine internal constructor(
             if (existing != null) {
                 stopRelays()
                 runCatching { existing.detachSurface() }
-                runCatching { existing.releaseAndAwait() }
+                runSuspendCatching { existing.releaseAndAwait() }
                 current = null
                 synchronized(surfaceLock) { currentSurface = null }
                 _activeMedia3SubtitleEngine.value = null

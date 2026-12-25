@@ -10,10 +10,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class HttpSiblingResourceDiscoveryTest {
@@ -128,14 +132,16 @@ class HttpSiblingResourceDiscoveryTest {
             assertEquals(listOf("ep01.mkv", "ep02.mkv"), videos.map { it.name })
 
             val sidecar = HttpSiblingResourceDiscovery.loadSiblingSidecar(
-                playUrl = videoUrl,
-                headers = emptyMap(),
-                allowInsecureTls = false,
-                isEphemeralWebDav = true,
+                request = HttpSiblingProbeRequest(
+                    playUrl = videoUrl,
+                    headers = emptyMap(),
+                    allowInsecureTls = false,
+                    isEphemeralWebDav = true,
+                    cache = cache,
+                    clientFactory = testClientFactory,
+                ),
                 suffixes = listOf(".danmaku.xml", ".xml"),
                 maxBytes = 1024 * 1024,
-                cache = cache,
-                clientFactory = testClientFactory,
             )
             assertNotNull(sidecar)
             assertEquals("ep01.xml", sidecar?.fileName)
@@ -259,14 +265,16 @@ class HttpSiblingResourceDiscoveryTest {
 
             // Layer 2 sidecar .xml probe succeeds
             val sidecar = HttpSiblingResourceDiscovery.loadSiblingSidecar(
-                playUrl = videoUrl,
-                headers = emptyMap(),
-                allowInsecureTls = false,
-                isEphemeralWebDav = false,
+                request = HttpSiblingProbeRequest(
+                    playUrl = videoUrl,
+                    headers = emptyMap(),
+                    allowInsecureTls = false,
+                    isEphemeralWebDav = false,
+                    cache = cache,
+                    clientFactory = testClientFactory,
+                ),
                 suffixes = listOf(".danmaku.xml", ".xml"),
                 maxBytes = 1024 * 1024,
-                cache = cache,
-                clientFactory = testClientFactory,
             )
             assertEquals("Sample.Movie.2024.xml", sidecar?.fileName)
         }
@@ -485,5 +493,92 @@ class HttpSiblingResourceDiscoveryTest {
             runCatching { serverSocket.close() }
             acceptThread.join(1_000)
         }
+    }
+
+    @Test
+    fun `Layer 2 aborts remaining suffix probes after 2 IO failures`() = runBlocking {
+        val layer2ProbeHits = AtomicInteger(0)
+        val running = AtomicBoolean(true)
+        val noRetryOkHttp = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+        val noRetryFactory: HttpProbeClientFactory = { _, _, _, _ -> noRetryOkHttp }
+
+        ServerSocket(0, 16, InetAddress.getLoopbackAddress()).use { serverSocket ->
+            val acceptThread = Thread {
+                val drainBuf = ByteArray(1024)
+                while (running.get()) {
+                    val client = try {
+                        serverSocket.accept()
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    runCatching {
+                        client.use { sock ->
+                            sock.soTimeout = 2_000
+                            val input = BufferedInputStream(sock.getInputStream())
+                            val reqLine = readAsciiLine(input) ?: return@use
+                            if (reqLine.startsWith("PROPFIND ")) {
+                                var contentLength = 0
+                                while (true) {
+                                    val line = readAsciiLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                    if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                        contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                    }
+                                }
+                                var remaining = contentLength
+                                while (remaining > 0) {
+                                    val n = input.read(drainBuf, 0, minOf(remaining, drainBuf.size))
+                                    if (n <= 0) break
+                                    remaining -= n
+                                }
+                                val resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                sock.getOutputStream().write(resp.toByteArray(Charsets.ISO_8859_1))
+                                sock.getOutputStream().flush()
+                            } else {
+                                layer2ProbeHits.incrementAndGet()
+                                // Abrupt TCP RST forces immediate IOException on Layer 2 probe
+                                sock.setSoLinger(true, 0)
+                            }
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            try {
+                val subs = HttpSiblingResourceDiscovery.listSiblingSubtitles(
+                    playUrl = "http://127.0.0.1:${serverSocket.localPort}/v/ep01.mkv",
+                    headers = emptyMap(),
+                    allowInsecureTls = false,
+                    preference = "sc",
+                    isEphemeralWebDav = false,
+                    cache = SiblingDiscoveryCache(),
+                    clientFactory = noRetryFactory,
+                )
+                assertTrue(subs.isEmpty())
+                val hits = layer2ProbeHits.get()
+                assertTrue(
+                    "Expected Layer 2 circuit-breaker to abort after 2 IO failures (<= 5 of 10 probes), got $hits",
+                    hits in 2..5,
+                )
+            } finally {
+                running.set(false)
+                runCatching { serverSocket.close() }
+                acceptThread.join(1_000)
+            }
+        }
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+        }
+        return sb.toString()
     }
 }

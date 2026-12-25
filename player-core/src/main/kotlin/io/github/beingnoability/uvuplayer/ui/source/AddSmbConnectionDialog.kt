@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ui.source
 
+import android.content.Context
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -64,64 +66,49 @@ import io.github.beingnoability.uvuplayer.smb.DiscoveredSmbService
 import io.github.beingnoability.uvuplayer.smb.SmbSource
 import io.github.beingnoability.uvuplayer.smb.rememberDiscoveredSmbServices
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
+import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerHeightDp
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
-@Composable
-internal fun AddSmbConnectionDialog(
-    onConfirm: (SmbConnection) -> Unit,
-    onDismiss: () -> Unit,
-    initialConnection: SmbConnection? = null,
-    busy: Boolean = false,
-    operationError: String? = null,
+private class SmbDialogSession(
+    val initialConnection: SmbConnection?,
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val onConfirm: (SmbConnection) -> Unit,
+    private val onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val isTv = rememberIsTvDevice()
-    val scope = rememberCoroutineScope()
-    var name by remember(initialConnection) { mutableStateOf(initialConnection?.name.orEmpty()) }
-    var host by remember(initialConnection) { mutableStateOf(initialConnection?.host.orEmpty()) }
-    var port by remember(initialConnection) { mutableStateOf((initialConnection?.port ?: 445).toString()) }
-    var share by remember(initialConnection) { mutableStateOf(initialConnection?.share.orEmpty()) }
-    var username by remember(initialConnection) { mutableStateOf(initialConnection?.username.orEmpty()) }
-    var password by remember(initialConnection) { mutableStateOf("") }
-    var passwordVisible by remember(initialConnection) { mutableStateOf(false) }
-    var useEmptyPassword by remember(initialConnection) { mutableStateOf(false) }
-    var domain by remember(initialConnection) { mutableStateOf(initialConnection?.domain.orEmpty()) }
-    var requireEncryption by remember(initialConnection) { mutableStateOf(initialConnection?.requireEncryption ?: false) }
+    var name by mutableStateOf(initialConnection?.name.orEmpty())
+    var host by mutableStateOf(initialConnection?.host.orEmpty())
+    var port by mutableStateOf((initialConnection?.port ?: 445).toString())
+    var share by mutableStateOf(initialConnection?.share.orEmpty())
+    var username by mutableStateOf(initialConnection?.username.orEmpty())
+    var password by mutableStateOf("")
+    var passwordVisible by mutableStateOf(false)
+    var useEmptyPassword by mutableStateOf(false)
+    var domain by mutableStateOf(initialConnection?.domain.orEmpty())
+    var requireEncryption by mutableStateOf(initialConnection?.requireEncryption ?: false)
 
-    var isTesting by remember(initialConnection) { mutableStateOf(false) }
-    var testResult by remember(initialConnection) { mutableStateOf<ConnectionTestResult?>(null) }
-    var testHint by remember(initialConnection) { mutableStateOf<String?>(null) }
-    var testJob by remember(initialConnection) { mutableStateOf<Job?>(null) }
-    val initialFocusRequester = remember { FocusRequester() }
-    val discoveredServices by rememberDiscoveredSmbServices(enabled = !busy)
+    var isTesting by mutableStateOf(false)
+    var testResult by mutableStateOf<ConnectionTestResult?>(null)
+    var testHint by mutableStateOf<String?>(null)
+    private var testJob: Job? = null
 
-    val parsedPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
-    val validPort = parsedPort != null
-    val canTest = host.isNotBlank() && share.isNotBlank() && validPort &&
-        smbPasswordReady(initialConnection, password, useEmptyPassword)
-    val valid = name.isNotBlank() && canTest
+    private val parsedPort: Int? get() = port.toIntOrNull()?.takeIf { it in 1..65535 }
+    val canTest: Boolean
+        get() = host.isNotBlank() && share.isNotBlank() && parsedPort != null &&
+            smbPasswordReady(initialConnection, password, useEmptyPassword)
+    val valid: Boolean get() = name.isNotBlank() && canTest
 
     fun cancelTest() {
         testJob?.cancel()
         testJob = null
         isTesting = false
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { cancelTest() }
-    }
-
-    LaunchedEffect(isTv) {
-        if (isTv) {
-            withFrameNanos { }
-            runCatching { initialFocusRequester.requestFocus() }
-        }
     }
 
     fun applyDiscoveredService(svc: DiscoveredSmbService) {
@@ -132,7 +119,7 @@ internal fun AddSmbConnectionDialog(
         testHint = null
     }
 
-    fun buildConnectionDraft(fallbackName: String = "SMB"): SmbConnection? {
+    private fun buildConnectionDraft(fallbackName: String = "SMB"): SmbConnection? {
         val portNum = parsedPort ?: return null
         if (host.isBlank() || share.isBlank()) return null
         return SmbConnection(
@@ -152,7 +139,7 @@ internal fun AddSmbConnectionDialog(
         )
     }
 
-    fun runConnectionTest() {
+    fun runConnectionTest(busy: Boolean) {
         if (busy || isTesting) return
         val draft = buildConnectionDraft()
         if (!canTest || draft == null) {
@@ -180,301 +167,288 @@ internal fun AddSmbConnectionDialog(
         }
     }
 
-    val safeDismiss: () -> Unit = {
+    fun safeDismiss(busy: Boolean) {
         if (!busy) {
             cancelTest()
             onDismiss()
         }
     }
 
-    val titleText = stringResource(
-        if (initialConnection == null) R.string.ui_smb_add_title else R.string.ui_smb_edit_title,
-    )
-    val submitAction: () -> Unit = {
+    fun submit() {
         cancelTest()
         buildConnectionDraft(fallbackName = "")?.takeIf { it.name.isNotBlank() }?.let(onConfirm)
     }
+}
 
-    val testFeedbackText: String? = when {
-        isTesting -> stringResource(R.string.ui_conn_testing_status)
-        testResult != null -> testResult!!.toDisplayMessage(context, isWebDavHttps = false)
-        else -> testHint
+@Composable
+internal fun AddSmbConnectionDialog(
+    onConfirm: (SmbConnection) -> Unit,
+    onDismiss: () -> Unit,
+    initialConnection: SmbConnection? = null,
+    busy: Boolean = false,
+    operationError: String? = null,
+) {
+    val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
+    val scope = rememberCoroutineScope()
+    val session = remember(initialConnection, context, scope) {
+        SmbDialogSession(
+            initialConnection = initialConnection,
+            context = context,
+            scope = scope,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss,
+        )
     }
-    val testFeedbackColor = when (testResult) {
-        ConnectionTestResult.Success -> MaterialTheme.colorScheme.primary
-        null -> if (testHint != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.error
+    val initialFocusRequester = remember { FocusRequester() }
+    val discoveredServices by rememberDiscoveredSmbServices(enabled = !busy)
+
+    DisposableEffect(session) {
+        onDispose { session.cancelTest() }
     }
 
-    val passwordEyeIcon: @Composable () -> Unit = {
-        IconButton(
-            onClick = { passwordVisible = !passwordVisible },
-            enabled = !busy && !useEmptyPassword,
-            modifier = Modifier.tvFocusHighlight(),
-        ) {
-            Icon(
-                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                contentDescription = stringResource(
-                    if (passwordVisible) R.string.ui_conn_hide_password else R.string.ui_conn_show_password,
-                ),
-            )
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            runCatching { initialFocusRequester.requestFocus() }
         }
     }
+
+    val titleText = stringResource(
+        if (initialConnection == null) R.string.ui_smb_add_title else R.string.ui_smb_edit_title,
+    )
 
     if (isTv) {
-        val maxHeight = rememberWindowContainerHeightDp() * 0.84f
-        val focusManager = LocalFocusManager.current
-        // TV 双列网格先 Next 再 Down，避免第一行左列直接越过右列
-        val moveNext = {
-            focusManager.moveFocus(FocusDirection.Next) || focusManager.moveFocus(FocusDirection.Down)
-        }
-        Dialog(
-            onDismissRequest = safeDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+        TvAddSmbConnectionDialog(
+            titleText = titleText,
+            session = session,
+            discoveredServices = discoveredServices,
+            initialFocusRequester = initialFocusRequester,
+            busy = busy,
+            operationError = operationError,
+        )
+    } else {
+        PhoneAddSmbConnectionDialog(
+            titleText = titleText,
+            session = session,
+            discoveredServices = discoveredServices,
+            busy = busy,
+            operationError = operationError,
+        )
+    }
+}
+
+@Composable
+private fun TvAddSmbConnectionDialog(
+    titleText: String,
+    session: SmbDialogSession,
+    discoveredServices: List<DiscoveredSmbService>,
+    initialFocusRequester: FocusRequester,
+    busy: Boolean,
+    operationError: String?,
+) {
+    val maxHeight = rememberWindowContainerHeightDp() * 0.84f
+    Dialog(
+        onDismissRequest = { session.safeDismiss(busy) },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = UvUShapes.extraLarge,
+            modifier = Modifier
+                .widthIn(min = 520.dp, max = 660.dp)
+                .heightIn(max = maxHeight)
+                .padding(horizontal = 24.dp),
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = UvUShapes.extraLarge,
-                modifier = Modifier
-                    .widthIn(min = 520.dp, max = 660.dp)
-                    .heightIn(max = maxHeight)
-                    .padding(horizontal = 24.dp),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
-                    Text(text = titleText, style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
-                            .imePadding(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (discoveredServices.isNotEmpty()) {
-                            SmbLanDiscoveryStrip(
-                                services = discoveredServices,
-                                enabled = !busy,
-                                onSelect = ::applyDiscoveredService,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SmbFormField(
-                                label = stringResource(R.string.ui_smb_field_name),
-                                value = name,
-                                modifier = Modifier.weight(1f).focusRequester(initialFocusRequester),
-                                enabled = !busy,
-                                isTv = true,
-                            ) { name = it }
-                            SmbFormField(
-                                stringResource(R.string.ui_smb_field_host),
-                                host,
-                                modifier = Modifier.weight(1f),
-                                keyboardType = KeyboardType.Uri,
-                                enabled = !busy,
-                                isTv = true,
-                            ) {
-                                host = it
-                                testResult = null
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SmbFormField(
-                                stringResource(R.string.ui_smb_field_port),
-                                port,
-                                modifier = Modifier.weight(0.65f),
-                                keyboardType = KeyboardType.Number,
-                                enabled = !busy,
-                                isTv = true,
-                            ) {
-                                port = it
-                                testResult = null
-                            }
-                            SmbFormField(
-                                stringResource(R.string.ui_smb_field_share),
-                                share,
-                                modifier = Modifier.weight(1.35f),
-                                enabled = !busy,
-                                isTv = true,
-                            ) {
-                                share = it
-                                testResult = null
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SmbFormField(
-                                stringResource(R.string.ui_smb_field_username_guest_short),
-                                username,
-                                modifier = Modifier.weight(1f),
-                                keyboardType = KeyboardType.Ascii,
-                                enabled = !busy,
-                                isTv = true,
-                            ) {
-                                username = it
-                                testResult = null
-                            }
-                            TvFriendlyOutlinedTextField(
-                                value = password,
-                                onValueChange = {
-                                    password = it
-                                    if (it.isNotEmpty()) useEmptyPassword = false
-                                    testResult = null
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(
-                                            if (initialConnection == null) {
-                                                R.string.ui_conn_field_password
-                                            } else {
-                                                R.string.ui_conn_field_password_keep_short
-                                            },
-                                        ),
-                                    )
-                                },
-                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = passwordEyeIcon,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                                keyboardActions = KeyboardActions(onNext = { moveNext() }),
-                                enabled = !busy && !useEmptyPassword,
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SmbFormField(
-                                label = stringResource(R.string.ui_smb_field_domain),
-                                value = domain,
-                                modifier = Modifier.weight(1f),
-                                keyboardType = KeyboardType.Ascii,
-                                imeAction = ImeAction.Done,
-                                enabled = !busy,
-                                isTv = true,
-                            ) {
-                                domain = it
-                                testResult = null
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusGroup()
-                                        .tvFocusHighlight()
-                                        .toggleable(
-                                            value = requireEncryption,
-                                            enabled = !busy,
-                                            role = Role.Checkbox,
-                                            onValueChange = {
-                                                requireEncryption = it
-                                                testResult = null
-                                            },
-                                        )
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(checked = requireEncryption, onCheckedChange = null, enabled = !busy)
-                                    Text(
-                                        stringResource(R.string.ui_smb_require_encryption),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                }
-                                if (initialConnection != null) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusGroup()
-                                            .tvFocusHighlight()
-                                            .toggleable(
-                                                value = useEmptyPassword,
-                                                enabled = !busy,
-                                                role = Role.Checkbox,
-                                                onValueChange = {
-                                                    useEmptyPassword = it
-                                                    testResult = null
-                                                },
-                                            )
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Checkbox(checked = useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                                        Text(
-                                            stringResource(R.string.ui_conn_use_empty_password),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        testFeedbackText?.let { feedback ->
-                            Text(
-                                text = feedback,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = testFeedbackColor,
-                            )
-                        }
-                        if (operationError != null) {
-                            Text(
-                                text = operationError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
+            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
+                Text(text = titleText, style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (discoveredServices.isNotEmpty()) {
+                        SmbLanDiscoveryStrip(
+                            services = discoveredServices,
                             enabled = !busy,
-                            onClick = ::runConnectionTest,
-                            modifier = Modifier.tvFocusHighlight(),
-                        ) {
-                            Text(
-                                stringResource(
-                                    if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
-                                ),
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                enabled = !busy,
-                                onClick = safeDismiss,
-                                modifier = Modifier.tvFocusHighlight(),
-                            ) { Text(stringResource(R.string.ui_action_cancel)) }
-                            TextButton(
-                                enabled = valid && !busy,
-                                onClick = submitAction,
-                                modifier = Modifier.tvFocusHighlight(),
-                            ) {
-                                Text(
-                                    stringResource(
-                                        if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
-                                    ),
-                                )
-                            }
-                        }
+                            onSelect = session::applyDiscoveredService,
+                        )
                     }
+                    TvSmbFormFields(
+                        session = session,
+                        initialFocusRequester = initialFocusRequester,
+                        busy = busy,
+                    )
+                    SmbDialogFeedback(
+                        session = session,
+                        operationError = operationError,
+                        addTopPadding = false,
+                    )
                 }
+                Spacer(Modifier.height(12.dp))
+                SmbDialogFooterRow(
+                    isTv = true,
+                    busy = busy,
+                    isTesting = session.isTesting,
+                    canTest = true,
+                    canSubmit = session.valid,
+                    onTest = { session.runConnectionTest(busy) },
+                    onDismiss = { session.safeDismiss(busy) },
+                    onSubmit = session::submit,
+                )
             }
         }
-        return
     }
+}
 
+@Composable
+private fun TvSmbFormFields(
+    session: SmbDialogSession,
+    initialFocusRequester: FocusRequester,
+    busy: Boolean,
+) {
+    val focusManager = LocalFocusManager.current
+    // TV 双列网格先 Next 再 Down，避免第一行左列直接越过右列
+    val moveNext = {
+        focusManager.moveFocus(FocusDirection.Next) || focusManager.moveFocus(FocusDirection.Down)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SmbFormField(
+            label = stringResource(R.string.ui_smb_field_name),
+            value = session.name,
+            modifier = Modifier.weight(1f).focusRequester(initialFocusRequester),
+            enabled = !busy,
+            isTv = true,
+        ) { session.name = it }
+        SmbFormField(
+            stringResource(R.string.ui_smb_field_host),
+            session.host,
+            modifier = Modifier.weight(1f),
+            keyboardType = KeyboardType.Uri,
+            enabled = !busy,
+            isTv = true,
+        ) {
+            session.host = it
+            session.testResult = null
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SmbFormField(
+            stringResource(R.string.ui_smb_field_port),
+            session.port,
+            modifier = Modifier.weight(0.65f),
+            keyboardType = KeyboardType.Number,
+            enabled = !busy,
+            isTv = true,
+        ) {
+            session.port = it
+            session.testResult = null
+        }
+        SmbFormField(
+            stringResource(R.string.ui_smb_field_share),
+            session.share,
+            modifier = Modifier.weight(1.35f),
+            enabled = !busy,
+            isTv = true,
+        ) {
+            session.share = it
+            session.testResult = null
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SmbFormField(
+            stringResource(R.string.ui_smb_field_username_guest_short),
+            session.username,
+            modifier = Modifier.weight(1f),
+            keyboardType = KeyboardType.Ascii,
+            enabled = !busy,
+            isTv = true,
+        ) {
+            session.username = it
+            session.testResult = null
+        }
+        SmbPasswordInputField(
+            session = session,
+            busy = busy,
+            isTv = true,
+            modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+            onNext = moveNext,
+        )
+    }
+    TvSmbDomainAndFlagsRow(session = session, busy = busy)
+}
+
+@Composable
+private fun TvSmbDomainAndFlagsRow(
+    session: SmbDialogSession,
+    busy: Boolean,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SmbFormField(
+            label = stringResource(R.string.ui_smb_field_domain),
+            value = session.domain,
+            modifier = Modifier.weight(1f),
+            keyboardType = KeyboardType.Ascii,
+            imeAction = ImeAction.Done,
+            enabled = !busy,
+            isTv = true,
+        ) {
+            session.domain = it
+            session.testResult = null
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            SmbCheckboxRow(
+                label = stringResource(R.string.ui_smb_require_encryption),
+                checked = session.requireEncryption,
+                enabled = !busy,
+                isTv = true,
+                onCheckedChange = {
+                    session.requireEncryption = it
+                    session.testResult = null
+                },
+            )
+            if (session.initialConnection != null) {
+                SmbCheckboxRow(
+                    label = stringResource(R.string.ui_conn_use_empty_password),
+                    checked = session.useEmptyPassword,
+                    enabled = !busy,
+                    isTv = true,
+                    onCheckedChange = {
+                        session.useEmptyPassword = it
+                        session.testResult = null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneAddSmbConnectionDialog(
+    titleText: String,
+    session: SmbDialogSession,
+    discoveredServices: List<DiscoveredSmbService>,
+    busy: Boolean,
+    operationError: String?,
+) {
     AlertDialog(
-        onDismissRequest = safeDismiss,
+        onDismissRequest = { session.safeDismiss(busy) },
         title = { Text(titleText) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding()) {
@@ -482,138 +456,245 @@ internal fun AddSmbConnectionDialog(
                     SmbLanDiscoveryStrip(
                         services = discoveredServices,
                         enabled = !busy,
-                        onSelect = ::applyDiscoveredService,
+                        onSelect = session::applyDiscoveredService,
                     )
                 }
-                SmbFormField(stringResource(R.string.ui_smb_field_name), name, enabled = !busy) { name = it }
-                SmbFormField(stringResource(R.string.ui_smb_field_host), host, keyboardType = KeyboardType.Uri, enabled = !busy) { host = it; testResult = null }
-                SmbFormField(stringResource(R.string.ui_smb_field_port), port, keyboardType = KeyboardType.Number, enabled = !busy) { port = it; testResult = null }
-                SmbFormField(stringResource(R.string.ui_smb_field_share), share, enabled = !busy) { share = it; testResult = null }
-                SmbFormField(stringResource(R.string.ui_smb_field_username_guest), username, keyboardType = KeyboardType.Ascii, enabled = !busy) { username = it; testResult = null }
-                val focusManager = LocalFocusManager.current
-                TvFriendlyOutlinedTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        if (it.isNotEmpty()) useEmptyPassword = false
-                        testResult = null
-                    },
-                    label = {
-                        Text(
-                            stringResource(
-                                if (initialConnection == null) {
-                                    R.string.ui_conn_field_password
-                                } else {
-                                    R.string.ui_conn_field_password_keep
-                                },
-                            ),
-                        )
-                    },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = passwordEyeIcon,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(
-                        onNext = { focusManager.moveFocus(FocusDirection.Down) || focusManager.moveFocus(FocusDirection.Next) },
-                    ),
-                    enabled = !busy && !useEmptyPassword,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                PhoneSmbFormFields(session = session, busy = busy)
+                SmbDialogFeedback(
+                    session = session,
+                    operationError = operationError,
+                    addTopPadding = true,
                 )
-                if (initialConnection != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = useEmptyPassword,
-                                enabled = !busy,
-                                role = Role.Checkbox,
-                                onValueChange = { useEmptyPassword = it; testResult = null },
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = useEmptyPassword, onCheckedChange = null, enabled = !busy)
-                        Text(stringResource(R.string.ui_conn_use_empty_password))
-                    }
-                }
-                SmbFormField(stringResource(R.string.ui_smb_field_domain), domain, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done, enabled = !busy) { domain = it; testResult = null }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .toggleable(
-                            value = requireEncryption,
-                            enabled = !busy,
-                            role = Role.Checkbox,
-                            onValueChange = { requireEncryption = it; testResult = null },
-                        )
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = requireEncryption, onCheckedChange = null, enabled = !busy)
-                    Text(stringResource(R.string.ui_smb_require_encryption))
-                }
-                Text(
-                    stringResource(R.string.ui_smb_encryption_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                testFeedbackText?.let { feedback ->
-                    Text(
-                        text = feedback,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = testFeedbackColor,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                if (operationError != null) {
-                    Text(
-                        text = operationError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
             }
         },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    enabled = canTest && !busy && !isTesting,
-                    onClick = ::runConnectionTest,
-                ) {
-                    Text(
-                        stringResource(
-                            if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy, onClick = safeDismiss) {
-                        Text(stringResource(R.string.ui_action_cancel), maxLines = 1, softWrap = false)
-                    }
-                    TextButton(
-                        enabled = valid && !busy,
-                        onClick = submitAction,
-                    ) {
-                        Text(
-                            stringResource(
-                                if (busy) R.string.ui_action_saving else R.string.ui_action_ok,
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
+            SmbDialogFooterRow(
+                isTv = false,
+                busy = busy,
+                isTesting = session.isTesting,
+                canTest = session.canTest && !session.isTesting,
+                canSubmit = session.valid,
+                onTest = { session.runConnectionTest(busy) },
+                onDismiss = { session.safeDismiss(busy) },
+                onSubmit = session::submit,
+            )
         },
         dismissButton = null,
     )
+}
+
+@Composable
+private fun PhoneSmbFormFields(
+    session: SmbDialogSession,
+    busy: Boolean,
+) {
+    SmbFormField(stringResource(R.string.ui_smb_field_name), session.name, enabled = !busy) { session.name = it }
+    SmbFormField(stringResource(R.string.ui_smb_field_host), session.host, keyboardType = KeyboardType.Uri, enabled = !busy) {
+        session.host = it; session.testResult = null
+    }
+    SmbFormField(stringResource(R.string.ui_smb_field_port), session.port, keyboardType = KeyboardType.Number, enabled = !busy) {
+        session.port = it; session.testResult = null
+    }
+    SmbFormField(stringResource(R.string.ui_smb_field_share), session.share, enabled = !busy) {
+        session.share = it; session.testResult = null
+    }
+    SmbFormField(stringResource(R.string.ui_smb_field_username_guest), session.username, keyboardType = KeyboardType.Ascii, enabled = !busy) {
+        session.username = it; session.testResult = null
+    }
+    val focusManager = LocalFocusManager.current
+    SmbPasswordInputField(
+        session = session,
+        busy = busy,
+        isTv = false,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        onNext = { focusManager.moveFocus(FocusDirection.Down) || focusManager.moveFocus(FocusDirection.Next) },
+    )
+    if (session.initialConnection != null) {
+        SmbCheckboxRow(
+            label = stringResource(R.string.ui_conn_use_empty_password),
+            checked = session.useEmptyPassword,
+            enabled = !busy,
+            isTv = false,
+            onCheckedChange = { session.useEmptyPassword = it; session.testResult = null },
+        )
+    }
+    SmbFormField(stringResource(R.string.ui_smb_field_domain), session.domain, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done, enabled = !busy) {
+        session.domain = it; session.testResult = null
+    }
+    SmbCheckboxRow(
+        label = stringResource(R.string.ui_smb_require_encryption),
+        checked = session.requireEncryption,
+        enabled = !busy,
+        isTv = false,
+        onCheckedChange = { session.requireEncryption = it; session.testResult = null },
+    )
+    Text(
+        stringResource(R.string.ui_smb_encryption_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun SmbCheckboxRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    isTv: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isTv) Modifier.focusGroup().tvFocusHighlight() else Modifier)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun SmbDialogFeedback(
+    session: SmbDialogSession,
+    operationError: String?,
+    addTopPadding: Boolean,
+) {
+    val context = LocalContext.current
+    val currentTestResult = session.testResult
+    val testFeedbackText: String? = when {
+        session.isTesting -> stringResource(R.string.ui_conn_testing_status)
+        currentTestResult != null -> currentTestResult.toDisplayMessage(context, isWebDavHttps = false)
+        else -> session.testHint
+    }
+    val testFeedbackColor: Color = when (currentTestResult) {
+        ConnectionTestResult.Success -> MaterialTheme.colorScheme.primary
+        null -> if (session.testHint != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.error
+    }
+    testFeedbackText?.let { feedback ->
+        Text(
+            text = feedback,
+            style = MaterialTheme.typography.bodySmall,
+            color = testFeedbackColor,
+            modifier = if (addTopPadding) Modifier.padding(top = 6.dp) else Modifier,
+        )
+    }
+    if (operationError != null) {
+        Text(
+            text = operationError,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = if (addTopPadding) Modifier.padding(top = 4.dp) else Modifier,
+        )
+    }
+}
+
+@Composable
+private fun SmbDialogFooterRow(
+    isTv: Boolean,
+    busy: Boolean,
+    isTesting: Boolean,
+    canTest: Boolean,
+    canSubmit: Boolean,
+    onTest: () -> Unit,
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val btnModifier = if (isTv) Modifier.tvFocusHighlight() else Modifier
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(enabled = canTest && !busy, onClick = onTest, modifier = btnModifier) {
+            Text(
+                stringResource(if (isTesting) R.string.ui_conn_testing_button else R.string.ui_conn_test_button),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = !busy, onClick = onDismiss, modifier = btnModifier) {
+                Text(stringResource(R.string.ui_action_cancel), maxLines = 1, softWrap = false)
+            }
+            TextButton(enabled = canSubmit && !busy, onClick = onSubmit, modifier = btnModifier) {
+                Text(
+                    stringResource(if (busy) R.string.ui_action_saving else R.string.ui_action_ok),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmbPasswordInputField(
+    session: SmbDialogSession,
+    busy: Boolean,
+    isTv: Boolean,
+    modifier: Modifier,
+    onNext: () -> Boolean,
+) {
+    val labelRes = when {
+        session.initialConnection == null -> R.string.ui_conn_field_password
+        isTv -> R.string.ui_conn_field_password_keep_short
+        else -> R.string.ui_conn_field_password_keep
+    }
+    TvFriendlyOutlinedTextField(
+        value = session.password,
+        onValueChange = {
+            session.password = it
+            if (it.isNotEmpty()) session.useEmptyPassword = false
+            session.testResult = null
+        },
+        modifier = modifier,
+        label = { Text(stringResource(labelRes)) },
+        trailingIcon = {
+            SmbPasswordEyeButton(
+                visible = session.passwordVisible,
+                enabled = !busy && !session.useEmptyPassword,
+                onToggle = { session.passwordVisible = !session.passwordVisible },
+            )
+        },
+        config = TvTextFieldConfig(
+            enabled = !busy && !session.useEmptyPassword,
+            visualTransformation = if (session.passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { onNext() }),
+        ),
+    )
+}
+
+@Composable
+private fun SmbPasswordEyeButton(
+    visible: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    IconButton(
+        onClick = onToggle,
+        enabled = enabled,
+        modifier = Modifier.tvFocusHighlight(),
+    ) {
+        Icon(
+            imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+            contentDescription = stringResource(
+                if (visible) R.string.ui_conn_hide_password else R.string.ui_conn_show_password,
+            ),
+        )
+    }
 }
 
 internal fun smbPasswordReady(
@@ -696,15 +777,16 @@ private fun SmbFormField(
     TvFriendlyOutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
-        singleLine = true,
-        enabled = enabled,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
-        keyboardActions = KeyboardActions(
-            onNext = { moveAction() },
-            onDone = { moveAction() },
-        ),
         modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+        label = { Text(label) },
+        config = TvTextFieldConfig(
+            enabled = enabled,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+            keyboardActions = KeyboardActions(
+                onNext = { moveAction() },
+                onDone = { moveAction() },
+            ),
+        ),
     )
 }
 

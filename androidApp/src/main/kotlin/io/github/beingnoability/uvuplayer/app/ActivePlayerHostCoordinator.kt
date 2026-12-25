@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.app
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -79,7 +80,7 @@ internal object ActivePlayerHostCoordinator {
         }
         if (snapshot.isEmpty()) return
         withTimeoutOrNull(timeoutMs) {
-            snapshot.forEach { d -> runCatching { d.await() } }
+            snapshot.forEach { d -> runSuspendCatching { d.await() } }
         }
         synchronized(lock) {
             pendingReleases.removeAll { it.isCompleted }

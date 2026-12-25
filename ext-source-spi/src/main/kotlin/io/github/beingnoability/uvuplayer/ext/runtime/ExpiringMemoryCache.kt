@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.runtime
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -13,7 +14,7 @@ import kotlinx.coroutines.withContext
  * 线程安全、支持单飞并发合并（in-flight deduplication）与权重上限淘汰的内存缓存，
  * 供各评论/弹幕源与宿主通用图片管道共享。
  */
-class ExpiringMemoryCache<K : Any, V : Any>(
+public class ExpiringMemoryCache<K : Any, V : Any>(
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     private val nowMillis: () -> Long = ::currentTimeMillis,
@@ -40,7 +41,7 @@ class ExpiringMemoryCache<K : Any, V : Any>(
         require(maxWeight > 0)
     }
 
-    suspend fun getOrLoad(key: K, refresh: Boolean = false, loader: suspend () -> V): V {
+    public suspend fun getOrLoad(key: K, refresh: Boolean = false, loader: suspend () -> V): V {
         while (true) {
             var leader = false
             val callerJob = currentCoroutineContext()[Job]
@@ -87,28 +88,35 @@ class ExpiringMemoryCache<K : Any, V : Any>(
                     }
                 }
                 value
+            } catch (cancelled: CancellationException) {
+                failInFlight(key, pending, cancelled)
+                throw cancelled
             } catch (throwable: Throwable) {
-                val leaderJobCancelled = currentCoroutineContext()[Job]?.isCancelled == true
-                withContext(NonCancellable) {
-                    mutex.withLock {
-                        if (inFlight[key] === pending) {
-                            inFlight.remove(key)
-                            pending.deferred.completeExceptionally(
-                                if (leaderJobCancelled) LeaderJobCancelledForRetryException() else throwable,
-                            )
-                        }
-                    }
-                }
+                failInFlight(key, pending, throwable)
                 throw throwable
             }
         }
     }
 
-    suspend fun invalidate(key: K) {
+    private suspend fun failInFlight(key: K, pending: Pending<V>, throwable: Throwable) {
+        val leaderJobCancelled = currentCoroutineContext()[Job]?.isCancelled == true
+        withContext(NonCancellable) {
+            mutex.withLock {
+                if (inFlight[key] === pending) {
+                    inFlight.remove(key)
+                    pending.deferred.completeExceptionally(
+                        if (leaderJobCancelled) LeaderJobCancelledForRetryException() else throwable,
+                    )
+                }
+            }
+        }
+    }
+
+    public suspend fun invalidate(key: K) {
         mutex.withLock { removeEntry(key) }
     }
 
-    suspend fun contains(key: K): Boolean = mutex.withLock {
+    public suspend fun contains(key: K): Boolean = mutex.withLock {
         val entry = entries[key] ?: return@withLock false
         if (entry.expiresAt <= nowMillis()) {
             removeEntry(key)
@@ -119,7 +127,7 @@ class ExpiringMemoryCache<K : Any, V : Any>(
         }
     }
 
-    suspend fun clear() {
+    public suspend fun clear() {
         val clearJob = currentCoroutineContext()[Job]
         val pending = mutex.withLock {
             generation++
@@ -133,15 +141,15 @@ class ExpiringMemoryCache<K : Any, V : Any>(
         }
     }
 
-    suspend fun size(): Int = mutex.withLock { entries.size }
+    public suspend fun size(): Int = mutex.withLock { entries.size }
 
     private fun removeEntry(key: K) {
         entries.remove(key)?.let { totalWeight -= it.weight }
     }
 
-    companion object {
-        const val DEFAULT_TTL_MILLIS = 5 * 60 * 1_000L
-        const val DEFAULT_MAX_ENTRIES = 64
+    public companion object {
+        public const val DEFAULT_TTL_MILLIS: Long = 5 * 60 * 1_000L
+        public const val DEFAULT_MAX_ENTRIES: Int = 64
     }
 }
 

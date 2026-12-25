@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.VIDEO_EXTENSIONS
@@ -56,7 +57,7 @@ private fun isOverlayTechOrGroupTag(token: String, isFirstBracket: Boolean, hasO
     if (OVERLAY_TECH_TAG_REGEX.matches(trimmed)) return true
     val parts = trimmed.split(Regex("""[\s_\-&+/,]+""")).filter { it.isNotEmpty() }
     if (parts.isNotEmpty() && parts.all { OVERLAY_TECH_TAG_REGEX.matches(it) }) return true
-    if (isFirstBracket && hasOutsideText && trimmed.length <= 28 && !trimmed.any { it in '\u4E00'..'\u9FFF' && trimmed.length > 8 }) {
+    if (isFirstBracket && hasOutsideText && trimmed.length <= 28 && !(trimmed.length > 8 && PlayerCjkLexicon.containsCjkIdeograph(trimmed))) {
         // 首方括号且括号外已有正文（如 `[VCB-Studio]Ghost in the Shell...`）视为发布组标签
         return true
     }
@@ -96,7 +97,7 @@ fun cleanPlayerOverlayTitle(rawName: String): String {
         outsideText.isNotEmpty() -> outsideText
         rescuedCandidates.isNotEmpty() -> {
             // 若首个方括号是纯英文发布组且后面还有非技术标签，跳过首组取真实片名
-            val filtered = if (rescuedCandidates.size > 1 && rescuedCandidates.first().none { it in '\u4E00'..'\u9FFF' }) {
+            val filtered = if (rescuedCandidates.size > 1 && !PlayerCjkLexicon.containsCjkIdeograph(rescuedCandidates.first())) {
                 rescuedCandidates.drop(1)
             } else {
                 rescuedCandidates

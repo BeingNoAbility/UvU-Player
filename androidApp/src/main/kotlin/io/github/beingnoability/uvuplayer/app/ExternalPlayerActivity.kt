@@ -1,9 +1,9 @@
 package io.github.beingnoability.uvuplayer.app
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -330,7 +330,7 @@ class ExternalPlayerActivity : PlayerActivity() {
             completed: Boolean,
         ): Intent = Intent(RESULT_ACTION_MX).apply {
             sanitizedUri?.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching { data = Uri.parse(raw) }
+                runCatching { data = raw.toUri() }
             }
             val safePos = positionMs.coerceAtLeast(0L)
             val safeDur = durationMs.coerceAtLeast(0L)

@@ -18,6 +18,7 @@ import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +43,7 @@ import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueueSnapshotCodec
 import io.github.beingnoability.uvuplayer.domain.SettingsLoadState
+import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.domain.SettingsState
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
@@ -97,6 +99,32 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
         // 进入播放页立即中断全部在途目录封面探测，让出 SMB/WebDAV 连接与带宽给视频起播
         io.github.beingnoability.uvuplayer.ui.browser.FolderCoverRepositoryProvider.getIfInitialized()?.cancelActiveProbes()
         val isTv = applicationContext.isTvDevice()
+        configureWindowTransitions(isTv)
+        enableEdgeToEdge()
+        hideSystemBars()
+
+        if (!onInitializeHostLaunch(savedInstanceState)) {
+            finish()
+            return
+        }
+
+        val appContext = applicationContext
+        val settingsRepo = SettingsRepositoryProvider.get(appContext)
+        val appLogger = AndroidAppLogger.get(appContext)
+        initializeSessionViewModel(appContext, isTv, appLogger)
+        registerPipActionReceiverIfNeeded(isTv)
+        installBackKeySymmetryCallback()
+
+        setContent {
+            PlayerActivityRootContent(
+                isTv = isTv,
+                settingsRepo = settingsRepo,
+                appLogger = appLogger,
+            )
+        }
+    }
+
+    private fun configureWindowTransitions(isTv: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(
                 OVERRIDE_TRANSITION_OPEN,
@@ -115,22 +143,18 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.uvu_player_enter, R.anim.uvu_stay)
         }
-        enableEdgeToEdge()
-        hideSystemBars()
+    }
 
-        if (!onInitializeHostLaunch(savedInstanceState)) {
-            finish()
-            return
-        }
-
-        val appContext = applicationContext
-        val settingsRepo = SettingsRepositoryProvider.get(appContext)
-        val appLogger = AndroidAppLogger.get(appContext)
+    private fun initializeSessionViewModel(
+        appContext: Context,
+        isTv: Boolean,
+        appLogger: AndroidAppLogger,
+    ) {
         sessionViewModel = ViewModelProvider(
             this,
             PlayerSessionViewModelFactory(
                 appContext = appContext,
-                isTvDevice = appContext.isTvDevice(),
+                isTvDevice = isTv,
                 appLogger = appLogger,
             ),
         )[PlayerSessionViewModel::class.java]
@@ -146,135 +170,141 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
             onHostQueueSelectionCommitted(index, updatedQueue, selectedItem)
         }
         sessionViewModel.onRequestExitFromMediaStop = { finish() }
+    }
 
-        if (!isTv) {
-            pipActionReceiverRegistered = runCatching {
-                ContextCompat.registerReceiver(
-                    this,
-                    pipActionReceiver,
-                    IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
-                    ContextCompat.RECEIVER_NOT_EXPORTED,
+    private fun registerPipActionReceiverIfNeeded(isTv: Boolean) {
+        if (isTv) return
+        pipActionReceiverRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                pipActionReceiver,
+                IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun installBackKeySymmetryCallback() {
+        val originalWindowCallback = window.callback ?: return
+        val keySymmetryFilter = BackKeyEventSymmetryFilter()
+        window.callback = object : Window.Callback by originalWindowCallback {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                val consumed = keySymmetryFilter.dispatch(
+                    keyCode = event.keyCode,
+                    action = event.action,
+                    repeatCount = event.repeatCount,
+                    onKeyDown = { hardwareKeyHandler?.invoke(event) == true },
                 )
-                true
-            }.getOrDefault(false)
+                if (consumed) return true
+                return originalWindowCallback.dispatchKeyEvent(event)
+            }
         }
+    }
 
-        val originalWindowCallback = window.callback
-        if (originalWindowCallback != null) {
-            val keySymmetryFilter = BackKeyEventSymmetryFilter()
-            window.callback = object : Window.Callback by originalWindowCallback {
-                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                    val consumed = keySymmetryFilter.dispatch(
-                        keyCode = event.keyCode,
-                        action = event.action,
-                        repeatCount = event.repeatCount,
-                        onKeyDown = { hardwareKeyHandler?.invoke(event) == true },
-                    )
-                    if (consumed) return true
-                    return originalWindowCallback.dispatchKeyEvent(event)
-                }
+    @Composable
+    private fun PlayerActivityRootContent(
+        isTv: Boolean,
+        settingsRepo: SettingsRepository,
+        appLogger: AndroidAppLogger,
+    ) {
+        val settings by settingsRepo.state.collectAsState()
+        val settingsLoadState by settingsRepo.loadState.collectAsState()
+        val engineState by sessionViewModel.engineState.collectAsState()
+        val mediaInfo by sessionViewModel.mediaInfo.collectAsState()
+        val isInPipMode by isInPipModeState
+        val scope = rememberCoroutineScope()
+        val pendingRequest by activeLaunchRequestState
+        val reloadSeq by activeLaunchForceReloadSeq
+
+        LaunchedEffect(
+            isTv,
+            engineState.paused,
+            engineState.status,
+            mediaInfo?.width,
+            mediaInfo?.height,
+            mediaInfo?.rotation,
+            mediaInfo?.pixelWidthHeightRatio,
+        ) {
+            if (!isTv) {
+                updatePipParams(
+                    isPlaying = isActivelyPlayingForPip(engineState.paused, engineState.status),
+                    videoWidth = mediaInfo?.effectiveDisplayWidth ?: 0,
+                    videoHeight = mediaInfo?.effectiveDisplayHeight ?: 0,
+                )
             }
         }
 
-        setContent {
-            val settings by settingsRepo.state.collectAsState()
-            val settingsLoadState by settingsRepo.loadState.collectAsState()
-            val engineState by sessionViewModel.engineState.collectAsState()
-            val mediaInfo by sessionViewModel.mediaInfo.collectAsState()
-            val isInPipMode by isInPipModeState
-            val scope = rememberCoroutineScope()
-            val pendingRequest by activeLaunchRequestState
-            val reloadSeq by activeLaunchForceReloadSeq
+        val sessionSettings = settings.toPlayerSessionSettings()
+        LaunchedEffect(sessionSettings, settings.logging.enableLogs) {
+            sessionViewModel.updateSettings(
+                settings = sessionSettings,
+                logger = if (settings.logging.enableLogs) appLogger else null,
+            )
+        }
 
-            LaunchedEffect(
-                isTv,
-                engineState.paused,
-                engineState.status,
-                mediaInfo?.width,
-                mediaInfo?.height,
-                mediaInfo?.rotation,
-                mediaInfo?.pixelWidthHeightRatio,
-            ) {
-                if (!isTv) {
-                    updatePipParams(
-                        isPlaying = isActivelyPlayingForPip(engineState.paused, engineState.status),
-                        videoWidth = mediaInfo?.effectiveDisplayWidth ?: 0,
-                        videoHeight = mediaInfo?.effectiveDisplayHeight ?: 0,
-                    )
-                }
-            }
-
-            val sessionSettings = settings.toPlayerSessionSettings()
-            LaunchedEffect(sessionSettings, settings.logging.enableLogs) {
-                sessionViewModel.updateSettings(
+        LaunchedEffect(settingsLoadState, settings.disclaimerAccepted, pendingRequest, reloadSeq) {
+            val request = pendingRequest ?: return@LaunchedEffect
+            if (settingsLoadState == SettingsLoadState.Loaded && settings.disclaimerAccepted) {
+                sessionViewModel.submitLaunchRequest(
+                    request = request,
                     settings = sessionSettings,
-                    logger = if (settings.logging.enableLogs) appLogger else null,
+                    forceReload = reloadSeq > 0,
                 )
             }
+        }
 
-            LaunchedEffect(settingsLoadState, settings.disclaimerAccepted, pendingRequest, reloadSeq) {
-                val request = pendingRequest ?: return@LaunchedEffect
-                if (settingsLoadState == SettingsLoadState.Loaded && settings.disclaimerAccepted) {
-                    sessionViewModel.submitLaunchRequest(
-                        request = request,
-                        settings = sessionSettings,
-                        forceReload = reloadSeq > 0,
-                    )
-                }
-            }
-
-            UvUTheme(
-                isTv = isTv,
-                dynamicColor = settings.appearance.dynamicColor,
-                themeMode = settings.appearance.themeMode,
-            ) {
-                when (settingsLoadState) {
-                    SettingsLoadState.Loading -> SettingsLoadingScreen()
-                    is SettingsLoadState.Failed -> SettingsLoadErrorScreen(
-                        message = (settingsLoadState as SettingsLoadState.Failed).message,
-                        onRetry = { scope.launch { settingsRepo.retryLoad() } },
-                        onUseDefaults = { scope.launch { settingsRepo.useDefaultsAfterLoadFailure() } },
-                    )
-                    SettingsLoadState.Loaded -> {
-                        if (!settings.disclaimerAccepted) {
-                            DisclaimerScreen(
-                                onAgree = {
-                                    scope.launch { settingsRepo.update { it.copy(disclaimerAccepted = true) } }
+        UvUTheme(
+            isTv = isTv,
+            dynamicColor = settings.appearance.dynamicColor,
+            themeMode = settings.appearance.themeMode,
+        ) {
+            when (val currentLoadState = settingsLoadState) {
+                SettingsLoadState.Loading -> SettingsLoadingScreen()
+                is SettingsLoadState.Failed -> SettingsLoadErrorScreen(
+                    message = currentLoadState.message,
+                    onRetry = { scope.launch { settingsRepo.retryLoad() } },
+                    onUseDefaults = { scope.launch { settingsRepo.useDefaultsAfterLoadFailure() } },
+                )
+                SettingsLoadState.Loaded -> {
+                    if (!settings.disclaimerAccepted) {
+                        DisclaimerScreen(
+                            onAgree = {
+                                scope.launch { settingsRepo.update { it.copy(disclaimerAccepted = true) } }
+                            },
+                            onDisagree = { finishAffinity() },
+                        )
+                    } else {
+                        if (pendingRequest != null) {
+                            PlayerScreen(
+                                viewModel = sessionViewModel,
+                                playbackEndBehavior = settings.playback.playbackEndBehavior,
+                                onPlaybackEndBehaviorChange = { behavior ->
+                                    scope.launch {
+                                        settingsRepo.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) }
+                                    }
                                 },
-                                onDisagree = { finishAffinity() },
+                                autoLandscapeForWideVideo = settings.playback.autoLandscapeForWideVideo,
+                                longPressSpeed = settings.playback.longPressSpeed,
+                                perfMonitorOverlay = settings.logging.perfMonitorOverlay,
+                                isInPipMode = isInPipMode,
+                                onVideoBoundsChanged = { rect ->
+                                    videoSourceRectHint = rect
+                                    if (!isTv) {
+                                        val s = sessionViewModel.engineState.value
+                                        val info = sessionViewModel.mediaInfo.value
+                                        updatePipParams(
+                                            isPlaying = isActivelyPlayingForPip(s.paused, s.status),
+                                            videoWidth = info?.effectiveDisplayWidth ?: 0,
+                                            videoHeight = info?.effectiveDisplayHeight ?: 0,
+                                        )
+                                    }
+                                },
+                                onRegisterKeyEventHandler = { handler -> hardwareKeyHandler = handler },
+                                onBack = { finish() },
                             )
-                        } else {
-                            if (pendingRequest != null) {
-                                PlayerScreen(
-                                    viewModel = sessionViewModel,
-                                    playbackEndBehavior = settings.playback.playbackEndBehavior,
-                                    onPlaybackEndBehaviorChange = { behavior ->
-                                        scope.launch {
-                                            settingsRepo.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) }
-                                        }
-                                    },
-                                    autoLandscapeForWideVideo = settings.playback.autoLandscapeForWideVideo,
-                                    longPressSpeed = settings.playback.longPressSpeed,
-                                    perfMonitorOverlay = settings.logging.perfMonitorOverlay,
-                                    isInPipMode = isInPipMode,
-                                    onVideoBoundsChanged = { rect ->
-                                        videoSourceRectHint = rect
-                                        if (!isTv) {
-                                            val s = sessionViewModel.engineState.value
-                                            val info = sessionViewModel.mediaInfo.value
-                                            updatePipParams(
-                                                isPlaying = isActivelyPlayingForPip(s.paused, s.status),
-                                                videoWidth = info?.effectiveDisplayWidth ?: 0,
-                                                videoHeight = info?.effectiveDisplayHeight ?: 0,
-                                            )
-                                        }
-                                    },
-                                    onRegisterKeyEventHandler = { handler -> hardwareKeyHandler = handler },
-                                    onBack = { finish() },
-                                )
-                            }
-                            AdditionalHostOverlay(isTv = isTv)
                         }
+                        AdditionalHostOverlay(isTv = isTv)
                     }
                 }
             }

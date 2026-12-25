@@ -3,6 +3,19 @@ package io.github.beingnoability.uvuplayer.core.player
 import android.util.Log
 import java.util.Locale
 
+internal data class DecoderDiagEvent(
+    val engine: PlaybackEngineKind,
+    val videoCodec: String?,
+    val videoDecoder: String?,
+    val isHw: Boolean,
+    val audioMode: String,
+    val audioCodec: String?,
+    val width: Int,
+    val height: Int,
+    val fps: Double,
+    val hdr: String,
+)
+
 /**
  * 门控式单行脱敏播放诊断日志（`adb logcat -s UvUDiag`）：
  * - 严格受 `Log.isLoggable("UvUDiag", Log.DEBUG)` 门控：普通用户 Release 包默认 `false`（零日志、零心跳、零性能开销）；
@@ -35,25 +48,14 @@ internal object PlaybackDiagLog {
         emit("ROUTE engine=$eng$prof container=${sanitizeToken(container)} hdr=${sanitizeToken(hdr)} reason=${sanitizeToken(reasonCode)}")
     }
 
-    fun decoder(
-        engine: PlaybackEngineKind,
-        videoCodec: String?,
-        videoDecoder: String?,
-        isHw: Boolean,
-        audioMode: String,
-        audioCodec: String?,
-        width: Int,
-        height: Int,
-        fps: Double,
-        hdr: String,
-    ) {
+    fun decoder(event: DecoderDiagEvent) {
         if (!isEnabled()) return
-        val eng = engine.name.lowercase(Locale.US)
-        val vDec = sanitizeToken(videoDecoder ?: videoCodec ?: "unknown")
-        val mode = if (isHw) "hw" else "sw"
-        val aCodec = sanitizeToken(audioCodec ?: "none")
-        val fpsStr = if (fps > 0.0) String.format(Locale.US, "%.2f", fps) else "0"
-        emit("DECODER engine=$eng video=$vDec($mode) audio=${sanitizeToken(audioMode)}($aCodec) res=${width}x${height}@$fpsStr hdr=${sanitizeToken(hdr)}")
+        val eng = event.engine.name.lowercase(Locale.US)
+        val vDec = sanitizeToken(event.videoDecoder ?: event.videoCodec ?: "unknown")
+        val mode = if (event.isHw) "hw" else "sw"
+        val aCodec = sanitizeToken(event.audioCodec ?: "none")
+        val fpsStr = if (event.fps > 0.0) String.format(Locale.US, "%.2f", event.fps) else "0"
+        emit("DECODER engine=$eng video=$vDec($mode) audio=${sanitizeToken(event.audioMode)}($aCodec) res=${event.width}x${event.height}@$fpsStr hdr=${sanitizeToken(event.hdr)}")
     }
 
     fun subtitle(
@@ -101,13 +103,10 @@ internal object PlaybackDiagLog {
     }
 
     private fun emit(line: String) {
-        try {
-            // 仍以 Log.isLoggable(TAG, Log.DEBUG) 作为默认静默门控（普通 Release 默认 false），
-            // 开启后以 INFO 输出，绕过部分 Android TV 厂商（如 TCL Android 11）logd 全局丢弃三方 DEBUG 日志的策略。
-            Log.i(TAG, line)
-        } catch (_: Throwable) {
-            // Pure JVM unit test environment without Android Log implementation
-        }
+        // 仍以 Log.isLoggable(TAG, Log.DEBUG) 作为默认静默门控（普通 Release 默认 false），
+        // 开启后以 INFO 输出，绕过部分 Android TV 厂商（如 TCL Android 11）logd 全局丢弃三方 DEBUG 日志的策略。
+        // Pure JVM unit test environment without Android Log implementation falls back silently.
+        runCatching { Log.i(TAG, line) }
     }
 
     private fun sanitizeToken(raw: String): String =

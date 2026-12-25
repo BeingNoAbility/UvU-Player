@@ -3,6 +3,10 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+kotlin {
+    explicitApi()
+}
+
 android {
     namespace = "io.github.beingnoability.uvuplayer.uikit"
     compileSdk = 37
@@ -18,11 +22,6 @@ android {
 
     buildFeatures {
         compose = true
-    }
-
-    lint {
-        error += listOf("MissingTranslation", "StringFormatInvalid")
-        abortOnError = true
     }
 
     testOptions {

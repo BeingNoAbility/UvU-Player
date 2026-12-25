@@ -1,11 +1,11 @@
 package io.github.beingnoability.uvuplayer.ext.identity
 
-data class SpecialEpisodeInfo(
+public data class SpecialEpisodeInfo(
     val kind: String,
     val index: Int,
 )
 
-object EpisodeNumberExtractor {
+public object EpisodeNumberExtractor {
     private val mediaExtensions = setOf(
         "mkv", "mp4", "avi", "ts", "m2ts", "mts", "webm", "flv",
         "mov", "wmv", "rmvb", "rm", "m4v", "mpg", "mpeg", "vob", "ogm", "3gp",
@@ -61,12 +61,12 @@ object EpisodeNumberExtractor {
     private fun hasNonEpisodePrefix(text: String, matchStart: Int): Boolean {
         if (matchStart <= 0) return false
         val before = text.substring(0, matchStart)
-        if (before.endsWith("第") || before.endsWith(".")) return true
+        if (before.endsWith(MediaIdentityCjkLexicon.ORDINAL_PREFIX_DI) || before.endsWith(".")) return true
         return nonEpisodePrefixWords.containsMatchIn(before)
     }
 
     /** 提取显式特典/特殊集信息（S00E02 / SP02 / OVA02 / OAD01 / 特别篇2）。命中后正片 episodeHint 必须为 null。 */
-    fun extractSpecialInfo(name: String): SpecialEpisodeInfo? {
+    public fun extractSpecialInfo(name: String): SpecialEpisodeInfo? {
         val stem = stripKnownMediaExtension(name)
         s00Exx.find(stem)?.let { m ->
             val idx = m.groupValues.getOrNull(1)?.toIntOrNull()
@@ -85,7 +85,7 @@ object EpisodeNumberExtractor {
     }
 
     /** 优先提取 .5 半集总集篇（如 Ep12.5 / 第12.5话 / [12.5] / S01E12.5），严禁误伤 2.5次元的诱惑 或 5.1 声道。 */
-    fun extractFractionalEpisode(name: String): Double? {
+    public fun extractFractionalEpisode(name: String): Double? {
         val stem = stripKnownMediaExtension(name).trim()
         val candidates = sequenceOf(
             fracSxxExx.find(name)?.groupValues?.getOrNull(2),
@@ -107,7 +107,7 @@ object EpisodeNumberExtractor {
         return null
     }
 
-    fun extractEpisode(name: String): Int? {
+    public fun extractEpisode(name: String): Int? {
         if (extractSpecialInfo(name) != null) return null
         if (extractFractionalEpisode(name) != null) return null
 
@@ -182,7 +182,7 @@ object EpisodeNumberExtractor {
         return null
     }
 
-    fun extractSeason(name: String): Int? {
+    public fun extractSeason(name: String): Int? {
         sxxexx.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { if (it > 0) return it }
         fracSxxExx.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { if (it > 0) return it }
         seasonSpaceEp.find(name)?.let { m ->

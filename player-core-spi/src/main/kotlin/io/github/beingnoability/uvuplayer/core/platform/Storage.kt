@@ -1,49 +1,49 @@
 package io.github.beingnoability.uvuplayer.core.platform
 
-sealed interface StorageBatchValue {
-    data class StringValue(val value: String) : StorageBatchValue
-    data class BooleanValue(val value: Boolean) : StorageBatchValue
-    data class IntValue(val value: Int) : StorageBatchValue
-    data object Removed : StorageBatchValue
+public sealed interface StorageBatchValue {
+    public data class StringValue(val value: String) : StorageBatchValue
+    public data class BooleanValue(val value: Boolean) : StorageBatchValue
+    public data class IntValue(val value: Int) : StorageBatchValue
+    public data object Removed : StorageBatchValue
 }
 
-class StorageBatch {
+public class StorageBatch {
     private val _changes = LinkedHashMap<String, StorageBatchValue>()
-    val changes: Map<String, StorageBatchValue>
+    public val changes: Map<String, StorageBatchValue>
         get() = _changes
 
-    fun putString(key: String, value: String) {
+    public fun putString(key: String, value: String) {
         _changes[key] = StorageBatchValue.StringValue(value)
     }
 
-    fun putBoolean(key: String, value: Boolean) {
+    public fun putBoolean(key: String, value: Boolean) {
         _changes[key] = StorageBatchValue.BooleanValue(value)
     }
 
-    fun putInt(key: String, value: Int) {
+    public fun putInt(key: String, value: Int) {
         _changes[key] = StorageBatchValue.IntValue(value)
     }
 
-    fun remove(key: String) {
+    public fun remove(key: String) {
         _changes[key] = StorageBatchValue.Removed
     }
 }
 
 /** 一次持久化读取产生的不可变快照，避免按字段重复建立平台存储读取流。 */
-class StorageSnapshot(values: Map<String, Any?>) {
+public class StorageSnapshot(values: Map<String, Any?>) {
     private val values = values.toMap()
 
-    fun asMap(): Map<String, Any?> = values
+    public fun asMap(): Map<String, Any?> = values
 
-    fun getString(key: String, default: String? = null): String? = values[key] as? String ?: default
+    public fun getString(key: String, default: String? = null): String? = values[key] as? String ?: default
 
-    fun getBoolean(key: String, default: Boolean = false): Boolean = when (val value = values[key]) {
+    public fun getBoolean(key: String, default: Boolean = false): Boolean = when (val value = values[key]) {
         is Boolean -> value
         is String -> value.toBooleanStrictOrNull() ?: default
         else -> default
     }
 
-    fun getInt(key: String, default: Int = 0): Int = when (val value = values[key]) {
+    public fun getInt(key: String, default: Int = 0): Int = when (val value = values[key]) {
         is Int -> value
         is String -> value.toIntOrNull() ?: default
         else -> default
@@ -53,19 +53,19 @@ class StorageSnapshot(values: Map<String, Any?>) {
 /**
  * 持久化抽象。Android 端由 DataStore Preferences 实现，扩展插件经由 [NamespacedStorage] 严格命名空间隔离。
  */
-interface Storage {
+public interface Storage {
     /** 平台可提供单次一致快照；轻量实现可返回 null 并沿用逐字段读取。 */
-    suspend fun readSnapshot(): StorageSnapshot? = null
+    public suspend fun readSnapshot(): StorageSnapshot? = null
 
-    suspend fun getString(key: String, default: String? = null): String?
-    suspend fun putString(key: String, value: String)
-    suspend fun getBoolean(key: String, default: Boolean = false): Boolean
-    suspend fun putBoolean(key: String, value: Boolean)
-    suspend fun getInt(key: String, default: Int = 0): Int
-    suspend fun putInt(key: String, value: Int)
-    suspend fun remove(key: String)
+    public suspend fun getString(key: String, default: String? = null): String?
+    public suspend fun putString(key: String, value: String)
+    public suspend fun getBoolean(key: String, default: Boolean = false): Boolean
+    public suspend fun putBoolean(key: String, value: Boolean)
+    public suspend fun getInt(key: String, default: Int = 0): Int
+    public suspend fun putInt(key: String, value: Int)
+    public suspend fun remove(key: String)
 
-    suspend fun edit(block: StorageBatch.() -> Unit) {
+    public suspend fun edit(block: StorageBatch.() -> Unit) {
         val batch = StorageBatch().apply(block)
         batch.changes.forEach { (key, value) ->
             when (value) {
@@ -83,16 +83,16 @@ interface Storage {
  * 所有读写、删除与快照均强制绑定至 [namespacePrefix]（形如 `ext.<pluginId>:`），
  * 防止跨插件与宿主 key 碰撞及意外串读（进程内扩展仍属受信任代码）。
  */
-class NamespacedStorage(
+public class NamespacedStorage(
     private val delegate: Storage,
-    val namespacePrefix: String,
+    public val namespacePrefix: String,
 ) : Storage {
     init {
-        require(namespacePrefix.isNotBlank()) { "namespacePrefix 不能为空" }
+        require(namespacePrefix.isNotBlank()) { "namespacePrefix must not be blank" }
     }
 
     private fun scopedKey(key: String): String {
-        require(key.isNotEmpty()) { "Storage key 不能为空" }
+        require(key.isNotEmpty()) { "Storage key must not be empty" }
         return "$namespacePrefix$key"
     }
 

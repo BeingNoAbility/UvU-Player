@@ -7,12 +7,12 @@ import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
+import io.github.beingnoability.uvuplayer.core.text.PlayerCjkLexicon
 import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import kotlinx.coroutines.flow.StateFlow
 
-internal const val DEFAULT_AUDIO_TRACK_PATTERN = "ja-Jpan-JP|Japanese|日本語|日语|日文|\\bja\\b|\\bjpn\\b"
-internal const val DEFAULT_SUBTITLE_TRACK_PATTERN =
-    "zh-Hans-cn|zh-Hans|Simplified Chinese|简体|简中|中文字幕|\\bchs\\b|\\bsc\\b|zh_CN|zho|chi"
+internal const val DEFAULT_AUDIO_TRACK_PATTERN = PlayerCjkLexicon.DEFAULT_AUDIO_TRACK_PATTERN
+internal const val DEFAULT_SUBTITLE_TRACK_PATTERN = PlayerCjkLexicon.DEFAULT_SUBTITLE_TRACK_PATTERN
 
 /** 纯净播放器首页默认 Tab。 */
 enum class StartupHome(@param:StringRes val labelRes: Int) {

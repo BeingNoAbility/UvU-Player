@@ -2,10 +2,11 @@ package io.github.beingnoability.uvuplayer.platform
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore
 import io.github.beingnoability.uvuplayer.core.security.redactForPublicDiagnostics
 import io.github.beingnoability.uvuplayer.core.security.redactSensitiveText
@@ -51,8 +52,10 @@ object CrashRingBuffer {
         val sw = StringWriter()
         throwable.printStackTrace(PrintWriter(sw))
         val raw = buildString {
+            @Suppress("DEPRECATION")
+            val threadId = thread.id
             appendLine("Timestamp: $timestamp")
-            appendLine("Thread: ${thread.name} (id=${thread.id})")
+            appendLine("Thread: ${thread.name} (id=$threadId)")
             appendLine("Android: API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("ABI: ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
@@ -119,7 +122,7 @@ object DiagnosticsBundleBuilder {
             }
 
             // 2. Redacted SAF log files if configured (await settings load first)
-            val logDirUri = runCatching {
+            val logDirUri = runSuspendCatching {
                 val repo = SettingsRepositoryProvider.get(appContext)
                 repo.awaitLoaded()
                 repo.state.value.logging.logDirUri
@@ -197,7 +200,7 @@ object DiagnosticsBundleBuilder {
 
     private fun collectSafLogs(context: Context, treeUriString: String, zip: ZipOutputStream) {
         val dir = runCatching {
-            DocumentFile.fromTreeUri(context, Uri.parse(treeUriString))?.takeIf { it.isDirectory }
+            DocumentFile.fromTreeUri(context, treeUriString.toUri())?.takeIf { it.isDirectory }
         }.getOrNull() ?: return
         var budget = MAX_SAF_LOGS_TOTAL_BYTES
         val files = runCatching { dir.listFiles() }.getOrNull()

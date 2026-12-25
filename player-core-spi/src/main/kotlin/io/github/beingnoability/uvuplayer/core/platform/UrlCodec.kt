@@ -1,7 +1,7 @@
 package io.github.beingnoability.uvuplayer.core.platform
 
 /** 解码 URL 百分号编码但保留字面量 '+'；用于 WebDAV/SAF 路径显示。 */
-fun decodeUrlComponentPreservingPlus(value: String): String {
+public fun decodeUrlComponentPreservingPlus(value: String): String {
     val result = StringBuilder(value.length)
     // 整个 decode 只分配一次全值长度缓冲, 供所有百分号段复用: 每段写入 count 字节后
     // decodeToString(0, count) 只读 [0, count), 前段残留字节不影响结果。消除原实现里

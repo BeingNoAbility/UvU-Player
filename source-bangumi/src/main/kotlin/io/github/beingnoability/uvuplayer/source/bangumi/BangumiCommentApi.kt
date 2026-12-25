@@ -388,7 +388,7 @@ class BangumiCommentApi(
             val contentType = response.headers[HttpHeaders.ContentType].orEmpty().lowercase()
             if (contentType.isNotBlank() && !contentType.startsWith(ContentType.Application.Json.toString())) {
                 response.bodyAsChannel().cancel(null)
-                throw BangumiCommentApiException(response.status.value, "Bangumi 返回了非 JSON 内容")
+                throw BangumiCommentApiException(response.status.value, "Bangumi returned non-JSON content")
             }
             readLimitedJson(response.bodyAsChannel(), maxBytes)
         }

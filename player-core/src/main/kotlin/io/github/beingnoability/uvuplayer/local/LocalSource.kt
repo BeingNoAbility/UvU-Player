@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
@@ -84,7 +85,7 @@ class LocalSource(
     private fun listDirectDirectory(path: String, videosOnly: Boolean): List<MediaEntry> {
         val dir = when {
             path.isEmpty() -> directRootDir
-            path.startsWith("file://", ignoreCase = true) -> Uri.parse(path).path?.let(::File)
+            path.startsWith("file://", ignoreCase = true) -> path.toUri().path?.let(::File)
             else -> File(path)
         } ?: return emptyList()
         if (!dir.isDirectory || !dir.canRead()) return emptyList()
@@ -108,7 +109,7 @@ class LocalSource(
     }
 
     private fun listSafDirectory(path: String, videosOnly: Boolean): List<MediaEntry> {
-        val parentUri = if (path.isEmpty()) treeUri else Uri.parse(path)
+        val parentUri = if (path.isEmpty()) treeUri else path.toUri()
         val parentDocId = runCatching { DocumentsContract.getDocumentId(parentUri) }
             .recoverCatching { DocumentsContract.getTreeDocumentId(parentUri) }
             .getOrNull() ?: return emptyList()
@@ -156,10 +157,10 @@ class LocalSource(
     override suspend fun readTextFile(path: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             if (isDirectFilesystem) {
-                val file = File(Uri.parse(path).path ?: path)
+                val file = File(path.toUri().path ?: path)
                 if (!file.isFile || !file.canRead()) null else file.inputStream().use { it.readUtf8TextLimited() }
             } else {
-                context.contentResolver.openInputStream(Uri.parse(path))?.use { input ->
+                context.contentResolver.openInputStream(path.toUri())?.use { input ->
                     input.readUtf8TextLimited()
                 }
             }
@@ -172,11 +173,11 @@ class LocalSource(
                 require(maxBytes >= 0L) { "Download limit cannot be negative" }
                 dest.parentFile?.mkdirs()
                 val input = if (isDirectFilesystem) {
-                    val file = File(Uri.parse(path).path ?: path)
+                    val file = File(path.toUri().path ?: path)
                     if (!file.isFile) return@runCatching false
                     file.inputStream()
                 } else {
-                    context.contentResolver.openInputStream(Uri.parse(path))
+                    context.contentResolver.openInputStream(path.toUri())
                         ?: return@runCatching false
                 }
                 input.use {
@@ -201,10 +202,10 @@ class LocalSource(
     override suspend fun deleteFile(path: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             if (isDirectFilesystem) {
-                val file = File(Uri.parse(path).path ?: path)
+                val file = File(path.toUri().path ?: path)
                 file.deleteRecursively()
             } else {
-                DocumentFile.fromTreeUri(context, Uri.parse(path))?.delete() == true
+                DocumentFile.fromTreeUri(context, path.toUri())?.delete() == true
             }
         }.getOrDefault(false)
     }
@@ -218,7 +219,7 @@ class LocalSource(
         if (isDirectFilesystem) {
             val dir = when {
                 folderPath.isEmpty() -> directRootDir
-                folderPath.startsWith("file://", ignoreCase = true) -> Uri.parse(folderPath).path?.let(::File)
+                folderPath.startsWith("file://", ignoreCase = true) -> folderPath.toUri().path?.let(::File)
                 else -> File(folderPath)
             } ?: return@withContext null
             if (!dir.isDirectory || !dir.canRead()) return@withContext null
@@ -249,7 +250,7 @@ class LocalSource(
             }
             null
         } else {
-            val parentUri = if (folderPath.isEmpty()) treeUri else Uri.parse(folderPath)
+            val parentUri = if (folderPath.isEmpty()) treeUri else folderPath.toUri()
             val parentDocId = runCatching { DocumentsContract.getDocumentId(parentUri) }
                 .recoverCatching { DocumentsContract.getTreeDocumentId(parentUri) }
                 .getOrNull() ?: return@withContext null

@@ -89,7 +89,10 @@
     <string name="dm_status_rate_limited_retry">Source rate-limited · Retry in %1$ds</string>
     <string name="dm_status_auth_error">Authentication failed · Check source credentials</string>
     <string name="dm_status_matching">Matching danmaku…</string>
-    <string name="dm_status_loaded_count">Loaded %1$d danmaku</string>
+    <plurals name="dm_status_loaded_count">
+        <item quantity="one">Loaded %1$d danmaku</item>
+        <item quantity="other">Loaded %1$d danmaku</item>
+    </plurals>
     <string name="dm_status_idle">No danmaku loaded</string>
 
     <!-- Manual match dialog -->
@@ -111,8 +114,14 @@
 
     <!-- Settings section -->
     <string name="dm_settings_summary_disabled">Disabled</string>
-    <string name="dm_settings_summary_on">On by default · %1$d sources</string>
-    <string name="dm_settings_summary_hidden">Hidden by default · %1$d sources</string>
+    <plurals name="dm_settings_summary_on">
+        <item quantity="one">On by default · %1$d source</item>
+        <item quantity="other">On by default · %1$d sources</item>
+    </plurals>
+    <plurals name="dm_settings_summary_hidden">
+        <item quantity="one">Hidden by default · %1$d source</item>
+        <item quantity="other">Hidden by default · %1$d sources</item>
+    </plurals>
     <string name="dm_settings_enable_title">Enable Danmaku</string>
     <string name="dm_settings_enable_subtitle">Auto-match danmaku from enabled sources and local sidecar files</string>
     <string name="dm_settings_default_show">Show Danmaku by Default</string>
@@ -127,12 +136,18 @@
     <string name="dm_settings_bold_off">Off</string>
     <string name="dm_settings_keywords_title">Blocked Keywords</string>
     <string name="dm_settings_keywords_empty">None (one per line, case-insensitive)</string>
-    <string name="dm_settings_keywords_count">%1$d set</string>
+    <plurals name="dm_settings_keywords_count">
+        <item quantity="one">%1$d set</item>
+        <item quantity="other">%1$d set</item>
+    </plurals>
     <string name="dm_settings_keywords_dialog_title">Blocked Keywords</string>
     <string name="dm_settings_keywords_dialog_label">Keywords (one per line)</string>
     <string name="dm_settings_keywords_dialog_placeholder">spoiler\nspam</string>
     <string name="dm_settings_keywords_cleared">Cleared blocked keywords</string>
-    <string name="dm_settings_keywords_saved">Saved %1$d blocked keywords</string>
+    <plurals name="dm_settings_keywords_saved">
+        <item quantity="one">Saved %1$d blocked keyword</item>
+        <item quantity="other">Saved %1$d blocked keywords</item>
+    </plurals>
     <string name="dm_settings_stroke_title">Default Stroke Width</string>
     <string name="dm_settings_stroke_none">None</string>
     <string name="dm_settings_max_title">Max On-Screen Danmaku</string>

@@ -208,8 +208,7 @@ class AuditRemediationRegressionTest {
     @Test
     fun `MpvEngineActor clears ENDED and eof when replaying after natural EOF`() = runBlocking {
         lateinit var eventSink: NativeMpvEventSink
-        lateinit var fakeMpv: NativeMpv
-        fakeMpv = object : NativeMpv {
+        val fakeMpv: NativeMpv = object : NativeMpv {
             override fun requestLogMessages(minLevel: String): Int = 0
             override fun setOptionString(name: String, value: String) = Unit
             override fun init() = Unit
@@ -220,16 +219,16 @@ class AuditRemediationRegressionTest {
             override fun detachSurface() = Unit
             override fun command(args: Array<String>) {
                 if (args.firstOrNull() == "loadfile") {
-                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_START_FILE)
-                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
-                    eventSink.onNativeProperty(fakeMpv, "pause", false)
+                    eventSink.onNativeEvent(this, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_START_FILE)
+                    eventSink.onNativeEvent(this, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+                    eventSink.onNativeProperty(this, "pause", false)
                 }
             }
             override fun setPropertyString(name: String, value: String) = Unit
             override fun setPropertyBoolean(name: String, value: Boolean) {
                 if (name == "pause" && !value) {
-                    eventSink.onNativeProperty(fakeMpv, "eof-reached", false)
-                    eventSink.onNativeProperty(fakeMpv, "pause", false)
+                    eventSink.onNativeProperty(this, "eof-reached", false)
+                    eventSink.onNativeProperty(this, "pause", false)
                 }
             }
             override fun setPropertyInt(name: String, value: Int) = Unit
@@ -672,8 +671,7 @@ class AuditRemediationRegressionTest {
         val ioDispatcher = ioExec.asCoroutineDispatcher()
         lateinit var eventSink: NativeMpvEventSink
         val loadedUrls = mutableListOf<String>()
-        lateinit var fakeMpv: NativeMpv
-        fakeMpv = object : NativeMpv {
+        val fakeMpv: NativeMpv = object : NativeMpv {
             override fun requestLogMessages(minLevel: String): Int = 0
             override fun setOptionString(name: String, value: String) = Unit
             override fun init() = Unit
@@ -685,8 +683,8 @@ class AuditRemediationRegressionTest {
             override fun command(args: Array<String>) {
                 if (args.firstOrNull() == "loadfile") {
                     loadedUrls += args.getOrElse(1) { "" }
-                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_START_FILE)
-                    eventSink.onNativeEvent(fakeMpv, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+                    eventSink.onNativeEvent(this, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_START_FILE)
+                    eventSink.onNativeEvent(this, dev.jdtech.mpv.MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
                 }
             }
             override fun setPropertyString(name: String, value: String) = Unit

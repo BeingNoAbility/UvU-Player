@@ -29,6 +29,7 @@
 -keep interface io.github.beingnoability.uvuplayer.extension.SessionSignalBus { *; }
 -keep class io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus { *; }
 -keep class io.github.beingnoability.uvuplayer.extension.ValidatedPluginProxy { *; }
+-keep class io.github.beingnoability.uvuplayer.extension.ExternalMediaAttachment { *; }
 
 # Keep MediaSourceProvider SPI v1 interfaces, ServiceLoader implementations & DTOs across R8 optimization
 -keep interface io.github.beingnoability.uvuplayer.core.media.MediaSource { *; }
@@ -36,6 +37,10 @@
 -keep class * implements io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider {
     public <init>();
 }
+-keep interface io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult { *; }
+-keep class * implements io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult { *; }
+-keep class io.github.beingnoability.uvuplayer.core.media.MediaEntry { *; }
+-keep class io.github.beingnoability.uvuplayer.core.media.MediaKeys { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.PlayableMedia { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.PlaybackQueue { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest { *; }
@@ -50,3 +55,15 @@
 -keep interface io.github.beingnoability.uvuplayer.core.io.PlaybackByteSessionFactory { *; }
 -keep class io.github.beingnoability.uvuplayer.core.io.OrderedChapterSibling { *; }
 -keep enum io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy { *; }
+-keep enum io.github.beingnoability.uvuplayer.core.platform.AppLanguage { *; }
+-keep class io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore { *; }
+-keep interface io.github.beingnoability.uvuplayer.core.platform.StorageBatchValue { *; }
+-keep class * implements io.github.beingnoability.uvuplayer.core.platform.StorageBatchValue { *; }
+-keep class io.github.beingnoability.uvuplayer.core.platform.StorageBatch { *; }
+-keep class io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot { *; }
+-keep interface io.github.beingnoability.uvuplayer.core.platform.Storage { *; }
+-keep class io.github.beingnoability.uvuplayer.core.platform.NamespacedStorage { *; }
+-keep class io.github.beingnoability.uvuplayer.core.security.CredentialProtectionException { *; }
+-keep interface io.github.beingnoability.uvuplayer.core.security.CredentialCipher { *; }
+-keep interface io.github.beingnoability.uvuplayer.core.security.SecretStorage { *; }
+-keep class io.github.beingnoability.uvuplayer.core.security.NamespacedSecretStorage { *; }

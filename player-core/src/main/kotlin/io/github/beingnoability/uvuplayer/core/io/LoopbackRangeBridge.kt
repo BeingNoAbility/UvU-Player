@@ -116,6 +116,12 @@ class LoopbackRangeBridge : AutoCloseable {
         }
     }
 
+    private data class ParsedHttpRequest(
+        val method: String,
+        val rawTarget: String,
+        val rangeHeader: String?,
+    )
+
     private fun handleSocket(socket: Socket) {
         var activeSource: MediaByteSource? = null
         try {
@@ -124,53 +130,18 @@ class LoopbackRangeBridge : AutoCloseable {
             val input = BufferedInputStream(socket.getInputStream(), 8192)
             val output = BufferedOutputStream(socket.getOutputStream(), STREAM_CHUNK_BYTES)
 
-            val requestLine = try {
-                readHttpLine(input, MAX_HEADER_LINE_BYTES)
-            } catch (_: IllegalStateException) {
-                writeError(output, 431, "Request Header Fields Too Large")
-                return
-            } ?: return
-            val parts = requestLine.split(' ')
-            if (parts.size < 2) {
-                writeError(output, 400, "Bad Request")
-                return
-            }
-            val method = parts[0].uppercase()
-            val rawTarget = parts[1].substringBefore('?')
-            var rangeHeader: String? = null
-            var headerCount = 0
-            var totalHeaderBytes = requestLine.length
-            while (true) {
-                val line = try {
-                    readHttpLine(input, MAX_HEADER_LINE_BYTES)
-                } catch (_: IllegalStateException) {
-                    writeError(output, 431, "Request Header Fields Too Large")
-                    return
-                } ?: break
-                if (line.isEmpty()) break
-                headerCount++
-                totalHeaderBytes += line.length + 2
-                if (headerCount > MAX_HEADER_COUNT || totalHeaderBytes > MAX_TOTAL_HEADER_BYTES) {
-                    writeError(output, 431, "Request Header Fields Too Large")
-                    return
-                }
-                val colon = line.indexOf(':')
-                if (colon > 0 && line.substring(0, colon).trim().equals("Range", ignoreCase = true)) {
-                    rangeHeader = line.substring(colon + 1).trim()
-                }
-            }
-
-            if (method != "GET" && method != "HEAD") {
+            val parsed = parseHttpRequest(input, output) ?: return
+            if (parsed.method != "GET" && parsed.method != "HEAD") {
                 writeError(output, 405, "Method Not Allowed")
                 return
             }
             val expectedPrefix = "/$token/"
-            if (!rawTarget.startsWith(expectedPrefix)) {
+            if (!parsed.rawTarget.startsWith(expectedPrefix)) {
                 writeError(output, 403, "Forbidden")
                 return
             }
             socket.soTimeout = 30_000
-            val entryId = rawTarget.removePrefix(expectedPrefix)
+            val entryId = parsed.rawTarget.removePrefix(expectedPrefix)
             val reg = entries[entryId]
             if (reg == null) {
                 writeError(output, 404, "Not Found")
@@ -184,55 +155,7 @@ class LoopbackRangeBridge : AutoCloseable {
                 runCatching { source.abort() }
                 return
             }
-            val totalLen = source.length
-            if (totalLen < 0L) {
-                writeError(output, 502, "Unknown Content Length")
-                return
-            }
-
-            val range = parseRangeHeader(rangeHeader, totalLen)
-            if (rangeHeader != null && range == null) {
-                val resp = buildString {
-                    append("HTTP/1.1 416 Range Not Satisfiable\r\n")
-                    append("Content-Range: bytes */$totalLen\r\n")
-                    append("Content-Length: 0\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                output.write(resp.toByteArray(Charsets.US_ASCII))
-                output.flush()
-                return
-            }
-
-            val start = range?.first ?: 0L
-            val end = range?.last ?: (totalLen - 1L).coerceAtLeast(0L)
-            val contentLength = if (totalLen == 0L) 0L else (end - start + 1L)
-            val statusLine = if (range != null) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
-            val headers = buildString {
-                append(statusLine).append("\r\n")
-                append("Content-Type: ").append(reg.contentType).append("\r\n")
-                append("Accept-Ranges: bytes\r\n")
-                append("Content-Length: ").append(contentLength).append("\r\n")
-                if (range != null) {
-                    append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(totalLen).append("\r\n")
-                }
-                append("Connection: close\r\n\r\n")
-            }
-            output.write(headers.toByteArray(Charsets.US_ASCII))
-            output.flush()
-            if (method == "HEAD" || contentLength == 0L) return
-
-            val buf = ByteArray(STREAM_CHUNK_BYTES)
-            var cursor = start
-            var remaining = contentLength
-            while (remaining > 0L && !closed.get()) {
-                val want = minOf(buf.size.toLong(), remaining).toInt()
-                val n = source.readAt(cursor, buf, 0, want)
-                if (n <= 0) break
-                output.write(buf, 0, n)
-                cursor += n
-                remaining -= n
-            }
-            output.flush()
+            writeSourceResponse(source, reg.contentType, parsed.method, parsed.rangeHeader, output)
         } catch (_: IOException) {
             // 客户端 Seek 取消或关闭连接时，立刻中止底层阻塞读
             runCatching { activeSource?.abort() }
@@ -244,6 +167,106 @@ class LoopbackRangeBridge : AutoCloseable {
             activeSockets.remove(socket)
             runCatching { socket.close() }
         }
+    }
+
+    private fun parseHttpRequest(
+        input: BufferedInputStream,
+        output: BufferedOutputStream,
+    ): ParsedHttpRequest? {
+        val requestLine = try {
+            readHttpLine(input, MAX_HEADER_LINE_BYTES)
+        } catch (_: IllegalStateException) {
+            writeError(output, 431, "Request Header Fields Too Large")
+            return null
+        } ?: return null
+        val parts = requestLine.split(' ')
+        if (parts.size < 2) {
+            writeError(output, 400, "Bad Request")
+            return null
+        }
+        val method = parts[0].uppercase()
+        val rawTarget = parts[1].substringBefore('?')
+        var rangeHeader: String? = null
+        var headerCount = 0
+        var totalHeaderBytes = requestLine.length
+        while (true) {
+            val line = try {
+                readHttpLine(input, MAX_HEADER_LINE_BYTES)
+            } catch (_: IllegalStateException) {
+                writeError(output, 431, "Request Header Fields Too Large")
+                return null
+            } ?: break
+            if (line.isEmpty()) break
+            headerCount++
+            totalHeaderBytes += line.length + 2
+            if (headerCount > MAX_HEADER_COUNT || totalHeaderBytes > MAX_TOTAL_HEADER_BYTES) {
+                writeError(output, 431, "Request Header Fields Too Large")
+                return null
+            }
+            val colon = line.indexOf(':')
+            if (colon > 0 && line.substring(0, colon).trim().equals("Range", ignoreCase = true)) {
+                rangeHeader = line.substring(colon + 1).trim()
+            }
+        }
+        return ParsedHttpRequest(method = method, rawTarget = rawTarget, rangeHeader = rangeHeader)
+    }
+
+    private fun writeSourceResponse(
+        source: MediaByteSource,
+        contentType: String,
+        method: String,
+        rangeHeader: String?,
+        output: BufferedOutputStream,
+    ) {
+        val totalLen = source.length
+        if (totalLen < 0L) {
+            writeError(output, 502, "Unknown Content Length")
+            return
+        }
+
+        val range = parseRangeHeader(rangeHeader, totalLen)
+        if (rangeHeader != null && range == null) {
+            val resp = buildString {
+                append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                append("Content-Range: bytes */$totalLen\r\n")
+                append("Content-Length: 0\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(resp.toByteArray(Charsets.US_ASCII))
+            output.flush()
+            return
+        }
+
+        val start = range?.first ?: 0L
+        val end = range?.last ?: (totalLen - 1L).coerceAtLeast(0L)
+        val contentLength = if (totalLen == 0L) 0L else (end - start + 1L)
+        val statusLine = if (range != null) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+        val headers = buildString {
+            append(statusLine).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Content-Length: ").append(contentLength).append("\r\n")
+            if (range != null) {
+                append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(totalLen).append("\r\n")
+            }
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        output.flush()
+        if (method == "HEAD" || contentLength == 0L) return
+
+        val buf = ByteArray(STREAM_CHUNK_BYTES)
+        var cursor = start
+        var remaining = contentLength
+        while (remaining > 0L && !closed.get()) {
+            val want = minOf(buf.size.toLong(), remaining).toInt()
+            val n = source.readAt(cursor, buf, 0, want)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+            cursor += n
+            remaining -= n
+        }
+        output.flush()
     }
 
     override fun close() {

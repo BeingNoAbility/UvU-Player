@@ -4,20 +4,20 @@ import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceSecretStore
 
 /** 双语文本描述符，纯 JVM 源无需依赖 Android `R.string` 即可提供中英双语文案。 */
-data class LocalizedText(
+public data class LocalizedText(
     val en: String,
     val zh: String,
 ) {
-    fun resolve(isChinese: Boolean): String = if (isChinese) zh else en
+    public fun resolve(isChinese: Boolean): String = if (isChinese) zh else en
 }
 
-data class SettingChoiceOption(
+public data class SettingChoiceOption(
     val value: String,
     val label: LocalizedText,
 )
 
 /** 声明式字段条件显隐规则：当 [fieldKey] 当前值命中 [expectedValues] 时展示本字段。 */
-data class FieldVisibilityCondition(
+public data class FieldVisibilityCondition(
     val fieldKey: String,
     val expectedValues: Set<String>,
 )
@@ -26,14 +26,14 @@ data class FieldVisibilityCondition(
  * 极简声明式源配置 Schema（仅 6 种原子字段）：
  * 宿主自动负责 Mobile / TV 10-foot 控件渲染、校验、命名空间持久化与加密备份导出/导入闭环。
  */
-sealed interface SourceSettingField {
-    val key: String
-    val label: LocalizedText
-    val description: LocalizedText?
-    val visibleWhen: FieldVisibilityCondition?
-    val advanced: Boolean
+public sealed interface SourceSettingField {
+    public val key: String
+    public val label: LocalizedText
+    public val description: LocalizedText?
+    public val visibleWhen: FieldVisibilityCondition?
+    public val advanced: Boolean
 
-    data class Toggle(
+    public data class Toggle(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -42,7 +42,7 @@ sealed interface SourceSettingField {
         override val advanced: Boolean = false,
     ) : SourceSettingField
 
-    data class Text(
+    public data class Text(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -54,7 +54,7 @@ sealed interface SourceSettingField {
         override val advanced: Boolean = false,
     ) : SourceSettingField
 
-    data class Secret(
+    public data class Secret(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -63,7 +63,7 @@ sealed interface SourceSettingField {
         override val advanced: Boolean = false,
     ) : SourceSettingField
 
-    data class HttpsEndpoint(
+    public data class HttpsEndpoint(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -76,7 +76,7 @@ sealed interface SourceSettingField {
         override val advanced: Boolean = false,
     ) : SourceSettingField
 
-    data class SingleChoice(
+    public data class SingleChoice(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -86,7 +86,7 @@ sealed interface SourceSettingField {
         override val advanced: Boolean = false,
     ) : SourceSettingField
 
-    data class ReorderableSet(
+    public data class ReorderableSet(
         override val key: String,
         override val label: LocalizedText,
         override val description: LocalizedText? = null,
@@ -97,7 +97,7 @@ sealed interface SourceSettingField {
     ) : SourceSettingField
 }
 
-fun SourceSettingField.isVisibleFor(
+public fun SourceSettingField.isVisibleFor(
     values: Map<String, String>,
     defaults: Map<String, String> = emptyMap(),
 ): Boolean {
@@ -106,12 +106,12 @@ fun SourceSettingField.isVisibleFor(
     return current in cond.expectedValues
 }
 
-data class SourceSettingsSchema(
+public data class SourceSettingsSchema(
     val fields: List<SourceSettingField> = emptyList(),
 ) {
-    fun isEmpty(): Boolean = fields.isEmpty()
+    public fun isEmpty(): Boolean = fields.isEmpty()
 
-    fun nonSecretKeys(): Set<String> = buildSet {
+    public fun nonSecretKeys(): Set<String> = buildSet {
         for (field in fields) {
             when (field) {
                 is SourceSettingField.Secret -> Unit
@@ -124,12 +124,12 @@ data class SourceSettingsSchema(
         }
     }
 
-    fun secretKeys(): Set<String> = fields
+    public fun secretKeys(): Set<String> = fields
         .filterIsInstance<SourceSettingField.Secret>()
         .map { it.key }
         .toSet()
 
-    fun defaultValues(): Map<String, String> = buildMap {
+    public fun defaultValues(): Map<String, String> = buildMap {
         for (field in fields) {
             when (field) {
                 is SourceSettingField.Toggle -> put(field.key, field.defaultValue.toString())
@@ -148,19 +148,19 @@ data class SourceSettingsSchema(
     }
 }
 
-data class SourceSettingsValidationError(
+public data class SourceSettingsValidationError(
     val fieldKey: String,
     val message: LocalizedText,
 )
 
-data class SourceSettingsSnapshot(
+public data class SourceSettingsSnapshot(
     val values: Map<String, String>,
     val secrets: Map<String, String>,
 )
 
 /** 依据 [SourceSettingsSchema] 统一读写隔离的普通设置与加密密钥，自动支撑备份导出与导入。 */
-object SourceSettingsPersistence {
-    suspend fun load(
+public object SourceSettingsPersistence {
+    public suspend fun load(
         schema: SourceSettingsSchema,
         kvStore: SourceKeyValueStore,
         secretStore: SourceSecretStore,
@@ -177,7 +177,7 @@ object SourceSettingsPersistence {
         return SourceSettingsSnapshot(values = values, secrets = secrets)
     }
 
-    suspend fun save(
+    public suspend fun save(
         schema: SourceSettingsSchema,
         kvStore: SourceKeyValueStore,
         secretStore: SourceSecretStore,

@@ -1,6 +1,6 @@
 package io.github.beingnoability.uvuplayer.core.player
 
-enum class HttpRedirectPolicy {
+public enum class HttpRedirectPolicy {
     FOLLOW,
     /**
      * 限制重定向跳数并在跨源 30x 跳转时剥离全部自定义请求头与凭据、禁止 HTTPS 降级至 HTTP

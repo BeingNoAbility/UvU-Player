@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.source.bangumi
 import io.github.beingnoability.uvuplayer.ext.comment.CommentImageUrlDecision
 import io.github.beingnoability.uvuplayer.ext.comment.CommentRichText
 import io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint
+import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 
@@ -68,7 +69,7 @@ data class BangumiEndpointConfig(
 
 data class BangumiBaseUrlValidation(
     val normalizedUrl: String? = null,
-    val errorMessage: String? = null,
+    val errorMessage: LocalizedText? = null,
 ) {
     val isValid: Boolean get() = normalizedUrl != null
 }
@@ -93,21 +94,42 @@ fun resolveBangumiEndpoints(
 
 fun parseHttpsBaseUrl(value: String): BangumiBaseUrlValidation {
     val trimmed = value.trim()
-    if (trimmed.isEmpty()) return BangumiBaseUrlValidation(errorMessage = "不能为空")
+    if (trimmed.isEmpty()) {
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "must not be empty", zh = "不能为空"),
+        )
+    }
     if (trimmed.length > MAX_BANGUMI_BASE_URL_LENGTH) {
-        return BangumiBaseUrlValidation(errorMessage = "长度不能超过 $MAX_BANGUMI_BASE_URL_LENGTH 个字符")
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(
+                en = "length must not exceed $MAX_BANGUMI_BASE_URL_LENGTH characters",
+                zh = "长度不能超过 $MAX_BANGUMI_BASE_URL_LENGTH 个字符",
+            ),
+        )
     }
     val parsed = runCatching { Url(trimmed) }.getOrNull()
-        ?: return BangumiBaseUrlValidation(errorMessage = "格式无效")
+        ?: return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "invalid format", zh = "格式无效"),
+        )
     if (parsed.protocolOrNull != URLProtocol.HTTPS) {
-        return BangumiBaseUrlValidation(errorMessage = "必须使用 https://")
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "must use https://", zh = "必须使用 https://"),
+        )
     }
-    if (parsed.host.isBlank()) return BangumiBaseUrlValidation(errorMessage = "缺少主机名")
+    if (parsed.host.isBlank()) {
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "missing host", zh = "缺少主机名"),
+        )
+    }
     if (parsed.user != null || parsed.password != null) {
-        return BangumiBaseUrlValidation(errorMessage = "不能包含 user:password@")
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "must not contain user:password@", zh = "不能包含 user:password@"),
+        )
     }
     if (parsed.encodedQuery.isNotEmpty() || parsed.trailingQuery || '#' in trimmed) {
-        return BangumiBaseUrlValidation(errorMessage = "不能包含查询参数或片段")
+        return BangumiBaseUrlValidation(
+            errorMessage = LocalizedText(en = "must not contain query parameters or fragments", zh = "不能包含查询参数或片段"),
+        )
     }
     return BangumiBaseUrlValidation(normalizedUrl = trimmed.trimEnd('/'))
 }
@@ -206,17 +228,28 @@ private fun Double?.toExactPositiveLong(): Long? =
 private fun Double?.matchesExactDouble(target: Double): Boolean =
     this != null && this.isFinite() && kotlin.math.abs(this - target) < 1e-6
 
+data class BangumiEpisodeMapOptions(
+    val bangumiOffset: Long = 0L,
+    val allowCumulativeSortFallback: Boolean = false,
+    val siblingMinEpisode: Int? = null,
+    val allowZero: Boolean = false,
+    val isSpecial: Boolean = false,
+    val specialIndex: Int? = null,
+    val episodeDecimalHint: Double? = null,
+)
+
 fun mapBangumiEpisode(
     localEpisodeNumber: Long,
     remoteEpisodes: List<BangumiEpisodeRef>,
-    bangumiOffset: Long = 0L,
-    allowCumulativeSortFallback: Boolean = false,
-    siblingMinEpisode: Int? = null,
-    allowZero: Boolean = false,
-    isSpecial: Boolean = false,
-    specialIndex: Int? = null,
-    episodeDecimalHint: Double? = null,
+    options: BangumiEpisodeMapOptions = BangumiEpisodeMapOptions(),
 ): BangumiEpisodeMapping {
+    val bangumiOffset = options.bangumiOffset
+    val allowCumulativeSortFallback = options.allowCumulativeSortFallback
+    val siblingMinEpisode = options.siblingMinEpisode
+    val allowZero = options.allowZero
+    val isSpecial = options.isSpecial
+    val specialIndex = options.specialIndex
+    val episodeDecimalHint = options.episodeDecimalHint
     if (isSpecial) {
         val idx = specialIndex?.takeIf { it > 0 }?.toLong() ?: return BangumiEpisodeMapping.NotFound
         val spEpisodes = remoteEpisodes.filter { it.id > 0L && it.type == BANGUMI_SP_EPISODE_TYPE }

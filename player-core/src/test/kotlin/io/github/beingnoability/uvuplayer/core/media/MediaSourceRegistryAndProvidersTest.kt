@@ -114,7 +114,7 @@ class MediaSourceRegistryAndProvidersTest {
         val registry = MediaSourceRegistryStore()
         val missingBadge = resolveSourceBadgePresentation("EMBY", registry::find)
         assertTrue(missingBadge.providerMissing)
-        assertTrue(missingBadge.label.contains("未安装"))
+        assertTrue(missingBadge.label.contains("not installed", ignoreCase = true))
         assertFalse(missingBadge.label.contains("外部"))
         assertFalse(missingBadge.label.contains("External"))
 
@@ -139,7 +139,7 @@ class MediaSourceRegistryAndProvidersTest {
             error("未知 provider 不应被调用")
         }
         val unavailable = assertIs<RecentRecordLaunchResult.Unavailable>(result)
-        assertTrue(unavailable.message.contains("来源插件未安装"))
+        assertTrue(unavailable.message.contains("not installed", ignoreCase = true))
         assertTrue(unavailable.message.contains("EMBY"))
     }
 

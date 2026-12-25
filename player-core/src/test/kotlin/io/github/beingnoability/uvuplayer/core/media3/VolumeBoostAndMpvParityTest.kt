@@ -30,7 +30,7 @@ class VolumeBoostAndMpvParityTest {
     fun `VolumeBoostAudioProcessor boosts PCM16 without overflow and supports night DRC`() {
         val processor = VolumeBoostAudioProcessor()
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
-        processor.flush()
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         processor.setGainLinear(2.0f)
 
         val input = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder())

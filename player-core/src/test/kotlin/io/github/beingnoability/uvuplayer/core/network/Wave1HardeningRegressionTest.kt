@@ -4,6 +4,7 @@ import io.github.beingnoability.uvuplayer.bridge.LanInterfaceCandidate
 import io.github.beingnoability.uvuplayer.bridge.TvBridgeCallbacks
 import io.github.beingnoability.uvuplayer.bridge.TvLanQrBridgeServer
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
+import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.core.security.redactForPublicDiagnostics
@@ -176,15 +177,19 @@ class Wave1HardeningRegressionTest {
         )
         try {
             val port = bridge.state.value.port
+            val rawRequest = buildString {
+                append("POST /api/push-source HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                for (i in 1..80) {
+                    append("X-Flood-").append(i).append(": value\r\n")
+                }
+                append("\r\n")
+            }.toByteArray(Charsets.ISO_8859_1)
             Socket("127.0.0.1", port).use { sock ->
                 sock.soTimeout = 3_000
                 val out = sock.getOutputStream()
-                out.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n".toByteArray())
-                for (i in 1..80) {
-                    out.write("X-Flood-$i: value\r\n".toByteArray())
-                }
-                out.write("\r\n".toByteArray())
+                out.write(rawRequest)
                 out.flush()
+                sock.shutdownOutput()
                 val respLine = readAsciiLine(BufferedInputStream(sock.getInputStream())).orEmpty()
                 assertTrue(respLine.contains("431"), "Expected 431 for header flood, got: $respLine")
             }
@@ -268,12 +273,12 @@ class Wave1HardeningRegressionTest {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     assertEquals(200, resp.code)
-                    assertEquals("ok-video-chunk", resp.body?.string())
+                    assertEquals("ok-video-chunk", resp.body.string())
                 }
                 // Second request reuses negotiated Basic immediately without extra 401 round-trip
                 client.newCall(req).execute().use { resp ->
                     assertEquals(200, resp.code)
-                    assertEquals("ok-video-chunk", resp.body?.string())
+                    assertEquals("ok-video-chunk", resp.body.string())
                 }
                 assertEquals(3, seenAuths.size)
                 assertNull(seenAuths[0])
@@ -285,6 +290,114 @@ class Wave1HardeningRegressionTest {
                 t.join(1_000)
             }
         }
+    }
+
+    @Test
+    fun `PlaybackOkHttpFactory strips Cookie and Authorization headers on cross-origin 302 redirect`() {
+        val targetHeaders = Collections.synchronizedMap(LinkedHashMap<String, String>())
+        val redirectedUrls = Collections.synchronizedList(mutableListOf<String>())
+        val running = AtomicBoolean(true)
+
+        ServerSocket(0, 16, InetAddress.getLoopbackAddress()).use { targetServer ->
+            ServerSocket(0, 16, InetAddress.getLoopbackAddress()).use { originServer ->
+                val targetPort = targetServer.localPort
+                val originPort = originServer.localPort
+
+                val targetThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { targetServer.accept() }.getOrNull() ?: break
+                        runCatching {
+                            sock.use { s ->
+                                val input = BufferedInputStream(s.getInputStream())
+                                readAsciiLine(input) ?: return@use
+                                while (true) {
+                                    val line = readAsciiLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                    val idx = line.indexOf(':')
+                                    if (idx > 0) {
+                                        targetHeaders[line.substring(0, idx).trim().lowercase()] =
+                                            line.substring(idx + 1).trim()
+                                    }
+                                }
+                                val body = "redirect-target-ok".toByteArray()
+                                val head = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                s.getOutputStream().write(head.toByteArray())
+                                s.getOutputStream().write(body)
+                                s.getOutputStream().flush()
+                            }
+                        }
+                    }
+                }
+
+                val originThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { originServer.accept() }.getOrNull() ?: break
+                        runCatching {
+                            sock.use { s ->
+                                val input = BufferedInputStream(s.getInputStream())
+                                readAsciiLine(input) ?: return@use
+                                while (true) {
+                                    val line = readAsciiLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                }
+                                val resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$targetPort/video.mkv\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                s.getOutputStream().write(resp.toByteArray())
+                                s.getOutputStream().flush()
+                            }
+                        }
+                    }
+                }
+
+                try {
+                    val initialUrl = "http://127.0.0.1:$originPort/start.mkv"
+                    val headers = mapOf(
+                        "Cookie" to "session=TopSecretCookie",
+                        "Authorization" to "Bearer TopSecretToken",
+                        "X-Custom-Secret" to "TopSecretCustom",
+                        "User-Agent" to "SafeUA/1.0",
+                        "Referer" to "https://safe.example.invalid/",
+                    )
+                    val client = PlaybackOkHttpFactory.createPlaybackClient(
+                        initialUrl = initialUrl,
+                        redirectPolicy = HttpRedirectPolicy.FOLLOW,
+                        headers = headers,
+                        onCrossOriginRedirect = { redirectedUrls += it },
+                    )
+                    val req = okhttp3.Request.Builder()
+                        .url(initialUrl)
+                        .apply { headers.forEach { (k, v) -> header(k, v) } }
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        assertEquals(200, resp.code)
+                        assertEquals("redirect-target-ok", resp.body.string())
+                    }
+                    assertEquals(listOf("http://127.0.0.1:$targetPort/video.mkv"), redirectedUrls)
+                    assertFalse("cookie" in targetHeaders, "Cookie must be stripped on cross-origin redirect")
+                    assertFalse("authorization" in targetHeaders, "Authorization must be stripped on cross-origin redirect")
+                    assertFalse("x-custom-secret" in targetHeaders, "Custom secret header must be stripped on cross-origin redirect")
+                    assertEquals("SafeUA/1.0", targetHeaders["user-agent"])
+                    assertEquals("https://safe.example.invalid/", targetHeaders["referer"])
+                } finally {
+                    running.set(false)
+                    runCatching { originServer.close() }
+                    runCatching { targetServer.close() }
+                    originThread.join(1_000)
+                    targetThread.join(1_000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `redactSensitiveText strips embedded URL userinfo credentials while keeping host and path`() {
+        val raw = "GET https://alice:SuperSecret99@nas.local:5006/dav/video.mkv"
+        val redacted = redactSensitiveText(raw)
+        assertFalse("SuperSecret99" in redacted, "Password must be redacted: $redacted")
+        assertFalse("alice:SuperSecret99" in redacted, "Userinfo must be redacted: $redacted")
+        assertTrue(
+            "https://<redacted>@nas.local:5006/dav/video.mkv" in redacted,
+            "Expected redacted userinfo placeholder, got: $redacted",
+        )
     }
 
     @Test

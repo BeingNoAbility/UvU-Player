@@ -6,8 +6,12 @@
 #include <string.h>
 #include <android/log.h>
 
+#include "uvu_jni_helpers.h"
+
 #define LOG_TAG "UvUDovi"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+#define UVU_DOVI_MAX_RPU_BYTES ((size_t) (4u * 1024u * 1024u))
 
 /* Exact #[repr(C)] layout from quietvoid/dovi_tool dolby_vision/src/c_structs/buffers.rs. */
 typedef struct DoviData {
@@ -46,7 +50,8 @@ static void init_dovi_once(void) {
         g_dovi.h_dovi = dlopen("libdovi.so", RTLD_NOW);
     }
     if (!g_dovi.h_dovi) {
-        LOGE("dlopen(libdovi.so) failed: %s", dlerror());
+        const char *err = dlerror();
+        LOGE("dlopen(libdovi.so) failed: %s", err ? err : "unknown");
         return;
     }
 
@@ -73,6 +78,8 @@ static int ensure_dovi_api(void) {
 JNIEXPORT jboolean JNICALL
 Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeIsAvailable(
     JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
     return ensure_dovi_api() ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -86,32 +93,72 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeIs
 JNIEXPORT jbyteArray JNICALL
 Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeConvertDv7RpuTo81(
     JNIEnv *env, jclass clazz, jbyteArray jNalu, jint offset, jint length) {
-    if (!ensure_dovi_api() || !jNalu || offset < 0 || length <= 2) return NULL;
-    jsize arr_len = (*env)->GetArrayLength(env, jNalu);
-    if ((int64_t) offset + (int64_t) length > (int64_t) arr_len) return NULL;
-
-    jbyte *bytes = (*env)->GetByteArrayElements(env, jNalu, NULL);
-    if (!bytes) return NULL;
-
-    RpuOpaque *rpu = g_dovi.parse_unspec62((const uint8_t *) (bytes + offset), (size_t) length);
-    (*env)->ReleaseByteArrayElements(env, jNalu, bytes, JNI_ABORT);
-    if (!rpu) return NULL;
-
-    jbyteArray result = NULL;
-    /* Mode 2: Convert Dolby Vision RPU to Profile 8.1 (strips EL/NLQ mapping). */
-    if (g_dovi.convert_mode(rpu, 2) == 0) {
-        const DoviData *out = g_dovi.write_unspec62(rpu);
-        if (out && out->data && out->len > 0 && out->len <= (size_t) (4 * 1024 * 1024)) {
-            result = (*env)->NewByteArray(env, (jsize) out->len);
-            if (result) {
-                (*env)->SetByteArrayRegion(env, result, 0, (jsize) out->len, (const jbyte *) out->data);
-            }
-        }
-        if (out) {
-            g_dovi.data_free(out);
-        }
+    (void) clazz;
+    if (!env || !ensure_dovi_api() || !jNalu || offset < 0 || length <= 2) {
+        return NULL;
     }
 
-    g_dovi.rpu_free(rpu);
+    jbyte *bytes = NULL;
+    RpuOpaque *rpu = NULL;
+    const DoviData *out = NULL;
+    jbyteArray result = NULL;
+    int ok = 0;
+
+    jsize arr_len = (*env)->GetArrayLength(env, jNalu);
+    if (jni_check_clear(env) || arr_len <= 0) {
+        goto cleanup;
+    }
+    if ((int64_t) offset + (int64_t) length > (int64_t) arr_len) {
+        goto cleanup;
+    }
+
+    bytes = (*env)->GetByteArrayElements(env, jNalu, NULL);
+    if (jni_check_clear(env) || !bytes) {
+        goto cleanup;
+    }
+
+    rpu = g_dovi.parse_unspec62((const uint8_t *) (bytes + offset), (size_t) length);
+    (*env)->ReleaseByteArrayElements(env, jNalu, bytes, JNI_ABORT);
+    bytes = NULL;
+    if (jni_check_clear(env) || !rpu) {
+        goto cleanup;
+    }
+
+    /* Mode 2: Convert Dolby Vision RPU to Profile 8.1 (strips EL/NLQ mapping). */
+    if (g_dovi.convert_mode(rpu, 2) != 0) {
+        goto cleanup;
+    }
+
+    out = g_dovi.write_unspec62(rpu);
+    if (!out || !out->data || out->len == 0 || out->len > UVU_DOVI_MAX_RPU_BYTES) {
+        goto cleanup;
+    }
+
+    result = (*env)->NewByteArray(env, (jsize) out->len);
+    if (jni_check_clear(env) || !result) {
+        goto cleanup;
+    }
+
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize) out->len, (const jbyte *) out->data);
+    if (jni_check_clear(env)) {
+        goto cleanup;
+    }
+
+    ok = 1;
+
+cleanup:
+    if (bytes) {
+        (*env)->ReleaseByteArrayElements(env, jNalu, bytes, JNI_ABORT);
+    }
+    if (out) {
+        g_dovi.data_free(out);
+    }
+    if (rpu) {
+        g_dovi.rpu_free(rpu);
+    }
+    if (!ok && result) {
+        (*env)->DeleteLocalRef(env, result);
+        result = NULL;
+    }
     return result;
 }

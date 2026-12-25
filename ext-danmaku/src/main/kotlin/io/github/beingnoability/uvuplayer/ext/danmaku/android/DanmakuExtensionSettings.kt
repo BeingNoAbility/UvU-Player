@@ -1,5 +1,6 @@
 package io.github.beingnoability.uvuplayer.ext.danmaku.android
 
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.NamespacedStorage
 import io.github.beingnoability.uvuplayer.core.platform.Storage
 import io.github.beingnoability.uvuplayer.core.security.NamespacedSecretStorage
@@ -447,7 +448,7 @@ internal class DanmakuSourceRegistry(
             val schema = reg.source.settingsSchema
             if (schema.isEmpty()) continue
             val snap = SourceSettingsPersistence.load(schema, reg.kvStore, reg.secretStore)
-            runCatching { reg.source.onSettingsChanged(snap.values, snap.secrets) }
+            runSuspendCatching { reg.source.onSettingsChanged(snap.values, snap.secrets) }
         }
     }
 
