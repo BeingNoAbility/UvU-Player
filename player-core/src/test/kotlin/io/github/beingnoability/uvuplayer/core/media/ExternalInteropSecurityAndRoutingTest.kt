@@ -12,6 +12,9 @@ import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
 import io.github.beingnoability.uvuplayer.ui.player.PlaybackProgressCoordinator
 import io.github.beingnoability.uvuplayer.ui.player.PreparedEpisodeInfo
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -292,5 +295,137 @@ class ExternalInteropSecurityAndRoutingTest {
         assertEquals(2_000L, coordinator.readResumePositionMs(prepared, explicitResumeMs = 2_000L))
         // No explicit position -> falls back to local history when recordHistoryEnabled = true
         assertEquals(120_000L, coordinator.readResumePositionMs(prepared, explicitResumeMs = null))
+    }
+
+    @Test
+    fun `ExternalLaunchSessionRegistry cleans orphan staging directories while preserving active session`() {
+        val fakeCache = Files.createTempDirectory("uvu_orphan_cache").toFile()
+        try {
+            val stagingRoot = File(fakeCache, ExternalLaunchSessionRegistry.STAGING_ROOT_DIR_NAME).apply { mkdirs() }
+            val activeDir = File(stagingRoot, "session_active").apply {
+                mkdirs()
+                File(this, "danmaku.xml").writeText("<i>active</i>")
+            }
+            val orphanDir = File(stagingRoot, "session_orphan_sigkill").apply {
+                mkdirs()
+                File(this, "danmaku.xml").writeText("<i>stale</i>")
+            }
+            val token = ExternalLaunchSessionRegistry.register(
+                mainOriginUrl = "https://cdn.example/ep01.mkv",
+                tempStagingDir = activeDir,
+            )
+
+            ExternalLaunchSessionRegistry.clearInactiveStagingCache(fakeCache)
+            assertTrue("Active staging directory must remain intact", activeDir.exists())
+            assertFalse("Orphan staging directory must be removed on startup", orphanDir.exists())
+
+            ExternalLaunchSessionRegistry.release(token)
+            assertFalse(activeDir.exists())
+        } finally {
+            fakeCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ExternalLaunchSessionRegistry resolves same-origin ephemeral SMB and WebDAV queue targets strictly within boundary`() {
+        val smbConn = SmbConnection(
+            id = "e1", name = "share", host = "nas.local", port = 445, share = "Media",
+            username = "alice", password = "secret",
+        )
+        val smbToken = ExternalLaunchSessionRegistry.register(
+            mainOriginUrl = "smb://nas.local/Media/Show/ep01.mkv",
+            ephemeralDirectSource = EphemeralDirectSource.Smb(
+                connection = smbConn,
+                relativePath = "Show/ep01.mkv",
+                sanitizedUrl = "smb://nas.local/Media/Show/ep01.mkv",
+            ),
+        )
+        // Same (host, port, share) allowed
+        val smbEp2 = ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(smbToken, "smb://NAS.LOCAL/media/Show/ep02.mkv")
+        assertNotNull(smbEp2)
+        assertEquals("Show/ep02.mkv", smbEp2?.relativePath)
+        // Different share, conflicting inline creds (including same path!), or wrong token REJECTED
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(smbToken, "smb://nas.local/Private/ep02.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(smbToken, "smb://bob:pw@nas.local/Media/Show/ep01.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget(smbToken, "smb://bob:pw@nas.local/Media/Show/ep02.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralSmbTarget("bad-token", "smb://nas.local/Media/Show/ep02.mkv"))
+
+        val davToken = ExternalLaunchSessionRegistry.register(
+            mainOriginUrl = "https://dav.example/Anime/S1/ep01.mkv",
+            ephemeralDirectSource = EphemeralDirectSource.WebDav(
+                playbackUrl = "https://dav.example/Anime/S1/ep01.mkv",
+                sanitizedUrl = "https://dav.example/Anime/S1/ep01.mkv",
+                headers = mapOf("Authorization" to "Basic YWxpY2U6c2VjcmV0"),
+            ),
+        )
+        // Same origin & same parent directory allowed
+        val davEp2 = ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "https://dav.example/Anime/S1/ep02.mkv")
+        assertNotNull(davEp2)
+        assertEquals("https://dav.example/Anime/S1/ep02.mkv", davEp2?.playbackUrl)
+        // Parent dir, other dir, different scheme, or conflicting inline creds (including same path!) REJECTED
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "https://dav.example/Anime/ep02.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "https://dav.example/Anime/S2/ep02.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "http://dav.example/Anime/S1/ep02.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "https://other:pw@dav.example/Anime/S1/ep01.mkv"))
+        assertNull(ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(davToken, "https://other:pw@dav.example/Anime/S1/ep02.mkv"))
+
+        // Query-differentiated Ephemeral WebDAV episodes must preserve target query instead of replaying ep1!
+        val queryDavToken = ExternalLaunchSessionRegistry.register(
+            mainOriginUrl = "https://dav.example/Anime/S1/stream?id=1",
+            ephemeralDirectSource = EphemeralDirectSource.WebDav(
+                playbackUrl = "https://dav.example/Anime/S1/stream?id=1",
+                sanitizedUrl = "https://dav.example/Anime/S1/stream",
+                headers = mapOf("Authorization" to "Basic YWxpY2U6c2VjcmV0"),
+            ),
+        )
+        val queryEp2 = ExternalLaunchSessionRegistry.resolveEphemeralWebDavTarget(
+            queryDavToken,
+            "https://dav.example/Anime/S1/stream?id=2",
+        )
+        assertNotNull(queryEp2)
+        assertEquals("https://dav.example/Anime/S1/stream?id=2", queryEp2?.playbackUrl)
+    }
+
+    @Test
+    fun `SiblingDiscoveryCache deduplicates concurrent directory listing requests via single-flight`() = runBlocking {
+        val cache = SiblingDiscoveryCache()
+        val computeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val results = coroutineScope {
+            val jobs = (1..4).map {
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    cache.getOrComputeDirectoryListing("http://127.0.0.1/dir/") {
+                        computeCount.incrementAndGet()
+                        gate.await()
+                        CachedHttpDirectoryListing(supported = true, entries = listOf(MediaEntry("ep01.mkv", "http://127.0.0.1/dir/ep01.mkv", false)))
+                    }
+                }
+            }
+            delay(40)
+            gate.complete(Unit)
+            jobs.map { it.await() }
+        }
+        assertEquals(1, computeCount.get())
+        assertTrue(results.all { it.supported && it.entries.size == 1 })
+    }
+
+    @Test
+    fun `DirectNetworkUriParser sanitizeAuxiliaryHttpUrl encodes brackets and spaces and rejects inline credentials`() {
+        val sanitized = DirectNetworkUriParser.sanitizeAuxiliaryHttpUrl(
+            "https://cdn.example/subs/[SubGroup] 番剧 01.ass?sig=1",
+        )
+        assertNotNull(sanitized)
+        assertEquals("[SubGroup] 番剧 01.ass", sanitized?.second)
+        assertTrue(sanitized!!.first.startsWith("https://cdn.example/subs/%5BSubGroup%5D%20"))
+        assertTrue(sanitized.first.endsWith("?sig=1"))
+
+        // Inline credentials in auxiliary HTTP URLs MUST be rejected
+        assertNull(DirectNetworkUriParser.sanitizeAuxiliaryHttpUrl("https://user:pass@cdn.example/subs/ep01.ass"))
+        assertNull(DirectNetworkUriParser.sanitizeAuxiliaryHttpUrl("ftp://cdn.example/subs/ep01.ass"))
+
+        assertEquals(
+            "smb://nas.local/Media/%5BGroup%5D%20Ep%20%231.mkv",
+            DirectNetworkUriParser.buildSanitizedSmbUrl("nas.local", 445, "Media", "[Group] Ep #1.mkv"),
+        )
     }
 }

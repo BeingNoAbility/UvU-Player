@@ -369,7 +369,13 @@ class SwitchablePlaybackEngine internal constructor(
     override fun setAudioTrack(id: Int) { current?.setAudioTrack(id) }
     override fun setSubtitleTrack(id: Int) { current?.setSubtitleTrack(id) }
     override fun setVideoTrack(id: Int) { current?.setVideoTrack(id) }
-    override fun addExternalSubtitle(source: ExternalSubtitleSource) { current?.addExternalSubtitle(source) }
+    override fun addExternalSubtitle(
+        source: ExternalSubtitleSource,
+        selectImmediately: Boolean,
+        silent: Boolean,
+    ) {
+        current?.addExternalSubtitle(source, selectImmediately, silent)
+    }
     override fun setSecondarySubtitle(source: ExternalSubtitleSource?) { current?.setSecondarySubtitle(source) }
     override fun applySubtitleStyle(style: SubtitleStyleConfig) { current?.applySubtitleStyle(style) }
     override fun setSubtitleDelayMs(delayMs: Long) {

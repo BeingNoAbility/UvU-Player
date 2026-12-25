@@ -672,6 +672,28 @@ class SmbMediaSourceProvider internal constructor(
                 .map { entry -> buildSmbSubtitleCandidateShared(conn, entry, entries, sourceFactory) }
         }
 
+        internal suspend fun listSmbConnectionSiblingVideos(
+            conn: SmbConnection,
+            relativePath: String,
+        ): List<io.github.beingnoability.uvuplayer.core.media.MediaEntry> = withContext(Dispatchers.IO) {
+            if (conn.credentialUnavailable) return@withContext emptyList()
+            val normalizedPath = relativePath.replace('\\', '/').trimStart('/')
+            val parentDir = normalizedPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val rawEntries = runSuspendCatching {
+                AndroidSmbClient(conn).use { smb ->
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause is CancellationException) smb.abort()
+                    }
+                    try {
+                        smb.list(parentDir)
+                    } finally {
+                        cancelHandle?.dispose()
+                    }
+                }
+            }.getOrDefault(emptyList())
+            rawEntries.filter { !it.isDirectory && isVideoFile(it.name) }
+        }
+
         internal fun buildSmbSubtitleCandidateShared(
             conn: SmbConnection,
             entry: io.github.beingnoability.uvuplayer.core.media.MediaEntry,

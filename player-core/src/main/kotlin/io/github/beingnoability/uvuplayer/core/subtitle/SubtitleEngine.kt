@@ -74,6 +74,15 @@ internal class SubtitleEngine(
             return decoded.takeIf { it.isNotEmpty() }
         }
 
+        internal fun resolveSourceExtension(source: ExternalSubtitleSource): String =
+            io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+                .normalizeSafeExtension(source.formatExtension, requireKnownSubtitle = true)
+                ?: io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer.extractKnownSubtitleExtension(source.localPath)
+                ?: io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer.extractKnownSubtitleExtension(source.displayName)
+                ?: source.localPath?.substringAfterLast('.', "")?.lowercase().orEmpty().ifEmpty {
+                    source.displayName.substringAfterLast('.', "").lowercase()
+                }
+
         internal data class ParsedMatroskaAssSample(
             val startMs: Long,
             val durationMs: Long,
@@ -203,8 +212,11 @@ internal class SubtitleEngine(
     )
 
     private val lock = ReentrantLock()
+    private val mediaGeneration = AtomicLong(0L)
     private val nextExternalTrackId = AtomicInteger(EXTERNAL_TRACK_ID_BASE)
     private val externalTracks = LinkedHashMap<Int, ExternalTrackEntry>()
+
+    fun currentMediaGeneration(): Long = mediaGeneration.get()
 
     @Volatile private var selectedExternalTrackId: Int? = null
     @Volatile private var subtitleEnabled: Boolean = true
@@ -305,8 +317,15 @@ internal class SubtitleEngine(
      * 对包含多语言轨的外挂 VobSub `.idx`，自动展开全部 `IdxTrack` 为独立可选轨；
      * 若 `selectImmediately == true` 且打开失败，会回滚注册并返回 `null`，避免产生死轨或误关内封字幕。
      */
-    fun addExternalSubtitle(source: ExternalSubtitleSource, selectImmediately: Boolean = true): Int? {
-        val ext = source.displayName.substringAfterLast('.', "").lowercase()
+    fun addExternalSubtitle(
+        source: ExternalSubtitleSource,
+        selectImmediately: Boolean = true,
+        expectedMediaGeneration: Long? = null,
+    ): Int? {
+        if (expectedMediaGeneration != null && mediaGeneration.get() != expectedMediaGeneration) {
+            return null
+        }
+        val ext = resolveSourceExtension(source)
         val entriesToRegister = if (ext == "idx") {
             val idxBytes = readSmallFileBytes(source.localPath, source.byteSourceFactory, maxBytes = 4 * 1024 * 1024)
             val parsedTracks = idxBytes?.let { raw ->
@@ -343,9 +362,15 @@ internal class SubtitleEngine(
             listOf(ExternalTrackEntry(nextExternalTrackId.getAndIncrement(), source, ext))
         }
 
-        lock.withLock {
-            entriesToRegister.forEach { entry -> externalTracks[entry.trackId] = entry }
+        val registered = lock.withLock {
+            if (expectedMediaGeneration != null && mediaGeneration.get() != expectedMediaGeneration) {
+                false
+            } else {
+                entriesToRegister.forEach { entry -> externalTracks[entry.trackId] = entry }
+                true
+            }
         }
+        if (!registered) return null
         val primaryEntry = entriesToRegister.first()
         if (selectImmediately) {
             if (!selectExternalTrack(primaryEntry.trackId)) {
@@ -376,7 +401,7 @@ internal class SubtitleEngine(
             }
             return true
         }
-        val ext = source.displayName.substringAfterLast('.', "").lowercase()
+        val ext = resolveSourceExtension(source)
         if (ext !in setOf("srt", "vtt", "ass", "ssa")) return false
         val raw = readSmallFileBytes(source.localPath, source.byteSourceFactory, maxBytes = 16 * 1024 * 1024)
             ?: return false
@@ -457,6 +482,7 @@ internal class SubtitleEngine(
         externalSeekPending = false
         subtitleDelayMs = 0L
         lock.withLock {
+            mediaGeneration.incrementAndGet()
             externalTracks.clear()
             selectedExternalTrackId = null
             subtitleEnabled = true
@@ -935,6 +961,7 @@ internal class SubtitleEngine(
         scheduledPrefetchGen.set(-1L)
         runCatching { externalIoExecutor.shutdownNow() }
         lock.withLock {
+            mediaGeneration.incrementAndGet()
             externalTracks.clear()
             pendingEmbeddedFonts.clear()
             embeddedFontNames.clear()

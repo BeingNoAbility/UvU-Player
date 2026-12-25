@@ -16,6 +16,26 @@ import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import io.github.beingnoability.uvuplayer.extension.SidecarFile
 import java.io.File
 
+/**
+ * 同目录字幕、旁挂文件与选集队列查询的协议中立上下文（`toString()` 严格脱敏）：
+ * 携带真实文件名提示、会话隔离 token 与 HTTP 请求上下文，零破坏 `:player-core-spi` v1。
+ */
+data class SiblingMediaContext(
+    val mediaKey: String? = null,
+    val contentUri: String? = null,
+    val playUrl: String = "",
+    val recordUrl: String = "",
+    val videoTitle: String = "",
+    val fileNameHint: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val allowInsecureTls: Boolean = false,
+    val launchSessionToken: String? = null,
+    val fileSizeBytes: Long? = null,
+) {
+    override fun toString(): String =
+        "SiblingMediaContext(mediaKey=$mediaKey, fileNameHint=$fileNameHint, hasToken=${!launchSessionToken.isNullOrBlank()})"
+}
+
 /** 候选外挂字幕：展示名、下载到临时文件动作，以及可选的零落盘随机读源（用于 200 MiB `.sup` 与 VobSub `.idx+.sub`）。 */
 data class SiblingSubtitleCandidate(
     val displayName: String,
@@ -226,6 +246,27 @@ interface MediaSourceProvider {
         maxBytes: Long,
     ): SidecarFile? = null
 
+    /** 带完整同目录上下文（`fileNameHint`/`launchSessionToken`/`allowInsecureTls`）的旁挂文件探测重载。 */
+    suspend fun loadSiblingSidecar(
+        context: Context?,
+        media: SiblingMediaContext,
+        suffixes: List<String>,
+        maxBytes: Long,
+    ): SidecarFile? = loadSiblingSidecar(
+        context = context,
+        media = PlayableMedia(
+            url = media.playUrl.ifBlank { media.recordUrl },
+            headers = media.headers,
+            title = media.fileNameHint.ifBlank { media.videoTitle },
+            sourceKind = defaultSourceKind,
+            providerId = providerId,
+            contentUri = media.contentUri,
+            mediaKey = media.mediaKey,
+        ),
+        suffixes = suffixes,
+        maxBytes = maxBytes,
+    )
+
     suspend fun listSiblingSubtitles(
         context: Context?,
         mediaKey: String?,
@@ -234,11 +275,34 @@ interface MediaSourceProvider {
         preference: String = "sc",
     ): List<SiblingSubtitleCandidate> = emptyList()
 
+    /** 带完整同目录上下文的自动同目录字幕候选枚举重载。 */
+    suspend fun listSiblingSubtitles(
+        context: Context?,
+        media: SiblingMediaContext,
+        preference: String = "sc",
+    ): List<SiblingSubtitleCandidate> = listSiblingSubtitles(
+        context = context,
+        mediaKey = media.mediaKey,
+        contentUri = media.contentUri,
+        videoTitle = media.fileNameHint.ifBlank { media.videoTitle },
+        preference = preference,
+    )
+
     suspend fun listAllSiblingSubtitles(
         context: Context?,
         mediaKey: String?,
         contentUri: String?,
     ): List<SiblingSubtitleCandidate> = emptyList()
+
+    /** 带完整同目录上下文的全量同目录字幕枚举重载（供「从同目录选择字幕」使用）。 */
+    suspend fun listAllSiblingSubtitles(
+        context: Context?,
+        media: SiblingMediaContext,
+    ): List<SiblingSubtitleCandidate> = listAllSiblingSubtitles(
+        context = context,
+        mediaKey = media.mediaKey,
+        contentUri = media.contentUri,
+    )
 
     /**
      * 为从「继续观看」或外部直达起播的单集异步补建同目录剧集队列（按当前浏览排序预设排序）。
@@ -248,6 +312,13 @@ interface MediaSourceProvider {
         context: Context,
         media: PlayableMedia,
     ): PlaybackQueue? = null
+
+    /** 带完整同目录上下文的异步同目录剧集队列补建重载。 */
+    suspend fun buildSiblingQueue(
+        context: Context,
+        media: SiblingMediaContext,
+        fallbackMedia: PlayableMedia,
+    ): PlaybackQueue? = buildSiblingQueue(context, fallbackMedia)
 
     suspend fun loadItems(context: Context): List<MediaSourceEntryItem> = emptyList()
 

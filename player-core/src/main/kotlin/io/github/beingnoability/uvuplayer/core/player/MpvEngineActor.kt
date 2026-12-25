@@ -1043,14 +1043,16 @@ internal class MpvEngineActor(
         runCatching { ready.mpv.command(args) }
     }
 
-    fun addExternalSubtitleOnActor(pathOrUrl: String, title: String?) {
+    fun addExternalSubtitleOnActor(pathOrUrl: String, title: String?, select: Boolean = true) {
         val ready = phase as? EnginePhase.Ready ?: return
+        val mode = if (select) "select" else "auto"
         val args = if (!title.isNullOrBlank()) {
-            arrayOf("sub-add", pathOrUrl, "select", title)
+            arrayOf("sub-add", pathOrUrl, mode, title)
         } else {
-            arrayOf("sub-add", pathOrUrl, "select")
+            arrayOf("sub-add", pathOrUrl, mode)
         }
         runCatching { ready.mpv.command(args) }
+        refreshTracksOnActor(ready.mpv)
     }
 
     /**

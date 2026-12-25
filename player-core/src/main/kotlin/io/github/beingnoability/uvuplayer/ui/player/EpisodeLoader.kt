@@ -19,6 +19,8 @@ import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackPrepareRequest
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
+import io.github.beingnoability.uvuplayer.core.media.SiblingFileNameResolver
+import io.github.beingnoability.uvuplayer.core.media.SiblingMediaContext
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media3.ContainerProbeResult
 import io.github.beingnoability.uvuplayer.core.media3.MediaContainerProbe
@@ -1044,7 +1046,25 @@ internal class EpisodeLoader(
             },
             loadSiblingSidecar = { suffixes, maxBytes ->
                 val provider = MediaSourceRegistry.find(prepared.providerId)
-                provider?.loadSiblingSidecar(appContext, currentPlayable, suffixes, maxBytes)
+                val fileNameHint = SiblingFileNameResolver.resolveSiblingFileName(
+                    playUrl = prepared.playUrl.ifBlank { prepared.recordUrl },
+                    contentUri = prepared.contentUri,
+                    fallbackTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
+                    contentResolver = appContext.contentResolver,
+                )
+                val siblingCtx = SiblingMediaContext(
+                    mediaKey = prepared.mediaKey ?: prepared.recordKey,
+                    contentUri = prepared.contentUri,
+                    playUrl = prepared.playUrl,
+                    recordUrl = prepared.recordUrl,
+                    videoTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
+                    fileNameHint = fileNameHint,
+                    headers = prepared.headers,
+                    allowInsecureTls = prepared.allowInsecureTls,
+                    launchSessionToken = prepared.launchSessionToken,
+                    fileSizeBytes = prepared.fileSizeBytes,
+                )
+                provider?.loadSiblingSidecar(appContext, siblingCtx, suffixes, maxBytes)
             },
             externalAttachments = prepared.externalAttachments,
         )

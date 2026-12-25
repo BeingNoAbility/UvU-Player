@@ -71,6 +71,23 @@ class MpvPlayerEngine internal constructor(
     private val ioDispatcher: CoroutineDispatcher = ioDispatcher
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val loadSeq = AtomicLong(0L)
+    private sealed interface ExternalSubTask {
+        data class Primary(
+            val seq: Long,
+            val source: ExternalSubtitleSource,
+            val selectImmediately: Boolean,
+            val silent: Boolean,
+        ) : ExternalSubTask
+
+        data class Secondary(
+            val seq: Long,
+            val source: ExternalSubtitleSource,
+        ) : ExternalSubTask
+    }
+    // 单消费者无界 FIFO 通道：调用线程同步 trySend 保证多条外挂字幕严格按提交顺序串行派发至 actor，杜绝多线程争锁乱序
+    private val externalSubChannel = kotlinx.coroutines.channels.Channel<ExternalSubTask>(
+        kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
     private val releaseRequested = AtomicBoolean(false)
     private val releaseDone = CompletableDeferred<Unit>()
     private val bridgeLock = Any()
@@ -106,6 +123,17 @@ class MpvPlayerEngine internal constructor(
     override val userMessages: SharedFlow<String> = actor.userMessages
     override val frameClockAnchor: StateFlow<FrameClockAnchor?> = MutableStateFlow(null).asStateFlow()
 
+    init {
+        ioScope.launch {
+            for (task in externalSubChannel) {
+                when (task) {
+                    is ExternalSubTask.Primary -> handleAddExternalSubtitleTask(task)
+                    is ExternalSubTask.Secondary -> handleSetSecondarySubtitleTask(task)
+                }
+            }
+        }
+    }
+
     override fun needsInit(): Boolean = actor.needsInit()
 
     internal fun currentProfile(): MpvLaunchProfile = actor.currentProfile()
@@ -127,6 +155,7 @@ class MpvPlayerEngine internal constructor(
             return releaseDone
         }
         loadSeq.incrementAndGet()
+        externalSubChannel.close()
         val detached = detachLoopbackAndSessionLocked()
         runCatching { detached.second?.abortSession() }
         val actorDeferred = actor.releaseAsync()
@@ -217,26 +246,47 @@ class MpvPlayerEngine internal constructor(
     override fun setSubtitleTrack(id: Int) { actor.postAction { setSubtitleTrackOnActor(id) } }
     override fun setVideoTrack(id: Int) { actor.postAction { setVideoTrackOnActor(id) } }
 
-    override fun addExternalSubtitle(source: ExternalSubtitleSource) {
-        val seq = loadSeq.get()
-        ioScope.launch {
-            if (seq != loadSeq.get()) return@launch
-            val target = when {
-                !source.localPath.isNullOrBlank() -> source.localPath
-                source.byteSourceFactory != null -> {
-                    val bridge = ensureLoopbackBridgeForSeq(seq)
-                    val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
-                    val stem = "sub_${loopbackEntrySeq.incrementAndGet()}"
-                    val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ""
-                    // 若为 VobSub (.idx + 伴生 .sub)，以相同前缀注册 .sub，确保 libmpv/FFmpeg 请求伴生文件返回 200 而非 404
-                    if (source.companionByteSourceFactory != null) {
-                        bridge?.registerEntry("$stem.sub", sourceFactory = source.companionByteSourceFactory)
-                    }
-                    bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
+    override fun addExternalSubtitle(
+        source: ExternalSubtitleSource,
+        selectImmediately: Boolean,
+        silent: Boolean,
+    ) {
+        if (releaseRequested.get()) return
+        externalSubChannel.trySend(
+            ExternalSubTask.Primary(
+                seq = loadSeq.get(),
+                source = source,
+                selectImmediately = selectImmediately,
+                silent = silent,
+            ),
+        )
+    }
+
+    private fun handleAddExternalSubtitleTask(task: ExternalSubTask.Primary) {
+        val seq = task.seq
+        val source = task.source
+        if (seq != loadSeq.get() || releaseRequested.get()) return
+        val target = when {
+            !source.localPath.isNullOrBlank() -> source.localPath
+            source.byteSourceFactory != null -> {
+                val bridge = ensureLoopbackBridgeForSeq(seq)
+                val ext = io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+                    .normalizeSafeExtension(source.formatExtension, requireKnownSubtitle = true)
+                    ?: io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+                        .extractKnownSubtitleExtension(source.displayName)
+                    ?: source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                val stem = "sub_${loopbackEntrySeq.incrementAndGet()}"
+                val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ""
+                // 若为 VobSub (.idx + 伴生 .sub)，以相同前缀注册 .sub，确保 libmpv/FFmpeg 请求伴生文件返回 200 而非 404
+                if (source.companionByteSourceFactory != null) {
+                    bridge?.registerEntry("$stem.sub", sourceFactory = source.companionByteSourceFactory)
                 }
-                else -> null
+                bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
             }
-            if (target == null) {
+            else -> null
+        }
+        if (target == null) {
+            if (!task.silent) {
                 actor.emitUserMessage(
                     androidContext?.localizedStringOrFallback(
                         R.string.player_toast_sub_load_failed,
@@ -244,10 +294,19 @@ class MpvPlayerEngine internal constructor(
                         source.displayName,
                     ) ?: "Failed to load subtitle: ${source.displayName}",
                 )
-                return@launch
             }
-            if (seq != loadSeq.get()) return@launch
-            actor.postAction { addExternalSubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+            return
+        }
+        if (seq != loadSeq.get() || releaseRequested.get()) return
+        val knownExt = io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+            .extractKnownSubtitleExtension(source.displayName)
+        val cleanTitle = if (knownExt != null) {
+            source.displayName.substringBeforeLast('.').ifBlank { source.displayName }
+        } else {
+            source.displayName
+        }
+        actor.postAction { addExternalSubtitleOnActor(target, cleanTitle, select = task.selectImmediately) }
+        if (!task.silent) {
             actor.emitUserMessage(
                 androidContext?.localizedStringOrFallback(
                     R.string.player_msg_sub_loaded,
@@ -263,40 +322,55 @@ class MpvPlayerEngine internal constructor(
             actor.postAction { setSecondarySubtitleOnActor(null, null) }
             return
         }
-        val seq = loadSeq.get()
-        ioScope.launch {
-            if (seq != loadSeq.get()) return@launch
-            val target = when {
-                !source.localPath.isNullOrBlank() -> source.localPath
-                source.byteSourceFactory != null -> {
-                    val bridge = ensureLoopbackBridgeForSeq(seq)
-                    val ext = source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
-                    val stem = "secsub_${loopbackEntrySeq.incrementAndGet()}"
-                    val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ".srt"
-                    bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
-                }
-                else -> null
+        if (releaseRequested.get()) return
+        externalSubChannel.trySend(ExternalSubTask.Secondary(seq = loadSeq.get(), source = source))
+    }
+
+    private fun handleSetSecondarySubtitleTask(task: ExternalSubTask.Secondary) {
+        val seq = task.seq
+        val source = task.source
+        if (seq != loadSeq.get() || releaseRequested.get()) return
+        val target = when {
+            !source.localPath.isNullOrBlank() -> source.localPath
+            source.byteSourceFactory != null -> {
+                val bridge = ensureLoopbackBridgeForSeq(seq)
+                val ext = io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+                    .normalizeSafeExtension(source.formatExtension, requireKnownSubtitle = true)
+                    ?: io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+                        .extractKnownSubtitleExtension(source.displayName)
+                    ?: source.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+                val stem = "secsub_${loopbackEntrySeq.incrementAndGet()}"
+                val entryId = stem + if (ext.isNotEmpty()) ".$ext" else ".srt"
+                bridge?.registerEntry(entryId, sourceFactory = source.byteSourceFactory)
             }
-            if (target == null) {
-                actor.emitUserMessage(
-                    androidContext?.localizedStringOrFallback(
-                        R.string.player_toast_sec_sub_load_failed,
-                        "Failed to load secondary subtitle: ${source.displayName}",
-                        source.displayName,
-                    ) ?: "Failed to load secondary subtitle: ${source.displayName}",
-                )
-                return@launch
-            }
-            if (seq != loadSeq.get()) return@launch
-            actor.postAction { setSecondarySubtitleOnActor(target, source.displayName.substringBeforeLast('.')) }
+            else -> null
+        }
+        if (target == null) {
             actor.emitUserMessage(
                 androidContext?.localizedStringOrFallback(
-                    R.string.player_msg_sec_sub_loaded,
-                    "Secondary subtitle loaded: ${source.displayName}",
+                    R.string.player_toast_sec_sub_load_failed,
+                    "Failed to load secondary subtitle: ${source.displayName}",
                     source.displayName,
-                ) ?: "Secondary subtitle loaded: ${source.displayName}",
+                ) ?: "Failed to load secondary subtitle: ${source.displayName}",
             )
+            return
         }
+        if (seq != loadSeq.get() || releaseRequested.get()) return
+        val knownExt = io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
+            .extractKnownSubtitleExtension(source.displayName)
+        val cleanTitle = if (knownExt != null) {
+            source.displayName.substringBeforeLast('.').ifBlank { source.displayName }
+        } else {
+            source.displayName
+        }
+        actor.postAction { setSecondarySubtitleOnActor(target, cleanTitle) }
+        actor.emitUserMessage(
+            androidContext?.localizedStringOrFallback(
+                R.string.player_msg_sec_sub_loaded,
+                "Secondary subtitle loaded: ${source.displayName}",
+                source.displayName,
+            ) ?: "Secondary subtitle loaded: ${source.displayName}",
+        )
     }
 
     override fun applySubtitleStyle(style: SubtitleStyleConfig) {
@@ -423,11 +497,11 @@ class MpvPlayerEngine internal constructor(
                 val sibEntryId = "sib_${loopbackEntrySeq.incrementAndGet()}.$sibExt"
                 bridge.registerEntry(sibEntryId) {
                     opener(sibName) ?: throw java.io.IOException(
-                        androidContext?.localizedStringOrFallback(
+                        androidContext.localizedStringOrFallback(
                             R.string.player_err_mpv_open_chapter_sibling,
                             "Unable to open linked chapter file: $sibName",
                             sibName,
-                        ) ?: "Unable to open linked chapter file: $sibName",
+                        ),
                     )
                 }
                 entryIds += sibEntryId

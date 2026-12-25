@@ -517,6 +517,7 @@ class PlayerSessionViewModel(
                         prepared = prep,
                         preference = latestSettings.subtitle.languagePreference,
                         maxBytes = maxBytes,
+                        episodeGeneration = requestId,
                     )
                 },
                 onAttachGeneratedSubtitle = { displayName, format, content, asSecondary ->
@@ -634,8 +635,14 @@ class PlayerSessionViewModel(
                 return@launch
             }
             onQueueSelectionCommitted?.invoke(committedIndex, committedQueue)
+            val curReq = _uiState.value.currentRequest
             submitLaunchRequest(
-                PlayerLaunchRequest.fromQueueItem(committedQueue.items[committedIndex], committedQueue),
+                PlayerLaunchRequest.fromQueueItem(
+                    item = committedQueue.items[committedIndex],
+                    updatedQueue = committedQueue,
+                    launchSessionToken = curReq?.launchSessionToken,
+                    persistHistoryOverride = curReq?.persistHistoryOverride,
+                ),
                 latestSettings,
                 forceReload = true,
             )
@@ -1320,6 +1327,7 @@ class PlayerSessionViewModel(
                             localPath = subFile.absolutePath,
                         ),
                     )
+                    subtitleTrackCoordinator.recordActiveExternalTextSubtitle(requestId, subFile.name, subFile.absolutePath)
                     _uiState.update { it.copy(userPickedSubtitle = true) }
                 },
                 onFailure = { error ->
@@ -1446,6 +1454,7 @@ class PlayerSessionViewModel(
                 _uiState.update { it.copy(secondarySubName = picked.displayName) }
             } else {
                 engine.addExternalSubtitle(source)
+                subtitleTrackCoordinator.recordActiveExternalTextSubtitle(requestId, source.displayName, source.localPath)
                 _uiState.update { it.copy(userPickedSubtitle = true) }
             }
         }
@@ -1585,6 +1594,7 @@ class PlayerSessionViewModel(
                 episodeGeneration = requestId,
                 isRequestActive = { activeLoadRequestId == requestId },
                 engine = engine,
+                isUserPickedSubtitle = { _uiState.value.userPickedSubtitle },
             )
             if (mountedCallerSubs && activeLoadRequestId == requestId) {
                 _uiState.update { it.copy(userPickedSubtitle = true) }
@@ -1596,6 +1606,7 @@ class PlayerSessionViewModel(
                 settings = latestSettings,
                 isRequestActive = { activeLoadRequestId == requestId },
                 engine = engine,
+                isUserPickedSubtitle = { _uiState.value.userPickedSubtitle },
             )
         }
         // 「继续观看」或外部直达缺队列时，严格在首帧与续播后异步补建同目录剧集队列（3s 超时，绝不阻塞起播）
@@ -1603,21 +1614,24 @@ class PlayerSessionViewModel(
             siblingQueueBuildJob?.cancel()
             siblingQueueBuildJob = viewModelScope.launch {
                 val provider = MediaSourceRegistry.find(prepared.providerId) ?: return@launch
+                val siblingCtx = subtitleTrackCoordinator.buildSiblingMediaContext(prepared)
+                val fallbackMedia = PlayableMedia(
+                    url = prepared.recordUrl.ifBlank { prepared.playUrl },
+                    headers = prepared.headers,
+                    title = prepared.playTitle.ifBlank { prepared.recordTitle },
+                    sourceKind = prepared.sourceKind,
+                    providerId = prepared.providerId,
+                    contentUri = prepared.contentUri,
+                    mediaKey = prepared.mediaKey ?: prepared.recordKey,
+                    fileSizeBytes = prepared.fileSizeBytes,
+                    metadataBag = prepared.metadataBag,
+                )
                 val rebuilt = withTimeoutOrNull(SIBLING_QUEUE_BUILD_TIMEOUT_MS) {
                     runSuspendCatching {
                         provider.buildSiblingQueue(
                             context = appContext,
-                            media = PlayableMedia(
-                                url = prepared.recordUrl.ifBlank { prepared.playUrl },
-                                headers = prepared.headers,
-                                title = prepared.playTitle.ifBlank { prepared.recordTitle },
-                                sourceKind = prepared.sourceKind,
-                                providerId = prepared.providerId,
-                                contentUri = prepared.contentUri,
-                                mediaKey = prepared.mediaKey ?: prepared.recordKey,
-                                fileSizeBytes = prepared.fileSizeBytes,
-                                metadataBag = prepared.metadataBag,
-                            ),
+                            media = siblingCtx,
+                            fallbackMedia = fallbackMedia,
                         )
                     }.getOrNull()
                 }

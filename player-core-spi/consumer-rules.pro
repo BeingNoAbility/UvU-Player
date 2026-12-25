@@ -42,6 +42,7 @@
 -keep class io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.AddSourceChoice { *; }
+-keep class io.github.beingnoability.uvuplayer.core.media.SiblingMediaContext { *; }
 -keep class io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate { *; }
 -keep enum io.github.beingnoability.uvuplayer.core.media.MediaSourceKind { *; }
 -keep interface io.github.beingnoability.uvuplayer.core.io.MediaByteSource { *; }

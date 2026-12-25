@@ -142,11 +142,33 @@ internal class Media3PlayerEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private data class PendingExternalSubRequest(
+        val source: ExternalSubtitleSource,
+        val selectImmediately: Boolean,
+        val silent: Boolean,
+        val loadGen: Long,
+        val mediaGen: Long,
+        val switchSeq: Long?,
+    )
+
+    // 单消费者无界 FIFO 通道：保证多条外部字幕注册顺序完全确定，且与切集 mediaGeneration 原子校验防幽灵轨
+    private val externalSubChannel = kotlinx.coroutines.channels.Channel<PendingExternalSubRequest>(
+        kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
+
     val subtitleEngine: SubtitleEngine = SubtitleEngine(
         context = context.applicationContext,
         isConstrainedMemory = platformInfo.isConstrainedMemoryDevice,
         appLogger = appLogger,
     )
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            for (req in externalSubChannel) {
+                processExternalSubtitleRequest(req)
+            }
+        }
+    }
 
     private val delayAudioProcessor = DelayAudioProcessor()
     private val volumeBoostAudioProcessor = VolumeBoostAudioProcessor()
@@ -531,6 +553,7 @@ internal class Media3PlayerEngine(
         released = true
         loadGeneration.incrementAndGet()
         subSwitchSeq.incrementAndGet()
+        externalSubChannel.close()
         fontExtractionJob?.cancel()
         fontExtractionJob = null
         heartbeatJob?.cancel()
@@ -1046,14 +1069,69 @@ internal class Media3PlayerEngine(
         }
     }
 
-    override fun addExternalSubtitle(source: ExternalSubtitleSource) {
+    override fun addExternalSubtitle(
+        source: ExternalSubtitleSource,
+        selectImmediately: Boolean,
+        silent: Boolean,
+    ) {
+        if (released) return
         val loadGen = loadGeneration.get()
-        val switchSeq = subSwitchSeq.incrementAndGet()
-        scope.launch(Dispatchers.IO) {
-            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@launch
-            val newId = subtitleEngine.addExternalSubtitle(source, selectImmediately = true)
-            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@launch
+        val mediaGen = subtitleEngine.currentMediaGeneration()
+        val switchSeq = if (selectImmediately) subSwitchSeq.incrementAndGet() else null
+        externalSubChannel.trySend(
+            PendingExternalSubRequest(
+                source = source,
+                selectImmediately = selectImmediately,
+                silent = silent,
+                loadGen = loadGen,
+                mediaGen = mediaGen,
+                switchSeq = switchSeq,
+            ),
+        )
+    }
+
+    private suspend fun processExternalSubtitleRequest(req: PendingExternalSubRequest) {
+        val source = req.source
+        val loadGen = req.loadGen
+        val switchSeq = req.switchSeq
+        if (!req.selectImmediately) {
+            // 仅注册入轨，绝不自增或比对 subSwitchSeq，避免并发挂载多条外部字幕时前序轨被静默丢弃
+            if (loadGen != loadGeneration.get() || released) return
+            val newId = subtitleEngine.addExternalSubtitle(
+                source = source,
+                selectImmediately = false,
+                expectedMediaGeneration = req.mediaGen,
+            )
+            if (loadGen != loadGeneration.get() || released) return
             if (newId == null) {
+                if (!req.silent) {
+                    _userMessages.tryEmit(
+                        context.localizedStringOrFallback(
+                            R.string.player_toast_sub_load_failed,
+                            "Failed to load subtitle: ${source.displayName}",
+                            source.displayName,
+                        ),
+                    )
+                }
+                appLogger?.appEvent("Media3", "External subtitle failed to register (${source.displayName})", LogLevel.WARN)
+                return
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (loadGen != loadGeneration.get() || released) return@withContext
+                refreshTracksExternalSelection()
+            }
+            appLogger?.appEvent("Media3", "External subtitle registered silently (id=$newId, name=${source.displayName})", LogLevel.INFO)
+            return
+        }
+        if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return
+        val newId = subtitleEngine.addExternalSubtitle(
+            source = source,
+            selectImmediately = true,
+            expectedMediaGeneration = req.mediaGen,
+        )
+        if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return
+        if (newId == null) {
+            if (!req.silent) {
                 _userMessages.tryEmit(
                     context.localizedStringOrFallback(
                         R.string.player_toast_sub_load_failed,
@@ -1061,20 +1139,22 @@ internal class Media3PlayerEngine(
                         source.displayName,
                     ),
                 )
-                appLogger?.appEvent("Media3", "External subtitle failed to open (${source.displayName})", LogLevel.WARN)
-                return@launch
             }
-            val pos = _position.value
-            subtitleEngine.onSeek(pos)
-            withContext(Dispatchers.Main.immediate) {
-                if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@withContext
-                trackSelector?.let { sel ->
-                    sel.parameters = sel.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .build()
-                }
-                refreshTracksExternalSelection()
+            appLogger?.appEvent("Media3", "External subtitle failed to open (${source.displayName})", LogLevel.WARN)
+            return
+        }
+        val pos = _position.value
+        subtitleEngine.onSeek(pos)
+        withContext(Dispatchers.Main.immediate) {
+            if (loadGen != loadGeneration.get() || switchSeq != subSwitchSeq.get() || released) return@withContext
+            trackSelector?.let { sel ->
+                sel.parameters = sel.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
             }
+            refreshTracksExternalSelection()
+        }
+        if (!req.silent) {
             _userMessages.tryEmit(
                 context.localizedStringOrFallback(
                     R.string.player_msg_sub_loaded,
@@ -1082,8 +1162,8 @@ internal class Media3PlayerEngine(
                     source.displayName,
                 ),
             )
-            appLogger?.appEvent("Media3", "External subtitle loaded (id=$newId, name=${source.displayName})", LogLevel.INFO)
         }
+        appLogger?.appEvent("Media3", "External subtitle loaded (id=$newId, name=${source.displayName})", LogLevel.INFO)
     }
 
     override fun setSecondarySubtitle(source: ExternalSubtitleSource?) {

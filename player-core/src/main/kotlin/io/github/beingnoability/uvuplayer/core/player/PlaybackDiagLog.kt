@@ -90,6 +90,16 @@ internal object PlaybackDiagLog {
         emit("HEALTH engine=${engine.name.lowercase(Locale.US)} pos_ms=$posMs dropped=$dropped buf_ms=$bufMs")
     }
 
+    fun sibling(
+        stage: String,
+        result: String,
+        hits: Int = 0,
+        code: Int = 0,
+    ) {
+        if (!isEnabled()) return
+        emit("SIBLING stage=${sanitizeToken(stage)} result=${sanitizeToken(result)} hits=$hits code=$code")
+    }
+
     private fun emit(line: String) {
         try {
             // 仍以 Log.isLoggable(TAG, Log.DEBUG) 作为默认静默门控（普通 Release 默认 false），

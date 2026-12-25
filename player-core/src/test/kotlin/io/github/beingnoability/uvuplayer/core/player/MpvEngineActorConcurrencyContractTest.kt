@@ -539,7 +539,11 @@ class MpvEngineActorConcurrencyContractTest {
             override fun setAudioTrack(id: Int) = Unit
             override fun setSubtitleTrack(id: Int) = Unit
             override fun setVideoTrack(id: Int) = Unit
-            override fun addExternalSubtitle(source: ExternalSubtitleSource) = Unit
+            override fun addExternalSubtitle(
+                source: ExternalSubtitleSource,
+                selectImmediately: Boolean,
+                silent: Boolean,
+            ) = Unit
             override fun applySubtitleStyle(style: SubtitleStyleConfig) = Unit
             override fun setSubtitleDelayMs(delayMs: Long) = Unit
             override fun setAudioDelayMs(delayMs: Long) = Unit

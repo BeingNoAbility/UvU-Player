@@ -25,8 +25,8 @@ object ExternalUriSecurityPolicy {
             val path = file?.let { runCatching { it.canonicalPath }.getOrNull() }?.trimEnd('/') ?: return
             if (path.isNotEmpty()) prefixes.add(path)
         }
-        addCanonical(context.dataDir)
-        addCanonical(context.createDeviceProtectedStorageContext().dataDir)
+        addCanonical(runCatching { context.dataDir }.getOrNull())
+        addCanonical(runCatching { context.createDeviceProtectedStorageContext()?.dataDir }.getOrNull())
         runCatching { context.getExternalFilesDirs(null) }.getOrNull()?.forEach { dir ->
             addCanonical(dir)
             addCanonical(dir?.parentFile)

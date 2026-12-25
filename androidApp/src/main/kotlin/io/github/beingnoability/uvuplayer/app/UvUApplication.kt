@@ -2,6 +2,7 @@ package io.github.beingnoability.uvuplayer.app
 
 import android.app.Application
 import android.content.Context
+import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceRegistry
 import io.github.beingnoability.uvuplayer.core.platform.AppLocaleStore
 import io.github.beingnoability.uvuplayer.core.platform.wrapAppLocaleContext
@@ -57,6 +58,7 @@ class UvUApplication : Application() {
 
         appScope.launch {
             PlaybackTempFileSession.clearInactiveCache(appContext.cacheDir)
+            ExternalLaunchSessionRegistry.clearInactiveStagingCache(appContext.cacheDir)
             runCatching {
                 val allKeys = PlaybackRecordRepositoryImpl.get(appContext).listAll().map { it.media_key }
                 PlaybackThumbnailStoreProvider.get(appContext).pruneOrphans(allKeys)

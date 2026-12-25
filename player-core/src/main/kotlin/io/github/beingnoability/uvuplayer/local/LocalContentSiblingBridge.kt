@@ -1,0 +1,468 @@
+package io.github.beingnoability.uvuplayer.local
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+import io.github.beingnoability.uvuplayer.core.media.MediaEntry
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import java.io.File
+import java.io.InputStream
+
+/**
+ * 应用中立、100% Google Play 合规的本地 `content://` 同目录桥接器：
+ * - 零 `MANAGE_EXTERNAL_STORAGE`、零第三方文件管理器包名/Authority 硬编；
+ * - 仅依 Android 平台标准（MediaStore `RELATIVE_PATH`/`DATA`、AOSP `externalstorage.documents` 单文档、
+ *   以及通用存储卷路径尾段）推导候选本地路径；
+ * - **三因子防混淆代理人强制核验**：① `ExternalUriSecurityPolicy` 私有目录黑名单；② `DISPLAY_NAME` 与 `SIZE` 一致；
+ *   ③ **`contentResolver.openInputStream(uri)` 与目标文档/文件首 4 KiB 字节逐字节指纹一致**（`< 1ms`），
+ *   物理证明调用方本就拥有该视频的可读权限，彻底封堵零权限恶意 App 伪报 `SIZE` 借 UvU 持久化 SAF Tree 窃读同目录私密文件；
+ * - 优先桥接至 UvU 已持久化授权的 SAF Tree（`LocalDirectoryRepository`，Android 11–16 & Google Play 版完全可用），
+ *   未命中时在具备直读权限的旧版 Android / TV 兜底安全父目录扫描。
+ */
+internal object LocalContentSiblingBridge {
+
+    internal const val FINGERPRINT_BYTES = 4096
+
+    internal data class CandidateVolumePath(
+        val volumeId: String, // "primary" 或外置卷 UUID
+        val relativePath: String, // 无首尾斜杠，例如 "Movies/Anime/ep01.mkv"
+        val absolutePath: String, // 例如 "/storage/emulated/0/Movies/Anime/ep01.mkv"
+    )
+
+    internal sealed interface BridgedSiblingResult {
+        data class SafTree(
+            val entries: List<MediaEntry>,
+            val matchedVideoDocumentUri: String,
+        ) : BridgedSiblingResult
+
+        data class DirectFiles(
+            val entries: List<MediaEntry>,
+            val canonicalVideoPath: String,
+        ) : BridgedSiblingResult
+    }
+
+    /**
+     * 对非 `/tree/` 的本地 `content://` URI 执行三因子防混淆代理人核验并枚举同目录文件。
+     */
+    suspend fun resolveVerifiedSiblings(
+        context: Context,
+        rawContentUri: String,
+        repositoryProvider: (Context) -> LocalDirectoryRepository = LocalDirectoryRepositoryProvider::get,
+    ): BridgedSiblingResult? {
+        val uri = runCatching { Uri.parse(rawContentUri) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("content", ignoreCase = true)) return null
+        if (ExternalUriSecurityPolicy.isSelfOwnedContentUri(context, uri)) return null
+
+        val (displayName, expectedSize) = queryDisplayNameAndSize(context, uri)
+        if (displayName.isBlank() || expectedSize <= 0L) return null
+
+        val candidates = collectCandidateVolumePaths(context, uri, displayName)
+        if (candidates.isEmpty()) return null
+
+        // 提前读取一次调用方授权 URI 的首 4 KiB 字节指纹（失败则绝不桥接）
+        val callerFingerprint = readFirstBytes(
+            openStream = { context.contentResolver.openInputStream(uri) },
+            maxBytes = FINGERPRINT_BYTES,
+        ) ?: return null
+
+        val pkg = context.packageName
+        val privatePrefixes = ExternalUriSecurityPolicy.collectPrivateDirPrefixes(context)
+
+        // 1. 优先桥接至 UvU 已持久化授权的 SAF Tree（Android 11–16 & Play 纯净版均可用）
+        val persistedDirs = runCatching { repositoryProvider(context.applicationContext).loadAll() }
+            .getOrDefault(emptyList())
+        for (cand in candidates) {
+            if (ExternalUriSecurityPolicy.isForbiddenPrivatePath(cand.absolutePath, pkg, privatePrefixes)) continue
+            val safBridged = tryBridgeViaPersistedSafTree(
+                context = context,
+                candidate = cand,
+                persistedDirs = persistedDirs,
+                expectedName = displayName,
+                expectedSize = expectedSize,
+                callerFingerprint = callerFingerprint,
+            )
+            if (safBridged != null) return safBridged
+        }
+
+        // 2. 兜底：旧版 Android / TV 已获本地直读权限时走三因子核验 + 安全父目录扫描
+        for (cand in candidates) {
+            val directBridged = tryBridgeViaDirectFile(
+                candidate = cand,
+                packageName = pkg,
+                privatePrefixes = privatePrefixes,
+                expectedName = displayName,
+                expectedSize = expectedSize,
+                callerFingerprint = callerFingerprint,
+            )
+            if (directBridged != null) return directBridged
+        }
+        return null
+    }
+
+    /** 纯 JVM 可测试：执行三因子核验（安全路径 + 名称与体积一致 + 首 4 KiB 字节逐字节一致）。 */
+    internal fun verifyDirectFileThreeFactor(
+        rawPath: String,
+        packageName: String,
+        privateDirPrefixes: List<String>,
+        expectedName: String,
+        expectedSize: Long,
+        callerFingerprint: ByteArray,
+    ): File? {
+        if (expectedName.isBlank() || expectedSize <= 0L || callerFingerprint.isEmpty()) return null
+        val canonical = ExternalUriSecurityPolicy.validateLocalFilePath(rawPath, packageName, privateDirPrefixes)
+            ?: return null
+        if (!canonical.canRead()) return null
+        if (!canonical.name.equals(expectedName, ignoreCase = true)) return null
+        if (canonical.length() != expectedSize) return null
+        val targetFingerprint = readFirstBytes(
+            openStream = { canonical.inputStream() },
+            maxBytes = FINGERPRINT_BYTES,
+        ) ?: return null
+        if (!targetFingerprint.contentEquals(callerFingerprint)) return null
+        return canonical
+    }
+
+    /** 纯 JVM 可测试：从通用 URI 路径段推导候选存储卷路径（零第三方包名/Authority 硬编）。 */
+    internal fun extractCandidatesFromGenericUriPath(
+        authority: String?,
+        rawUriPath: String?,
+        displayName: String,
+        primaryRoot: String = "/storage/emulated/0",
+    ): List<CandidateVolumePath> {
+        if (rawUriPath.isNullOrBlank()) return emptyList()
+        val decoded = decodeUrlComponentPreservingPlus(rawUriPath).replace('\\', '/')
+        if ('\u0000' in decoded || hasTraversalSegment(decoded)) return emptyList()
+
+        val results = LinkedHashSet<CandidateVolumePath>()
+        val cleanPrimaryRoot = primaryRoot.trimEnd('/')
+
+        // 1. AOSP externalstorage.documents 单文档 URI（例如 /document/primary:Movies/ep01.mkv 或 /document/XXXX-XXXX:Movies/ep01.mkv）
+        if (authority.equals("com.android.externalstorage.documents", ignoreCase = true)) {
+            val docId = decoded.substringAfter("/document/", missingDelimiterValue = "")
+            parseExternalStorageDocId(docId, cleanPrimaryRoot)?.let { results += it }
+        }
+
+        // 2. 路径中显式包含标准 Android 存储卷前缀（/storage/emulated/0/...、/sdcard/...、/storage/<UUID>/...）
+        val lower = decoded.lowercase()
+        val emulatedIdx = lower.indexOf("/storage/emulated/0/")
+        if (emulatedIdx >= 0) {
+            val rel = decoded.substring(emulatedIdx + "/storage/emulated/0/".length).trim('/')
+            buildSafeCandidate("primary", rel, "$cleanPrimaryRoot/$rel")?.let { results += it }
+        }
+        val sdcardIdx = lower.indexOf("/sdcard/")
+        if (sdcardIdx >= 0) {
+            val rel = decoded.substring(sdcardIdx + "/sdcard/".length).trim('/')
+            buildSafeCandidate("primary", rel, "$cleanPrimaryRoot/$rel")?.let { results += it }
+        }
+        val storageMatch = EXTERNAL_VOLUME_PATH_REGEX.find(decoded)
+        if (storageMatch != null) {
+            val volId = storageMatch.groupValues[1]
+            val rel = storageMatch.groupValues[2].trim('/')
+            if (!volId.equals("emulated", ignoreCase = true) && !volId.equals("self", ignoreCase = true)) {
+                buildSafeCandidate(volId, rel, "/storage/$volId/$rel")?.let { results += it }
+            }
+        }
+
+        // 3. 通用 FileProvider 路径尾段（剥离首段别名，如 /external_files/<rel>、/files/<rel>、/root/<rel>）
+        val segments = decoded.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.size >= 2 && segments.last().equals(displayName, ignoreCase = true)) {
+            val withoutAlias = segments.drop(1).joinToString("/")
+            buildSafeCandidate("primary", withoutAlias, "$cleanPrimaryRoot/$withoutAlias")?.let { results += it }
+        }
+        return results.toList()
+    }
+
+    /** 纯 JVM 可测试：判断候选 `(volumeId, relativePath)` 是否落在某个已授权 SAF Tree 内，并返回对应 `documentId` 与 `parentDocumentId`。 */
+    internal fun matchCandidateInsideSafTree(
+        treeDocId: String,
+        candidate: CandidateVolumePath,
+    ): Pair<String, String>? {
+        val colonIdx = treeDocId.indexOf(':')
+        if (colonIdx <= 0) return null
+        val treeVol = treeDocId.substring(0, colonIdx)
+        if (!treeVol.equals(candidate.volumeId, ignoreCase = true)) return null
+        val treeRel = treeDocId.substring(colonIdx + 1).trim('/')
+        val candRel = candidate.relativePath.trim('/')
+        if (candRel.isEmpty() || hasTraversalSegment(candRel)) return null
+
+        val inTree = if (treeRel.isEmpty()) {
+            true
+        } else {
+            candRel.startsWith("$treeRel/")
+        }
+        if (!inTree) return null
+
+        val targetDocId = "$treeVol:$candRel"
+        val parentRel = candRel.substringBeforeLast('/', missingDelimiterValue = "")
+        val parentDocId = "$treeVol:$parentRel"
+        return targetDocId to parentDocId
+    }
+
+    private fun tryBridgeViaPersistedSafTree(
+        context: Context,
+        candidate: CandidateVolumePath,
+        persistedDirs: List<LocalDirectory>,
+        expectedName: String,
+        expectedSize: Long,
+        callerFingerprint: ByteArray,
+    ): BridgedSiblingResult.SafTree? {
+        for (dir in persistedDirs) {
+            if (!dir.uri.startsWith("content://", ignoreCase = true)) continue
+            val treeUri = runCatching { Uri.parse(dir.uri) }.getOrNull() ?: continue
+            if (!DocumentsContract.isTreeUri(treeUri)) continue
+            val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
+            val (targetDocId, parentDocId) = matchCandidateInsideSafTree(treeDocId, candidate) ?: continue
+
+            val targetDocUri = runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, targetDocId)
+            }.getOrNull() ?: continue
+
+            // 三因子核验：名称 + 体积 + 首 4 KiB 字节指纹一致
+            val (docName, docSize) = queryDisplayNameAndSize(context, targetDocUri)
+            if (!docName.equals(expectedName, ignoreCase = true) || docSize != expectedSize) continue
+            val docFingerprint = readFirstBytes(
+                openStream = { context.contentResolver.openInputStream(targetDocUri) },
+                maxBytes = FINGERPRINT_BYTES,
+            ) ?: continue
+            if (!docFingerprint.contentEquals(callerFingerprint)) continue
+
+            // 通过三因子核验！枚举同目录所有兄弟文档
+            val childrenUri = runCatching {
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            }.getOrNull() ?: continue
+            val entries = querySafChildren(context, treeUri, childrenUri)
+            if (entries.isNotEmpty()) {
+                return BridgedSiblingResult.SafTree(
+                    entries = entries,
+                    matchedVideoDocumentUri = targetDocUri.toString(),
+                )
+            }
+        }
+        return null
+    }
+
+    private fun tryBridgeViaDirectFile(
+        candidate: CandidateVolumePath,
+        packageName: String,
+        privatePrefixes: List<String>,
+        expectedName: String,
+        expectedSize: Long,
+        callerFingerprint: ByteArray,
+    ): BridgedSiblingResult.DirectFiles? {
+        val verifiedVideo = verifyDirectFileThreeFactor(
+            rawPath = candidate.absolutePath,
+            packageName = packageName,
+            privateDirPrefixes = privatePrefixes,
+            expectedName = expectedName,
+            expectedSize = expectedSize,
+            callerFingerprint = callerFingerprint,
+        ) ?: return null
+
+        val canonicalParent = verifiedVideo.parentFile?.let { runCatching { it.canonicalFile }.getOrNull() }
+            ?: return null
+        val children = canonicalParent.listFiles() ?: return null
+        val entries = children.asSequence()
+            .mapNotNull { cand ->
+                val safe = ExternalUriSecurityPolicy.validateSiblingFile(cand, canonicalParent, packageName, privatePrefixes)
+                    ?: return@mapNotNull null
+                if (!safe.canRead()) return@mapNotNull null
+                MediaEntry(
+                    name = cand.name,
+                    path = safe.path,
+                    isDirectory = false,
+                    size = safe.length(),
+                    lastModified = safe.lastModified(),
+                )
+            }
+            .toList()
+        return BridgedSiblingResult.DirectFiles(
+            entries = entries,
+            canonicalVideoPath = verifiedVideo.path,
+        )
+    }
+
+    private fun collectCandidateVolumePaths(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+    ): List<CandidateVolumePath> {
+        val primaryRoot = runCatching { Environment.getExternalStorageDirectory().absolutePath }
+            .getOrDefault("/storage/emulated/0")
+            .trimEnd('/')
+        val results = LinkedHashSet<CandidateVolumePath>()
+
+        // 1. MediaStore 标准列查询（RELATIVE_PATH + VOLUME_NAME 或 _DATA）
+        if (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true)) {
+            queryMediaStoreCandidate(context, uri, displayName, primaryRoot)?.let { results += it }
+        }
+
+        // 2. 通用 URI 路径段解析（含 AOSP externalstorage.documents 与任意 FileProvider）
+        results += extractCandidatesFromGenericUriPath(
+            authority = uri.authority,
+            rawUriPath = uri.path,
+            displayName = displayName,
+            primaryRoot = primaryRoot,
+        )
+        return results.toList()
+    }
+
+    private fun queryMediaStoreCandidate(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        primaryRoot: String,
+    ): CandidateVolumePath? = runCatching {
+        val cols = buildList {
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+                add(MediaStore.MediaColumns.VOLUME_NAME)
+            }
+            @Suppress("DEPRECATION")
+            add(MediaStore.MediaColumns.DATA)
+        }.toTypedArray()
+
+        context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val volIdx = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                val relDir = if (relIdx >= 0 && !cursor.isNull(relIdx)) cursor.getString(relIdx) else null
+                val volRaw = if (volIdx >= 0 && !cursor.isNull(volIdx)) cursor.getString(volIdx) else null
+                if (!relDir.isNullOrBlank()) {
+                    val cleanRel = "${relDir.trim('/')}/$displayName".trim('/')
+                    val volId = if (volRaw.isNullOrBlank() || volRaw.equals(MediaStore.VOLUME_EXTERNAL_PRIMARY, ignoreCase = true)) {
+                        "primary"
+                    } else {
+                        volRaw
+                    }
+                    val abs = if (volId == "primary") "$primaryRoot/$cleanRel" else "/storage/$volId/$cleanRel"
+                    buildSafeCandidate(volId, cleanRel, abs)?.let { return@use it }
+                }
+            }
+            @Suppress("DEPRECATION")
+            val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            val dataPath = if (dataIdx >= 0 && !cursor.isNull(dataIdx)) cursor.getString(dataIdx) else null
+            if (!dataPath.isNullOrBlank()) {
+                val normalized = dataPath.replace('\\', '/')
+                if (normalized.startsWith("$primaryRoot/")) {
+                    val rel = normalized.removePrefix("$primaryRoot/").trim('/')
+                    return@use buildSafeCandidate("primary", rel, normalized)
+                }
+                val extMatch = EXTERNAL_VOLUME_PATH_REGEX.find(normalized)
+                if (extMatch != null) {
+                    val volId = extMatch.groupValues[1]
+                    val rel = extMatch.groupValues[2].trim('/')
+                    return@use buildSafeCandidate(volId, rel, normalized)
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
+    private fun parseExternalStorageDocId(docId: String, primaryRoot: String): CandidateVolumePath? {
+        val colonIdx = docId.indexOf(':')
+        if (colonIdx <= 0 || colonIdx >= docId.lastIndex) return null
+        val volId = docId.substring(0, colonIdx).trim()
+        val rel = docId.substring(colonIdx + 1).trim('/')
+        if (volId.isEmpty() || rel.isEmpty()) return null
+        val abs = if (volId.equals("primary", ignoreCase = true)) {
+            "$primaryRoot/$rel"
+        } else {
+            "/storage/$volId/$rel"
+        }
+        return buildSafeCandidate(if (volId.equals("primary", ignoreCase = true)) "primary" else volId, rel, abs)
+    }
+
+    private fun buildSafeCandidate(volumeId: String, relativePath: String, absolutePath: String): CandidateVolumePath? {
+        val cleanRel = relativePath.trim('/')
+        if (cleanRel.isEmpty() || hasTraversalSegment(cleanRel)) return null
+        if ('\u0000' in absolutePath || hasTraversalSegment(absolutePath)) return null
+        return CandidateVolumePath(volumeId = volumeId, relativePath = cleanRel, absolutePath = absolutePath)
+    }
+
+    private fun hasTraversalSegment(path: String): Boolean {
+        val lower = path.lowercase()
+        if ("%2f" in lower || "%5c" in lower || "%00" in lower || '\\' in path) return true
+        return path.split('/').any { it == ".." }
+    }
+
+    private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+        var name = ""
+        var size = -1L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx).orEmpty().trim()
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        if (size <= 0L) {
+            size = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull() ?: -1L
+        }
+        if (name.isBlank()) {
+            name = uri.lastPathSegment?.let(::decodeUrlComponentPreservingPlus)?.substringAfterLast('/')?.substringAfterLast(':').orEmpty().trim()
+        }
+        return name to size
+    }
+
+    private fun querySafChildren(context: Context, treeUri: Uri, childrenUri: Uri): List<MediaEntry> {
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        val results = mutableListOf<MediaEntry>()
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val childId = cursor.getString(idIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    results += MediaEntry(name = name, path = childUri.toString(), isDirectory = false, size = size)
+                }
+            }
+        }
+        return results
+    }
+
+    internal fun readFirstBytes(openStream: () -> InputStream?, maxBytes: Int): ByteArray? = runCatching {
+        openStream()?.use { ins ->
+            val buf = ByteArray(maxBytes)
+            var offset = 0
+            while (offset < maxBytes) {
+                val n = ins.read(buf, offset, maxBytes - offset)
+                if (n <= 0) break
+                offset += n
+            }
+            if (offset <= 0) null else buf.copyOf(offset)
+        }
+    }.getOrNull()
+
+    private val EXTERNAL_VOLUME_PATH_REGEX = Regex("""/storage/([A-Za-z0-9_-]+)/(.+)""")
+}

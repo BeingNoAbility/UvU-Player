@@ -116,8 +116,52 @@ class ExternalPlaybackHostAndParserTest {
             "webdavs://nas.example/dav/ep01.mkv",
             ExternalPlaybackIntentParser.extractSharedUrlString("webdavs://nas.example/dav/ep01.mkv"),
         )
+        assertEquals(
+            "https://cdn.example.com/anime/[SubGroup]Show01.mkv",
+            ExternalPlaybackIntentParser.extractSharedUrlString("https://cdn.example.com/anime/[SubGroup]Show01.mkv"),
+        )
         assertNull(ExternalPlaybackIntentParser.extractSharedUrlString("Hello world without any link"))
         assertNull(ExternalPlaybackIntentParser.extractSharedUrlString("file:///data/user/0/pkg/databases/uvu.db"))
         assertNull(ExternalPlaybackIntentParser.extractSharedUrlString("content://pkg.fileprovider/diag_exports/a.zip"))
+    }
+
+    @Test
+    fun `resolveSubtitleDisplayNameAndExtension decouples dotted labels from real subtitle extensions`() {
+        assertEquals(
+            "Chs.Eng" to "ass",
+            ExternalPlaybackIntentParser.resolveSubtitleDisplayNameAndExtension(
+                explicitLabel = "Chs.Eng",
+                explicitFileName = "ep01.ass",
+                fallbackName = "stream_sub",
+                index = 0,
+            ),
+        )
+        assertEquals(
+            "Simplified Chinese" to "srt",
+            ExternalPlaybackIntentParser.resolveSubtitleDisplayNameAndExtension(
+                explicitLabel = "Simplified Chinese",
+                explicitFileName = null,
+                fallbackName = "movie.chs.srt",
+                index = 1,
+            ),
+        )
+        assertEquals(
+            "Chs.Eng" to null,
+            ExternalPlaybackIntentParser.resolveSubtitleDisplayNameAndExtension(
+                explicitLabel = "Chs.Eng",
+                explicitFileName = null,
+                fallbackName = "opaque_sub_id",
+                index = 2,
+            ),
+        )
+        assertEquals(
+            "subtitle_1.srt" to null,
+            ExternalPlaybackIntentParser.resolveSubtitleDisplayNameAndExtension(
+                explicitLabel = null,
+                explicitFileName = null,
+                fallbackName = "",
+                index = 0,
+            ),
+        )
     }
 }

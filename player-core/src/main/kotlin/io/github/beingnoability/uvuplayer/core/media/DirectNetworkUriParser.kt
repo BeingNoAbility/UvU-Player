@@ -131,6 +131,31 @@ object DirectNetworkUriParser {
         return host to null
     }
 
+    /**
+     * 校验并规范编码外部附属 HTTP(S) URI（`subs` / `audios` / `danmaku` / `video_list`）：
+     * - 兼容路径/query 中未编码的 `[` `]`、空格、Unicode；
+     * - 严拒控制字符、`\`、`%2f`/`%5c`/`%00`/`..` 与任何内嵌 `userInfo` 凭据。
+     */
+    fun sanitizeAuxiliaryHttpUrl(rawUrl: String): Pair<String, String>? {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val parsed = parse(trimmed) as? ParsedDirectNetworkUri.WebDavOrHttpAuth ?: return null
+        if (parsed.hasInlineCredentials) return null
+        return parsed.playbackUrl to parsed.fileName
+    }
+
+    /** 使用安全路径段编码构造规范 `smb://` URL（兼容含 `#`/`?`/空格/中文的文件名）。 */
+    fun buildSanitizedSmbUrl(host: String, port: Int, share: String, relativePath: String): String {
+        val hostPart = formatHostPort(host, port, defaultPort = 445)
+        val relSegs = relativePath.replace('\\', '/').trim('/').split('/').filter { it.isNotEmpty() }
+        val encodedPath = (listOf(share) + relSegs).joinToString("/") { encodePathSegmentSafe(it) }
+        return "smb://$hostPart/$encodedPath"
+    }
+
     private fun parseSmb(parts: SplitUrlParts): ParsedDirectNetworkUri.Smb? {
         val normalizedHost = normalizeHost(parts.host) ?: return null
         val port = parts.explicitPort ?: 445

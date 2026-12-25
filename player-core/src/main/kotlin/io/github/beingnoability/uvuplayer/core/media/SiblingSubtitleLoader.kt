@@ -29,6 +29,19 @@ class SiblingSubtitleLoader(
         provider.listSiblingSubtitles(context, mediaKey, contentUri, videoTitle, preference)
     }
 
+    /** 使用完整 [SiblingMediaContext] 列同目录自动字幕候选（透传 `fileNameHint`/`playUrl`/`headers`/`launchSessionToken`）。 */
+    suspend fun listCandidates(
+        media: SiblingMediaContext,
+        preference: String = "sc",
+        providerId: String? = null,
+    ): List<Candidate> = withContext(Dispatchers.IO) {
+        val effectiveName = media.fileNameHint.ifBlank { media.videoTitle }
+        val baseName = effectiveName.substringBeforeLast('.').trim()
+        if (baseName.isEmpty()) return@withContext emptyList()
+        val provider = resolveProvider(media.mediaKey, media.contentUri, providerId) ?: return@withContext emptyList()
+        provider.listSiblingSubtitles(context, media, preference)
+    }
+
     /** 下载到调用方拥有的会话临时文件；失败删除部分文件并返回 null。 */
     suspend fun download(candidate: Candidate, destination: File): File? = withContext(Dispatchers.IO) {
         var completed = false
@@ -54,6 +67,15 @@ class SiblingSubtitleLoader(
     ): List<Candidate> = withContext(Dispatchers.IO) {
         val provider = resolveProvider(mediaKey, contentUri, providerId) ?: return@withContext emptyList()
         provider.listAllSiblingSubtitles(context, mediaKey, contentUri)
+    }
+
+    /** 使用完整 [SiblingMediaContext] 列同目录全部字幕文件（供手动「从同目录选择字幕」弹窗）。 */
+    suspend fun listAllSubtitles(
+        media: SiblingMediaContext,
+        providerId: String? = null,
+    ): List<Candidate> = withContext(Dispatchers.IO) {
+        val provider = resolveProvider(media.mediaKey, media.contentUri, providerId) ?: return@withContext emptyList()
+        provider.listAllSiblingSubtitles(context, media)
     }
 
     private fun resolveProvider(

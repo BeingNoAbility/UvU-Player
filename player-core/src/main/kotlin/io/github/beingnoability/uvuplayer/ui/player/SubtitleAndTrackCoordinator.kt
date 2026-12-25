@@ -10,8 +10,12 @@ import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.ExternalInitialSubtitle
 import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
 import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
+import io.github.beingnoability.uvuplayer.core.media.SiblingFileNameResolver
+import io.github.beingnoability.uvuplayer.core.media.SiblingMediaContext
+import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleCandidate
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleMatcher
+import io.github.beingnoability.uvuplayer.core.media.SubtitleFormatSniffer
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
@@ -73,23 +77,65 @@ internal fun pickPreferredSubtitleTrack(
     val matched = subtitles.filter { it.matchesTrackPattern(pattern) }
     if (matched.isEmpty()) return null
     val nonForced = matched.filterNot(::isForcedSubtitleTrack).ifEmpty { matched }
+    // 同语言级别内优先文本轨于图形轨（补齐「内封首选文本 > 内封首选图形」）
+    fun pickBestInBucket(bucket: List<TrackInfo>): TrackInfo? =
+        bucket.firstOrNull { !isGraphicsSubtitleTrack(it) } ?: bucket.firstOrNull()
     if (preferSimplifiedChinese) {
-        nonForced.firstOrNull(::isExplicitSimplifiedTrack)?.let { return it }
-        nonForced.firstOrNull { !isExplicitTraditionalTrack(it) }?.let { return it }
+        pickBestInBucket(nonForced.filter(::isExplicitSimplifiedTrack))?.let { return it }
+        pickBestInBucket(nonForced.filter { !isExplicitTraditionalTrack(it) })?.let { return it }
     }
-    return nonForced.first()
+    return pickBestInBucket(nonForced) ?: nonForced.first()
 }
 
+private val GRAPHICS_SUBTITLE_CODEC_REGEX = Regex(
+    """(pgs|hdmv_pgs_subtitle|vobsub|dvd_subtitle|dvb[_-]?sub|xsub|bitmap|image)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isGraphicsSubtitleTrack(track: TrackInfo): Boolean =
+    track.codec?.let { GRAPHICS_SUBTITLE_CODEC_REGEX.containsMatchIn(it) } == true
+
+internal fun isGraphicsSubtitleFileName(name: String): Boolean {
+    val ext = SubtitleFormatSniffer.extractKnownSubtitleExtension(name)
+        ?: name.substringAfterLast('.', "").lowercase()
+    return ext == "sup" || ext == "idx" || ext == "sub"
+}
+
+/**
+ * 统一 4 级外挂/内封字幕自动加载资格判定：
+ * `同目录文本外挂 (.ass/.ssa/.srt/.vtt)` > `内封首选文本` > `同目录图形外挂 (.sup/.idx)` > `内封首选图形 (PGS/VobSub)`。
+ * 开启「自动加载同目录外挂字幕」后始终允许异步探测（零首帧阻塞），具体是否覆盖内封由 [selectAutoLoadSiblingCandidate] 裁决。
+ */
 internal fun shouldAutoLoadSiblingSubtitle(
     embeddedSubtitles: List<TrackInfo>,
     settings: PlayerSessionSettings,
-): Boolean {
-    if (!settings.subtitle.autoLoadSiblingSubtitle) return false
+): Boolean = settings.subtitle.autoLoadSiblingSubtitle
+
+/**
+ * 按统一 4 级优先级从已排序的同目录候选中挑选最合适的自动挂载项：
+ * - 已有命中首选正则的非 forced 内封**文本**轨时，绝不用同目录图形外挂（`.sup`/`.idx`）降级覆盖，仅放行同目录文本外挂；
+ * - 若内封仅有图形轨（如蓝光 PGS 中字）或非首选语言轨，同目录文本与图形外挂均可挂载（文本已天然排在图形之前）。
+ */
+internal fun selectAutoLoadSiblingCandidate(
+    candidates: List<SiblingSubtitleCandidate>,
+    embeddedSubtitles: List<TrackInfo>,
+    settings: PlayerSessionSettings,
+): SiblingSubtitleCandidate? {
+    if (!settings.subtitle.autoLoadSiblingSubtitle || candidates.isEmpty()) return null
+    val embeddedOnly = embeddedSubtitles.filterNot { it.external }
     val pattern = settings.subtitle.defaultTrackPattern.trim()
-    if (pattern.isEmpty()) return embeddedSubtitles.isEmpty()
-    // 已有命中首选正则的非 forced 内封字幕时不再重复挂载同目录外挂字幕；
-    // 若内封仅有英文字幕等非首选语言，仍自动扫描并挂载同目录中文 .ass/.srt/.sup。
-    return embeddedSubtitles.none { it.matchesTrackPattern(pattern) && !isForcedSubtitleTrack(it) }
+    val hasPreferredEmbeddedText = if (pattern.isEmpty()) {
+        embeddedOnly.any { !isForcedSubtitleTrack(it) && !isGraphicsSubtitleTrack(it) }
+    } else {
+        embeddedOnly.any {
+            it.matchesTrackPattern(pattern) && !isForcedSubtitleTrack(it) && !isGraphicsSubtitleTrack(it)
+        }
+    }
+    return if (hasPreferredEmbeddedText) {
+        candidates.firstOrNull { !isGraphicsSubtitleFileName(it.displayName) }
+    } else {
+        candidates.firstOrNull()
+    }
 }
 
 internal val SECONDARY_TEXT_SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa")
@@ -145,12 +191,27 @@ internal class SubtitleAndTrackCoordinator(
     private var autoAudioAppliedEpisodeGen: Long = -1L
     private var autoSubtitleAppliedEpisodeGen: Long = -1L
     private val episodeTempGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var activeExternalTextSub: Triple<Long, String, File>? = null
 
     private fun subTempPrefix(kind: String): String = "sub_g${episodeTempGeneration.get()}_$kind"
 
     fun resetEpisodeTrackSelectionLatch() {
         autoAudioAppliedEpisodeGen = -1L
         autoSubtitleAppliedEpisodeGen = -1L
+        activeExternalTextSub = null
+    }
+
+    /** 记录当前集最近挂载的本地文本字幕临时文件，供翻译/查词等扩展通过 `readActiveOrSiblingTextSubtitle` 优先读取。 */
+    fun recordActiveExternalTextSubtitle(episodeGeneration: Long, displayName: String, localPath: String?) {
+        if (episodeGeneration <= 0L || localPath.isNullOrBlank()) return
+        val file = File(localPath)
+        val ext = SubtitleFormatSniffer.extractKnownSubtitleExtension(localPath)
+            ?: SubtitleFormatSniffer.extractKnownSubtitleExtension(displayName)
+            ?: return
+        if (ext in SUPPORTED_GENERATED_SUBTITLE_FORMATS && file.isFile) {
+            activeExternalTextSub = Triple(episodeGeneration, displayName, file)
+        }
     }
 
     fun markSubtitleAutoSelectionDone(episodeGeneration: Long) {
@@ -237,40 +298,82 @@ internal class SubtitleAndTrackCoordinator(
     }
 
     /**
-     * 挂载外部调用方随 Intent 传入的外挂字幕（MX `subs`/`subs.enable`、VLC `subtitles_location` 等）：
-     * - 文本字幕按同源规则下载/暂存至会话临时文件；`.sup` 大体积图形字幕走随机读流避免 32 位设备 OOM；
-     * - 非默认选中项先挂、目标默认选中项（`subs.enable` 或首条）最后挂，确保全部外挂字幕可见且目标字幕立即生效。
+     * 挂载外部调用方随 Intent 传入的外挂字幕（MX `subs`/`subs.enable`、VLC `subtitles_location`、`ClipData` 等）：
+     * - 文本字幕按同源规则下载/暂存并走 `SubtitleFormatSniffer` 魔数校验后缀；`.sup` 大体积图形字幕走随机读流；
+     * - 非默认选中项以 `selectImmediately = false, silent = true` 静默挂入轨道表（Media3 不抢 `subSwitchSeq`，MPV `auto` 串行不乱序），
+     *   仅目标主字幕（`subs.enable` 或首条）以 `selectImmediately = true, silent = false` 激活并提示一次。
      */
     suspend fun mountCallerExternalSubtitles(
         prepared: PreparedEpisodeInfo,
         episodeGeneration: Long,
         isRequestActive: () -> Boolean,
         engine: PlaybackEngine,
+        isUserPickedSubtitle: () -> Boolean = { false },
     ): Boolean {
         val session = ExternalLaunchSessionRegistry.get(prepared.launchSessionToken) ?: return false
         if (session.externalSubtitles.isEmpty()) return false
         if (!session.matchesMainItem(prepared.playUrl, prepared.contentUri)) return false
 
         val primaryIndex = session.externalSubtitles.indexOfFirst { it.enabled }.takeIf { it >= 0 } ?: 0
-        val ordered = buildList(session.externalSubtitles.size) {
-            session.externalSubtitles.forEachIndexed { idx, sub ->
-                if (idx != primaryIndex) add(sub)
+        val resolved = ArrayList<Pair<Boolean, ExternalSubtitleSource>>(session.externalSubtitles.size)
+        session.externalSubtitles.forEachIndexed { idx, sub ->
+            if (!isRequestActive()) return false
+            val source = resolveCallerExternalSubtitleSource(sub, session, prepared.allowInsecureTls) ?: return@forEachIndexed
+            resolved += (idx == primaryIndex) to source
+        }
+        if (resolved.isEmpty() || !isRequestActive()) return false
+
+        // 若目标主字幕未能成功打开，自动顺延最后一条可用字幕作为主选
+        val effectivePrimaryPos = resolved.indexOfFirst { it.first }.takeIf { it >= 0 } ?: 0
+        val ordered = buildList(resolved.size) {
+            resolved.forEachIndexed { idx, (_, src) ->
+                if (idx != effectivePrimaryPos) add(false to src)
             }
-            add(session.externalSubtitles[primaryIndex])
+            add(true to resolved[effectivePrimaryPos].second)
         }
 
-        var mountedAny = false
-        for (sub in ordered) {
-            if (!isRequestActive()) return mountedAny
-            val source = resolveCallerExternalSubtitleSource(sub, session, prepared.allowInsecureTls) ?: continue
-            if (!isRequestActive()) return mountedAny
-            engine.addExternalSubtitle(source)
-            mountedAny = true
+        // 若慢速远程字幕下载期间用户已手动切轨，降级为仅静默入轨，绝不劫持用户已选字幕
+        val allowAutoSelect = !isUserPickedSubtitle()
+        for ((isPrimary, source) in ordered) {
+            if (!isRequestActive()) return true
+            val shouldSelect = isPrimary && allowAutoSelect && !isUserPickedSubtitle()
+            engine.addExternalSubtitle(
+                source = source,
+                selectImmediately = shouldSelect,
+                silent = !shouldSelect,
+            )
+            if (shouldSelect) {
+                recordActiveExternalTextSubtitle(episodeGeneration, source.displayName, source.localPath)
+            }
         }
-        if (mountedAny) {
+        if (allowAutoSelect) {
             markSubtitleAutoSelectionDone(episodeGeneration)
         }
-        return mountedAny
+        return true
+    }
+
+    private fun finalizeStagedSubtitleFile(rawFile: File, declaredExt: String?): File? {
+        val head = runCatching {
+            rawFile.inputStream().use { ins ->
+                val buf = ByteArray(1024)
+                val n = ins.read(buf)
+                if (n <= 0) ByteArray(0) else buf.copyOf(n)
+            }
+        }.getOrNull() ?: return null
+        if (head.isEmpty()) {
+            runCatching { rawFile.delete() }
+            return null
+        }
+        val sniffedExt = SubtitleFormatSniffer.sniffSubtitleExtension(head, declaredExt)
+        if (sniffedExt == null) {
+            // HTML / JSON 软 404 错误页直接拒收
+            runCatching { rawFile.delete() }
+            return null
+        }
+        val currentExt = rawFile.extension.lowercase()
+        if (currentExt == sniffedExt) return rawFile
+        val renamed = File(rawFile.parentFile, "${rawFile.nameWithoutExtension}.$sniffedExt")
+        return if (rawFile.renameTo(renamed)) renamed else rawFile
     }
 
     private suspend fun resolveCallerExternalSubtitleSource(
@@ -278,8 +381,10 @@ internal class SubtitleAndTrackCoordinator(
         session: io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSession,
         mainAllowInsecureTls: Boolean,
     ): ExternalSubtitleSource? = withContext(Dispatchers.IO) {
-        val ext = sub.displayName.substringAfterLast('.', "").lowercase()
-        val isGraphics = ext == "sup" || ext == "idx"
+        val declaredExt = SubtitleFormatSniffer.normalizeSafeExtension(sub.formatExtension, requireKnownSubtitle = true)
+            ?: SubtitleFormatSniffer.extractKnownSubtitleExtension(sub.displayName)
+            ?: SubtitleFormatSniffer.extractKnownSubtitleExtension(sub.uriOrPath.substringBefore('?').substringBefore('#'))
+        val isGraphics = declaredExt == "sup" || declaredExt == "idx"
         if (sub.isRemoteHttp) {
             val sameOrigin = ExternalUriSecurityPolicy.sameOriginSchemeHostPort(session.mainOriginUrl, sub.uriOrPath)
             val safeHeaders = if (sameOrigin) session.headersForUrl(sub.uriOrPath) else emptyMap()
@@ -295,9 +400,10 @@ internal class SubtitleAndTrackCoordinator(
                 return@withContext ExternalSubtitleSource(
                     displayName = sub.displayName,
                     byteSourceFactory = { HttpRangeByteSource(url = sub.uriOrPath, headers = safeHeaders, client = client) },
+                    formatExtension = declaredExt,
                 )
             }
-            val lease = tempFileSession.newFile(subTempPrefix("ext_http"), ext.ifEmpty { "srt" })
+            val lease = tempFileSession.newFile(subTempPrefix("ext_http"), declaredExt ?: "srt")
             return@withContext try {
                 val client = PlaybackOkHttpFactory.createPlaybackClient(
                     initialUrl = sub.uriOrPath,
@@ -311,7 +417,7 @@ internal class SubtitleAndTrackCoordinator(
                     .build()
                 val reqBuilder = okhttp3.Request.Builder().url(sub.uriOrPath)
                 for ((k, v) in safeHeaders) reqBuilder.header(k, v)
-                val maxBytes = maxExternalSubtitleBytesFor(sub.displayName)
+                val maxBytes = maxExternalSubtitleBytesFor(declaredExt?.let { "s.$it" } ?: sub.displayName)
                 val call = client.newCall(reqBuilder.build())
                 val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                     if (cause != null) call.cancel()
@@ -330,7 +436,8 @@ internal class SubtitleAndTrackCoordinator(
                     cancelHandle?.dispose()
                 }
                 if (downloaded) {
-                    ExternalSubtitleSource(displayName = sub.displayName, localPath = lease.file.absolutePath)
+                    val finalized = finalizeStagedSubtitleFile(lease.file, declaredExt) ?: return@withContext null
+                    ExternalSubtitleSource(displayName = sub.displayName, localPath = finalized.absolutePath)
                 } else {
                     runCatching { lease.file.delete() }
                     null
@@ -356,18 +463,20 @@ internal class SubtitleAndTrackCoordinator(
                         }
                         SafParcelFdByteSource(pfd, pfd.statSize)
                     },
+                    formatExtension = declaredExt,
                 )
             }
-            val lease = tempFileSession.newFile(subTempPrefix("ext_saf"), ext.ifEmpty { "srt" })
+            val lease = tempFileSession.newFile(subTempPrefix("ext_saf"), declaredExt ?: "srt")
             return@withContext try {
-                val maxBytes = maxExternalSubtitleBytesFor(sub.displayName)
+                val maxBytes = maxExternalSubtitleBytesFor(declaredExt?.let { "s.$it" } ?: sub.displayName)
                 val ok = runSuspendCatching {
                     appContext.contentResolver.openInputStream(parsedUri)?.use { input ->
                         lease.file.outputStream().use { out -> input.copyExternalSubtitleTo(out, maxBytes) }
                     } != null && lease.file.length() > 0L
                 }.getOrDefault(false)
                 if (ok) {
-                    ExternalSubtitleSource(displayName = sub.displayName, localPath = lease.file.absolutePath)
+                    val finalized = finalizeStagedSubtitleFile(lease.file, declaredExt) ?: return@withContext null
+                    ExternalSubtitleSource(displayName = sub.displayName, localPath = finalized.absolutePath)
                 } else {
                     runCatching { lease.file.delete() }
                     null
@@ -379,7 +488,32 @@ internal class SubtitleAndTrackCoordinator(
         val safeFile = ExternalUriSecurityPolicy.validateLocalFilePath(appContext, sub.uriOrPath)
             ?.takeIf { it.canRead() }
             ?: return@withContext null
-        ExternalSubtitleSource(displayName = sub.displayName, localPath = safeFile.path)
+        ExternalSubtitleSource(
+            displayName = sub.displayName,
+            localPath = safeFile.path,
+            formatExtension = declaredExt,
+        )
+    }
+
+    fun buildSiblingMediaContext(prepared: PreparedEpisodeInfo): SiblingMediaContext {
+        val fileNameHint = SiblingFileNameResolver.resolveSiblingFileName(
+            playUrl = prepared.playUrl.ifBlank { prepared.recordUrl },
+            contentUri = prepared.contentUri,
+            fallbackTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
+            contentResolver = appContext.contentResolver,
+        )
+        return SiblingMediaContext(
+            mediaKey = prepared.mediaKey,
+            contentUri = prepared.contentUri,
+            playUrl = prepared.playUrl,
+            recordUrl = prepared.recordUrl,
+            videoTitle = prepared.playTitle.ifBlank { prepared.recordTitle },
+            fileNameHint = fileNameHint,
+            headers = prepared.headers,
+            allowInsecureTls = prepared.allowInsecureTls,
+            launchSessionToken = prepared.launchSessionToken,
+            fileSizeBytes = prepared.fileSizeBytes,
+        )
     }
 
     suspend fun autoLoadSiblingSubtitleIfNeeded(
@@ -388,33 +522,39 @@ internal class SubtitleAndTrackCoordinator(
         settings: PlayerSessionSettings,
         isRequestActive: () -> Boolean,
         engine: PlaybackEngine,
+        isUserPickedSubtitle: () -> Boolean = { false },
     ) {
-        if (!settings.subtitle.autoLoadSiblingSubtitle) return
+        if (!settings.subtitle.autoLoadSiblingSubtitle || isUserPickedSubtitle()) return
         awaitMediaMetadataReady(
             stateFlow = engine.state,
             mediaInfoFlow = engine.mediaInfo,
             totalTimeoutMs = SIBLING_SUB_METADATA_WAIT_TIMEOUT_MS,
         )
-        if (!isRequestActive() || engine.state.value.status == PlaybackStatus.ERROR) return
+        if (!isRequestActive() || isUserPickedSubtitle() || engine.state.value.status == PlaybackStatus.ERROR) return
         delay(150)
-        if (!isRequestActive() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
+        if (!isRequestActive() || isUserPickedSubtitle() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
+        val siblingCtx = buildSiblingMediaContext(prepared)
         val candidates = withContext(Dispatchers.IO) {
             runSuspendCatching {
                 siblingSubtitleLoader.listCandidates(
-                    mediaKey = prepared.mediaKey,
-                    contentUri = prepared.contentUri,
-                    videoTitle = prepared.playTitle,
+                    media = siblingCtx,
                     preference = settings.subtitle.languagePreference,
                     providerId = prepared.providerId,
                 )
             }.getOrDefault(emptyList())
         }
-        if (!isRequestActive() || !shouldAutoLoadSiblingSubtitle(engine.tracks.value.subtitle, settings)) return
-        val first = candidates.firstOrNull() ?: return
-        val source = buildExternalSubtitleSource(first) ?: return
-        if (!isRequestActive()) return
+        if (!isRequestActive() || isUserPickedSubtitle()) return
+        val picked = selectAutoLoadSiblingCandidate(
+            candidates = candidates,
+            embeddedSubtitles = engine.tracks.value.subtitle,
+            settings = settings,
+        ) ?: return
+        val source = buildExternalSubtitleSource(picked) ?: return
+        // 二次检查用户手动切轨标志，杜绝异步 HTTP 探测返回后劫持用户刚选定的字幕
+        if (!isRequestActive() || isUserPickedSubtitle()) return
         markSubtitleAutoSelectionDone(episodeGeneration)
         engine.addExternalSubtitle(source)
+        recordActiveExternalTextSubtitle(episodeGeneration, source.displayName, source.localPath)
     }
 
     /**
@@ -440,10 +580,10 @@ internal class SubtitleAndTrackCoordinator(
 
     suspend fun listAllSiblingSubtitles(prepared: PreparedEpisodeInfo): List<SiblingSubtitleLoader.Candidate> =
         withContext(Dispatchers.IO) {
+            val siblingCtx = buildSiblingMediaContext(prepared)
             runSuspendCatching {
                 siblingSubtitleLoader.listAllSubtitles(
-                    mediaKey = prepared.mediaKey,
-                    contentUri = prepared.contentUri,
+                    media = siblingCtx,
                     providerId = prepared.providerId,
                 )
             }.getOrDefault(emptyList())
@@ -463,13 +603,32 @@ internal class SubtitleAndTrackCoordinator(
         prepared: PreparedEpisodeInfo,
         preference: String,
         maxBytes: Long,
+        episodeGeneration: Long? = null,
     ): ExtensionSubtitleText? = withContext(Dispatchers.IO) {
         val boundedMax = maxBytes.coerceIn(1_024L, 8L * 1024L * 1024L)
+        // 优先读取当前会话已挂载的外部/手动导入本地文本字幕，让扩展对外部 `subs[]` 与手动导入字幕立即可见
+        activeExternalTextSub?.let { (gen, name, file) ->
+            if ((episodeGeneration == null || gen == episodeGeneration) && file.isFile && file.length() in 1L..boundedMax) {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty() && bytes.size.toLong() <= boundedMax) {
+                    val ext = SubtitleFormatSniffer.extractKnownSubtitleExtension(file.name)
+                        ?: SubtitleFormatSniffer.extractKnownSubtitleExtension(name)
+                        ?: "srt"
+                    if (ext in SUPPORTED_GENERATED_SUBTITLE_FORMATS) {
+                        val decoded = SrtToAssConverter.decodeTextBytes(bytes, name)
+                        return@withContext ExtensionSubtitleText(
+                            displayName = name,
+                            format = ext,
+                            content = decoded,
+                        )
+                    }
+                }
+            }
+        }
+        val siblingCtx = buildSiblingMediaContext(prepared)
         val prioritized = runSuspendCatching {
             siblingSubtitleLoader.listCandidates(
-                mediaKey = prepared.mediaKey,
-                contentUri = prepared.contentUri,
-                videoTitle = prepared.playTitle,
+                media = siblingCtx,
                 preference = preference,
                 providerId = prepared.providerId,
             )

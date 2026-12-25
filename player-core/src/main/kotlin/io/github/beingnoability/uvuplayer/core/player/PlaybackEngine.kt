@@ -81,6 +81,8 @@ data class ExternalSubtitleSource(
     val companionLocalPath: String? = null, // VobSub .sub 伴随路径（当 localPath 为 .idx 时）
     val byteSourceFactory: (() -> MediaByteSource)? = null,
     val companionByteSourceFactory: (() -> MediaByteSource)? = null,
+    /** 解耦的规范化字幕扩展名（`ass`/`ssa`/`srt`/`vtt`/`sup`/`idx`/`sub`），确保零落盘流源不受 `displayName` 点号影响。 */
+    val formatExtension: String? = null,
 )
 
 /** 播前外挂音轨描述（支持本地路径、SAF `content://` 与受控 HTTP(S) 远程音轨）。 */
@@ -168,7 +170,11 @@ interface PlaybackEngine : AutoCloseable {
     fun setAudioTrack(id: Int)
     fun setSubtitleTrack(id: Int)
     fun setVideoTrack(id: Int)
-    fun addExternalSubtitle(source: ExternalSubtitleSource)
+    fun addExternalSubtitle(
+        source: ExternalSubtitleSource,
+        selectImmediately: Boolean = true,
+        silent: Boolean = false,
+    )
     fun setSecondarySubtitle(source: ExternalSubtitleSource?) {}
     fun applySubtitleStyle(style: SubtitleStyleConfig)
     fun setSubtitleDelayMs(delayMs: Long)
