@@ -221,30 +221,28 @@ jobs:
             export SIGNING_NOTE_EN="Pre-release APK signed with CI preview key; export an encrypted backup before switching to a formally signed release."
           fi
 
+          # Release Notes 规范：每条仅用一句话写清面向使用者解决的实用问题（人话，不堆砌类名/协议参数等技术细节），技术细节通过 commit 链接直达。
           cat > dist/RELEASE_NOTES.md <<'EOF'
           ## UvU-Player __RELEASE_TAG__
 
-          ### 中文亮点（Highlights）
-          - **外部播放器互操作全量打通（P0 + P1）**：新增独立外部拉起宿主 `ExternalPlayerActivity`（直顶调用方任务栈、返回一步直回调用方、零首页冷启、原生保活 `content://` 临时授权、默认无痕不污染继续观看历史）；完整兼容 MX Player / VLC `Intent` 协议（`title`、`position`、`from_start`、`subs`/`subs.name`/`subtitles_location`、`audios`/`audios.name`、`headers`、`video_list`、`return_result` 进度回传与 `ACTION_SEND` 视频/链接分享）。
-          - **HLS / DASH 流媒体与双内核外挂音轨/弹幕**：集成 Media3 HLS（`.m3u8`）与 DASH（`.mpd`）解析源；双内核（Media3 `MergingMediaSource` 与 MPV `audio-add`）支持起播前加载外挂音轨并自动切轨；支持调用方直传本地/远端 XML 与标准 JSON 弹幕（有界流式解析、严格防 Header 越域泄漏）。
-          - **SMB / WebDAV 直链直播与安全防线**：支持 `smb://`、`webdav://`、`webdavs://`、`dav://`、`davs://` 外部直链直播；命中已保存连接时弹出防点击劫持显式确认弹窗（`filterTouchesWhenObscured` + 500ms 延迟激活 + TV 默认聚焦取消）；内置 URI 防私有目录逃逸策略、防 Header 注入白名单与敏感凭据全链路脱敏。
-          - **Bangumi / 弹幕网络韧性加固**：新增 Bangumi `next.bgm.tv/p1` 透明回落（覆盖剧集索引、作品搜索与条目查询，兼容无 `ep` 字段剧集映射），当 `api.bgm.tv` v0 后端挂起或退化时自动毫秒级切换并记录冷却；用户手动点「刷新/重试」、手动搜索、重新匹配或变更线路/扩展代理时立即重置 Bangumi 与弹弹 play 瞬时熔断状态；为弹弹 play 补齐内置代理异常时可选官方直连回落，并完善评论区中文错误提示。
-          - **分渠道包名独立与内核稳定性修复**：GitHub Releases 切换为独立包名 `io.github.beingnoability.uvuplayer.github`（与 Google Play 纯净版 `io.github.beingnoability.uvuplayer` 物理共存，支持 `.uvubak` 备份互通）；同步修复目录封面引擎与本地回环桥接关闭竞态。
+          ### 更新内容
+          - 从文件管理器、网盘或第三方 App 调起 UvU 播放视频时可直接开播、自动带上外挂字幕/音轨/弹幕，按返回一步回到原应用，且支持直接播放 `m3u8` / `mpd` 流媒体和 SMB / WebDAV 链接（[`1d5563b`](https://github.com/BeingNoAbility/UvU-Player/commit/1d5563b)）。
+          - 修复部分网络环境下评论一直加载不出来或手动点重试没反应的问题，同时增强弹幕线路异常时的自动切换能力（[`c966398`](https://github.com/BeingNoAbility/UvU-Player/commit/c966398)）。
+          - 修复快速切换目录或退出播放时偶发的异常卡顿与关闭冲突（[`786626a`](https://github.com/BeingNoAbility/UvU-Player/commit/786626a)、[`3bd2ff8`](https://github.com/BeingNoAbility/UvU-Player/commit/3bd2ff8)）。
+          - GitHub 版改为独立包名 `io.github.beingnoability.uvuplayer.github`，可与 Google Play 纯净版同机共存互不冲突（[`29e8b66`](https://github.com/BeingNoAbility/UvU-Player/commit/29e8b66)）。
 
-          ### English Highlights
-          - **Full External Player Interoperability (P0 + P1)**: Dedicated exported `ExternalPlayerActivity` running cleanly on the caller's task stack (single-step Back return, zero home cold-start, native `content://` grant persistence, history-isolated by default); full MX Player / VLC Intent compatibility (`title`, `position`, `from_start`, `subs`/`subs.name`/`subtitles_location`, `audios`/`audios.name`, `headers`, `video_list`, `return_result` telemetry, and `ACTION_SEND` video/URL sharing).
-          - **HLS / DASH Streaming & Dual-Engine External Audio/Danmaku**: Added Media3 HLS (`.m3u8`) and DASH (`.mpd`) support; dual-engine pre-play external audio tracks (Media3 `MergingMediaSource` & MPV `audio-add` with automatic selection); caller-attached local/remote XML & JSON danmaku loading with bounded streaming and strict header isolation.
-          - **Direct SMB / WebDAV Launch & Security Hardening**: Direct `smb://`, `webdav(s)://`, and `dav(s)://` external playback with tapjacking-hardened saved-source confirmation (`filterTouchesWhenObscured`, 500ms arming delay, TV default Cancel focus), internal private-file/FileProvider rejection, HTTP header sanitization, and credential redaction.
-          - **Bangumi & Danmaku Network Resilience**: Added transparent `next.bgm.tv/p1` failover for Bangumi episodes, search, and subject lookups (with full `sort`/relative episode mapping when `ep` is omitted) to survive `api.bgm.tv` v0 backend stalls; manual Refresh/Retry, manual search, rematch, and preset/proxy changes immediately clear transient circuit cooldowns across both Bangumi and Dandanplay; added optional official failover for Dandanplay when credentials are configured and localized comment error states.
-          - **Channel-Isolated Package IDs & Lifecycle Fixes**: GitHub Releases now use the dedicated package ID `io.github.beingnoability.uvuplayer.github` (coexisting cleanly with Google Play Pure Edition `io.github.beingnoability.uvuplayer`, with `.uvubak` backup portability); fixed close-race edge cases in `FolderCoverEngine` and `LoopbackRangeBridge`.
+          ### What's New
+          - Better integration when opened from file managers or other apps: direct playback with external subtitles/audio/danmaku, one-tap Back to return to the caller, plus HLS/DASH streams and direct SMB/WebDAV links ([`1d5563b`](https://github.com/BeingNoAbility/UvU-Player/commit/1d5563b)).
+          - Fixed comments getting stuck loading or ignoring manual retries on flaky networks, and improved danmaku source fallback ([`c966398`](https://github.com/BeingNoAbility/UvU-Player/commit/c966398)).
+          - Fixed rare close/teardown glitches when browsing folders quickly or exiting playback ([`786626a`](https://github.com/BeingNoAbility/UvU-Player/commit/786626a), [`3bd2ff8`](https://github.com/BeingNoAbility/UvU-Player/commit/3bd2ff8)).
+          - GitHub Releases now use a separate package ID (`io.github.beingnoability.uvuplayer.github`) so they can be installed side by side with the Google Play edition ([`29e8b66`](https://github.com/BeingNoAbility/UvU-Player/commit/29e8b66)).
 
-          ### 下载选择指南 / Download Guide
-          - **Android Phone / Modern 64-bit Android TV**: `UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk` (with Danmaku & Comments) or `pure-arm64-v8a.apk` (pure player).
-          - **32-bit Android TV / TV Box**: `UvU-Player-__RELEASE_TAG__-full-armeabi-v7a.apk` or `pure-armeabi-v7a.apk`.
-          - **包名说明 / Package ID**: GitHub Releases 使用独立包名 `io.github.beingnoability.uvuplayer.github`，可与 Google Play 纯净版（`io.github.beingnoability.uvuplayer`）同机共存；若从旧包名（`io.github.beingnoability.uvuplayer`）GitHub 版本升级，可先在旧版导出 `.uvubak` 加密备份再于新版导入恢复 / Export a `.uvubak` backup before migrating from older `io.github.beingnoability.uvuplayer` GitHub builds.
+          ### 下载说明 / Download
+          - **手机 / 64 位电视（大多数设备）**：`UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk`（含弹幕与评论）或 `pure-arm64-v8a.apk`（纯净版）
+          - **32 位老旧电视 / 盒子**：`UvU-Player-__RELEASE_TAG__-full-armeabi-v7a.apk` 或 `pure-armeabi-v7a.apk`
+          - **从旧包名升级**：若此前安装的是旧包名（`io.github.beingnoability.uvuplayer`）GitHub 版本，可先在旧版导出 `.uvubak` 备份，再安装新版导入恢复 / Export a `.uvubak` backup before migrating from older GitHub builds.
 
-          > **签名说明 / Signing**: __SIGNING_NOTE_ZH__ / __SIGNING_NOTE_EN__
-          > Checksums are published in `SHA256SUMS.txt`.
+          > **签名 / Signing**：__SIGNING_NOTE_ZH__ / __SIGNING_NOTE_EN__ Checksums are in `SHA256SUMS.txt`.
           EOF
           python3 - <<'PY'
           import os
