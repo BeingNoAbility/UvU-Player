@@ -152,6 +152,10 @@ jobs:
           grep -q "io.github.beingnoability.uvuplayer.source.bangumi.BangumiCommentSourceFactory" "$FULL_SEEDS"
           ! grep -q "DanmakuPlayerExtension" "$PURE_SEEDS"
           ! grep -q "CommentPlayerExtension" "$PURE_SEEDS"
+          FULL_MERGED="androidApp/build/intermediates/merged_manifest/fullRelease/processFullReleaseMainManifest/AndroidManifest.xml"
+          PURE_MERGED="androidApp/build/intermediates/merged_manifest/pureRelease/processPureReleaseMainManifest/AndroidManifest.xml"
+          test -f "$FULL_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$FULL_MERGED"
+          test -f "$PURE_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$PURE_MERGED"
 
           rm -rf dist/release-android
           mkdir -p dist/release-android
@@ -235,6 +239,7 @@ jobs:
           ### 下载选择指南 / Download Guide
           - **Android Phone / Modern 64-bit Android TV**: `UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk` (with Danmaku & Comments) or `pure-arm64-v8a.apk` (pure player).
           - **32-bit Android TV / TV Box**: `UvU-Player-__RELEASE_TAG__-full-armeabi-v7a.apk` or `pure-armeabi-v7a.apk`.
+          - **包名说明 / Package ID**: GitHub Releases 使用独立包名 `io.github.beingnoability.uvuplayer.github`，可与 Google Play 纯净版（`io.github.beingnoability.uvuplayer`）同机共存；若从 `v1.2.0` 及更早 GitHub 版本升级，可先在旧版导出 `.uvubak` 加密备份再于新版导入恢复。
 
           > **签名说明 / Signing**: __SIGNING_NOTE_ZH__ / __SIGNING_NOTE_EN__
           > Checksums are published in `SHA256SUMS.txt`.

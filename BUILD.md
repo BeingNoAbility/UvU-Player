@@ -142,10 +142,13 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
 
 ## 5. 构建 `full` / `pure` / `play` 变体与 Release 签名
 
-`:androidApp` 在 `distribution` 维度定义三个 flavor；默认 APK 分包模式按 `arm64-v8a`、`armeabi-v7a` 双 ABI 输出（`versionCode` 自动按 ABI 偏移：`armeabi-v7a` 为 `base * 10 + 1`，`arm64-v8a` 为 `base * 10 + 2`）：
-- **`full`**（默认）：通过 `ServiceLoader` 动态装配 `:ext-danmaku`、`:ext-comment`、`:source-dandanplay` 与 `:source-bangumi`。
-- **`pure`**：设置 `BuildConfig.PURE_PLAYER = true` 与 `versionNameSuffix = "-pure"`，编译期与运行期均不包含任何扩展或数据源模块。
-- **`play`**：Google Play 纯净版（`applicationIdSuffix = ".play"`、`BuildConfig.PURE_PLAYER = true`，并通过 `androidApp/src/play/AndroidManifest.xml` 移除 `READ_MEDIA_VIDEO` / `READ_MEDIA_IMAGES`）；配合 `-Puvu.playBundle=true` 关闭 `splits.abi` 并输出含原生崩溃符号表的双 ARM `.aab`（详见 `play-store/PLAY_CONSOLE_CHECKLIST.md`）。
+`:androidApp` 在 `distribution` 维度定义三个 flavor，并按渠道与构建类型隔离 `applicationId`（默认 APK 分包模式按 `arm64-v8a`、`armeabi-v7a` 双 ABI 输出，`versionCode` 自动按 ABI 偏移：`armeabi-v7a` 为 `base * 10 + 1`，`arm64-v8a` 为 `base * 10 + 2`）：
+- **`play`**（Google Play 纯净版）：`io.github.beingnoability.uvuplayer`（`BuildConfig.PURE_PLAYER = true`，通过 `androidApp/src/play/AndroidManifest.xml` 移除 `READ_MEDIA_VIDEO` / `READ_MEDIA_IMAGES`）；配合 `-Puvu.playBundle=true` 关闭 `splits.abi` 并输出含原生崩溃符号表的双 ARM `.aab`（详见 `play-store/PLAY_CONSOLE_CHECKLIST.md`）。
+- **`full`**（默认，GitHub 完整版）：`io.github.beingnoability.uvuplayer.github`，通过 `ServiceLoader` 动态装配 `:ext-danmaku`、`:ext-comment`、`:source-dandanplay` 与 `:source-bangumi`。
+- **`pure`**（GitHub 纯净版）：`io.github.beingnoability.uvuplayer.github`（`BuildConfig.PURE_PLAYER = true`、`versionNameSuffix = "-pure"`），编译期与运行期均不包含任何扩展或数据源模块，与 `full` 同包名可互覆盖。
+- **`debug` 构建隔离**：全部 `debug` 构建自动附加 `applicationIdSuffix = ".debug"`、`versionNameSuffix = "-debug"` 并将启动器名称覆写为 `UvU Debug`（`androidApp/src/debug/res/values/strings.xml`），实机调试时与正式版物理共存、不污染正式版数据：
+  - `fullDebug` / `pureDebug`：`io.github.beingnoability.uvuplayer.github.debug`
+  - `playDebug`：`io.github.beingnoability.uvuplayer.debug`
 
 ### Debug APK
 
@@ -251,6 +254,7 @@ adb shell setprop log.tag.UvUDiag WARN
 
 使用规范与保护机制：
 - 脚本中不包含任何硬编码设备地址或凭据；可直接向 `<dev>` 位置参数传入 `adb devices` 中的设备序列号，或在本地 shell 设置 `UVU_ADB_PHONE` / `UVU_ADB_TV` 环境变量后使用 `phone` / `tv` 别名。
+- 默认目标包名为 `debug`（`io.github.beingnoability.uvuplayer.github.debug`），可通过 `--pkg <alias|packageId>` 或 `UVU_PKG` 环境变量切换（支持 `debug` / `play-debug` / `github` / `play` 别名）；`install` 命令亦会根据 APK 文件名自动推断目标包名并按完整类名拉起 `MainActivity`。
 - 仅执行覆盖安装（`adb install -r`），禁止 `pm clear` 与 `KEYCODE_SLEEP`，保护真机既有媒体源配置并防止设备意外休眠。
 - 性能采集与画面录制严格分离：Pass 1 使用 `probe-perf` 做无干扰纯量化体检，Pass 2 再使用 `shot` / `record` 做视觉取证。
 
@@ -261,10 +265,13 @@ adb shell setprop log.tag.UvUDiag WARN
 export UVU_ADB_PHONE="<phone-adb-serial>"
 export UVU_ADB_TV="<tv-adb-serial>"
 
-# 1. 覆盖安装 APK 并开启 UvUDiag、拉起首页
+# 1. 覆盖安装 Debug APK（与正式版共存）并开启 UvUDiag、拉起首页
 python3 scripts/adb-debug.py install phone \
-  androidApp/build/outputs/apk/full/release/androidApp-full-arm64-v8a-release.apk \
+  androidApp/build/outputs/apk/full/debug/androidApp-full-arm64-v8a-debug.apk \
   --diag --launch
+
+# 也可显式指定目标包名别名（debug | play-debug | github | play）
+python3 scripts/adb-debug.py --pkg github inspect phone --limit 40
 
 # 2. 独立开关 UvUDiag
 python3 scripts/adb-debug.py diag tv on

@@ -40,6 +40,8 @@ UvU-Player 适用于 **Android 8.0+（API 26+）** 手机、平板与 Android TV
 | **`arm64-v8a`** | `UvU-Player-<版本>-full-arm64-v8a.apk`<br>`UvU-Player-<版本>-pure-arm64-v8a.apk` | 绝大多数 Android 手机、平板及 64 位 Android TV |
 | **`armeabi-v7a`** | `UvU-Player-<版本>-full-armeabi-v7a.apk`<br>`UvU-Player-<版本>-pure-armeabi-v7a.apk` | 32 位 Android TV、电视盒子及老旧 ARMv7 设备 |
 
+> GitHub Releases 版本使用独立包名 `io.github.beingnoability.uvuplayer.github`，可与 Google Play 纯净版（`io.github.beingnoability.uvuplayer`）同机共存，并通过 `.uvubak` 加密备份互通配置。
+
 ---
 
 ## 核心播放与媒体浏览

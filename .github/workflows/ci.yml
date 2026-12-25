@@ -117,6 +117,12 @@ jobs:
           test -f androidApp/build/outputs/apk/full/release/androidApp-full-armeabi-v7a-release.apk
           test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-arm64-v8a-release.apk
           test -f androidApp/build/outputs/apk/pure/release/androidApp-pure-armeabi-v7a-release.apk
+          FULL_MERGED="androidApp/build/intermediates/merged_manifest/fullRelease/processFullReleaseMainManifest/AndroidManifest.xml"
+          PURE_MERGED="androidApp/build/intermediates/merged_manifest/pureRelease/processPureReleaseMainManifest/AndroidManifest.xml"
+          FULL_DEBUG_MERGED="androidApp/build/intermediates/merged_manifest/fullDebug/processFullDebugMainManifest/AndroidManifest.xml"
+          test -f "$FULL_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$FULL_MERGED"
+          test -f "$PURE_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github"' "$PURE_MERGED"
+          test -f "$FULL_DEBUG_MERGED" && grep -q 'package="io.github.beingnoability.uvuplayer.github.debug"' "$FULL_DEBUG_MERGED"
 
       - name: Build & verify Play Pure R8 AAB
         run: |
@@ -127,7 +133,7 @@ jobs:
 
           MERGED="androidApp/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
           test -f "$MERGED"
-          grep -q 'package="io.github.beingnoability.uvuplayer.play"' "$MERGED"
+          grep -q 'package="io.github.beingnoability.uvuplayer"' "$MERGED"
           grep -q 'android.intent.category.LEANBACK_LAUNCHER' "$MERGED"
           ! grep -q 'READ_MEDIA_VIDEO' "$MERGED"
           ! grep -q 'READ_MEDIA_IMAGES' "$MERGED"

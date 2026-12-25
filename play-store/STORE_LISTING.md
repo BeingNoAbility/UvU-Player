@@ -1,6 +1,6 @@
 # Google Play Store Listing Copy (UvU Player — Pure Edition)
 
-> Strictly aligned with the submitted `play` build (`io.github.beingnoability.uvuplayer.play`: no danmaku, no comments, no third-party anime APIs, no external donation links inside the app).
+> Strictly aligned with the submitted `play` build (`io.github.beingnoability.uvuplayer`: no danmaku, no comments, no third-party anime APIs, no external donation links inside the app).
 
 ---
 

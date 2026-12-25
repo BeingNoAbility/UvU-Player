@@ -1,6 +1,6 @@
 # UvU Player — Google Play 上架与维护操作手册
 
-本仓库主分支 `main` 通过 `play` Product Flavor 原生承载 **Google Play 免费纯净版**（包名：`io.github.beingnoability.uvuplayer.play`，与 GitHub Releases 完整版/纯净版 `io.github.beingnoability.uvuplayer` 物理共存、共享同一套核心源码与 CI，无需双仓同步）。
+本仓库主分支 `main` 通过 `play` Product Flavor 原生承载 **Google Play 免费纯净版**（包名：`io.github.beingnoability.uvuplayer`，与 GitHub Releases 完整版/纯净版 `io.github.beingnoability.uvuplayer.github` 物理共存、共享同一套核心源码与 CI，无需双仓同步）。
 
 ---
 
@@ -37,7 +37,7 @@ Google Play 要求使用你的 **Upload Keystore** 签名 `.aab`（首次上传�
 ### 2. 隐私政策 URL（Privacy Policy）
 本仓库已配置 GitHub Pages 自动部署（`.github/workflows/pages.yml`），公开隐私政策地址为：
 `https://beingnoability.github.io/UvU-Player/privacy-policy.html`
-（包名：`io.github.beingnoability.uvuplayer.play`，可与 GitHub Releases 版 `io.github.beingnoability.uvuplayer` 同机共存。）
+（包名：`io.github.beingnoability.uvuplayer`，可与 GitHub Releases 版 `io.github.beingnoability.uvuplayer.github` 同机共存。）
 
 ### 3. 账号「交易者（Trader）」声明
 - 因本应用 **完全免费、无广告、无应用内购**，个人开发者可合法声明为 **非交易者（Non-Trader）**，**不会**向全球公开个人家庭住址与手机号。

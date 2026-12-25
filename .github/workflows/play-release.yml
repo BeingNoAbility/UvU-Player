@@ -106,7 +106,7 @@ jobs:
         run: |
           MERGED="androidApp/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
           test -f "$MERGED"
-          grep -q 'package="io.github.beingnoability.uvuplayer.play"' "$MERGED"
+          grep -q 'package="io.github.beingnoability.uvuplayer"' "$MERGED"
           grep -q 'android.intent.category.LEANBACK_LAUNCHER' "$MERGED"
           ! grep -q 'READ_MEDIA_VIDEO' "$MERGED"
           ! grep -q 'READ_MEDIA_IMAGES' "$MERGED"

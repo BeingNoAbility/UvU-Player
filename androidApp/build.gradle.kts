@@ -1,5 +1,5 @@
-// androidApp: Android / Android TV 壳工程, 生成 APK
-// 依赖 :player-core；full flavor 通过 ServiceLoader 装配 :ext-danmaku / :ext-comment 及纯 JVM 默认源，pure flavor 零插件编译。
+// androidApp: Android / Android TV 壳工程, 生成 APK / AAB
+// 依赖 :player-core；play flavor 独占干净主包名（Google Play 纯净版 AAB），full/pure flavor 使用 .github 后缀（GitHub Releases），debug 构建自动附加 .debug 后缀隔离调试。
 //
 // 注: AGP 9.0+ 内置 Kotlin 支持, 不再需要 org.jetbrains.kotlin.android 插件。
 // 见 https://kotl.in/gradle/agp-built-in-kotlin
@@ -91,16 +91,17 @@ android {
         create("full") {
             dimension = "distribution"
             isDefault = true
+            applicationIdSuffix = ".github"
             buildConfigField("boolean", "PURE_PLAYER", "false")
         }
         create("pure") {
             dimension = "distribution"
+            applicationIdSuffix = ".github"
             versionNameSuffix = "-pure"
             buildConfigField("boolean", "PURE_PLAYER", "true")
         }
         create("play") {
             dimension = "distribution"
-            applicationIdSuffix = ".play"
             buildConfigField("boolean", "PURE_PLAYER", "true")
         }
     }
@@ -137,6 +138,8 @@ android {
         }
         getByName("debug") {
             isDebuggable = true
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
         }
     }
 

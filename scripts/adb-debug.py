@@ -22,9 +22,34 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PKG = os.environ.get("UVU_PKG", "io.github.beingnoability.uvuplayer")
-MAIN_ACTIVITY = f"{PKG}/.app.MainActivity"
+PKG_ALIASES = {
+    "debug": "io.github.beingnoability.uvuplayer.github.debug",
+    "play-debug": "io.github.beingnoability.uvuplayer.debug",
+    "github": "io.github.beingnoability.uvuplayer.github",
+    "play": "io.github.beingnoability.uvuplayer",
+}
+DEFAULT_PKG = os.environ.get("UVU_PKG", PKG_ALIASES["debug"])
+MAIN_ACTIVITY_CLASS = "io.github.beingnoability.uvuplayer.app.MainActivity"
 DIAG_TAG = "UvUDiag"
+
+
+def resolve_pkg(pkg_arg: str | None = None, apk_path: Path | None = None) -> str:
+    if pkg_arg:
+        raw = pkg_arg.strip()
+        return PKG_ALIASES.get(raw.lower(), raw)
+    if apk_path is not None:
+        name = apk_path.name.lower()
+        is_debug = "-debug" in name
+        if "-play-" in name:
+            return PKG_ALIASES["play-debug" if is_debug else "play"]
+        if "-full-" in name or "-pure-" in name:
+            return PKG_ALIASES["debug" if is_debug else "github"]
+    raw = DEFAULT_PKG.strip()
+    return PKG_ALIASES.get(raw.lower(), raw)
+
+
+def main_activity_component(pkg: str) -> str:
+    return f"{pkg}/{MAIN_ACTIVITY_CLASS}"
 
 KEY_MAP = {
     "up": "KEYCODE_DPAD_UP",
@@ -65,8 +90,8 @@ def adb(dev: str, *args: str, check: bool = True, binary: bool = False, timeout:
     return res
 
 
-def get_pid(dev: str) -> str:
-    res = adb(dev, "shell", "pidof", PKG, check=False)
+def get_pid(dev: str, pkg: str) -> str:
+    res = adb(dev, "shell", "pidof", pkg, check=False)
     return res.stdout.strip().split()[0] if res.stdout.strip() else ""
 
 
@@ -123,7 +148,9 @@ def cmd_install(args):
     apk = Path(args.apk)
     if not apk.is_file():
         sys.exit(f"APK not found: {apk}")
-    print(f"[{dev}] In-place install (-r, preserving config & waking stay-on): {apk.name}")
+    pkg = resolve_pkg(args.pkg, apk)
+    component = main_activity_component(pkg)
+    print(f"[{dev}] In-place install (-r, pkg={pkg}, preserving config & waking stay-on): {apk.name}")
     res = adb(dev, "install", "-r", str(apk), timeout=120.0)
     print(res.stdout.strip())
     adb(dev, "logcat", "-c", check=False)
@@ -131,16 +158,17 @@ def cmd_install(args):
         adb(dev, "shell", "setprop", f"log.tag.{DIAG_TAG}", "DEBUG")
         print(f"[{dev}] Enabled {DIAG_TAG} (DEBUG)")
     if args.launch:
-        adb(dev, "shell", "am", "start", "-n", MAIN_ACTIVITY)
-        print(f"[{dev}] Launched {MAIN_ACTIVITY}")
+        adb(dev, "shell", "am", "start", "-n", component)
+        print(f"[{dev}] Launched {component}")
 
 
 def cmd_inspect(args):
     dev = resolve_dev(args.dev)
+    pkg = resolve_pkg(args.pkg)
     res_act = adb(dev, "shell", "dumpsys", "activity", "activities", check=False)
     fg = next((ln.strip() for ln in res_act.stdout.splitlines() if "mResumedActivity" in ln or "topResumedActivity" in ln), "unknown")
-    pid = get_pid(dev)
-    print(f"=== [{dev}] PID={pid or 'not-running'} | {fg} ===")
+    pid = get_pid(dev, pkg)
+    print(f"=== [{dev}] pkg={pkg} PID={pid or 'not-running'} | {fg} ===")
     try:
         nodes = collect_nodes(dump_ui_xml(dev))
         focused_nodes = [n for n in nodes if n["focused"]]
@@ -272,9 +300,10 @@ def parse_meminfo(text: str):
     }
 
 
-def sample_surfaceflinger_cadence(dev: str):
+def sample_surfaceflinger_cadence(dev: str, pkg: str):
     layers = adb(dev, "shell", "dumpsys", "SurfaceFlinger", "--list", check=False).stdout.splitlines()
-    sv = next((ln.strip() for ln in layers if "SurfaceView" in ln and PKG in ln and "Background" not in ln), None)
+    pkg_re = re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(pkg)}(?=/|#|\]|\s|$)")
+    sv = next((ln.strip() for ln in layers if "SurfaceView" in ln and pkg_re.search(ln) and "Background" not in ln), None)
     if not sv:
         return None
     lat = adb(dev, "shell", f"dumpsys SurfaceFlinger --latency {shlex.quote(sv)}", check=False).stdout.splitlines()
@@ -299,10 +328,11 @@ def sample_surfaceflinger_cadence(dev: str):
 
 def cmd_probe_perf(args):
     dev = resolve_dev(args.dev)
-    pid = get_pid(dev)
+    pkg = resolve_pkg(args.pkg)
+    pid = get_pid(dev, pkg)
     if not pid:
-        sys.exit(f"[{dev}] App {PKG} is not running")
-    adb(dev, "shell", "dumpsys", "gfxinfo", PKG, "reset", check=False)
+        sys.exit(f"[{dev}] App {pkg} is not running")
+    adb(dev, "shell", "dumpsys", "gfxinfo", pkg, "reset", check=False)
     samples = []
     t_end = time.monotonic() + args.sec
     step = max(2.0, min(5.0, args.sec / 3.0))
@@ -318,14 +348,14 @@ def cmd_probe_perf(args):
     peak_nat = max(s["native_kb"] for s in samples) / 1024.0
     peak_gfx = max(s["graphics_kb"] for s in samples) / 1024.0
 
-    gfx = adb(dev, "shell", "dumpsys", "gfxinfo", PKG, check=False).stdout
+    gfx = adb(dev, "shell", "dumpsys", "gfxinfo", pkg, check=False).stdout
     gfx_summary = [ln.strip() for ln in gfx.splitlines() if any(k in ln for k in ("Total frames rendered", "Janky frames", "95th percentile", "99th percentile"))]
     top_out = adb(dev, "shell", "top", "-b", "-n", "1", "-p", pid, check=False).stdout.strip().splitlines()
     cpu_line = top_out[-1] if top_out else ""
-    cadence = sample_surfaceflinger_cadence(dev)
+    cadence = sample_surfaceflinger_cadence(dev, pkg)
     diag = [ln for ln in adb(dev, "logcat", "-d", "-s", f"{DIAG_TAG}:D", "*:S", check=False).stdout.splitlines() if DIAG_TAG in ln][-12:]
 
-    print(f"=== [{dev}] Pass-1 Pure Perf Report (PID={pid}, {args.sec}s, {len(samples)} samples) ===")
+    print(f"=== [{dev}] Pass-1 Pure Perf Report (pkg={pkg}, PID={pid}, {args.sec}s, {len(samples)} samples) ===")
     print(f"Memory Peak: PSS={peak_pss:.1f} MB | RSS={peak_rss:.1f} MB | Native={peak_nat:.1f} MB | Graphics={peak_gfx:.1f} MB")
     if cpu_line:
         print(f"CPU Snapshot: {cpu_line}")
@@ -361,6 +391,11 @@ def cmd_verify_cr017(args):
 
 def main():
     p = argparse.ArgumentParser(description="UvU-Player persistent ADB debug CLI")
+    p.add_argument(
+        "--pkg",
+        default=None,
+        help="Target package alias (debug|play-debug|github|play) or full applicationId (default: UVU_PKG or debug)",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_diag = sub.add_parser("diag", help="Toggle UvUDiag structured logs (setprop log.tag.UvUDiag)")
@@ -371,12 +406,14 @@ def main():
     p_ins = sub.add_parser("install", help="In-place adb install -r (forbids pm clear)")
     p_ins.add_argument("dev")
     p_ins.add_argument("apk")
+    p_ins.add_argument("--pkg", dest="sub_pkg", default=None, help="Override target package alias or full applicationId")
     p_ins.add_argument("--diag", action="store_true", help="Enable UvUDiag after install")
     p_ins.add_argument("--launch", action="store_true", help="Launch MainActivity after install")
     p_ins.set_defaults(func=cmd_install)
 
     p_insp = sub.add_parser("inspect", help="Dump foreground activity, UI nodes, focus & recent UvUDiag")
     p_insp.add_argument("dev")
+    p_insp.add_argument("--pkg", dest="sub_pkg", default=None, help="Override target package alias or full applicationId")
     p_insp.add_argument("--limit", type=int, default=40)
     p_insp.set_defaults(func=cmd_inspect)
 
@@ -421,6 +458,7 @@ def main():
 
     p_perf = sub.add_parser("probe-perf", help="Pass 1 pure quantitative perf probe (no screenrecord)")
     p_perf.add_argument("dev")
+    p_perf.add_argument("--pkg", dest="sub_pkg", default=None, help="Override target package alias or full applicationId")
     p_perf.add_argument("--sec", type=int, default=20)
     p_perf.set_defaults(func=cmd_probe_perf)
 
@@ -429,6 +467,8 @@ def main():
     p_cr.set_defaults(func=cmd_verify_cr017)
 
     args = p.parse_args()
+    if getattr(args, "sub_pkg", None):
+        args.pkg = args.sub_pkg
     args.func(args)
 
 
