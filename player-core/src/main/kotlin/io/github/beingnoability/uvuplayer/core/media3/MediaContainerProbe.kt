@@ -26,6 +26,7 @@ data class ContainerProbeResult(
     val hasOrderedChapters: Boolean = false,
     val hasSegmentLinking: Boolean = false,
     val hasEmbeddedFontsHint: Boolean = false,
+    val hasUnsupportedAudioOnly: Boolean = false,
     val attachmentsOffset: Long? = null,
     val attachmentsSize: Long? = null,
     val chapters: List<ChapterInfo> = emptyList(),
@@ -166,13 +167,14 @@ internal object MediaContainerProbe {
         val end: Long,
     )
 
-    private data class MatroskaVideoTrackInfo(
+    private data class MatroskaTracksInfo(
         val videoCodec: String? = null,
         val isHi10P: Boolean = false,
         val dvProfile: Int? = null,
         val isAv1: Boolean = false,
         val isVp9: Boolean = false,
         val isVc1OrReal: Boolean = false,
+        val hasUnsupportedAudioOnly: Boolean = false,
     )
 
     private data class MatroskaChaptersInfo(
@@ -188,7 +190,7 @@ internal object MediaContainerProbe {
         val located = locateMatroskaTopElements(reader, segment)
 
         val infoLinking = located[ID_INFO]?.let { inspectMatroskaInfoSegmentLinking(reader, it) } ?: false
-        val videoTrack = located[ID_TRACKS]?.let { inspectMatroskaVideoTrack(reader, it) } ?: MatroskaVideoTrackInfo()
+        val tracksInfo = located[ID_TRACKS]?.let { inspectMatroskaTracks(reader, it) } ?: MatroskaTracksInfo()
         val chaptersInfo = located[ID_CHAPTERS]?.let { inspectMatroskaChapters(reader, it) } ?: MatroskaChaptersInfo()
 
         var attDataOffset: Long? = null
@@ -203,15 +205,16 @@ internal object MediaContainerProbe {
 
         return ContainerProbeResult(
             containerKind = ProbedContainerKind.MATROSKA,
-            videoCodec = videoTrack.videoCodec,
-            isHi10P = videoTrack.isHi10P,
-            dolbyVisionProfile = videoTrack.dvProfile,
-            isAv1 = videoTrack.isAv1,
-            isVp9 = videoTrack.isVp9,
-            isVc1OrRealVideo = videoTrack.isVc1OrReal,
+            videoCodec = tracksInfo.videoCodec,
+            isHi10P = tracksInfo.isHi10P,
+            dolbyVisionProfile = tracksInfo.dvProfile,
+            isAv1 = tracksInfo.isAv1,
+            isVp9 = tracksInfo.isVp9,
+            isVc1OrRealVideo = tracksInfo.isVc1OrReal,
             hasOrderedChapters = chaptersInfo.hasOrderedChapters,
             hasSegmentLinking = infoLinking || chaptersInfo.hasSegmentLinking,
             hasEmbeddedFontsHint = attDataOffset != null,
+            hasUnsupportedAudioOnly = tracksInfo.hasUnsupportedAudioOnly,
             attachmentsOffset = attDataOffset,
             attachmentsSize = attDataSize,
             chapters = chaptersInfo.chapters.sortedBy { it.timeMs },
@@ -312,24 +315,52 @@ internal object MediaContainerProbe {
         return hasSegmentLinking
     }
 
-    private fun inspectMatroskaVideoTrack(reader: ByteSourceCursor, tracksOff: Long): MatroskaVideoTrackInfo {
-        val hdr = reader.readElementHeader(tracksOff) ?: return MatroskaVideoTrackInfo()
-        if (hdr.id != ID_TRACKS || hdr.dataSize !in 1..MAX_SECTION_READ_BYTES) return MatroskaVideoTrackInfo()
-        val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt()) ?: return MatroskaVideoTrackInfo()
-        var result = MatroskaVideoTrackInfo()
+    private fun inspectMatroskaTracks(reader: ByteSourceCursor, tracksOff: Long): MatroskaTracksInfo {
+        val hdr = reader.readElementHeader(tracksOff) ?: return MatroskaTracksInfo()
+        if (hdr.id != ID_TRACKS || hdr.dataSize !in 1..MAX_SECTION_READ_BYTES) return MatroskaTracksInfo()
+        val buf = reader.readBytes(hdr.dataOffset, hdr.dataSize.toInt()) ?: return MatroskaTracksInfo()
+        var videoResult: MatroskaTracksInfo? = null
+        var audioTrackCount = 0
+        var supportedAudioCount = 0
 
         parseEbmlChildren(buf, 0, buf.size) { id, start, len ->
-            if (id != ID_TRACK_ENTRY || result.videoCodec != null) return@parseEbmlChildren
-            result = parseMatroskaVideoTrackEntry(buf, start, start + len) ?: result
+            if (id != ID_TRACK_ENTRY) return@parseEbmlChildren
+            val entryEnd = start + len
+            val trackTypeAndCodec = parseMatroskaTrackHeader(buf, start, entryEnd)
+            when (trackTypeAndCodec.first) {
+                1L -> if (videoResult == null) {
+                    videoResult = parseMatroskaVideoTrackEntry(buf, start, entryEnd)
+                }
+                2L -> {
+                    audioTrackCount += 1
+                    val normalizedCodec = trackTypeAndCodec.second?.uppercase()
+                    if (normalizedCodec != null && normalizedCodec in MATROSKA_SUPPORTED_AUDIO_CODECS) {
+                        supportedAudioCount += 1
+                    }
+                }
+            }
         }
-        return result
+        val base = videoResult ?: MatroskaTracksInfo()
+        return base.copy(hasUnsupportedAudioOnly = audioTrackCount > 0 && supportedAudioCount == 0)
+    }
+
+    private fun parseMatroskaTrackHeader(buf: ByteArray, start: Int, end: Int): Pair<Long, String?> {
+        var trackType = -1L
+        var codecId: String? = null
+        parseEbmlChildren(buf, start, end) { subId, subStart, subLen ->
+            when (subId) {
+                ID_TRACK_TYPE -> trackType = readBigEndianUint(buf, subStart, subLen)
+                ID_CODEC_ID -> codecId = String(buf, subStart, subLen, StandardCharsets.US_ASCII).trim('\u0000')
+            }
+        }
+        return trackType to codecId
     }
 
     private fun parseMatroskaVideoTrackEntry(
         buf: ByteArray,
         start: Int,
         end: Int,
-    ): MatroskaVideoTrackInfo? {
+    ): MatroskaTracksInfo? {
         var trackType = -1L
         var codecId: String? = null
         var codecPrivateStart = -1
@@ -393,7 +424,7 @@ internal object MediaContainerProbe {
                 }
             }
         }
-        return MatroskaVideoTrackInfo(
+        return MatroskaTracksInfo(
             videoCodec = codecId,
             isHi10P = isHi10P,
             dvProfile = trackDvProfile,
@@ -455,6 +486,27 @@ internal object MediaContainerProbe {
     // ==================== MP4 / MOV ISO BMFF ====================
 
     private val STILL_IMAGE_VIDEO_CODECS = setOf("V_MJPEG", "V_PNG", "V_BMP", "V_GIF", "V_TIFF", "V_WEBP")
+
+    /** 与 Media3 1.11.2 `MatroskaExtractor.isCodecSupported()` 对齐的 17 项 MKV 音频 CodecID 白名单。 */
+    private val MATROSKA_SUPPORTED_AUDIO_CODECS = setOf(
+        "A_AAC",
+        "A_AC3",
+        "A_ALAC",
+        "A_DTS",
+        "A_DTS/EXPRESS",
+        "A_DTS/LOSSLESS",
+        "A_EAC3",
+        "A_FLAC",
+        "A_MPEG/L2",
+        "A_MPEG/L3",
+        "A_MS/ACM",
+        "A_OPUS",
+        "A_PCM/FLOAT/IEEE",
+        "A_PCM/INT/BIG",
+        "A_PCM/INT/LIT",
+        "A_TRUEHD",
+        "A_VORBIS",
+    )
 
     private fun isMp4TopLevelBox(buf: ByteArray, typeOffset: Int): Boolean {
         val t = String(buf, typeOffset, 4, StandardCharsets.US_ASCII)

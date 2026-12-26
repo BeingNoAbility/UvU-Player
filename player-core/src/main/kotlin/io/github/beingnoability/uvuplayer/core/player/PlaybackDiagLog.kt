@@ -73,12 +73,13 @@ internal object PlaybackDiagLog {
         from: PlaybackEngineKind,
         to: PlaybackEngineKind,
         stage: String,
-        profile: MpvLaunchProfile,
+        profile: MpvLaunchProfile? = null,
     ) {
         if (!isEnabled()) return
+        val profilePart = profile?.let { " profile=${it.name.lowercase(Locale.US)}" }.orEmpty()
         emit(
             "FALLBACK from=${from.name.lowercase(Locale.US)} to=${to.name.lowercase(Locale.US)} " +
-                "stage=${sanitizeToken(stage)} profile=${profile.name.lowercase(Locale.US)}",
+                "stage=${sanitizeToken(stage)}$profilePart",
         )
     }
 

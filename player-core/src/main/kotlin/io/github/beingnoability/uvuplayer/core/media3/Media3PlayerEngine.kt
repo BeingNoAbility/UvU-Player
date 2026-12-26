@@ -25,8 +25,10 @@ import io.github.beingnoability.uvuplayer.core.player.FrameClockAnchor
 import io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
+import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
+import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineRouter
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerConfig
@@ -84,7 +86,7 @@ internal class Media3PlayerEngine(
     private val hdrOverlayBrightnessProvider: () -> Float = { 0.72f },
     private val enginePreferenceProvider: () -> EnginePreference = { EnginePreference.AUTO },
     private val suppressAutoFallbackProvider: () -> Boolean = { false },
-    private val onCompatibilityFallbackRequired: ((reason: String, profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) -> Unit)? = null,
+    private val onCompatibilityFallbackRequired: ((signal: RuntimeIncompatibleTrack, loadStillAwaitingTerminal: Boolean) -> Unit)? = null,
 ) : PlaybackEngine {
 
     override val engineKind: PlaybackEngineKind = PlaybackEngineKind.MEDIA3
@@ -118,6 +120,7 @@ internal class Media3PlayerEngine(
     private val telemetry = Media3PlaybackTelemetry()
     private val trackRegistry = Media3TrackSelectionRegistry()
     private val redirectRecovery = WebDavRedirectRecoveryTracker()
+    private val passthroughFallback = PassthroughFallbackTracker()
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -160,6 +163,7 @@ internal class Media3PlayerEngine(
     @Volatile private var activeDv7TransformMode: Dv7TransformMode = Dv7TransformMode.NONE
     @Volatile private var activeExternalAudioLabels: List<String> = emptyList()
     @Volatile private var externalAudioAutoSelectedGen: Long = -1L
+    @Volatile private var lastExplicitAudioTrackId: Int? = null
     @Volatile private var loadTerminalDeferred: CompletableDeferred<PlaybackStatus>? = null
     private var heartbeatJob: Job? = null
     private var fontExtractionJob: Job? = null
@@ -344,6 +348,8 @@ internal class Media3PlayerEngine(
         fallbackNotifiedForLoad.set(false)
         observedCrossOriginRedirect.set(false)
         redirectRecovery.reset()
+        passthroughFallback.reset()
+        lastExplicitAudioTrackId = null
         hasRenderedFirstFrame = false
         currentSource = source
         telemetry.reset()
@@ -389,8 +395,8 @@ internal class Media3PlayerEngine(
     ) {
         val dv7Mode = mediaSourceFactory.resolveDv7TransformModeForPlayback(platformInfo.hdrCapabilities, probeResult)
         try {
-            // 若用户切换了 HDMI 音频直通模式，重建 ExoPlayer 使 DefaultAudioSink 立即生效
-            if (player != null && builtPassthroughMode != passthroughModeProvider()) {
+            // 若用户切换了 HDMI 音频直通模式（或上一集触发过直通降级），重建 ExoPlayer 使 DefaultAudioSink 立即生效
+            if (player != null && builtPassthroughMode != effectivePassthroughMode()) {
                 releaseExoPlayerOnlyOnMain()
             }
             val exo = player ?: buildExoPlayerLocked()
@@ -430,18 +436,27 @@ internal class Media3PlayerEngine(
             externalAudioAutoSelectedGen = curGen
             if (!rebuilt.firstExternalAudioSelected) setAudioTrack(extAudioId)
         }
-        // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：仅 AUTO 模式且非单次强制 Media3 且首帧前检出不兼容流时移交兼容核
+        if (tracks.groups.isNotEmpty()) {
+            passthroughFallback.applyPendingRestore(curGen, trackSelector, trackRegistry, subtitleEngine)
+        }
+        // 防漏网安全网（覆盖 .ts / .m2ts 等未播前探测流）：仅 AUTO 模式、非单次强制 Media3、非 HLS/DASH 自适应流且首帧前检出不兼容流时移交兼容核
+        val src = currentSource
+        val isAdaptive = src != null && PlaybackEngineRouter.isAdaptiveStreamingMedia(src.url, src.displayName)
         if (enginePreferenceProvider() == EnginePreference.AUTO &&
             !suppressAutoFallbackProvider() &&
+            !isAdaptive &&
             !hasRenderedFirstFrame &&
             !fallbackNotifiedForLoad.get()
         ) {
             val incompatible = Media3TrackAndStatsMapper.detectRuntimeIncompatibleTrack(tracks, platformInfo.hdrCapabilities)
             if (incompatible != null && fallbackNotifiedForLoad.compareAndSet(false, true)) {
-                val (reason, profile) = incompatible
                 val stillAwaiting = loadTerminalDeferred?.isCompleted == false
-                appLogger?.appEvent("Media3", "Pre-first-frame fallback -> MPV ($profile, awaiting=$stillAwaiting): $reason", LogLevel.INFO)
-                onCompatibilityFallbackRequired?.invoke(reason, profile, stillAwaiting)
+                appLogger?.appEvent(
+                    "Media3",
+                    "Pre-first-frame fallback -> MPV (${incompatible.profile}, stage=${incompatible.diagStage}, awaiting=$stillAwaiting): ${incompatible.reason}",
+                    LogLevel.INFO,
+                )
+                onCompatibilityFallbackRequired?.invoke(incompatible, stillAwaiting)
                 return
             }
         }
@@ -450,11 +465,59 @@ internal class Media3PlayerEngine(
     }
 
     private fun handlePlayerError(error: PlaybackException) {
-        if (tryRecoverExpiredRedirectSource(error)) return
+        if (tryRecoverExpiredRedirectSource(error) || tryRecoverPassthroughFailure(error)) return
         val msg = Media3TrackAndStatsMapper.buildUserErrorMessage(context, error)
         appLogger?.appEvent("Media3", "PlaybackException(${error.errorCodeName}): ${error.message}", LogLevel.ERROR)
         _state.update { it.copy(status = PlaybackStatus.ERROR, paused = true, buffering = false, error = msg) }
         completeLoadTerminal(PlaybackStatus.ERROR)
+    }
+
+    private fun effectivePassthroughMode(): AudioPassthroughMode =
+        if (passthroughFallback.isDowngraded()) AudioPassthroughMode.OFF else passthroughModeProvider()
+
+    private fun tryRecoverPassthroughFailure(error: PlaybackException): Boolean {
+        if (released) return false
+        val exo = player ?: return false
+        val source = currentSource ?: return false
+        val ffmpegCodec = passthroughFallback.tryAcquireFallback(error, effectivePassthroughMode(), audioDelayMs) ?: return false
+
+        val curGen = loadGeneration.get()
+        val awaitingTerminal = loadTerminalDeferred?.isCompleted == false
+        val wasPlaying = exo.playWhenReady
+        val resumePosMs = maxOf(exo.currentPosition, _position.value).coerceAtLeast(0L)
+        val restorePlan = PassthroughFallbackTracker.buildTrackRestorePlan(
+            curGen, awaitingTerminal, lastExplicitAudioTrackId, subtitleEngine.activeExternalTrackId, _tracks.value,
+        )
+        telemetry.clearAudioForPassthroughDowngrade()
+        releaseExoPlayerOnlyOnMain()
+
+        val recovered = runCatching {
+            val rebuiltExo = buildExoPlayerLocked()
+            if (restorePlan.subtitleMode == PassthroughSubtitleRestoreMode.DISABLE_TEXT) {
+                trackSelector?.let { trackRegistry.disableTextTracks(it) }
+            }
+            val configured = mediaSourceFactory.createConfiguredMediaSource(source, curGen, activeDv7TransformMode)
+                ?: return@runCatching false
+            activeExternalAudioLabels = configured.externalAudioLabels
+            passthroughFallback.armTrackRestore(restorePlan)
+            attachedSurface?.let { s -> if (s.isValid) rebuiltExo.setVideoSurface(s) }
+            _state.update { it.copy(buffering = true, error = null) }
+            if (awaitingTerminal) {
+                rebuiltExo.setMediaSource(configured.mediaSource)
+                rebuiltExo.playWhenReady = false
+            } else {
+                rebuiltExo.setMediaSource(configured.mediaSource, resumePosMs)
+                rebuiltExo.playWhenReady = wasPlaying
+            }
+            rebuiltExo.prepare()
+            true
+        }.getOrDefault(false)
+        if (!recovered) return false
+
+        appLogger?.appEvent("Media3", "HDMI passthrough init failed ($ffmpegCodec); downgraded to FFmpeg PCM (awaiting=$awaitingTerminal)", LogLevel.WARN)
+        PlaybackDiagLog.fallback(PlaybackEngineKind.MEDIA3, PlaybackEngineKind.MEDIA3, "passthrough_pcm", null)
+        _userMessages.tryEmit(Media3TrackAndStatsMapper.passthroughFallbackPcmMessage(context))
+        return true
     }
 
     /** WebDAV 302 签名直链过期有界原地续链（60 秒窗口内最多重试 2 次）。 */
@@ -562,7 +625,10 @@ internal class Media3PlayerEngine(
         }
     }
 
-    override fun setAudioTrack(id: Int) { runOnMain { trackSelector?.let { trackRegistry.selectAudioTrack(it, id) } } }
+    override fun setAudioTrack(id: Int) {
+        lastExplicitAudioTrackId = id
+        runOnMain { trackSelector?.let { trackRegistry.selectAudioTrack(it, id) } }
+    }
     override fun setVideoTrack(id: Int) { runOnMain { trackSelector?.let { trackRegistry.selectVideoTrack(it, id) } } }
 
     override fun setSubtitleTrack(id: Int) {
@@ -702,14 +768,15 @@ internal class Media3PlayerEngine(
     }
 
     private fun buildExoPlayerLocked(): ExoPlayer {
-        builtPassthroughMode = passthroughModeProvider()
+        val effectiveMode = effectivePassthroughMode()
+        builtPassthroughMode = effectiveMode
         val renderersFactory = UvuMedia3RenderersFactory(
             context = context,
             audioPipeline = Media3AudioPipelineConfig(
                 stereoDownmixAudioProcessor = stereoDownmixAudioProcessor,
                 delayAudioProcessor = delayAudioProcessor,
                 volumeBoostAudioProcessor = volumeBoostAudioProcessor,
-                passthroughModeProvider = passthroughModeProvider,
+                passthroughModeProvider = ::effectivePassthroughMode,
                 audioDelayMsProvider = { audioDelayMs },
             ),
             videoEventListener = videoEventListener,

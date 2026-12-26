@@ -219,6 +219,7 @@
     <string name="player_toast_aspect_mode">Aspect ratio: %1$s</string>
     <string name="player_toast_chapter_seek">Chapter: %1$s</string>
     <string name="player_toast_auto_fallback_mpv">Switched automatically to Compatibility Engine</string>
+    <string name="player_toast_passthrough_fallback_pcm">HDMI passthrough unavailable; switched to PCM decoding for this playback</string>
     <string name="player_toast_hwdec_applied">Decoding mode applied (some changes take effect on next load)</string>
     <string name="player_toast_hwdec_saved">Compatibility engine decoding mode saved</string>
     <string name="player_toast_ao_applied">Audio output backend applied (fully takes effect on next load)</string>

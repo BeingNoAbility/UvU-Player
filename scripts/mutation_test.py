@@ -1070,6 +1070,54 @@ MUTANTS: tuple[Mutant, ...] = (
             "        }"
         ),
     ),
+    Mutant(
+        mutant_id="M6-11",
+        group="G6",
+        subgroup="G6_ROUTING_AUDIO",
+        domain="Dual-Engine Router, Subtitle Races, Skip & Downmix",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/media3/Media3TrackAndStatsMapper.kt",
+        description="detectRuntimeIncompatibleTrack breaks all-unsupported non-DRM audio fallback guard",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*DynamicRoutingAndPassthroughFallbackTest",),
+        old=(
+            "        if (nonDrmAudioCount > 0 && playableAudioCount == 0) {\n"
+            "            return RuntimeIncompatibleTrack("
+        ),
+        new=(
+            "        if (nonDrmAudioCount >= 0 && playableAudioCount < 0) {\n"
+            "            return RuntimeIncompatibleTrack("
+        ),
+    ),
+    Mutant(
+        mutant_id="M6-12",
+        group="G6",
+        subgroup="G6_ROUTING_AUDIO",
+        domain="Dual-Engine Router, Subtitle Races, Skip & Downmix",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/media3/MediaContainerProbe.kt",
+        description="MediaContainerProbe disables Matroska unsupported-audio-only detection",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*ContainerProbeDvAndEmbeddedSubtitleTest",),
+        old="        return base.copy(hasUnsupportedAudioOnly = audioTrackCount > 0 && supportedAudioCount == 0)",
+        new="        return base.copy(hasUnsupportedAudioOnly = false)",
+    ),
+    Mutant(
+        mutant_id="M6-13",
+        group="G6",
+        subgroup="G6_ROUTING_AUDIO",
+        domain="Dual-Engine Router, Subtitle Races, Skip & Downmix",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/media3/Media3MediaSourceFactory.kt",
+        description="PassthroughFallbackTracker bypasses single-attempt anti-storm downgraded lock",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*DynamicRoutingAndPassthroughFallbackTest",),
+        old=(
+            "        if (!supportsFfmpegCodec(ffmpegCodec)) return null\n"
+            "        if (!downgraded.compareAndSet(false, true)) return null"
+        ),
+        new=(
+            "        if (!supportsFfmpegCodec(ffmpegCodec)) return null\n"
+            "        downgraded.set(true)"
+        ),
+    ),
     # =========================================================================
     # G7: LAN QR Bridge Auth (6 mutants, M7-01..M7-06)
     # =========================================================================

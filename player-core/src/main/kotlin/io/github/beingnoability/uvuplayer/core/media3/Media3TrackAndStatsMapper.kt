@@ -92,6 +92,12 @@ internal class Media3PlaybackTelemetry {
         smoothedAvSyncMs = null
     }
 
+    fun clearAudioForPassthroughDowngrade() {
+        audioPassthrough = false
+        audioDecoderName = null
+        lastDiagDecoderKey = ""
+    }
+
     fun buildHdrInfo(): HdrInfo? {
         val ci = colorInfo
         val dvProf = dvProfile
@@ -445,7 +451,7 @@ internal class Media3TrackSelectionRegistry {
                         val id = audId++
                         audioTrackRefs[id] = TrackGroupRef(gIdx, tIdx, group)
                         val audioTitle = fmt.label?.takeIf { it.isNotBlank() } ?: externalAudioLabel
-                        if (isExternalAudioGroup && firstExternalAudioId == null) {
+                        if (isExternalAudioGroup && firstExternalAudioId == null && group.isTrackSupported(tIdx)) {
                             firstExternalAudioId = id
                             firstExternalAudioSelected = selected
                         }
@@ -484,6 +490,9 @@ internal class Media3TrackSelectionRegistry {
         return current.copy(subtitle = updatedEmbedded + subtitleEngine.externalTrackInfos())
     }
 
+    fun isAudioTrackSupported(id: Int): Boolean =
+        audioTrackRefs[id]?.let { it.group.isTrackSupported(it.trackIndex) } == true
+
     fun selectAudioTrack(selector: DefaultTrackSelector, id: Int) {
         val ref = audioTrackRefs[id] ?: return
         selector.parameters = selector.buildUponParameters()
@@ -517,36 +526,97 @@ internal class Media3TrackSelectionRegistry {
     }
 }
 
+internal data class RuntimeIncompatibleTrack(
+    val reason: String,
+    val profile: MpvLaunchProfile,
+    val diagStage: String,
+)
+
 @OptIn(UnstableApi::class)
 internal object Media3TrackAndStatsMapper {
 
     fun detectRuntimeIncompatibleTrack(
         tracks: Tracks,
         hdrCaps: DisplayHdrCapabilities,
-    ): Pair<String, MpvLaunchProfile>? {
-        for (group in tracks.groups) {
-            if (group.type != C.TRACK_TYPE_VIDEO) continue
-            for (i in 0 until group.length) {
-                val fmt = group.getTrackFormat(i)
-                val mime = fmt.sampleMimeType.orEmpty().lowercase()
-                val codecs = fmt.codecs.orEmpty().lowercase()
+    ): RuntimeIncompatibleTrack? {
+        var nonDrmRealVideoCount = 0
+        var playableRealVideoCount = 0
+        var nonDrmAudioCount = 0
+        var playableAudioCount = 0
 
-                // DV Profile 5 on non-DV device -> slim MPV Profile B (libplacebo MMR)
-                if (mime == MimeTypes.VIDEO_DOLBY_VISION || codecs.startsWith("dvhe.") || codecs.startsWith("dvh1.")) {
-                    val prof = inferDvProfileFromFormat(fmt)
-                    if (prof == 5 && !hdrCaps.canDecodeDv5Hardware) {
-                        return "DV Profile 5 on non-Dolby Vision device; switching to libplacebo tone mapping" to MpvLaunchProfile.DV5_TONEMAP
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_VIDEO -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val mime = fmt.sampleMimeType.orEmpty().lowercase()
+                        val codecs = fmt.codecs.orEmpty().lowercase()
+
+                        // DV Profile 5 on non-DV device -> slim MPV Profile B (libplacebo MMR)
+                        if (mime == MimeTypes.VIDEO_DOLBY_VISION || codecs.startsWith("dvhe.") || codecs.startsWith("dvh1.")) {
+                            val prof = inferDvProfileFromFormat(fmt)
+                            if (prof == 5 && !hdrCaps.canDecodeDv5Hardware) {
+                                return RuntimeIncompatibleTrack(
+                                    reason = "DV Profile 5 on non-Dolby Vision device; switching to libplacebo tone mapping",
+                                    profile = MpvLaunchProfile.DV5_TONEMAP,
+                                    diagStage = "tracks_video",
+                                )
+                            }
+                        }
+                        // H.264 Hi10P (110=0x6E) / Hi422P (122=0x7A) / Hi444P (244=0xF4)
+                        if (mime == MimeTypes.VIDEO_H264 &&
+                            (codecs.startsWith("avc1.6e") || codecs.startsWith("avc3.6e") ||
+                                codecs.startsWith("avc1.7a") || codecs.startsWith("avc3.7a") ||
+                                codecs.startsWith("avc1.f4") || codecs.startsWith("avc3.f4"))
+                        ) {
+                            return RuntimeIncompatibleTrack(
+                                reason = "Detected H.264 10-bit / 4:2:2 / 4:4:4; switching to compatibility software decoder",
+                                profile = MpvLaunchProfile.COMPAT_SW,
+                                diagStage = "tracks_video",
+                            )
+                        }
+
+                        val isDrm = fmt.cryptoType != C.CRYPTO_TYPE_NONE ||
+                            group.getTrackSupport(i) == C.FORMAT_UNSUPPORTED_DRM
+                        val isStillCover = mime.startsWith("image/") ||
+                            mime == "video/mjpeg" ||
+                            mime == "video/x-motion-jpeg"
+                        if (!isDrm && !isStillCover) {
+                            nonDrmRealVideoCount += 1
+                            if (group.isTrackSelected(i) || group.isTrackSupported(i)) {
+                                playableRealVideoCount += 1
+                            }
+                        }
                     }
                 }
-                // H.264 Hi10P (110=0x6E) / Hi422P (122=0x7A) / Hi444P (244=0xF4)
-                if (mime == MimeTypes.VIDEO_H264 &&
-                    (codecs.startsWith("avc1.6e") || codecs.startsWith("avc3.6e") ||
-                        codecs.startsWith("avc1.7a") || codecs.startsWith("avc3.7a") ||
-                        codecs.startsWith("avc1.f4") || codecs.startsWith("avc3.f4"))
-                ) {
-                    return "Detected H.264 10-bit / 4:2:2 / 4:4:4; switching to compatibility software decoder" to MpvLaunchProfile.COMPAT_SW
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val isDrm = fmt.cryptoType != C.CRYPTO_TYPE_NONE ||
+                            group.getTrackSupport(i) == C.FORMAT_UNSUPPORTED_DRM
+                        if (!isDrm) {
+                            nonDrmAudioCount += 1
+                            if (group.isTrackSelected(i) || group.isTrackSupported(i)) {
+                                playableAudioCount += 1
+                            }
+                        }
+                    }
                 }
             }
+        }
+        if (nonDrmRealVideoCount > 0 && playableRealVideoCount == 0) {
+            return RuntimeIncompatibleTrack(
+                reason = "No video track supported by Media3; switching to compatibility engine",
+                profile = MpvLaunchProfile.COMPAT_SW,
+                diagStage = "tracks_video",
+            )
+        }
+        if (nonDrmAudioCount > 0 && playableAudioCount == 0) {
+            return RuntimeIncompatibleTrack(
+                reason = "No audio track supported by Media3; switching to compatibility engine",
+                profile = MpvLaunchProfile.COMPAT_SW,
+                diagStage = "tracks_audio",
+            )
         }
         return null
     }
@@ -672,6 +742,12 @@ internal object Media3TrackAndStatsMapper {
         context.localizedStringOrFallback(
             R.string.player_msg_audio_delay_passthrough_note,
             "Audio delay applied (passthrough tracks will apply delay as PCM after switching)",
+        )
+
+    fun passthroughFallbackPcmMessage(context: Context): String =
+        context.localizedStringOrFallback(
+            R.string.player_toast_passthrough_fallback_pcm,
+            "HDMI passthrough unavailable; switched to PCM decoding for this playback",
         )
 
     fun findInvalidResponseCodeException(error: Throwable?): HttpDataSource.InvalidResponseCodeException? {

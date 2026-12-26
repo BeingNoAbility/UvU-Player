@@ -8,6 +8,7 @@ internal data class PlaybackRouteDecision(
     val engineKind: PlaybackEngineKind,
     val mpvProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW,
     val reason: String,
+    val reasonCode: String = "primary",
 )
 
 /**
@@ -31,6 +32,7 @@ internal object PlaybackEngineRouter {
         hdrCaps: DisplayHdrCapabilities,
         displayName: String = "",
         urlOrPath: String = "",
+        hasExternalAudio: Boolean = false,
     ): PlaybackRouteDecision {
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val needsDv5Tonemap = probe.dolbyVisionProfile == 5 && !hdrCaps.canDecodeDv5Hardware
@@ -52,6 +54,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MEDIA3,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "HLS/DASH adaptive stream routed directly to Media3 primary engine",
+                reasonCode = "adaptive_hls_dash",
             )
         }
 
@@ -61,6 +64,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.DV5_TONEMAP,
                 reason = "DV Profile 5 on non-Dolby Vision device; enabling libplacebo tone mapping",
+                reasonCode = "dv5_tonemap",
             )
         }
 
@@ -70,6 +74,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "H.264 10-bit (Hi10P) routed to compatibility software decoder",
+                reasonCode = "hi10p",
             )
         }
 
@@ -79,6 +84,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "VC-1 / RealVideo routed to compatibility engine",
+                reasonCode = "vc1_realvideo",
             )
         }
 
@@ -88,6 +94,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "No hardware AV1 decoder; routed to compatibility engine (dav1d)",
+                reasonCode = "av1_sw",
             )
         }
 
@@ -101,6 +108,7 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "Legacy container (${probe.containerKind}) routed to compatibility engine",
+                reasonCode = "legacy_container",
             )
         }
 
@@ -110,6 +118,17 @@ internal object PlaybackEngineRouter {
                 engineKind = PlaybackEngineKind.MPV,
                 mpvProfile = MpvLaunchProfile.COMPAT_SW,
                 reason = "Ordered chapters / segment-linked MKV routed to compatibility engine",
+                reasonCode = "ordered_chapters",
+            )
+        }
+
+        // 7. MKV 存在音轨但全轨均不在 Media3 MatroskaExtractor 支持白名单内（且无调用方外挂音轨）
+        if (probe.hasUnsupportedAudioOnly && !hasExternalAudio) {
+            return PlaybackRouteDecision(
+                engineKind = PlaybackEngineKind.MPV,
+                mpvProfile = MpvLaunchProfile.COMPAT_SW,
+                reason = "Matroska audio tracks unsupported by Media3 extractor; routed to compatibility engine",
+                reasonCode = "unsupported_audio",
             )
         }
 
@@ -117,6 +136,7 @@ internal object PlaybackEngineRouter {
             engineKind = PlaybackEngineKind.MEDIA3,
             mpvProfile = MpvLaunchProfile.COMPAT_SW,
             reason = "Media3 zero-copy hardware decoding primary path",
+            reasonCode = "primary",
         )
     }
 

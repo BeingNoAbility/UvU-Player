@@ -217,6 +217,7 @@
     <string name="player_toast_aspect_mode">画面比例：%1$s</string>
     <string name="player_toast_chapter_seek">跳转章节：%1$s</string>
     <string name="player_toast_auto_fallback_mpv">已自动切换兼容内核播放</string>
+    <string name="player_toast_passthrough_fallback_pcm">HDMI 直通初始化失败，本次播放已切换为解码输出</string>
     <string name="player_toast_hwdec_applied">已应用解码模式（部分切换下次加载生效）</string>
     <string name="player_toast_hwdec_saved">已保存兼容内核解码模式</string>
     <string name="player_toast_ao_applied">已应用音频输出后端（下次加载完全生效）</string>

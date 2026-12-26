@@ -44,12 +44,14 @@ import io.github.beingnoability.uvuplayer.core.io.SafParcelFdByteSource
 import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuDoviBridge
+import io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
 import io.github.beingnoability.uvuplayer.core.player.ExternalAudioSource
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineRouter
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
+import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
 import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.core.subtitle.UvuSubtitleRenderer
@@ -57,6 +59,7 @@ import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
 import io.github.beingnoability.uvuplayer.platform.LogLevel
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class)
 internal data class ConfiguredMediaSourceResult(
@@ -105,6 +108,134 @@ internal class WebDavRedirectRecoveryTracker {
         val EXPIRED_SIGNED_LINK_STATUS_CODES = setOf(401, 403, 410)
         const val MAX_ATTEMPTS = 2
         const val WINDOW_MS = 60_000L
+    }
+}
+
+internal enum class PassthroughSubtitleRestoreMode {
+    DEFAULT,
+    DISABLE_TEXT,
+    REAPPLY_EMBEDDED,
+}
+
+internal data class PassthroughTrackRestorePlan(
+    val generation: Long,
+    val audioTrackId: Int?,
+    val subtitleMode: PassthroughSubtitleRestoreMode,
+    val embeddedSubTrackId: Int?,
+)
+
+@OptIn(UnstableApi::class)
+internal class PassthroughFallbackTracker {
+    private val downgraded = AtomicBoolean(false)
+    @Volatile private var pendingRestore: PassthroughTrackRestorePlan? = null
+
+    fun reset() {
+        downgraded.set(false)
+        pendingRestore = null
+    }
+
+    fun isDowngraded(): Boolean = downgraded.get()
+
+    fun armTrackRestore(plan: PassthroughTrackRestorePlan) {
+        pendingRestore = plan
+    }
+
+    fun consumeTrackRestore(currentGeneration: Long): PassthroughTrackRestorePlan? {
+        val plan = pendingRestore ?: return null
+        pendingRestore = null
+        return plan.takeIf { it.generation == currentGeneration }
+    }
+
+    fun applyPendingRestore(
+        currentGeneration: Long,
+        selector: DefaultTrackSelector?,
+        trackRegistry: Media3TrackSelectionRegistry,
+        subtitleEngine: SubtitleEngine,
+    ) {
+        val plan = consumeTrackRestore(currentGeneration) ?: return
+        val activeSelector = selector ?: return
+        plan.audioTrackId?.let { audioId ->
+            if (trackRegistry.isAudioTrackSupported(audioId)) {
+                trackRegistry.selectAudioTrack(activeSelector, audioId)
+            }
+        }
+        when (plan.subtitleMode) {
+            PassthroughSubtitleRestoreMode.DISABLE_TEXT -> trackRegistry.disableTextTracks(activeSelector)
+            PassthroughSubtitleRestoreMode.REAPPLY_EMBEDDED -> plan.embeddedSubTrackId?.let { subId ->
+                subtitleEngine.selectEmbeddedOrOff(enabled = true)
+                trackRegistry.selectEmbeddedSubtitleTrack(activeSelector, subId)
+            }
+            PassthroughSubtitleRestoreMode.DEFAULT -> Unit
+        }
+    }
+
+    /**
+     * 精准判定是否允许将本次 load 的 HDMI 音频直通单次原地降级为内置 FFmpeg PCM 解码。
+     * 通过全部防风暴/防死循环守卫后返回命中的 FFmpeg 解码器名（如 `"truehd"` / `"eac3"` / `"dca"`）。
+     */
+    fun tryAcquireFallback(
+        error: PlaybackException,
+        effectiveMode: AudioPassthroughMode,
+        audioDelayMs: Long,
+        supportsFfmpegCodec: (String) -> Boolean = UvuFfmpegAudioBridge::supportsCodec,
+    ): String? {
+        if (effectiveMode == AudioPassthroughMode.OFF || audioDelayMs != 0L) return null
+        if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) return null
+        val failedFormat = findAudioSinkInitOrConfigFormat(error) ?: return null
+        val mime = failedFormat.sampleMimeType ?: return null
+        if (!UvuFfmpegAudioRenderer.isPassthroughCandidateMime(mime)) return null
+        val ffmpegCodec = UvuFfmpegAudioDecoder.mapMimeTypeToFfmpegCodec(mime, failedFormat.pcmEncoding)
+            ?: return null
+        if (!supportsFfmpegCodec(ffmpegCodec)) return null
+        if (!downgraded.compareAndSet(false, true)) return null
+        return ffmpegCodec
+    }
+
+    companion object {
+        internal fun findAudioSinkInitOrConfigFormat(error: Throwable?): Format? {
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 10) {
+                when (cur) {
+                    is AudioSink.InitializationException -> return cur.format
+                    is AudioSink.ConfigurationException -> return cur.format
+                }
+                cur = cur.cause
+                depth++
+            }
+            return null
+        }
+
+        internal fun buildTrackRestorePlan(
+            generation: Long,
+            awaitingTerminal: Boolean,
+            userSelectedAudioTrackId: Int?,
+            activeExternalSubTrackId: Int?,
+            tracks: TrackList,
+        ): PassthroughTrackRestorePlan {
+            val audioId = userSelectedAudioTrackId ?: if (!awaitingTerminal) {
+                tracks.audio.firstOrNull { it.selected }?.id
+            } else {
+                null
+            }
+            val selectedEmbeddedSubId = if (activeExternalSubTrackId == null) {
+                tracks.subtitle.firstOrNull { !it.external && it.selected }?.id
+            } else {
+                null
+            }
+            val subtitleMode = when {
+                activeExternalSubTrackId != null -> PassthroughSubtitleRestoreMode.DISABLE_TEXT
+                !awaitingTerminal && tracks.subtitle.none { it.selected } -> PassthroughSubtitleRestoreMode.DISABLE_TEXT
+                selectedEmbeddedSubId != null -> PassthroughSubtitleRestoreMode.REAPPLY_EMBEDDED
+                else -> PassthroughSubtitleRestoreMode.DEFAULT
+            }
+            return PassthroughTrackRestorePlan(
+                generation = generation,
+                audioTrackId = audioId,
+                subtitleMode = subtitleMode,
+                embeddedSubTrackId = selectedEmbeddedSubId,
+            )
+        }
     }
 }
 
@@ -408,15 +539,35 @@ internal class UvuMedia3RenderersFactory(
     }
 
     @Suppress("DEPRECATION")
-    override fun buildAudioSink(
+    public override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
-        // Media3 DefaultAudioSink.configure() 在 enableFloatOutput=true 且输入为高分辨率 PCM（如 PCM_FLOAT）时
-        // 会直接跳过整个 audioProcessorChain（仅保留 toFloatPcmAudioProcessor），导致立体声下混、音频延迟与音量增益/夜间 DRC 全部失效；
-        // 保持 enableFloatOutput=false 让全部解码 PCM 统一经 16-bit 处理器链（HDMI 源码直通走非 audio/raw 分支不受影响）。
-        val builder = DefaultAudioSink.Builder(context)
+        // Media3 1.11.2 的 DefaultAudioSink.Builder(context) 在 context != null 时会丢弃 setAudioCapabilities(...)
+        // 并注册 AudioCapabilitiesReceiver 覆写回系统默认能力；因此仅 AUTO 传入 context 动态探测 HDMI，
+        // OFF / FORCE 必须使用无参 DefaultAudioSink.Builder() 以确保显式 AudioCapabilities 真正生效。
+        // 同时保持 enableFloatOutput=false，确保全部解码 PCM 统一经 16-bit 处理器链（下混/延迟/增益/夜间 DRC）。
+        val builder = when (audioPipeline.passthroughModeProvider()) {
+            AudioPassthroughMode.AUTO -> DefaultAudioSink.Builder(context)
+            AudioPassthroughMode.OFF -> DefaultAudioSink.Builder()
+                .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+            AudioPassthroughMode.FORCE -> DefaultAudioSink.Builder()
+                .setAudioCapabilities(
+                    AudioCapabilities(
+                        intArrayOf(
+                            C.ENCODING_AC3,
+                            C.ENCODING_E_AC3,
+                            C.ENCODING_E_AC3_JOC,
+                            C.ENCODING_DTS,
+                            C.ENCODING_DTS_HD,
+                            C.ENCODING_DOLBY_TRUEHD,
+                        ),
+                        8,
+                    ),
+                )
+        }
+        return builder
             .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(
@@ -426,25 +577,7 @@ internal class UvuMedia3RenderersFactory(
                     audioPipeline.volumeBoostAudioProcessor,
                 ),
             )
-
-        when (audioPipeline.passthroughModeProvider()) {
-            AudioPassthroughMode.OFF -> {
-                builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-            }
-            AudioPassthroughMode.FORCE -> {
-                val forcedEncodings = intArrayOf(
-                    C.ENCODING_AC3,
-                    C.ENCODING_E_AC3,
-                    C.ENCODING_E_AC3_JOC,
-                    C.ENCODING_DTS,
-                    C.ENCODING_DTS_HD,
-                    C.ENCODING_DOLBY_TRUEHD,
-                )
-                builder.setAudioCapabilities(AudioCapabilities(forcedEncodings, 8))
-            }
-            AudioPassthroughMode.AUTO -> Unit // DefaultAudioSink.Builder(context) 自动探测 HDMI 能力
-        }
-        return builder.build()
+            .build()
     }
 
     override fun buildVideoRenderers(

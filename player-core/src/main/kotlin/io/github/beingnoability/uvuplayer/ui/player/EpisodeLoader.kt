@@ -19,6 +19,7 @@ import io.github.beingnoability.uvuplayer.core.media.PreparedPlaybackTarget
 import io.github.beingnoability.uvuplayer.core.media3.ContainerProbeResult
 import io.github.beingnoability.uvuplayer.core.media3.MediaContainerProbe
 import io.github.beingnoability.uvuplayer.core.media3.ProbedContainerKind
+import io.github.beingnoability.uvuplayer.core.media3.RuntimeIncompatibleTrack
 import io.github.beingnoability.uvuplayer.core.network.PlaybackOkHttpFactory
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
@@ -58,6 +59,9 @@ private const val PRE_PLAY_PROBE_TIMEOUT_MS = 1_500L
 private const val MAX_EXTENSION_SIBLING_FILES = 250
 internal const val RESUME_METADATA_WAIT_TIMEOUT_MS = 15_000L
 internal const val VIDEO_DIMENSIONS_GRACE_MS = 3_000L
+
+internal fun resolveRuntimeFallbackResumeMs(currentPositionMs: Long): Long? =
+    currentPositionMs.takeIf { it > 0L }
 
 /**
  * 响应式等待媒体元数据（durationMs 与可选视频宽高）就绪。
@@ -100,10 +104,10 @@ internal class EpisodeLoader(
     hashProvider: StreamPrefixHashProvider = StreamPrefixHashProvider(context = appContext),
 ) {
     private val extensionBridge = PlayerExtensionSessionBridge(appContext, engine, hashProvider)
-    @Volatile private var pendingRuntimeFallbackProfile: MpvLaunchProfile? = null
+    @Volatile private var pendingRuntimeFallback: RuntimeIncompatibleTrack? = null
 
-    fun notifyRuntimeFallbackNeeded(profile: MpvLaunchProfile) {
-        pendingRuntimeFallbackProfile = profile
+    fun notifyRuntimeFallbackNeeded(signal: RuntimeIncompatibleTrack) {
+        pendingRuntimeFallback = signal
         engine.forceError(
             appContext.localizedStringOrFallback(
                 R.string.player_err_switching_compat_engine,
@@ -187,7 +191,7 @@ internal class EpisodeLoader(
         logger: AppLogger?,
         engineOverride: SessionEngineOverride? = null,
     ): Result<Pair<PlaybackEngineKind, PlaybackMediaSource>> {
-        pendingRuntimeFallbackProfile = null
+        pendingRuntimeFallback = null
         val playerConfig = buildRuntimePlayerConfig(settings)
         val baseSource = buildMediaSource(prepared, queue, MpvLaunchProfile.COMPAT_SW)
 
@@ -223,6 +227,7 @@ internal class EpisodeLoader(
                 hdrCaps = platformInfo.hdrCapabilities,
                 displayName = displayName,
                 urlOrPath = prepared.playUrl,
+                hasExternalAudio = baseSource.externalAudioTracks.isNotEmpty(),
             )
             logger?.appEvent("Router", "Routed '${prepared.playTitle}' -> ${decision.engineKind} (${decision.mpvProfile}): ${decision.reason}", LogLevel.INFO)
             PlaybackDiagLog.route(
@@ -230,7 +235,7 @@ internal class EpisodeLoader(
                 mpvProfile = decision.mpvProfile,
                 container = resolveDiagContainerLabel(probe.containerKind, prepared.playTitle),
                 hdr = probe.dolbyVisionProfile?.let { "dv$it" } ?: "probe",
-                reasonCode = if (enginePref == EnginePreference.AUTO) "auto" else enginePref.name.lowercase(),
+                reasonCode = if (enginePref == EnginePreference.AUTO) decision.reasonCode else enginePref.name.lowercase(),
             )
 
             // 远端有序章节 / 片段链接 MKV：通过数据源无关 SPI 钩子扫描同目录真实 .mkv/.mka 兄弟片段
@@ -310,21 +315,21 @@ internal class EpisodeLoader(
         }
         if (!context.isRequestActive()) return false
 
-        val runtimeFallbackProfile = pendingRuntimeFallbackProfile
-        pendingRuntimeFallbackProfile = null
+        val runtimeFallback = pendingRuntimeFallback
+        pendingRuntimeFallback = null
         val shouldFallbackToMpv = context.engineOverride !is SessionEngineOverride.ForceMedia3 &&
             context.loadedKind == PlaybackEngineKind.MEDIA3 &&
             context.settings.playback.enginePreference == EnginePreference.AUTO &&
-            (runtimeFallbackProfile != null ||
+            (runtimeFallback != null ||
                 (readyState == PlaybackStatus.ERROR && isFallbackEligibleError(engine.state.value.error)))
 
         if (shouldFallbackToMpv) {
-            val fallbackProfile = runtimeFallbackProfile ?: MpvLaunchProfile.COMPAT_SW
-            context.logger?.appEvent("Router", "Auto in-app fallback Media3 -> MPV ($fallbackProfile): ${engine.state.value.error}", LogLevel.WARN)
+            val fallbackProfile = runtimeFallback?.profile ?: MpvLaunchProfile.COMPAT_SW
+            context.logger?.appEvent("Router", "Auto in-app fallback Media3 -> MPV ($fallbackProfile): ${runtimeFallback?.reason ?: engine.state.value.error}", LogLevel.WARN)
             PlaybackDiagLog.fallback(
                 from = PlaybackEngineKind.MEDIA3,
                 to = PlaybackEngineKind.MPV,
-                stage = if (runtimeFallbackProfile != null) "tracks" else "preparing",
+                stage = runtimeFallback?.diagStage ?: "preparing",
                 profile = fallbackProfile,
             )
             context.onShowToast(

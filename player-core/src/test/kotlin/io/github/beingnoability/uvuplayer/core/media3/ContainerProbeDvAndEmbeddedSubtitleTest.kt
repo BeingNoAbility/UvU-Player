@@ -157,6 +157,49 @@ class ContainerProbeDvAndEmbeddedSubtitleTest {
         assertEquals(8, loadedFonts[0].second)
     }
 
+    @Test
+    fun `MKV probe detects unsupported-only audio codecs after video track without false positives`() {
+        fun buildMkvWithTracks(vararg trackEntries: ByteArray): ByteArray {
+            val ebmlHeader = ebmlEl(0x1A45DFA3L, ByteArray(4))
+            var combinedTracks = ByteArray(0)
+            for (entry in trackEntries) combinedTracks += entry
+            val tracks = ebmlEl(0x1654AE6BL, combinedTracks)
+            return ebmlHeader + ebmlEl(0x18538067L, tracks)
+        }
+        fun videoEntry(codecId: String) = ebmlEl(
+            0xAEL,
+            ebmlEl(0x83L, byteArrayOf(1)) + ebmlEl(0x86L, codecId.toByteArray(StandardCharsets.US_ASCII)),
+        )
+        fun audioEntry(codecId: String) = ebmlEl(
+            0xAEL,
+            ebmlEl(0x83L, byteArrayOf(2)) + ebmlEl(0x86L, codecId.toByteArray(StandardCharsets.US_ASCII)),
+        )
+
+        // Video track first, followed ONLY by unsupported audio codecs (must not short-circuit on video!)
+        for (unsupportedCodec in listOf("A_WAVPACK4", "A_TTA1", "A_APE", "A_REAL/COOK")) {
+            val probed = MediaContainerProbe.probe(
+                MemorySource(buildMkvWithTracks(videoEntry("V_MPEGH/ISO/HEVC"), audioEntry(unsupportedCodec))),
+                "rare.mkv",
+            )
+            assertEquals("V_MPEGH/ISO/HEVC", probed.videoCodec)
+            assertTrue("Expected $unsupportedCodec-only MKV to set hasUnsupportedAudioOnly", probed.hasUnsupportedAudioOnly)
+        }
+
+        // Mixed unsupported + supported (A_AAC) -> stays on Media3
+        val mixed = MediaContainerProbe.probe(
+            MemorySource(buildMkvWithTracks(videoEntry("V_MPEGH/ISO/HEVC"), audioEntry("A_WAVPACK4"), audioEntry("A_AAC"))),
+            "mixed.mkv",
+        )
+        assertFalse("Mixed MKV with supported A_AAC must not set hasUnsupportedAudioOnly", mixed.hasUnsupportedAudioOnly)
+
+        // Silent video (0 audio tracks) -> stays on Media3
+        val silent = MediaContainerProbe.probe(
+            MemorySource(buildMkvWithTracks(videoEntry("V_MPEGH/ISO/HEVC"))),
+            "silent.mkv",
+        )
+        assertFalse("Zero-audio-track MKV must not set hasUnsupportedAudioOnly", silent.hasUnsupportedAudioOnly)
+    }
+
     private fun mp4Box(type: String, payload: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         val size = payload.size + 8

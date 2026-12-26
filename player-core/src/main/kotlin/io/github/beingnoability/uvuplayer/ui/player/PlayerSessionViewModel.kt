@@ -9,6 +9,7 @@ import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegist
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
 import io.github.beingnoability.uvuplayer.core.media.SiblingSubtitleLoader
 import io.github.beingnoability.uvuplayer.core.media3.Media3PlayerEngine
+import io.github.beingnoability.uvuplayer.core.media3.RuntimeIncompatibleTrack
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.core.player.AudioFocusController
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
@@ -16,6 +17,7 @@ import io.github.beingnoability.uvuplayer.core.player.EnginePreference
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.MpvPlayerEngine
+import io.github.beingnoability.uvuplayer.core.player.PlaybackDiagLog
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerMediaSessionController
@@ -88,8 +90,8 @@ class PlayerSessionViewModel(
                 hdrOverlayBrightnessProvider = { latestSettings.subtitle.hdrOverlayBrightness },
                 enginePreferenceProvider = { latestSettings.playback.enginePreference },
                 suppressAutoFallbackProvider = { activeEngineOverride is SessionEngineOverride.ForceMedia3 },
-                onCompatibilityFallbackRequired = { _, profile, loadStillAwaitingTerminal ->
-                    handleMedia3RuntimeFallback(profile, loadStillAwaitingTerminal)
+                onCompatibilityFallbackRequired = { signal, loadStillAwaitingTerminal ->
+                    handleMedia3RuntimeFallback(signal, loadStillAwaitingTerminal)
                 },
             )
         },
@@ -729,21 +731,27 @@ class PlayerSessionViewModel(
         }
     }
 
-    private fun handleMedia3RuntimeFallback(profile: MpvLaunchProfile, loadStillAwaitingTerminal: Boolean) {
+    private fun handleMedia3RuntimeFallback(signal: RuntimeIncompatibleTrack, loadStillAwaitingTerminal: Boolean) {
         if (latestSettings.playback.enginePreference != EnginePreference.AUTO ||
             activeEngineOverride is SessionEngineOverride.ForceMedia3
         ) return
         if (loadStillAwaitingTerminal) {
-            episodeLoaderRef?.notifyRuntimeFallbackNeeded(profile)
+            episodeLoaderRef?.notifyRuntimeFallbackNeeded(signal)
             return
         }
         val rawReq = _uiState.value.currentRequest ?: return
         val req = rawReq.copy(queue = _uiState.value.queue ?: rawReq.queue)
+        PlaybackDiagLog.fallback(
+            from = PlaybackEngineKind.MEDIA3,
+            to = PlaybackEngineKind.MPV,
+            stage = signal.diagStage,
+            profile = signal.profile,
+        )
         showToast(appContext.localizedStringOrFallback(R.string.player_toast_auto_fallback_mpv, "Switched automatically to Compatibility Engine"))
         submitLaunchRequest(
             request = req, settings = latestSettings, forceReload = true,
-            engineOverride = SessionEngineOverride.ForceMpv(profile),
-            explicitResumeMs = engine.position.value.coerceAtLeast(0L), preserveExtensions = true,
+            engineOverride = SessionEngineOverride.ForceMpv(signal.profile),
+            explicitResumeMs = resolveRuntimeFallbackResumeMs(engine.position.value), preserveExtensions = true,
         )
     }
 
