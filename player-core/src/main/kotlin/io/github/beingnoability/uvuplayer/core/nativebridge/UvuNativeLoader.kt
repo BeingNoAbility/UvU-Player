@@ -19,6 +19,19 @@ internal object UvuNativeLoader {
 
     private val lock = Any()
 
+    /** 仅加载纯 C11 桥接库 `libuvu_media3_bridge.so`（立体声下混等纯 DSP 不依赖 libmpv/FFmpeg）。 */
+    fun ensureBridgeLoaded(): Boolean {
+        if (bridgeLoaded) return true
+        return synchronized(lock) {
+            if (bridgeLoaded) return@synchronized true
+            val ok = loadChain("uvu_media3_bridge")
+            if (ok) {
+                bridgeLoaded = true
+            }
+            ok
+        }
+    }
+
     /** 加载 FFmpeg 9.0.2 音频解码/重采样所需最小集合（不含 libmpv / libavformat / libavfilter）。 */
     fun ensureFfmpegAudioLoaded(): Boolean {
         if (ffmpegAudioLoaded) return true

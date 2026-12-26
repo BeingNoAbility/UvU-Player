@@ -432,10 +432,13 @@ internal class Media3TrackSelectionRegistry {
                     C.TRACK_TYPE_VIDEO -> {
                         val id = vidId++
                         videoTrackRefs[id] = TrackGroupRef(gIdx, tIdx, group)
-                        val label = fmt.label ?: buildString {
-                            if (fmt.width > 0 && fmt.height > 0) append("${fmt.width}x${fmt.height} ")
-                            if (codec != null) append(codec)
-                        }.trim().ifBlank { null }
+                        val label = Media3TrackAndStatsMapper.formatVideoTrackDisplayLabel(
+                            label = fmt.label,
+                            width = fmt.width,
+                            height = fmt.height,
+                            bitrate = fmt.bitrate,
+                            codec = codec,
+                        )
                         videos += TrackInfo(id, TrackType.VIDEO, label, fmt.language, codec, false, selected)
                     }
                     C.TRACK_TYPE_AUDIO -> {
@@ -546,6 +549,39 @@ internal object Media3TrackAndStatsMapper {
             }
         }
         return null
+    }
+
+    fun formatVideoTrackDisplayLabel(
+        label: String?,
+        width: Int,
+        height: Int,
+        bitrate: Int,
+        codec: String?,
+    ): String? {
+        val parts = ArrayList<String>(4)
+        val cleanLabel = label?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanLabel != null) parts.add(cleanLabel)
+        val resolution = when {
+            width > 0 && height > 0 -> "${minOf(width, height)}p"
+            height > 0 -> "${height}p"
+            else -> null
+        }
+        if (resolution != null && (cleanLabel == null || !cleanLabel.contains(resolution, ignoreCase = true))) {
+            parts.add(resolution)
+        }
+        if (bitrate > 0) {
+            val formattedBitrate = if (bitrate >= 1_000_000) {
+                java.lang.String.format(java.util.Locale.US, "%.1f Mbps", bitrate / 1_000_000.0)
+            } else {
+                "${bitrate / 1_000} kbps"
+            }
+            parts.add(formattedBitrate)
+        }
+        val cleanCodec = codec?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (cleanCodec != null && parts.none { it.contains(cleanCodec, ignoreCase = true) }) {
+            parts.add(cleanCodec)
+        }
+        return parts.joinToString(" · ").ifBlank { null }
     }
 
     fun inferDvProfileFromFormat(format: Format): Int? {

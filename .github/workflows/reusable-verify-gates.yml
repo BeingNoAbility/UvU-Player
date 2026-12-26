@@ -44,7 +44,7 @@ jobs:
           ./scripts/verify-gates.sh --gate full
 
   mutation-tests:
-    name: 64-Mutant Sandboxed 100%-Kill Suite
+    name: 74-Mutant Sandboxed 100%-Kill Suite
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -69,5 +69,5 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Gate 3 (64-mutant sandboxed 100%-Kill)
+      - name: Run Gate 3 (74-mutant sandboxed 100%-Kill)
         run: ./scripts/verify-gates.sh --gate mutation

@@ -219,6 +219,9 @@ private fun TvTopStatusRow(uiModel: PlayerControlsUiModel) {
             modifier = Modifier.weight(1f).basicMarquee(),
         )
         uiModel.mediaInfo?.hdrInfo?.let { hdr -> TvStatusBadge(label = hdr.compactBadgeLabel, accent = true) }
+        formatAbLoopBadgeLabel(context, uiModel.abLoopState)?.let { badge ->
+            TvStatusBadge(label = badge, accent = true)
+        }
         formatSleepTimerBadge(context, uiModel.sleepTimerMode, uiModel.sleepTimerRemainingSec)?.let { badge ->
             TvStatusBadge(label = stringResource(R.string.player_sleep_timer_chip, badge), accent = false)
         }
@@ -251,6 +254,7 @@ private fun TvBottomHudBar(
             positionFlow = positionFlow,
             durationMs = uiModel.state.durationMs,
             chapters = uiModel.chapters,
+            timelineDensityCurve = uiModel.timelineDensityCurve,
             canHudFocus = canHudFocus,
             scrubPreviewMs = scrubPreviewMs,
             onScrubPreviewChange = onScrubPreviewChange,
@@ -403,6 +407,7 @@ private fun TvFocusScrubber(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
     chapters: List<ChapterInfo>,
+    timelineDensityCurve: TimelineDensityCurve,
     canHudFocus: Boolean,
     scrubPreviewMs: Long?,
     onScrubPreviewChange: (Long?) -> Unit,
@@ -518,7 +523,7 @@ private fun TvFocusScrubber(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        TvFocusScrubberContent(progress, durationMs, chapters, isFocused, scrubPreviewMs)
+        TvFocusScrubberContent(progress, durationMs, chapters, timelineDensityCurve, isFocused, scrubPreviewMs)
     }
 }
 
@@ -527,6 +532,7 @@ private fun TvFocusScrubberContent(
     progress: Float,
     durationMs: Long,
     chapters: List<ChapterInfo>,
+    timelineDensityCurve: TimelineDensityCurve,
     isFocused: Boolean,
     scrubPreviewMs: Long?,
 ) {
@@ -541,6 +547,12 @@ private fun TvFocusScrubberContent(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             )
         }
+    }
+    if (!timelineDensityCurve.isEmpty) {
+        TimelineDensityCurveCanvas(
+            curve = timelineDensityCurve,
+            modifier = Modifier.fillMaxWidth().height(18.dp),
+        )
     }
     val trackHeight = if (isFocused || scrubPreviewMs != null) 8.dp else 5.dp
     Box(modifier = Modifier.fillMaxWidth().height(trackHeight), contentAlignment = Alignment.Center) {

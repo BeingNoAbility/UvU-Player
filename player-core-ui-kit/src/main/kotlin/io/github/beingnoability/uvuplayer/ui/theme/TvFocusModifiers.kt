@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.KeyInputModifierNode
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
@@ -173,6 +174,72 @@ private data class TvFocusDrawElement(
     }
 }
 
+internal enum class TvConfirmKeyDecision {
+    PASS,
+    CONSUME,
+}
+
+internal fun isTvConfirmKey(key: Key): Boolean =
+    key == Key.DirectionCenter ||
+        key == Key.Enter ||
+        key == Key.NumPadEnter ||
+        key == Key.Spacebar
+
+/**
+ * 遥控器确认键对称守卫：
+ * 仅允许在本节点已获焦且亲历 `repeatCount == 0` 初始 `KeyDown` 后的同键同按压序列（`downTime` 一致）
+ * 连发与 `KeyUp` 放行；当长按唤起独立弹窗或跨窗口/跨节点切焦时，新获焦节点从未收到过该次按下的初始
+ * `KeyDown`（旧窗口节点即使未收到 `onFocusEvent(false)` 也与后续新按压 `downTime` 不匹配），直接吞掉
+ * 遗留的 `repeatCount > 0` `KeyDown` 与松手 `KeyUp`，彻底根除 Compose `FocusOwnerImpl.validateKeyEvent`
+ * 与 `AbstractClickableNode` 未校验 `repeatCount == 0` 导致松手立即误触发首个按钮点击的通病。
+ */
+internal class TvConfirmKeySymmetryGuard {
+    private var armedKeyCode: Long? = null
+    private var armedDownTime: Long? = null
+
+    fun onFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) reset()
+    }
+
+    fun reset() {
+        armedKeyCode = null
+        armedDownTime = null
+    }
+
+    fun onPreviewKey(
+        key: Key,
+        eventType: KeyEventType,
+        repeatCount: Int,
+        downTime: Long,
+        hasModifiers: Boolean,
+    ): TvConfirmKeyDecision {
+        if (hasModifiers || !isTvConfirmKey(key)) return TvConfirmKeyDecision.PASS
+        val code = key.keyCode
+        return when (eventType) {
+            KeyEventType.KeyDown -> {
+                if (repeatCount == 0) {
+                    armedKeyCode = code
+                    armedDownTime = downTime
+                    TvConfirmKeyDecision.PASS
+                } else if (armedKeyCode == code && armedDownTime == downTime) {
+                    TvConfirmKeyDecision.PASS
+                } else {
+                    TvConfirmKeyDecision.CONSUME
+                }
+            }
+            KeyEventType.KeyUp -> {
+                if (armedKeyCode == code && armedDownTime == downTime) {
+                    reset()
+                    TvConfirmKeyDecision.PASS
+                } else {
+                    TvConfirmKeyDecision.CONSUME
+                }
+            }
+            else -> TvConfirmKeyDecision.PASS
+        }
+    }
+}
+
 private class TvFocusDrawNode(
     var shape: Shape,
     var focusedColor: Color?,
@@ -180,12 +247,15 @@ private class TvFocusDrawNode(
 ) : Modifier.Node(),
     FocusEventModifierNode,
     DrawModifierNode,
+    KeyInputModifierNode,
     CompositionLocalConsumerModifierNode {
 
     private var isFocused: Boolean = false
+    private val confirmKeyGuard = TvConfirmKeySymmetryGuard()
 
     override fun onFocusEvent(focusState: FocusState) {
         val next = focusState.isFocused || focusState.hasFocus
+        confirmKeyGuard.onFocusChanged(next)
         if (isFocused != next) {
             isFocused = next
             invalidateDraw()
@@ -194,7 +264,19 @@ private class TvFocusDrawNode(
 
     override fun onDetach() {
         isFocused = false
+        confirmKeyGuard.reset()
     }
+
+    override fun onPreKeyEvent(event: KeyEvent): Boolean =
+        confirmKeyGuard.onPreviewKey(
+            key = event.key,
+            eventType = event.type,
+            repeatCount = event.nativeKeyEvent.repeatCount,
+            downTime = event.nativeKeyEvent.downTime,
+            hasModifiers = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed,
+        ) == TvConfirmKeyDecision.CONSUME
+
+    override fun onKeyEvent(event: KeyEvent): Boolean = false
 
     override fun ContentDrawScope.draw() {
         drawContent()
@@ -446,6 +528,7 @@ private fun TvDeferredEditOutlinedTextField(
     val textFieldFocusRequester = remember { FocusRequester() }
     val boxInteractionSource = remember { MutableInteractionSource() }
     val fieldInteractionSource = remember { MutableInteractionSource() }
+    val boxConfirmKeyGuard = remember { TvConfirmKeySymmetryGuard() }
 
     val exitImeToBox: () -> Unit = {
         isChildTextFieldFocused = false
@@ -500,8 +583,19 @@ private fun TvDeferredEditOutlinedTextField(
             .onFocusChanged { state ->
                 // 仅监听外层 Box 自身聚焦（不用 hasFocus），防止聚焦尾标密码眼标时触发双焦点环
                 isBoxFocused = state.isFocused
+                boxConfirmKeyGuard.onFocusChanged(state.isFocused && !tvImeEditing)
             }
             .onPreviewKeyEvent { event ->
+                if (!tvImeEditing && boxConfirmKeyGuard.onPreviewKey(
+                        key = event.key,
+                        eventType = event.type,
+                        repeatCount = event.nativeKeyEvent.repeatCount,
+                        downTime = event.nativeKeyEvent.downTime,
+                        hasModifiers = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed,
+                    ) == TvConfirmKeyDecision.CONSUME
+                ) {
+                    return@onPreviewKeyEvent true
+                }
                 handleTvBoxPreviewKeyEvent(event, tvImeEditing, config, focusManager)
             }
             .clickable(

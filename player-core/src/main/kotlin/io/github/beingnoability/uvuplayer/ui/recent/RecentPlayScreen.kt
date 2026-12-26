@@ -62,8 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.local.LocalDirectory
+import io.github.beingnoability.uvuplayer.local.LocalDirectoryRepositoryProvider
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
@@ -73,6 +76,7 @@ import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.components.UvUEmptyPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvULoadingPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.cleanMediaDisplayTitle
+import io.github.beingnoability.uvuplayer.ui.navigation.MediaBrowserRoute
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.rememberWindowContainerWidthDp
@@ -101,6 +105,7 @@ fun RecentPlayScreen(
     playbackRepo: PlaybackRecordRepository,
     recentPlayViewModel: RecentPlayViewModel? = null,
     onNavigateToMediaSource: (() -> Unit)? = null,
+    onOpenFolder: ((MediaBrowserRoute) -> Unit)? = null,
 ) {
     val uiContext = LocalContext.current
     val context = uiContext.applicationContext
@@ -118,15 +123,7 @@ fun RecentPlayScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val showSearchEntry = allVisibleRecords.size >= RECENT_SEARCH_THRESHOLD || searchActive
     val visibleRecords = remember(allVisibleRecords, searchActive, searchQuery) {
-        val kw = if (searchActive) searchQuery.trim() else ""
-        if (kw.isEmpty()) {
-            allVisibleRecords
-        } else {
-            allVisibleRecords.filter { rec ->
-                rec.title.contains(kw, ignoreCase = true) ||
-                    cleanMediaDisplayTitle(rec.title).contains(kw, ignoreCase = true)
-            }
-        }
+        filterRecentRecords(allVisibleRecords, searchActive, searchQuery)
     }
     val changeVersion by playbackRepo.changeVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -146,51 +143,54 @@ fun RecentPlayScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var tvActionRecord by remember { mutableStateOf<PlaybackRecord?>(null) }
     var tvActionRecordIndex by remember { mutableIntStateOf(-1) }
+    var savedLocalDirs by remember(context) { mutableStateOf<List<LocalDirectory>>(emptyList()) }
+    LaunchedEffect(context, changeVersion) {
+        savedLocalDirs = runSuspendCatching { LocalDirectoryRepositoryProvider.get(context).loadAll() }.getOrDefault(emptyList())
+    }
 
     RecentPlayLifecycleAndFocusEffects(
-        viewModel = viewModel,
-        changeVersion = changeVersion,
-        isTv = isTv,
-        searchActive = searchActive,
-        visibleCount = visibleRecords.size,
-        hasNavigateToSources = onNavigateToMediaSource != null,
-        focusState = focusState,
-        cardFocusRequesters = cardFocusRequesters,
+        viewModel, changeVersion, isTv, searchActive, visibleRecords.size,
+        onNavigateToMediaSource != null, focusState, cardFocusRequesters,
     )
-
     AppBackHandler(enabled = searchActive) {
         searchActive = false
         searchQuery = ""
         if (isTv) focusState.pendingRefocusIndex = 0
     }
 
-    fun launchRecordAsync(record: PlaybackRecord, fromStart: Boolean = false) {
-        launchRecentRecordAsync(scope, uiContext, viewModel, record, fromStart, onPlay)
+    val toggleSearch: () -> Unit = {
+        if (searchActive) {
+            searchActive = false
+            searchQuery = ""
+        } else {
+            searchActive = true
+        }
     }
-
-    fun requestPhoneUndoableDelete(record: PlaybackRecord) {
-        scheduleRecentUndoableDelete(scope, uiContext, viewModel, snackbarHostState, record)
+    val launchRecord: (PlaybackRecord, Boolean) -> Unit = { rec, fromStart ->
+        launchRecentRecordAsync(scope, uiContext, viewModel, rec, fromStart, onPlay)
     }
+    val recordActions = RecentRecordActions(
+        onContinue = { launchRecord(it, false) },
+        onPlayFromStart = { launchRecord(it, true) },
+        onRemove = { scheduleRecentUndoableDelete(scope, uiContext, viewModel, snackbarHostState, it) },
+        onOpenTvMenu = { record, index ->
+            tvActionRecord = record
+            tvActionRecordIndex = index
+        },
+        onNavigateToMediaSource = onNavigateToMediaSource,
+        resolveFolderRoute = { rec -> if (onOpenFolder != null) resolveFolderRouteForRecord(rec, savedLocalDirs) else null },
+        onOpenFolder = onOpenFolder,
+        onPlayNextEpisode = { launchRecentNextEpisodeAsync(scope, uiContext, viewModel, snackbarHostState, it, onPlay) },
+    )
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         containerColor = if (isTv) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             if (!isTv) {
-                RecentPlayPhoneTopBar(
-                    showSearchEntry = showSearchEntry,
-                    searchActive = searchActive,
-                    hasRecords = allVisibleRecords.isNotEmpty(),
-                    onToggleSearch = {
-                        if (searchActive) {
-                            searchActive = false
-                            searchQuery = ""
-                        } else {
-                            searchActive = true
-                        }
-                    },
-                    onRequestClear = { showClearConfirm = true },
-                )
+                RecentPlayPhoneTopBar(showSearchEntry, searchActive, allVisibleRecords.isNotEmpty(), toggleSearch) {
+                    showClearConfirm = true
+                }
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -203,34 +203,13 @@ fun RecentPlayScreen(
             allHasRecords = allVisibleRecords.isNotEmpty(),
             visibleRecords = visibleRecords,
             resolvedErrorMessage = resolvedErrorMessage,
-            searchState = RecentSearchBarState(
-                showEntry = showSearchEntry,
-                active = searchActive,
-                query = searchQuery,
-                onToggle = {
-                    if (searchActive) {
-                        searchActive = false
-                        searchQuery = ""
-                    } else {
-                        searchActive = true
-                    }
-                },
-                onQueryChange = { searchQuery = it },
-                onRequestClear = { showClearConfirm = true },
-            ),
+            searchState = RecentSearchBarState(showSearchEntry, searchActive, searchQuery, toggleSearch, { searchQuery = it }) {
+                showClearConfirm = true
+            },
             focusState = focusState,
             cardFocusRequesters = cardFocusRequesters,
             thumbnailInfo = RecentThumbnailInfo(thumbnailStore, thumbVersion),
-            actions = RecentRecordActions(
-                onContinue = { launchRecordAsync(it) },
-                onPlayFromStart = { launchRecordAsync(it, fromStart = true) },
-                onRemove = ::requestPhoneUndoableDelete,
-                onOpenTvMenu = { record, index ->
-                    tvActionRecord = record
-                    tvActionRecordIndex = index
-                },
-                onNavigateToMediaSource = onNavigateToMediaSource,
-            ),
+            actions = recordActions,
         )
     }
 
@@ -241,10 +220,23 @@ fun RecentPlayScreen(
         showClearConfirm = showClearConfirm,
         focusState = focusState,
         viewModel = viewModel,
+        actions = recordActions,
         onDismissTvAction = { tvActionRecord = null },
-        onLaunchRecord = ::launchRecordAsync,
+        onLaunchRecord = launchRecord,
         onDismissClearConfirm = { showClearConfirm = false },
     )
+}
+
+private fun filterRecentRecords(
+    records: List<PlaybackRecord>,
+    searchActive: Boolean,
+    searchQuery: String,
+): List<PlaybackRecord> {
+    val kw = if (searchActive) searchQuery.trim() else ""
+    if (kw.isEmpty()) return records
+    return records.filter { rec ->
+        rec.title.contains(kw, ignoreCase = true) || cleanMediaDisplayTitle(rec.title).contains(kw, ignoreCase = true)
+    }
 }
 
 private fun launchRecentRecordAsync(
@@ -264,6 +256,34 @@ private fun launchRecentRecordAsync(
                 onPlay(result.media)
             }
             is RecentRecordLaunchResult.Unavailable -> viewModel.reportError(result.message)
+        }
+    }
+}
+
+private fun launchRecentNextEpisodeAsync(
+    scope: CoroutineScope,
+    uiContext: Context,
+    viewModel: RecentPlayViewModel,
+    snackbarHostState: SnackbarHostState,
+    record: PlaybackRecord,
+    onPlay: (PlayableMedia) -> Unit,
+) {
+    scope.launch {
+        viewModel.flushPendingDeletes()
+        viewModel.reportError(null)
+        when (val result = resolveNextEpisodeForRecentRecord(uiContext, record)) {
+            is RecentNextEpisodeResult.Ready -> onPlay(result.media)
+            RecentNextEpisodeResult.NoNextEpisode -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = uiContext.localizedStringOrFallback(
+                        R.string.ui_recent_no_next_episode,
+                        "No next episode found in this folder",
+                    ),
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            is RecentNextEpisodeResult.Unavailable -> viewModel.reportError(result.message)
         }
     }
 }
@@ -317,6 +337,9 @@ private data class RecentRecordActions(
     val onRemove: (PlaybackRecord) -> Unit,
     val onOpenTvMenu: (PlaybackRecord, Int) -> Unit,
     val onNavigateToMediaSource: (() -> Unit)?,
+    val resolveFolderRoute: (PlaybackRecord) -> MediaBrowserRoute? = { null },
+    val onOpenFolder: ((MediaBrowserRoute) -> Unit)? = null,
+    val onPlayNextEpisode: (PlaybackRecord) -> Unit = {},
 )
 
 @Composable
@@ -403,9 +426,7 @@ private fun RecentPlayScaffoldBody(
                     columns = nonTvGridColumns,
                     thumbnailStore = thumbnailInfo.store,
                     thumbVersion = thumbnailInfo.version,
-                    onContinue = actions.onContinue,
-                    onPlayFromStart = actions.onPlayFromStart,
-                    onRemove = actions.onRemove,
+                    actions = actions,
                 )
             }
         }
@@ -420,11 +441,14 @@ private fun RecentPlayDialogsHost(
     showClearConfirm: Boolean,
     focusState: RecentFocusState,
     viewModel: RecentPlayViewModel,
+    actions: RecentRecordActions,
     onDismissTvAction: () -> Unit,
     onLaunchRecord: (PlaybackRecord, Boolean) -> Unit,
     onDismissClearConfirm: () -> Unit,
 ) {
     tvActionRecord?.let { target ->
+        val folderRoute = actions.resolveFolderRoute(target)
+        val openFolderHandler = actions.onOpenFolder
         TvRecentRecordActionDialog(
             target = target,
             onDismiss = onDismissTvAction,
@@ -444,6 +468,22 @@ private fun RecentPlayDialogsHost(
                     focusState.pendingRefocusIndex = tvActionRecordIndex
                 }
                 viewModel.deleteImmediately(target.media_key)
+            },
+            onOpenFolder = if (folderRoute != null && openFolderHandler != null) {
+                {
+                    onDismissTvAction()
+                    openFolderHandler(folderRoute)
+                }
+            } else {
+                null
+            },
+            onPlayNextEpisode = if (isRecordEligibleForNextEpisode(target)) {
+                {
+                    onDismissTvAction()
+                    actions.onPlayNextEpisode(target)
+                }
+            } else {
+                null
             },
         )
     }
@@ -684,14 +724,20 @@ private fun PhoneRecentPlayContent(
     columns: Int,
     thumbnailStore: PlaybackThumbnailStore,
     thumbVersion: Long,
-    onContinue: (PlaybackRecord) -> Unit,
-    onPlayFromStart: (PlaybackRecord) -> Unit,
-    onRemove: (PlaybackRecord) -> Unit,
+    actions: RecentRecordActions,
 ) {
     val heroRecord = remember(visibleRecords) { selectHeroContinueRecord(visibleRecords) }
     val restRecords = remember(visibleRecords, heroRecord) {
         if (heroRecord == null) visibleRecords else visibleRecords.filterNot { it.media_key == heroRecord.media_key }
     }
+    fun openFolderFor(rec: PlaybackRecord): (() -> Unit)? {
+        val route = actions.resolveFolderRoute(rec) ?: return null
+        val handler = actions.onOpenFolder ?: return null
+        return { handler(route) }
+    }
+    fun playNextFor(rec: PlaybackRecord): (() -> Unit)? =
+        if (isRecordEligibleForNextEpisode(rec)) ({ actions.onPlayNextEpisode(rec) }) else null
+
     if (columns > 1) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
@@ -708,9 +754,11 @@ private fun PhoneRecentPlayContent(
                                 record = heroRecord,
                                 thumbnailStore = thumbnailStore,
                                 thumbVersion = thumbVersion,
-                                onContinue = { onContinue(heroRecord) },
-                                onPlayFromStart = { onPlayFromStart(heroRecord) },
-                                onRemove = { onRemove(heroRecord) },
+                                onContinue = { actions.onContinue(heroRecord) },
+                                onPlayFromStart = { actions.onPlayFromStart(heroRecord) },
+                                onRemove = { actions.onRemove(heroRecord) },
+                                onOpenFolder = openFolderFor(heroRecord),
+                                onPlayNextEpisode = playNextFor(heroRecord),
                             )
                         }
                     }
@@ -730,9 +778,11 @@ private fun PhoneRecentPlayContent(
                         record = record,
                         thumbnailStore = thumbnailStore,
                         thumbVersion = thumbVersion,
-                        onContinue = { onContinue(record) },
-                        onPlayFromStart = { onPlayFromStart(record) },
-                        onRemove = { onRemove(record) },
+                        onContinue = { actions.onContinue(record) },
+                        onPlayFromStart = { actions.onPlayFromStart(record) },
+                        onRemove = { actions.onRemove(record) },
+                        onOpenFolder = openFolderFor(record),
+                        onPlayNextEpisode = playNextFor(record),
                     )
                 }
             }
@@ -749,9 +799,11 @@ private fun PhoneRecentPlayContent(
                         record = heroRecord,
                         thumbnailStore = thumbnailStore,
                         thumbVersion = thumbVersion,
-                        onContinue = { onContinue(heroRecord) },
-                        onPlayFromStart = { onPlayFromStart(heroRecord) },
-                        onRemove = { onRemove(heroRecord) },
+                        onContinue = { actions.onContinue(heroRecord) },
+                        onPlayFromStart = { actions.onPlayFromStart(heroRecord) },
+                        onRemove = { actions.onRemove(heroRecord) },
+                        onOpenFolder = openFolderFor(heroRecord),
+                        onPlayNextEpisode = playNextFor(heroRecord),
                     )
                 }
             }
@@ -769,9 +821,11 @@ private fun PhoneRecentPlayContent(
                         record = record,
                         thumbnailStore = thumbnailStore,
                         thumbVersion = thumbVersion,
-                        onContinue = { onContinue(record) },
-                        onPlayFromStart = { onPlayFromStart(record) },
-                        onRemove = { onRemove(record) },
+                        onContinue = { actions.onContinue(record) },
+                        onPlayFromStart = { actions.onPlayFromStart(record) },
+                        onRemove = { actions.onRemove(record) },
+                        onOpenFolder = openFolderFor(record),
+                        onPlayNextEpisode = playNextFor(record),
                     )
                 }
             }

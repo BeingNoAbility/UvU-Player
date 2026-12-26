@@ -74,6 +74,8 @@ private data class PlayerStageState(
     val isPortraitOrientation: Boolean,
     val longPressSpeed: Float,
     val effectiveShowInfoPanel: Boolean,
+    val playbackEndBehavior: PlaybackEndBehavior,
+    val hasAnyModal: Boolean,
 )
 
 private data class PlayerOverlayHostBundle(
@@ -178,7 +180,7 @@ fun PlayerScreen(
     val controlsUiModel = buildPlayerControlsUiModel(
         PlayerControlsUiModelInput(
             sessionState, state, mediaInfo, chapters, ui, overlayState, visibleExtActions,
-            isTv, isPortraitCompanion, orientationController.fullscreenRequested, longPressSpeed,
+            extUi.timelineDensityCurve, isTv, isPortraitCompanion, orientationController.fullscreenRequested, longPressSpeed,
         ),
     )
     val controlCallbacks = buildPlayerControlCallbacks(
@@ -189,7 +191,7 @@ fun PlayerScreen(
         ) { userManuallyToggledOrientation = true },
     )
 
-    val rootFocusRequester = remember { FocusRequester() }
+    val rootFocusRequester = ui.rootFocusRequester
     val scaleTransform = if (ui.backProgress > 0f && !isInPipMode) {
         val factor = 1f - ui.backProgress * 0.1f
         Modifier.graphicsLayer { scaleX = factor; scaleY = factor }
@@ -215,27 +217,17 @@ fun PlayerScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // 始终保持 PlayerVideoStage 位于 Column 槽位 0，保护 SurfaceView 硬件打洞不重建
             val stageModifier = Modifier.videoStageLayout(
-                columnScope = this,
-                isInPipMode = isInPipMode,
-                isPortraitCompanion = isPortraitCompanion,
-                activeCompanionCollapsed = activeCompanionCollapsed,
-                isTv = isTv,
-                onVideoBoundsChanged = onVideoBoundsChanged,
+                this, isInPipMode, isPortraitCompanion, activeCompanionCollapsed, isTv, onVideoBoundsChanged,
             )
             PlayerVideoStage(
-                viewModel = viewModel,
-                activity = activity,
-                ui = ui,
-                gestureState = gestureState,
-                stageState = PlayerStageState(
+                viewModel, activity, ui, gestureState,
+                PlayerStageState(
                     activeEngineKind, engineGeneration, sessionState, state, mediaInfo, chapters,
                     media3SubEngine, subContentVersion, presentation, isTv, isInPipMode,
                     isPortraitOrientation, longPressSpeed, effectiveShowInfoPanel,
+                    playbackEndBehavior, overlayState.hasAnyModal,
                 ),
-                controlsUiModel = controlsUiModel,
-                controlCallbacks = controlCallbacks,
-                rootFocusRequester = rootFocusRequester,
-                modifier = stageModifier,
+                controlsUiModel, controlCallbacks, rootFocusRequester, stageModifier,
             )
             if (isPortraitCompanion && !isInPipMode) {
                 PlayerPortraitLayout(
@@ -246,10 +238,8 @@ fun PlayerScreen(
         }
         if (!isInPipMode) {
             PlayerLandscapeAndTvLayout(
-                viewModel = viewModel,
-                ui = ui,
-                gestureState = gestureState,
-                bundle = PlayerOverlayHostBundle(
+                viewModel, ui, gestureState,
+                PlayerOverlayHostBundle(
                     sessionState, state, mediaInfo, tracks,
                     sessionState.prepared?.playTitle ?: sessionState.currentRequest?.title.orEmpty(),
                     effectiveError, effectiveShowInfoPanel, overlayState, activeEngineKind,
@@ -257,7 +247,7 @@ fun PlayerScreen(
                     filePickers, isPortraitCompanion && activeCompanionCollapsed, perfMonitorOverlay,
                     extensions.isNotEmpty(), isTv,
                 ),
-                onBack = onBack,
+                onBack,
             )
         }
     }
@@ -400,6 +390,25 @@ private fun PlayerVideoStage(
                 rootFocusRequester = rootFocusRequester,
                 onRegisterTvScrubCanceler = { ui.activeTvScrubCanceler.value = it },
             )
+            if (!ui.isScreenLocked) {
+                PlayerSkipSegmentPillOverlay(
+                    segment = stageState.sessionState.activeSkipSegment,
+                    episodeGeneration = stageState.sessionState.episodeGeneration,
+                    willJumpNextEpisode = shouldOutroSkipJumpNextEpisode(
+                        endBehavior = stageState.playbackEndBehavior,
+                        sleepTimerMode = stageState.sessionState.sleepTimerMode,
+                        hasNextEpisode = controlsUiModel.hasNextEpisode,
+                    ),
+                    isTv = stageState.isTv,
+                    hudVisible = ui.showControls,
+                    hasAnyModal = stageState.hasAnyModal,
+                    isPortraitCompanion = controlsUiModel.isPortraitCompanion,
+                    rootFocusRequester = rootFocusRequester,
+                    onTriggerSkip = viewModel::triggerSkipSegment,
+                    onDismiss = viewModel::dismissSkipSegmentPill,
+                    onTvPillFocusChanged = { ui.skipPillTvFocused = it },
+                )
+            }
             ui.blindSeekPreview?.let { preview ->
                 val spacing = UvUDesignTokens.spacing
                 GestureHint(

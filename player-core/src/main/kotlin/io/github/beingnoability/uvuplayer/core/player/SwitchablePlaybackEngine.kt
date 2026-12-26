@@ -53,6 +53,8 @@ class SwitchablePlaybackEngine internal constructor(
     @Volatile private var desiredVolume: Int? = null
     @Volatile private var desiredMuted: Boolean? = null
     @Volatile private var desiredNightAudioDrc: Boolean = false
+    @Volatile private var desiredStereoDownmixMode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode =
+        io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF
     @Volatile private var desiredRate: Float? = null
     @Volatile private var desiredAspectMode: VideoAspectMode? = null
     @Volatile private var desiredZoom: Float? = null
@@ -345,10 +347,18 @@ class SwitchablePlaybackEngine internal constructor(
         current?.setNightAudioDrc(enabled)
     }
 
+    override fun setStereoDownmixMode(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) {
+        desiredStereoDownmixMode = mode
+        current?.setStereoDownmixMode(mode)
+    }
+
     private fun replayCachedControls(delegate: PlaybackEngine) {
         desiredVolume?.let { delegate.setVolume(it) }
         desiredMuted?.let { delegate.setMuted(it) }
         if (desiredNightAudioDrc) delegate.setNightAudioDrc(true)
+        if (desiredStereoDownmixMode != io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF) {
+            delegate.setStereoDownmixMode(desiredStereoDownmixMode)
+        }
         desiredRate?.takeIf { it != 1.0f }?.let { delegate.setRate(it) }
         desiredAspectMode?.let { delegate.setVideoAspectMode(it) }
         desiredZoom?.takeIf { it != 1.0f }?.let { delegate.setVideoZoom(it) }

@@ -226,7 +226,7 @@ private fun SubtitleSecondarySection(
                 onCommitValue = { callbacks.onSecondarySubPositionChange(it.toInt()) },
                 isTv = state.isTv,
             )
-            if (!state.isTv && state.activeEngineKind == PlaybackEngineKind.MEDIA3) {
+            if (state.activeEngineKind == PlaybackEngineKind.MEDIA3) {
                 UvUDeferredSliderRow(
                     title = stringResource(R.string.player_sub_secondary_scale),
                     valueLabel = { "${(it * 100).toInt()}%" },
@@ -234,7 +234,14 @@ private fun SubtitleSecondarySection(
                     valueRange = 0.5f..1.5f,
                     steps = 9,
                     onCommitValue = callbacks.onSecondarySubScaleChange,
-                    isTv = false,
+                    isTv = state.isTv,
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.player_sub_secondary_scale_mpv_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }

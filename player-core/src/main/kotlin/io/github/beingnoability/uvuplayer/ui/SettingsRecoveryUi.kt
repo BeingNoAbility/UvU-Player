@@ -87,13 +87,19 @@ fun SettingsWriteFailureDialog(repository: SettingsRepository) {
         text = { Text(current.message) },
         confirmButton = {
             if (current.retryAvailable) {
-                TextButton(onClick = { scope.launch { repository.retryLastUpdate() } }) {
+                TextButton(
+                    onClick = { scope.launch { repository.retryLastUpdate() } },
+                    modifier = Modifier.tvFocusHighlight(),
+                ) {
                     Text(stringResource(R.string.ui_action_retry))
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = { scope.launch { repository.dismissWriteFailure() } }) {
+            TextButton(
+                onClick = { scope.launch { repository.dismissWriteFailure() } },
+                modifier = Modifier.tvFocusHighlight(),
+            ) {
                 Text(stringResource(R.string.ui_action_close))
             }
         },

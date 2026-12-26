@@ -70,6 +70,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -250,6 +252,7 @@ private fun PlayerTopBarRow(
     val isTv = uiModel.isTv
     val buttonSizeModifier = if (isTv) Modifier.size(48.dp) else Modifier
     val sleepBadge = formatSleepTimerBadge(context, uiModel.sleepTimerMode, uiModel.sleepTimerRemainingSec)
+    val abLoopBadge = formatAbLoopBadgeLabel(context, uiModel.abLoopState)
 
     Row(
         modifier = Modifier.fillMaxWidth().focusGroup(),
@@ -288,6 +291,22 @@ private fun PlayerTopBarRow(
                 }
             }
         }
+        if (abLoopBadge != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = callbacks.onOpenMoreActions),
+            ) {
+                Text(
+                    text = abLoopBadge,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+        }
         if (sleepBadge != null) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
@@ -311,7 +330,11 @@ private fun PlayerTopBarRow(
             Icon(
                 Icons.Filled.MoreVert,
                 contentDescription = stringResource(R.string.player_cd_more),
-                tint = if (uiModel.showInfoPanel || sleepBadge != null) MaterialTheme.colorScheme.primary else overlay.primaryContent,
+                tint = if (uiModel.showInfoPanel || sleepBadge != null || abLoopBadge != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    overlay.primaryContent
+                },
             )
         }
     }
@@ -407,6 +430,7 @@ internal fun PlayerControls(
                 hasNextEpisode = uiModel.hasNextEpisode,
                 queueIndex = uiModel.queueIndex,
                 queueSize = uiModel.queueSize,
+                timelineDensityCurve = uiModel.timelineDensityCurve,
             ),
             callbacks = PlaybackBottomBarCallbacks(
                 onPlayPause = callbacks.onPlayPause,
@@ -448,6 +472,7 @@ internal data class PlaybackBottomBarState(
     val hasNextEpisode: Boolean = false,
     val queueIndex: Int = -1,
     val queueSize: Int = 0,
+    val timelineDensityCurve: TimelineDensityCurve = TimelineDensityCurve.EMPTY,
 )
 
 @Immutable
@@ -505,12 +530,14 @@ internal fun PlaybackBottomBar(
                 )
             }
         }
+        val hasDensity = !state.timelineDensityCurve.isEmpty
         PlaybackBottomProgressRow(
             displayPos = displayPos,
             durationMs = state.durationMs,
             displayedValue = displayedValue,
             chapters = state.chapters,
-            sliderHeight = if (state.compactPortrait) 28.dp else 32.dp,
+            timelineDensityCurve = state.timelineDensityCurve,
+            sliderHeight = (if (state.compactPortrait) 28.dp else 32.dp) + if (hasDensity) 14.dp else 0.dp,
             onSliderValueChange = { ratio ->
                 if (!sliderDragging) {
                     sliderDragging = true
@@ -537,24 +564,27 @@ private fun PlaybackBottomProgressRow(
     durationMs: Long,
     displayedValue: Float,
     chapters: List<ChapterInfo>,
+    timelineDensityCurve: TimelineDensityCurve,
     sliderHeight: Dp,
     onSliderValueChange: (Float) -> Unit,
     onSliderValueChangeFinished: () -> Unit,
 ) {
     val overlay = UvUDesignTokens.overlay
+    val timeTopPadding = if (timelineDensityCurve.isEmpty) 0.dp else 14.dp
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(formatTimeMs(displayPos), color = overlay.primaryContent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 4.dp))
+        Text(formatTimeMs(displayPos), color = overlay.primaryContent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 4.dp, top = timeTopPadding))
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             CompactPlaybackSlider(
                 value = displayedValue,
                 chapters = chapters,
                 durationMs = durationMs,
+                timelineDensityCurve = timelineDensityCurve,
                 onValueChange = onSliderValueChange,
                 onValueChangeFinished = onSliderValueChangeFinished,
                 modifier = Modifier.weight(1f).height(sliderHeight),
             )
         }
-        Text(formatTimeMs(durationMs), color = overlay.secondaryContent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(end = 4.dp))
+        Text(formatTimeMs(durationMs), color = overlay.secondaryContent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(end = 4.dp, top = timeTopPadding))
     }
 }
 
@@ -687,45 +717,106 @@ private fun CompactPlaybackSlider(
     modifier: Modifier = Modifier,
     chapters: List<ChapterInfo> = emptyList(),
     durationMs: Long = 0L,
+    timelineDensityCurve: TimelineDensityCurve = TimelineDensityCurve.EMPTY,
 ) {
     val overlay = UvUDesignTokens.overlay
     val sliderColors = SliderDefaults.colors(
         activeTrackColor = overlay.primaryContent,
         inactiveTrackColor = overlay.primaryContent.copy(alpha = 0.35f),
     )
-    Slider(
-        value = value,
-        onValueChange = onValueChange,
-        onValueChangeFinished = onValueChangeFinished,
-        modifier = modifier,
-        colors = sliderColors,
-        thumb = {
-            Box(modifier = Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(12.dp).background(overlay.primaryContent, CircleShape))
-            }
-        },
-        track = { sliderState ->
-            Box(modifier = Modifier.fillMaxWidth().height(12.dp), contentAlignment = Alignment.Center) {
-                SliderDefaults.Track(
-                    sliderState = sliderState,
-                    modifier = Modifier.fillMaxWidth().height(3.dp),
-                    enabled = true,
-                    colors = sliderColors,
-                    drawStopIndicator = null,
-                    thumbTrackGapSize = 0.dp,
-                    trackInsideCornerSize = 1.dp,
-                )
-                if (chapters.isNotEmpty() && durationMs > 0L) {
-                    val tickColor = overlay.primaryContent.copy(alpha = 0.85f)
-                    Canvas(modifier = Modifier.fillMaxWidth().height(6.dp)) {
-                        for (chapter in chapters) {
-                            if (chapter.timeMs <= 0L || chapter.timeMs >= durationMs) continue
-                            val frac = (chapter.timeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                            drawCircle(color = tickColor, radius = 2.2f.dp.toPx(), center = Offset(size.width * frac, size.height / 2f))
+    Column(modifier = modifier) {
+        if (!timelineDensityCurve.isEmpty) {
+            TimelineDensityCurveCanvas(
+                curve = timelineDensityCurve,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .height(14.dp),
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            colors = sliderColors,
+            thumb = {
+                Box(modifier = Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(12.dp).background(overlay.primaryContent, CircleShape))
+                }
+            },
+            track = { sliderState ->
+                Box(modifier = Modifier.fillMaxWidth().height(12.dp), contentAlignment = Alignment.Center) {
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        enabled = true,
+                        colors = sliderColors,
+                        drawStopIndicator = null,
+                        thumbTrackGapSize = 0.dp,
+                        trackInsideCornerSize = 1.dp,
+                    )
+                    if (chapters.isNotEmpty() && durationMs > 0L) {
+                        val tickColor = overlay.primaryContent.copy(alpha = 0.85f)
+                        Canvas(modifier = Modifier.fillMaxWidth().height(6.dp)) {
+                            for (chapter in chapters) {
+                                if (chapter.timeMs <= 0L || chapter.timeMs >= durationMs) continue
+                                val frac = (chapter.timeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                drawCircle(color = tickColor, radius = 2.2f.dp.toPx(), center = Offset(size.width * frac, size.height / 2f))
+                            }
                         }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
+}
+
+/**
+ * 协议中立的单次 Canvas Path 进度条密度曲线：
+ * - 空曲线零绘制（pure/play 零开销）；
+ * - 复用 `remember { Path() }` + `rewind()` 实现每帧零堆分配，且完全非聚焦不干扰 TV 遥控。
+ */
+@Composable
+internal fun TimelineDensityCurveCanvas(
+    curve: TimelineDensityCurve,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    if (curve.isEmpty) return
+    val buckets = curve.buckets
+    val fillPath = remember { Path() }
+    val strokePath = remember { Path() }
+    val fillColor = color.copy(alpha = 0.28f)
+    val strokeColor = color.copy(alpha = 0.62f)
+    Canvas(modifier = modifier) {
+        val count = buckets.size
+        if (count < 2 || size.width <= 0f || size.height <= 0f) return@Canvas
+        val w = size.width
+        val h = size.height
+        val stepX = w / (count - 1).toFloat()
+        fillPath.rewind()
+        strokePath.rewind()
+        fillPath.moveTo(0f, h)
+        var prevX = 0f
+        var prevY = h * (1f - buckets[0].coerceIn(0f, 1f))
+        fillPath.lineTo(prevX, prevY)
+        strokePath.moveTo(prevX, prevY)
+        for (i in 1 until count) {
+            val x = i * stepX
+            val y = h * (1f - buckets[i].coerceIn(0f, 1f))
+            val midX = (prevX + x) * 0.5f
+            val midY = (prevY + y) * 0.5f
+            fillPath.quadraticTo(prevX, prevY, midX, midY)
+            strokePath.quadraticTo(prevX, prevY, midX, midY)
+            prevX = x
+            prevY = y
+        }
+        fillPath.lineTo(w, prevY)
+        fillPath.lineTo(w, h)
+        fillPath.close()
+        strokePath.lineTo(w, prevY)
+        drawPath(path = fillPath, color = fillColor)
+        drawPath(path = strokePath, color = strokeColor, style = Stroke(width = 1.25.dp.toPx()))
+    }
 }

@@ -5,6 +5,8 @@ import kotlinx.coroutines.CancellationException
 
 import io.github.beingnoability.uvuplayer.backup.InvalidBackupPassphraseException
 import io.github.beingnoability.uvuplayer.backup.minBackupPassphraseLength
+import io.github.beingnoability.uvuplayer.backup.webdav.SyncConnectionTestResult
+import io.github.beingnoability.uvuplayer.backup.webdav.WebDavSyncConfig
 import io.github.beingnoability.uvuplayer.core.media.ConnectionTestResult
 import io.github.beingnoability.uvuplayer.core.security.redactSensitiveText
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
@@ -84,6 +86,11 @@ interface TvBridgeCallbacks {
     suspend fun exportBackup(passphrase: String, includeSecrets: Boolean): ByteArray
     suspend fun importBackup(archiveBytes: ByteArray, passphrase: String, restoreSecrets: Boolean): String
     suspend fun exportDiagnosticsZip(): ByteArray
+    suspend fun testWebDavSync(config: WebDavSyncConfig): SyncConnectionTestResult =
+        SyncConnectionTestResult.NetworkError("WebDAV cloud sync is not supported")
+    suspend fun saveWebDavSync(config: WebDavSyncConfig) {
+        error("WebDAV cloud sync is not supported")
+    }
     fun onBridgeActionCompleted(action: String, languageChanged: Boolean = false) {}
 }
 
@@ -341,15 +348,7 @@ class TvLanQrBridgeServer(
                     val restoreSecrets = headers["x-uvu-restore-secrets"]?.equals("false", ignoreCase = true) != true
                     handleBinaryBackupImport(socket, bodyBytes, passphrase, restoreSecrets)
                 } else {
-                    val bodyText = String(bodyBytes, Charsets.UTF_8)
-                    when (path) {
-                        "/api/test-source" -> handleSourceAction(socket, bodyText, persist = false)
-                        "/api/push-source" -> handleSourceAction(socket, bodyText, persist = true)
-                        "/api/backup/export" -> handleBackupExport(socket, bodyText)
-                        "/api/backup/import" -> handleBackupImport(socket, bodyText)
-                        "/api/diagnostics/download" -> handleDiagnosticsDownload(socket)
-                        else -> writeJson(socket, 404, """{"ok":false,"error":"Not found"}""")
-                    }
+                    dispatchJsonRoute(socket, path, String(bodyBytes, Charsets.UTF_8))
                 }
             }
         } catch (_: HeaderLimitExceededException) {
@@ -358,6 +357,21 @@ class TvLanQrBridgeServer(
             runCatching { writeJson(socket, 500, """{"ok":false,"error":"Internal bridge error"}""") }
         } finally {
             runCatching { socket.close() }
+        }
+    }
+
+    private suspend fun dispatchJsonRoute(socket: Socket, path: String, bodyText: String) {
+        when (path) {
+            "/api/test-source" -> handleSourceAction(socket, bodyText, persist = false)
+            "/api/push-source" -> handleSourceAction(socket, bodyText, persist = true)
+            "/api/backup/export" -> handleBackupExport(socket, bodyText)
+            "/api/backup/import" -> handleBackupImport(socket, bodyText)
+            "/api/diagnostics/download" -> handleDiagnosticsDownload(socket)
+            TvLanQrBridgeSyncEndpoints.PATH_SYNC_TEST ->
+                TvLanQrBridgeSyncEndpoints.handleSyncAction(bodyText, persist = false, callbacks, syncResponder(socket))
+            TvLanQrBridgeSyncEndpoints.PATH_SYNC_SAVE ->
+                TvLanQrBridgeSyncEndpoints.handleSyncAction(bodyText, persist = true, callbacks, syncResponder(socket))
+            else -> writeJson(socket, 404, """{"ok":false,"error":"Not found"}""")
         }
     }
 
@@ -607,6 +621,15 @@ class TvLanQrBridgeServer(
         return if (acceptLanguage?.contains("zh", ignoreCase = true) == true) "zh" else "en"
     }
 
+    private fun syncResponder(socket: Socket): TvBridgeSyncResponder = object : TvBridgeSyncResponder {
+        override fun writeJson(statusCode: Int, jsonBody: String) {
+            this@TvLanQrBridgeServer.writeJson(socket, statusCode, jsonBody)
+        }
+        override fun writeCompletedAndClose(action: String, bodyJson: String) {
+            writeCompletedJsonAndClose(socket, action, bodyJson)
+        }
+    }
+
     private fun writeJson(socket: Socket, statusCode: Int, jsonBody: String) {
         writeBytes(socket, statusCode, "application/json; charset=utf-8", jsonBody.toByteArray(Charsets.UTF_8))
     }
@@ -744,8 +767,11 @@ internal object TvBridgeWebAppHtml {
         stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
-    fun render(token: String, nonce: String, initialLang: String): String = template
-        .replace("{{INITIAL_LANG}}", initialLang)
-        .replace("{{NONCE}}", nonce)
-        .replace("{{TOKEN}}", token)
+    fun render(token: String, nonce: String, initialLang: String): String =
+        TvLanQrBridgeSyncEndpoints.augmentWebAppHtml(
+            template
+                .replace("{{INITIAL_LANG}}", initialLang)
+                .replace("{{NONCE}}", nonce)
+                .replace("{{TOKEN}}", token),
+        )
 }

@@ -473,4 +473,16 @@
     <string name="ui_tv_bridge_attempts_left">剩余尝试次数：%1$d</string>
     <string name="ui_tv_bridge_pushed_msg">已接收手机推送的媒体源配置</string>
     <string name="ui_tv_bridge_backup_msg">已从手机恢复备份</string>
+
+    <!-- 智能跳过设置、继续观看闭环与浏览器快捷菜单 -->
+    <string name="ui_settings_auto_skip_intro_title">自动跳过片头（OP）</string>
+    <string name="ui_settings_auto_skip_intro_subtitle">自动跳过章节识别或本目录手动标记的片头</string>
+    <string name="ui_settings_auto_skip_outro_title">自动跳过片尾（ED）</string>
+    <string name="ui_settings_auto_skip_outro_subtitle">自动跳过片尾，开启自动连播时直达下一集</string>
+    <string name="ui_recent_action_open_folder">打开所在目录</string>
+    <string name="ui_recent_action_play_next">播放下一集</string>
+    <string name="ui_recent_no_next_episode">当前目录没有下一集</string>
+    <string name="ui_browser_action_play_from_start">从头播放</string>
+    <string name="ui_browser_action_mark_watched">标记为已看</string>
+    <string name="ui_browser_action_mark_unwatched">标记为未看</string>
 </resources>

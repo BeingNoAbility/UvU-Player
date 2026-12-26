@@ -1,12 +1,16 @@
 package io.github.beingnoability.uvuplayer.ui.recent
 
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewModelScope
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepository
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
@@ -66,6 +70,7 @@ class RecentPlayViewModel(
     private val onNotifyHistoryCleared: () -> Unit = PlayerExtensionHost::notifyMediaHistoryCleared,
     private val onDeleteThumbnail: (String) -> Unit = {},
     private val onDeleteAllThumbnails: () -> Unit = {},
+    private val folderPrefsRepo: FolderPlaybackPrefsRepository? = null,
 ) : ViewModel() {
 
     private val workScope: CoroutineScope get() = scopeOverride ?: viewModelScope
@@ -209,6 +214,7 @@ class RecentPlayViewModel(
             commitMutex.withLock {
                 runSuspendCatching {
                     runWriteBarrier { playbackRepo.deleteAll() }
+                    runSuspendCatching { folderPrefsRepo?.deleteAll() }
                     onDeleteAllThumbnails()
                     onNotifyHistoryCleared()
                 }
@@ -270,12 +276,25 @@ class RecentPlayViewModel(
 class RecentPlayViewModelFactory(
     private val playbackRepo: PlaybackRecordRepository,
     private val thumbnailStore: PlaybackThumbnailStore? = null,
+    private val folderPrefsRepo: FolderPlaybackPrefsRepository? = null,
+    private val appContext: Context? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
+        createWithFolderPrefs(folderPrefsRepo ?: appContext?.let(FolderPlaybackPrefsRepositoryImpl::get)) as T
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+        val resolvedContext = appContext ?: extras[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
+        val resolvedFolderPrefs = folderPrefsRepo ?: resolvedContext?.let(FolderPlaybackPrefsRepositoryImpl::get)
+        return createWithFolderPrefs(resolvedFolderPrefs) as T
+    }
+
+    private fun createWithFolderPrefs(resolvedFolderPrefs: FolderPlaybackPrefsRepository?): RecentPlayViewModel =
         RecentPlayViewModel(
             playbackRepo = playbackRepo,
             onDeleteThumbnail = { key -> thumbnailStore?.delete(key) },
             onDeleteAllThumbnails = { thumbnailStore?.deleteAll() },
-        ) as T
+            folderPrefsRepo = resolvedFolderPrefs,
+        )
 }

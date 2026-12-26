@@ -48,6 +48,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.backup.UvuBackupManager
+import io.github.beingnoability.uvuplayer.backup.webdav.SyncConnectionTestResult
+import io.github.beingnoability.uvuplayer.backup.webdav.WebDavBackupSyncCoordinator
+import io.github.beingnoability.uvuplayer.backup.webdav.WebDavSyncConfig
 import io.github.beingnoability.uvuplayer.bridge.PureKotlinQrGenerator
 import io.github.beingnoability.uvuplayer.bridge.QrCodeMatrix
 import io.github.beingnoability.uvuplayer.bridge.TvBridgeCallbacks
@@ -239,6 +242,15 @@ private fun createTvBridgeServer(
                 versionName = buildInfo.versionName,
                 flavor = buildInfo.flavor,
             )
+
+        override suspend fun testWebDavSync(config: WebDavSyncConfig): SyncConnectionTestResult =
+            WebDavBackupSyncCoordinator.forContext(appContext)
+                .testTarget(config, allowCleartext = config.allowCleartext)
+
+        override suspend fun saveWebDavSync(config: WebDavSyncConfig) {
+            WebDavBackupSyncCoordinator.forContext(appContext)
+                .saveConfig(config, allowCleartext = config.allowCleartext)
+        }
 
         override fun onBridgeActionCompleted(action: String, languageChanged: Boolean) {
             scope.launch(Dispatchers.Main.immediate) {

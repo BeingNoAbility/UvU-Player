@@ -13,13 +13,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -39,7 +42,16 @@ import io.github.beingnoability.uvuplayer.uikit.R
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/** 声明式表单「测试连接」按钮的 UI 结果模型（零 SPI / 领域耦合）。 */
+public sealed interface UvUFormTestResult {
+    public data class Success(val message: String) : UvUFormTestResult
+    public data class Failure(val message: String) : UvUFormTestResult
+}
 
 /** 纯 UI 层声明式表单条件显隐描述符（零 SPI / 领域耦合）。 */
 public data class UvUFormFieldVisibility(
@@ -131,6 +143,89 @@ internal fun UvUFormField.isVisibleFor(
     return current in cond.expectedValues
 }
 
+internal fun shouldCancelFormTestOnDraftChange(
+    loaded: Boolean,
+    previousDraftSnapshot: Pair<Map<String, String>, Map<String, String>>?,
+    currentDraftSnapshot: Pair<Map<String, String>, Map<String, String>>,
+): Boolean = loaded && previousDraftSnapshot != null && previousDraftSnapshot != currentDraftSnapshot
+
+internal class FormConnectionTestState {
+    var inProgress by mutableStateOf(false)
+        private set
+    var result by mutableStateOf<UvUFormTestResult?>(null)
+        private set
+
+    private var activeJob: Job? = null
+
+    @Volatile
+    private var runGeneration: Int = 0
+    private val inFlightJobs = mutableListOf<Job>()
+
+    fun cancelAndClear() {
+        runGeneration++
+        activeJob?.cancel()
+        activeJob = null
+        inProgress = false
+        result = null
+        synchronized(inFlightJobs) {
+            inFlightJobs.removeAll { it.isCompleted }
+        }
+    }
+
+    fun start(
+        scope: CoroutineScope,
+        callback: suspend (Map<String, String>, Map<String, String>) -> UvUFormTestResult,
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ) {
+        val gen = ++runGeneration
+        activeJob?.cancel()
+        val priorJobs = synchronized(inFlightJobs) {
+            inFlightJobs.removeAll { it.isCompleted }
+            inFlightJobs.forEach { it.cancel() }
+            inFlightJobs.toList()
+        }
+        inProgress = true
+        result = null
+        val launched = scope.launch {
+            try {
+                priorJobs.forEach { it.join() }
+                val outcome = executeFormTestConnection(callback, values, secrets)
+                if (runGeneration == gen) {
+                    result = outcome
+                }
+            } finally {
+                if (runGeneration == gen) {
+                    inProgress = false
+                    activeJob = null
+                }
+            }
+        }
+        if (launched.isActive && runGeneration == gen) {
+            activeJob = launched
+        }
+        synchronized(inFlightJobs) {
+            if (!launched.isCompleted) {
+                inFlightJobs.add(launched)
+            }
+        }
+    }
+
+    suspend fun cancelAndAwaitSettled() {
+        runGeneration++
+        activeJob?.cancel()
+        activeJob = null
+        inProgress = false
+        val pending = synchronized(inFlightJobs) {
+            val snapshot = inFlightJobs.toList()
+            inFlightJobs.clear()
+            snapshot
+        }
+        pending.forEach { it.cancel() }
+        pending.forEach { it.join() }
+    }
+}
+
 /**
  * 跨扩展共享声明式表单弹窗（支持 `visibleWhen` 条件显隐、`advanced` 高级折叠、文本默认恢复、密钥显隐与 TV D-Pad 防失焦）。
  */
@@ -145,6 +240,8 @@ public fun UvUDeclarativeFormDialog(
     save: suspend (values: Map<String, String>, secrets: Map<String, String>) -> Unit,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
+    onTestConnection: (suspend (values: Map<String, String>, secrets: Map<String, String>) -> UvUFormTestResult)? = null,
+    testConnectionLabel: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     val values = remember(formId) { mutableStateMapOf<String, String>() }
@@ -152,42 +249,28 @@ public fun UvUDeclarativeFormDialog(
     val revealedSecrets = remember(formId) { mutableStateMapOf<String, Boolean>() }
     var errors by remember(formId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loaded by remember(formId) { mutableStateOf(false) }
+    var saving by remember(formId) { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable(formId) { mutableStateOf(false) }
+    val testState = remember(formId) { FormConnectionTestState() }
+    var lastDraftSnapshot by remember(formId) { mutableStateOf<Pair<Map<String, String>, Map<String, String>>?>(null) }
 
-    val defaultMap = remember(fields) {
-        buildMap {
-            fields.forEach { field ->
-                when (field) {
-                    is UvUFormField.Toggle -> put(field.key, field.defaultValue.toString())
-                    is UvUFormField.Text -> put(field.key, field.defaultValue)
-                    is UvUFormField.Secret -> Unit
-                    is UvUFormField.HttpsEndpoint -> {
-                        put(field.key, field.defaultUrl)
-                        field.allowSelfSignedToggleKey?.takeIf { it.isNotBlank() }?.let { tk ->
-                            put(tk, field.allowSelfSignedDefault.toString())
-                        }
-                    }
-                    is UvUFormField.SingleChoice -> put(field.key, field.defaultValue)
-                    is UvUFormField.ReorderableSet -> put(field.key, field.defaultOrder.joinToString(","))
-                }
-            }
+    DisposableEffect(testState) { onDispose { testState.cancelAndClear() } }
+
+    val draftSnapshot = values.toMap() to secrets.toMap()
+    LaunchedEffect(loaded, draftSnapshot) {
+        if (!loaded) return@LaunchedEffect
+        val previous = lastDraftSnapshot
+        lastDraftSnapshot = draftSnapshot
+        if (shouldCancelFormTestOnDraftChange(loaded, previous, draftSnapshot)) {
+            testState.cancelAndClear()
         }
     }
 
+    val defaultMap = remember(fields) { buildFormDefaultValues(fields) }
+
     LaunchedEffect(formId) {
         val (v, s) = loadInitial()
-        values.clear()
-        values.putAll(v)
-        fields.forEach { field ->
-            if (field is UvUFormField.SingleChoice && field.options.isNotEmpty()) {
-                val cur = values[field.key]
-                if (cur == null || field.options.none { it.value == cur }) {
-                    values[field.key] = field.defaultValue
-                }
-            }
-        }
-        secrets.clear()
-        secrets.putAll(s)
+        applyInitialFormValues(fields, v, s, values, secrets)
         loaded = true
     }
 
@@ -241,25 +324,49 @@ public fun UvUDeclarativeFormDialog(
                             }
                         }
                     }
+                    if (onTestConnection != null) {
+                        FormConnectionTestBar(
+                            label = testConnectionLabel ?: stringResource(R.string.uikit_test_connection),
+                            inProgress = testState.inProgress,
+                            result = testState.result,
+                            onClick = {
+                                val vMap = values.toMap()
+                                val sMap = secrets.toMap()
+                                val validation = validate(vMap, sMap)
+                                if (validation.isNotEmpty()) {
+                                    errors = validation
+                                    if (fields.any { it.advanced && it.key in validation }) advancedExpanded = true
+                                    testState.cancelAndClear()
+                                } else {
+                                    testState.start(scope, onTestConnection, vMap, sMap)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
+                    if (!loaded || saving) return@TextButton
                     val vMap = values.toMap()
                     val sMap = secrets.toMap()
                     val validation = validate(vMap, sMap)
                     if (validation.isNotEmpty()) {
                         errors = validation
-                        if (fields.any { it.advanced && it.key in validation }) {
-                            advancedExpanded = true
-                        }
+                        if (fields.any { it.advanced && it.key in validation }) advancedExpanded = true
                         return@TextButton
                     }
+                    saving = true
                     scope.launch {
-                        save(vMap, sMap)
-                        onSaved()
+                        try {
+                            testState.cancelAndAwaitSettled()
+                            save(vMap, sMap)
+                            onSaved()
+                        } finally {
+                            saving = false
+                        }
                     }
                 },
                 modifier = Modifier.tvFocusHighlight(),
@@ -273,6 +380,100 @@ public fun UvUDeclarativeFormDialog(
             }
         },
     )
+}
+
+private fun applyInitialFormValues(
+    fields: List<UvUFormField>,
+    loadedValues: Map<String, String>,
+    loadedSecrets: Map<String, String>,
+    values: MutableMap<String, String>,
+    secrets: MutableMap<String, String>,
+) {
+    values.clear()
+    values.putAll(loadedValues)
+    fields.forEach { field ->
+        if (field is UvUFormField.SingleChoice && field.options.isNotEmpty()) {
+            val cur = values[field.key]
+            if (cur == null || field.options.none { it.value == cur }) {
+                values[field.key] = field.defaultValue
+            }
+        }
+    }
+    secrets.clear()
+    secrets.putAll(loadedSecrets)
+}
+
+private fun buildFormDefaultValues(fields: List<UvUFormField>): Map<String, String> = buildMap {
+    fields.forEach { field ->
+        when (field) {
+            is UvUFormField.Toggle -> put(field.key, field.defaultValue.toString())
+            is UvUFormField.Text -> put(field.key, field.defaultValue)
+            is UvUFormField.Secret -> Unit
+            is UvUFormField.HttpsEndpoint -> {
+                put(field.key, field.defaultUrl)
+                field.allowSelfSignedToggleKey?.takeIf { it.isNotBlank() }?.let { tk ->
+                    put(tk, field.allowSelfSignedDefault.toString())
+                }
+            }
+            is UvUFormField.SingleChoice -> put(field.key, field.defaultValue)
+            is UvUFormField.ReorderableSet -> put(field.key, field.defaultOrder.joinToString(","))
+        }
+    }
+}
+
+private suspend fun executeFormTestConnection(
+    callback: suspend (Map<String, String>, Map<String, String>) -> UvUFormTestResult,
+    values: Map<String, String>,
+    secrets: Map<String, String>,
+): UvUFormTestResult = try {
+    callback(values, secrets)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (err: Throwable) {
+    UvUFormTestResult.Failure(err.message ?: err.javaClass.simpleName)
+}
+
+@Composable
+private fun FormConnectionTestBar(
+    label: String,
+    inProgress: Boolean,
+    result: UvUFormTestResult?,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = !inProgress,
+            modifier = Modifier.tvFocusHighlight(),
+        ) {
+            if (inProgress) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.uikit_testing_connection))
+            } else {
+                Text(label)
+            }
+        }
+        when (result) {
+            is UvUFormTestResult.Success -> Text(
+                text = result.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            is UvUFormTestResult.Failure -> Text(
+                text = result.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            null -> Unit
+        }
+    }
 }
 
 @Composable

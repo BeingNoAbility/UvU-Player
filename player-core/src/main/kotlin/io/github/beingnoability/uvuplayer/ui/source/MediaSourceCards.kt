@@ -366,7 +366,10 @@ internal fun TvMediaSourceCard(
             .height(142.dp)
             .tvFocusHighlight(shape = UvUShapes.large, scaleOnFocus = 1.04f)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.Menu) {
+                if (event.type == KeyEventType.KeyDown &&
+                    event.nativeKeyEvent.repeatCount == 0 &&
+                    event.key == Key.Menu
+                ) {
                     onOpenMenu()
                     true
                 } else {
@@ -523,7 +526,10 @@ internal fun PinnedFoldersStrip(
                         .widthIn(max = if (isTv) 280.dp else 220.dp)
                         .tvFocusHighlight(shape = RoundedCornerShape(18.dp))
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.Menu) {
+                            if (event.type == KeyEventType.KeyDown &&
+                                event.nativeKeyEvent.repeatCount == 0 &&
+                                event.key == Key.Menu
+                            ) {
                                 onRequestUnpin(pin, index)
                                 true
                             } else {

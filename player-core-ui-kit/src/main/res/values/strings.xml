@@ -18,4 +18,6 @@
     <string name="uikit_move_down">Move down</string>
     <string name="uikit_secret_show">Show</string>
     <string name="uikit_secret_hide">Hide</string>
+    <string name="uikit_test_connection">Test connection</string>
+    <string name="uikit_testing_connection">Testing…</string>
 </resources>

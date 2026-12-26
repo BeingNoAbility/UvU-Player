@@ -304,6 +304,7 @@ private fun AppHomeDestination(
                         playbackRepo = dependencies.playbackRepository,
                         recentPlayViewModel = recentPlayViewModel,
                         onNavigateToMediaSource = { selectedTab = HomeTab.MEDIA_SOURCE },
+                        onOpenFolder = onNavigateFromHome,
                     )
                     HomeTab.SETTINGS -> SettingsScreen(
                         repository = dependencies.settingsRepository,

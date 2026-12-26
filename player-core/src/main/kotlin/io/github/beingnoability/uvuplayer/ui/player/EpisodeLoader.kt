@@ -486,6 +486,7 @@ internal class EpisodeLoader(
         hwdec = settings.playback.hwdec,
         audioOutput = settings.playback.audioOutput,
         audioPassthroughMode = settings.playback.audioPassthroughMode,
+        stereoDownmixMode = settings.playback.stereoDownmixMode,
         cacheSize = if (platformInfo.isConstrainedMemoryDevice) {
             settings.playback.cacheSize.coerceAtMost(SettingBounds.CONSTRAINED_MEMORY_CACHE_MAX_MIB)
         } else {

@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.audio.DecoderAudioRenderer
 import com.google.common.primitives.ImmutableIntArray
 import io.github.beingnoability.uvuplayer.core.nativebridge.UvuFfmpegAudioBridge
 import io.github.beingnoability.uvuplayer.core.player.AudioPassthroughMode
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 
 /**
  * 基于 `UvuFfmpegAudioDecoder` 的 Media3 `1.11.2` 音频软解渲染器：
@@ -27,6 +28,7 @@ internal class UvuFfmpegAudioRenderer(
     audioSink: AudioSink,
     private val passthroughModeProvider: () -> AudioPassthroughMode,
     private val audioDelayMsProvider: () -> Long = { 0L },
+    private val stereoDownmixModeProvider: () -> StereoDownmixMode = { StereoDownmixMode.OFF },
 ) : DecoderAudioRenderer<UvuFfmpegAudioDecoder>(eventHandler, eventListener, audioSink) {
 
     override fun getName(): String = "UvuFfmpegAudioRenderer"
@@ -60,8 +62,9 @@ internal class UvuFfmpegAudioRenderer(
 
         val sampleRate = format.sampleRate.takeIf { it > 0 } ?: 48_000
         val channels = format.channelCount.takeIf { it > 0 }?.coerceAtMost(8) ?: 2
-        val pcm16Format = Util.getPcmFormat(C.ENCODING_PCM_16BIT, channels, sampleRate)
-        val pcmFloatFormat = Util.getPcmFormat(C.ENCODING_PCM_FLOAT, channels, sampleRate)
+        val sinkCheckChannels = if (stereoDownmixModeProvider() != StereoDownmixMode.OFF && channels > 2) 2 else channels
+        val pcm16Format = Util.getPcmFormat(C.ENCODING_PCM_16BIT, sinkCheckChannels, sampleRate)
+        val pcmFloatFormat = Util.getPcmFormat(C.ENCODING_PCM_FLOAT, sinkCheckChannels, sampleRate)
         if (!sinkSupportsFormat(pcm16Format) && !sinkSupportsFormat(pcmFloatFormat)) {
             return C.FORMAT_UNSUPPORTED_SUBTYPE
         }
@@ -72,7 +75,8 @@ internal class UvuFfmpegAudioRenderer(
     override fun createDecoder(format: Format, cryptoConfig: CryptoConfig?): UvuFfmpegAudioDecoder {
         val sampleRate = format.sampleRate.takeIf { it > 0 } ?: 48_000
         val channels = format.channelCount.takeIf { it > 0 }?.coerceAtMost(8) ?: 2
-        val wantFloat = shouldOutputFloat(format, channels, sampleRate)
+        val sinkCheckChannels = if (stereoDownmixModeProvider() != StereoDownmixMode.OFF && channels > 2) 2 else channels
+        val wantFloat = shouldOutputFloat(format, sinkCheckChannels, sampleRate)
         return UvuFfmpegAudioDecoder(
             format = format,
             outputFloat = wantFloat,

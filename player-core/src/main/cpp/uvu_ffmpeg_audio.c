@@ -639,3 +639,86 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_n
     if (!ctx || !ensure_api()) return;
     destroy_ctx(ctx);
 }
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuFfmpegAudioBridge_nativeDownmixToStereo(
+    JNIEnv *env,
+    jclass clazz,
+    jobject inBuf,
+    jint inOff,
+    jobject outBuf,
+    jint outOff,
+    jint frameCount,
+    jint inChannels,
+    jboolean isFloat,
+    jint mode) {
+    (void) clazz;
+    if (!env || !inBuf || !outBuf || inOff < 0 || outOff < 0 || frameCount < 0) {
+        return JNI_FALSE;
+    }
+    if (inChannels < 3 || inChannels > UVU_AUDIO_MAX_OUT_CHANNELS) {
+        return JNI_FALSE;
+    }
+    if (mode != UVU_DOWNMIX_MODE_STANDARD && mode != UVU_DOWNMIX_MODE_DIALOGUE_BOOST) {
+        return JNI_FALSE;
+    }
+    if (frameCount == 0) {
+        return JNI_TRUE;
+    }
+
+    uint8_t *in_base = (uint8_t *) (*env)->GetDirectBufferAddress(env, inBuf);
+    if (jni_check_clear(env) || !in_base) {
+        return JNI_FALSE;
+    }
+    jlong in_cap = (*env)->GetDirectBufferCapacity(env, inBuf);
+    if (jni_check_clear(env) || in_cap < 0) {
+        return JNI_FALSE;
+    }
+    uint8_t *out_base = (uint8_t *) (*env)->GetDirectBufferAddress(env, outBuf);
+    if (jni_check_clear(env) || !out_base) {
+        return JNI_FALSE;
+    }
+    jlong out_cap = (*env)->GetDirectBufferCapacity(env, outBuf);
+    if (jni_check_clear(env) || out_cap < 0) {
+        return JNI_FALSE;
+    }
+
+    size_t sample_bytes = isFloat ? sizeof(float) : sizeof(int16_t);
+    if (((size_t) inOff % sample_bytes) != 0u || ((size_t) outOff % sample_bytes) != 0u) {
+        return JNI_FALSE;
+    }
+
+    size_t frames = (size_t) frameCount;
+    size_t in_ch = (size_t) inChannels;
+    if (frames > SIZE_MAX / in_ch) {
+        return JNI_FALSE;
+    }
+    size_t in_samples_total = frames * in_ch;
+    if (in_samples_total > SIZE_MAX / sample_bytes) {
+        return JNI_FALSE;
+    }
+    size_t in_bytes = in_samples_total * sample_bytes;
+
+    if (frames > SIZE_MAX / 2u || (frames * 2u) > SIZE_MAX / sample_bytes) {
+        return JNI_FALSE;
+    }
+    size_t out_bytes = frames * 2u * sample_bytes;
+
+    if ((size_t) inOff > (size_t) in_cap || in_bytes > (size_t) in_cap - (size_t) inOff) {
+        return JNI_FALSE;
+    }
+    if ((size_t) outOff > (size_t) out_cap || out_bytes > (size_t) out_cap - (size_t) outOff) {
+        return JNI_FALSE;
+    }
+
+    const uint8_t *in_ptr = in_base + (size_t) inOff;
+    uint8_t *out_ptr = out_base + (size_t) outOff;
+    if ((((uintptr_t) in_ptr) % sample_bytes) != 0u || (((uintptr_t) out_ptr) % sample_bytes) != 0u) {
+        return JNI_FALSE;
+    }
+
+    int rc = isFloat
+        ? uvu_audio_downmix_f32((const float *) in_ptr, frames, inChannels, mode, (float *) out_ptr)
+        : uvu_audio_downmix_s16((const int16_t *) in_ptr, frames, inChannels, mode, (int16_t *) out_ptr);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}

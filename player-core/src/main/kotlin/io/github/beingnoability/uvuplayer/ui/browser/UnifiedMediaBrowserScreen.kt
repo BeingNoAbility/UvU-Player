@@ -80,6 +80,8 @@ internal class BrowserDisplayConfig(
     val adapter: MediaBrowserAdapter,
     val isTv: Boolean,
     val browserGridMode: Boolean,
+    val playbackRepository: PlaybackRecordRepository? = null,
+    val recordPlaybackHistory: Boolean = true,
 )
 
 internal class BrowserNavigationRuntime(
@@ -152,8 +154,15 @@ fun UnifiedMediaBrowserScreen(
     val scrollController: BrowserScrollController = remember(browserGridMode, listState, gridState) {
         if (browserGridMode) LazyGridBrowserScrollController(gridState) else LazyListBrowserScrollController(listState)
     }
-    val display = remember(source, adapter, isTv, browserGridMode) {
-        BrowserDisplayConfig(source, adapter, isTv, browserGridMode)
+    val display = remember(source, adapter, isTv, browserGridMode, playbackRepository, settingsState.appearance.recordPlaybackHistory) {
+        BrowserDisplayConfig(
+            source = source,
+            adapter = adapter,
+            isTv = isTv,
+            browserGridMode = browserGridMode,
+            playbackRepository = playbackRepository,
+            recordPlaybackHistory = settingsState.appearance.recordPlaybackHistory,
+        )
     }
     val runtime = remember(navigator, navUi, focusHandles, scrollController) {
         BrowserNavigationRuntime(navigator, navUi, focusHandles, scrollController)

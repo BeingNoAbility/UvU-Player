@@ -215,6 +215,7 @@ object UvuDatabaseProvider {
                 onSwitched = {
                     PlaybackRecordRepositoryImpl.notifyDatabaseSwitched()
                     PinnedFolderRepositoryImpl.notifyDatabaseSwitched()
+                    FolderPlaybackPrefsRepositoryImpl.notifyDatabaseSwitched()
                 },
             )
         }

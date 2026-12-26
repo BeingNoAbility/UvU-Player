@@ -41,6 +41,7 @@ import io.github.beingnoability.uvuplayer.domain.snapBrowserSearchDepthLimit
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import io.github.beingnoability.uvuplayer.platform.AppLogger
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
@@ -105,7 +106,8 @@ internal fun GeneralAppearanceContent(
                     val hasExisting = withContext(Dispatchers.IO) {
                         runSuspendCatching {
                             PlaybackProgressWriter.default.flush()
-                            PlaybackRecordRepositoryImpl.get(appContext).listAll().isNotEmpty()
+                            PlaybackRecordRepositoryImpl.get(appContext).listAll().isNotEmpty() ||
+                                FolderPlaybackPrefsRepositoryImpl.get(appContext).listAll().isNotEmpty()
                         }.getOrDefault(false)
                     }
                     if (hasExisting) {
@@ -171,6 +173,7 @@ internal fun GeneralAppearanceContent(
                             PlaybackProgressWriter.default.runBarrier {
                                 PlaybackRecordRepositoryImpl.get(appContext).deleteAll()
                             }
+                            FolderPlaybackPrefsRepositoryImpl.get(appContext).deleteAll()
                             PlaybackThumbnailStoreProvider.get(appContext).deleteAll()
                             PlayerExtensionHost.notifyMediaHistoryCleared()
                         }

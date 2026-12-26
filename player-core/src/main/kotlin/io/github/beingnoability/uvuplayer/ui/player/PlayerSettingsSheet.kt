@@ -162,6 +162,8 @@ internal data class PlayerSettingsSheetState(
     val audioDelayMs: Long = 0L,
     val audioVolumeBoostPercent: Int = 100,
     val nightAudioDrc: Boolean = false,
+    val stereoDownmixMode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode =
+        io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF,
     val audioPassthroughActive: Boolean = false,
     val showHdrBrightnessSlider: Boolean = false,
     val hdrOverlayBrightness: Float = 0.72f,
@@ -180,6 +182,7 @@ internal data class PlayerSettingsSheetCallbacks(
     val onClearSecondarySubtitle: (() -> Unit)? = null,
     val onSelectSubtitle: (Int) -> Unit,
     val onSelectAudio: (Int) -> Unit,
+    val onSelectVideoTrack: (Int) -> Unit = {},
     val onSelectSpeed: (Float) -> Unit,
     val onSelectHwdec: (String) -> Unit,
     val onSelectAudioOutput: (String) -> Unit,
@@ -199,6 +202,7 @@ internal data class PlayerSettingsSheetCallbacks(
     val onResetAudioDelayMs: () -> Unit = {},
     val onAudioVolumeBoostChange: (Int) -> Unit = {},
     val onNightAudioDrcChange: (Boolean) -> Unit = {},
+    val onStereoDownmixModeChange: (io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) -> Unit = {},
     val onHdrOverlayBrightnessChange: (Float) -> Unit = {},
     val onSelectVideoAspectMode: (VideoAspectMode) -> Unit = {},
     val onSwitchSessionEngine: ((PlaybackEngineKind) -> Unit)? = null,
@@ -401,6 +405,26 @@ private fun AudioSettingsTab(
                 verticalPadding = 6.dp,
             )
         }
+        item(key = "aud-stereo-downmix") {
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            Text(stringResource(R.string.player_audio_stereo_downmix), style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = stringResource(R.string.player_audio_stereo_downmix_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+            )
+            io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.entries.forEach { mode ->
+                UvURadioRow(
+                    label = stringResource(mode.labelRes),
+                    selected = state.stereoDownmixMode == mode,
+                    onSelect = { callbacks.onStereoDownmixModeChange(mode) },
+                    horizontalPadding = 0.dp,
+                    verticalPadding = 6.dp,
+                    boldWhenSelected = true,
+                )
+            }
+        }
         if (state.activeEngineKind == PlaybackEngineKind.MPV) {
             item(key = "ao-header") {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
@@ -520,7 +544,9 @@ private fun DecodeSettingsTab(
     firstContentFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val spacing = UvUDesignTokens.spacing
+    val videoTracks = state.tracks.video
     LazyColumn(modifier = modifier.focusGroup(), contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
         item(key = "aspect-header") {
             Text(stringResource(R.string.player_video_aspect_title), style = MaterialTheme.typography.labelLarge)
@@ -551,6 +577,22 @@ private fun DecodeSettingsTab(
                         }
                     }
                 }
+            }
+        }
+        if (videoTracks.size > 1) {
+            item(key = "video-track-header") {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(stringResource(R.string.player_video_track_title), style = MaterialTheme.typography.labelLarge)
+            }
+            items(videoTracks, key = { "vid-${it.id}" }) { track ->
+                UvURadioRow(
+                    label = trackLabel(context, track),
+                    selected = track.selected,
+                    onSelect = { callbacks.onSelectVideoTrack(track.id) },
+                    horizontalPadding = 0.dp,
+                    verticalPadding = 6.dp,
+                    boldWhenSelected = true,
+                )
             }
         }
         callbacks.onSwitchSessionEngine?.let { switchEngine ->

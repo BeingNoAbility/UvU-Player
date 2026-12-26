@@ -474,4 +474,16 @@
     <string name="ui_tv_bridge_attempts_left">Remaining PIN attempts: %1$d</string>
     <string name="ui_tv_bridge_pushed_msg">Configuration received from phone</string>
     <string name="ui_tv_bridge_backup_msg">Backup restored from phone</string>
+
+    <!-- Smart skip settings, continue-watching navigation & browser file menu -->
+    <string name="ui_settings_auto_skip_intro_title">Auto-skip intro (OP)</string>
+    <string name="ui_settings_auto_skip_intro_subtitle">Skip chapter-detected or folder-marked intros automatically</string>
+    <string name="ui_settings_auto_skip_outro_title">Auto-skip outro (ED)</string>
+    <string name="ui_settings_auto_skip_outro_subtitle">Skip outro or jump to next episode when Auto-Next is enabled</string>
+    <string name="ui_recent_action_open_folder">Open containing folder</string>
+    <string name="ui_recent_action_play_next">Play next episode</string>
+    <string name="ui_recent_no_next_episode">No next episode found in this folder</string>
+    <string name="ui_browser_action_play_from_start">Play from start</string>
+    <string name="ui_browser_action_mark_watched">Mark as watched</string>
+    <string name="ui_browser_action_mark_unwatched">Mark as unwatched</string>
 </resources>

@@ -76,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
-import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.LivePlaybackStats
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngine
@@ -233,16 +232,11 @@ private fun InfoRow(label: String, value: String?, isTv: Boolean) {
 @Composable
 internal fun PlayerMoreActionsDrawer(
     uiModel: PlayerControlsUiModel,
+    callbacks: PlayerControlCallbacks,
     overflowExtensionActions: List<ControlBarActionSlotItem>,
-    onTriggerExtensionAction: (ControlBarActionSlotItem) -> Unit,
-    onSelectAspectMode: (VideoAspectMode) -> Unit,
-    onSeekToChapter: (ChapterInfo) -> Unit,
-    onCaptureScreenshot: () -> Unit,
-    onToggleInfo: () -> Unit,
     onDismiss: () -> Unit,
     isTv: Boolean,
     modifier: Modifier = Modifier,
-    onSelectSleepTimer: (SleepTimerMode) -> Unit = {},
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val useRightDrawer = isTv || isLandscape
@@ -258,15 +252,10 @@ internal fun PlayerMoreActionsDrawer(
     val drawerBody: @Composable (Modifier) -> Unit = { contentModifier ->
         PlayerMoreDrawerBody(
             uiModel = uiModel,
+            callbacks = callbacks,
             overflowExtensionActions = overflowExtensionActions,
             useRightDrawer = useRightDrawer,
             firstFocusRequester = firstFocusRequester,
-            onTriggerExtensionAction = onTriggerExtensionAction,
-            onSelectAspectMode = onSelectAspectMode,
-            onSelectSleepTimer = onSelectSleepTimer,
-            onSeekToChapter = onSeekToChapter,
-            onCaptureScreenshot = onCaptureScreenshot,
-            onToggleInfo = onToggleInfo,
             onDismiss = onDismiss,
             modifier = contentModifier,
         )
@@ -306,15 +295,10 @@ internal fun PlayerMoreActionsDrawer(
 @Composable
 private fun PlayerMoreDrawerBody(
     uiModel: PlayerControlsUiModel,
+    callbacks: PlayerControlCallbacks,
     overflowExtensionActions: List<ControlBarActionSlotItem>,
     useRightDrawer: Boolean,
     firstFocusRequester: FocusRequester,
-    onTriggerExtensionAction: (ControlBarActionSlotItem) -> Unit,
-    onSelectAspectMode: (VideoAspectMode) -> Unit,
-    onSelectSleepTimer: (SleepTimerMode) -> Unit,
-    onSeekToChapter: (ChapterInfo) -> Unit,
-    onCaptureScreenshot: () -> Unit,
-    onToggleInfo: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -350,7 +334,7 @@ private fun PlayerMoreDrawerBody(
                         modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
                         onClick = {
                             onDismiss()
-                            onTriggerExtensionAction(slot)
+                            callbacks.onTriggerExtensionAction(slot)
                         },
                     )
                 }
@@ -361,8 +345,14 @@ private fun PlayerMoreDrawerBody(
                     uiModel = uiModel,
                     focusFirstAspect = overflowExtensionActions.isEmpty(),
                     firstFocusRequester = firstFocusRequester,
-                    onSelectAspectMode = onSelectAspectMode,
-                    onSelectSleepTimer = onSelectSleepTimer,
+                    onSelectAspectMode = callbacks.onSelectVideoAspectMode,
+                    onSelectSleepTimer = callbacks.onSelectSleepTimer,
+                )
+            }
+            item(key = "more-skip-and-loop") {
+                MoreDrawerSkipAndLoopSection(
+                    uiModel = uiModel,
+                    callbacks = callbacks,
                 )
             }
             item(key = "more-actions-div") { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
@@ -373,7 +363,7 @@ private fun PlayerMoreDrawerBody(
                     enabled = uiModel.screenshotEnabled && !uiModel.screenshotInProgress,
                     onClick = {
                         onDismiss()
-                        onCaptureScreenshot()
+                        callbacks.onCaptureScreenshot()
                     },
                 )
             }
@@ -385,7 +375,7 @@ private fun PlayerMoreDrawerBody(
                     highlighted = uiModel.showInfoPanel,
                     onClick = {
                         onDismiss()
-                        onToggleInfo()
+                        callbacks.onToggleInfo()
                     },
                 )
             }
@@ -402,7 +392,7 @@ private fun PlayerMoreDrawerBody(
                             .tvFocusHighlight(shape = UvUShapes.small)
                             .clickable {
                                 onDismiss()
-                                onSeekToChapter(chapter)
+                                callbacks.onSeekToChapter(chapter)
                             }
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,

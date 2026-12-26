@@ -1,7 +1,9 @@
 package io.github.beingnoability.uvuplayer.ext.danmaku.android
 
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuBounds
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuFolderBinding
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
+import kotlin.math.abs
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueBatch
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.currentTimeMillis
@@ -118,6 +120,7 @@ data class DanmakuEpisodeBinding(
     val expiresAtMs: Long? = null,
     val manual: Boolean = false,
     val explicitlyEmpty: Boolean = false,
+    val userTimeOffsetSec: Double? = null,
 ) {
     val isManualOrEmpty: Boolean get() = manual || explicitlyEmpty
 }
@@ -210,7 +213,13 @@ class DanmakuBindingStore(
             } else {
                 binding.expiresAtMs ?: (nowMillis() + (ttlMillis ?: DEFAULT_AUTO_TTL_MS))
             }
-            map[ck] = binding.copy(sourceId = sourceId, expiresAtMs = effectiveExpires)
+            val effectiveOffset = normalizeEpisodeOffset(binding.userTimeOffsetSec)
+                ?: if (existing != null && existing.itemId == binding.itemId) normalizeEpisodeOffset(existing.userTimeOffsetSec) else null
+            map[ck] = binding.copy(
+                sourceId = sourceId,
+                expiresAtMs = effectiveExpires,
+                userTimeOffsetSec = effectiveOffset,
+            )
             // 若用户手动绑定具体弹幕源，自动解除域级置空哨兵
             if (sourceId != ALL_SOURCES_SENTINEL && binding.manual && !binding.explicitlyEmpty) {
                 map.remove(compositeKey(ALL_SOURCES_SENTINEL, mediaCacheKey))
@@ -224,6 +233,27 @@ class DanmakuBindingStore(
         }
         if (!mediaKeyForIndex.isNullOrBlank()) {
             linkMediaIndex(mediaKeyForIndex, mediaCacheKey, folderCacheKeyForIndex)
+        }
+    }
+
+    suspend fun updateEpisodeOffset(
+        sourceId: String,
+        mediaCacheKey: String,
+        offsetSec: Double?,
+    ) {
+        if (sourceId.isBlank() || mediaCacheKey.isBlank()) return
+        val normalized = normalizeEpisodeOffset(offsetSec)
+        val ck = compositeKey(sourceId, mediaCacheKey)
+        mutex.withLock {
+            val map = loadAllEpisodes().toMutableMap()
+            val existing = map[ck] ?: return@withLock
+            if (existing.explicitlyEmpty || existing.itemId.isBlank()) return@withLock
+            if (existing.userTimeOffsetSec == normalized) return@withLock
+            map[ck] = existing.copy(
+                userTimeOffsetSec = normalized,
+                updatedAtMs = nowMillis(),
+            )
+            kvStore.putString(KEY_EPISODES, json.encodeToString(epSerializer, map))
         }
     }
 
@@ -375,7 +405,7 @@ class DanmakuBindingStore(
                     val prev = merged[k]
                     val protectLocalManual = prev != null && prev.isManualOrEmpty && !v.isManualOrEmpty
                     if (!protectLocalManual && (prev == null || v.updatedAtMs >= prev.updatedAtMs || (v.isManualOrEmpty && !prev.isManualOrEmpty))) {
-                        merged[k] = v
+                        merged[k] = v.copy(userTimeOffsetSec = normalizeEpisodeOffset(v.userTimeOffsetSec))
                     }
                 }
                 val trimmed = if (merged.size > MAX_EPISODES) {
@@ -427,5 +457,13 @@ class DanmakuBindingStore(
 
         internal fun isExpired(isManualOrEmpty: Boolean, expiresAtMs: Long?, nowMs: Long): Boolean =
             !isManualOrEmpty && expiresAtMs != null && nowMs > expiresAtMs
+
+        internal fun normalizeEpisodeOffset(offsetSec: Double?): Double? {
+            if (offsetSec == null || !offsetSec.isFinite()) return null
+            val clamped = offsetSec.coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX)
+            return if (abs(clamped) < OFFSET_ZERO_EPSILON) 0.0 else clamped
+        }
+
+        private const val OFFSET_ZERO_EPSILON = 0.05
     }
 }

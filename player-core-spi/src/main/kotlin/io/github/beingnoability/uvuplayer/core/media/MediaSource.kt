@@ -23,8 +23,6 @@ public interface MediaSource : AutoCloseable {
         maxBytes: Long = Long.MAX_VALUE,
     ): Boolean = false
 
-    public suspend fun deleteFile(path: String): Boolean = false
-
     /**
      * 按候选文件名顺序探测并有界读取目录封面原字节（严禁超过 [maxBytes]，不存在返回 null）。
      * 各源复用自身认证、TLS 与跨源剥头管线，绝不对外泄漏凭据头。

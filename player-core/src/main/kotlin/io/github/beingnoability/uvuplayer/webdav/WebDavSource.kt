@@ -69,8 +69,6 @@ class WebDavSource(
     override suspend fun downloadToFile(path: String, dest: File, maxBytes: Long): Boolean =
         client.downloadTo(path, dest, maxBytes)
 
-    override suspend fun deleteFile(path: String): Boolean = client.delete(path)
-
     override suspend fun loadFolderCover(
         folderPath: String,
         candidateNames: List<String>,

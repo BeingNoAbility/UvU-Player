@@ -59,7 +59,6 @@ class PlaybackQueueTest {
             override suspend fun testConnection(): Boolean = true
             override suspend fun readTextFile(path: String): String? = null
             override suspend fun downloadToFile(path: String, dest: File, maxBytes: Long): Boolean = false
-            override suspend fun deleteFile(path: String): Boolean = false
             override fun close() = Unit
         }
         val current = MediaEntry("01.mp4", "/01.mp4", isDirectory = false)

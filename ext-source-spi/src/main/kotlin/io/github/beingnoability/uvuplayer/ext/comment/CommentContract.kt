@@ -4,6 +4,7 @@ import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentitySignals
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -259,6 +260,7 @@ public interface CommentSource {
     public val defaultPriority: Int get() = 100
     public val capabilities: CommentSourceCapabilities
     public val settingsSchema: SourceSettingsSchema get() = SourceSettingsSchema()
+    public val supportsConnectionTest: Boolean get() = false
     public val mediaPolicyFlow: StateFlow<CommentMediaPolicy>
         get() = DEFAULT_MEDIA_POLICY_FLOW
 
@@ -266,6 +268,11 @@ public interface CommentSource {
 
     public fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError> =
         emptyList()
+
+    public suspend fun testConnection(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ): SourceConnectionTestResult? = null
 
     public suspend fun resolveAttribution(context: CommentAttributionContext): CommentAttributionResult
 

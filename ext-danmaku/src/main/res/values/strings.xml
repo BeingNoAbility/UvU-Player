@@ -21,6 +21,8 @@
     <string name="dm_ext_short_name">Danmaku</string>
     <string name="dm_cache_bucket_title">Danmaku Match Cache</string>
     <string name="dm_cache_bucket_subtitle">Auto-match and manual danmaku bindings (re-matches automatically after clearing)</string>
+    <string name="dm_payload_cache_bucket_title">Danmaku Offline Cache</string>
+    <string name="dm_payload_cache_bucket_subtitle">Offline cached danmaku payloads (up to 32 MiB, auto-evicted by LRU)</string>
 
     <!-- Player control actions -->
     <string name="dm_action_hide">Hide Danmaku</string>
@@ -126,6 +128,8 @@
     <string name="dm_settings_enable_subtitle">Auto-match danmaku from enabled sources and local sidecar files</string>
     <string name="dm_settings_default_show">Show Danmaku by Default</string>
     <string name="dm_settings_show_toast">Show Match Method Toast</string>
+    <string name="dm_settings_timeline_density_title">Timeline Density Curve</string>
+    <string name="dm_settings_timeline_density_subtitle">Show danmaku intensity curve along the seek bar</string>
     <string name="dm_settings_style_title">Appearance &amp; Filters</string>
     <string name="dm_settings_style_summary">Merge duplicates · Bold · Keywords · Stroke · Max count</string>
     <string name="dm_settings_merge_title">Merge Duplicate Danmaku</string>
@@ -157,6 +161,7 @@
     <string name="dm_settings_source_configured">Configured</string>
     <string name="dm_settings_source_unconfigured">Needs setup</string>
     <string name="dm_settings_source_saved">Saved %1$s settings</string>
+    <string name="dm_test_connection_unsupported">Connection test is not supported</string>
     <string name="dm_status_low_confidence">Skipped low-confidence match · Tap a suggestion or match manually</string>
     <string name="dm_toast_low_confidence">Skipped low-confidence danmaku match; open Danmaku Settings to pick</string>
     <string name="dm_quick_suggested_label">Possible matches (tap to bind)</string>

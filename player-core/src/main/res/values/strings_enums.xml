@@ -4,7 +4,12 @@
     <string name="enum_startup_home_recent">Continue Watching</string>
 
     <string name="enum_end_behavior_auto_next">Auto-play next</string>
+    <string name="enum_end_behavior_repeat_one">Repeat episode</string>
     <string name="enum_end_behavior_pause">Pause on finish</string>
+
+    <string name="enum_stereo_downmix_off">Off</string>
+    <string name="enum_stereo_downmix_standard">Standard 2.0</string>
+    <string name="enum_stereo_downmix_dialogue_boost">Dialogue</string>
 
     <string name="enum_engine_auto">Auto (Recommended)</string>
     <string name="enum_engine_media3">Media3 (HW / HDR / Power-saving)</string>

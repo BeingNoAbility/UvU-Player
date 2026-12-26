@@ -6,36 +6,17 @@
 #include <string.h>
 #include <android/log.h>
 
+#include "uvu_dovi_core.h"
 #include "uvu_jni_helpers.h"
 
 #define LOG_TAG "UvUDovi"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-#define UVU_DOVI_MAX_RPU_BYTES ((size_t) (4u * 1024u * 1024u))
-
-/* Exact #[repr(C)] layout from quietvoid/dovi_tool dolby_vision/src/c_structs/buffers.rs. */
-typedef struct DoviData {
-    const uint8_t *data;
-    size_t len;
-} DoviData;
-
-typedef struct RpuOpaque RpuOpaque;
-
-typedef RpuOpaque *(*fn_dovi_parse_unspec62_nalu)(const uint8_t *buf, size_t len);
-typedef int32_t (*fn_dovi_convert_rpu_with_mode)(RpuOpaque *ptr, uint8_t mode);
-typedef const DoviData *(*fn_dovi_write_unspec62_nalu)(RpuOpaque *ptr);
-typedef void (*fn_dovi_rpu_free)(RpuOpaque *ptr);
-typedef void (*fn_dovi_data_free)(const DoviData *data);
-
 typedef struct {
     int initialized;
     int available;
     void *h_dovi;
-    fn_dovi_parse_unspec62_nalu parse_unspec62;
-    fn_dovi_convert_rpu_with_mode convert_mode;
-    fn_dovi_write_unspec62_nalu write_unspec62;
-    fn_dovi_rpu_free rpu_free;
-    fn_dovi_data_free data_free;
+    UvuDoviVtable vtable;
 } DoviApi;
 
 static DoviApi g_dovi;
@@ -55,14 +36,19 @@ static void init_dovi_once(void) {
         return;
     }
 
-    g_dovi.parse_unspec62 = (fn_dovi_parse_unspec62_nalu) dlsym(g_dovi.h_dovi, "dovi_parse_unspec62_nalu");
-    g_dovi.convert_mode = (fn_dovi_convert_rpu_with_mode) dlsym(g_dovi.h_dovi, "dovi_convert_rpu_with_mode");
-    g_dovi.write_unspec62 = (fn_dovi_write_unspec62_nalu) dlsym(g_dovi.h_dovi, "dovi_write_unspec62_nalu");
-    g_dovi.rpu_free = (fn_dovi_rpu_free) dlsym(g_dovi.h_dovi, "dovi_rpu_free");
-    g_dovi.data_free = (fn_dovi_data_free) dlsym(g_dovi.h_dovi, "dovi_data_free");
+    g_dovi.vtable.parse_unspec62 =
+        (uvu_dovi_parse_unspec62_fn) dlsym(g_dovi.h_dovi, "dovi_parse_unspec62_nalu");
+    g_dovi.vtable.convert_mode =
+        (uvu_dovi_convert_mode_fn) dlsym(g_dovi.h_dovi, "dovi_convert_rpu_with_mode");
+    g_dovi.vtable.write_unspec62 =
+        (uvu_dovi_write_unspec62_fn) dlsym(g_dovi.h_dovi, "dovi_write_unspec62_nalu");
+    g_dovi.vtable.rpu_free =
+        (uvu_dovi_rpu_free_fn) dlsym(g_dovi.h_dovi, "dovi_rpu_free");
+    g_dovi.vtable.data_free =
+        (uvu_dovi_data_free_fn) dlsym(g_dovi.h_dovi, "dovi_data_free");
 
-    if (!g_dovi.parse_unspec62 || !g_dovi.convert_mode ||
-        !g_dovi.write_unspec62 || !g_dovi.rpu_free || !g_dovi.data_free) {
+    if (!g_dovi.vtable.parse_unspec62 || !g_dovi.vtable.convert_mode ||
+        !g_dovi.vtable.write_unspec62 || !g_dovi.vtable.rpu_free || !g_dovi.vtable.data_free) {
         LOGE("Missing libdovi C-API symbols");
         return;
     }
@@ -84,81 +70,58 @@ Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeIs
 }
 
 /**
- * Convert a HEVC UNSPEC62 (NAL type 62, Dolby Vision RPU) payload in-place from
- * Profile 7 (MEL/FEL) to Profile 8.1 (mode = 2).
- *
- * Input [jNalu] starts at [offset] with [length] bytes (NAL header 0x7C 0x01 + RPU payload,
- * no start code / length prefix). Returns converted UNSPEC62 NAL bytes or NULL on error.
+ * Convert a HEVC UNSPEC62 (NAL type 62, Dolby Vision RPU) payload from Profile 7
+ * (MEL/FEL) to Profile 8.1 (mode = 2). Thin JNI wrapper over pure C11 uvu_dovi_core.
  */
 JNIEXPORT jbyteArray JNICALL
 Java_io_github_beingnoability_uvuplayer_core_nativebridge_UvuDoviBridge_nativeConvertDv7RpuTo81(
     JNIEnv *env, jclass clazz, jbyteArray jNalu, jint offset, jint length) {
     (void) clazz;
-    if (!env || !ensure_dovi_api() || !jNalu || offset < 0 || length <= 2) {
+    if (!env || !ensure_dovi_api() || !jNalu || offset < 0 || length < 3) {
         return NULL;
     }
 
-    jbyte *bytes = NULL;
-    RpuOpaque *rpu = NULL;
-    const DoviData *out = NULL;
-    jbyteArray result = NULL;
-    int ok = 0;
-
     jsize arr_len = (*env)->GetArrayLength(env, jNalu);
     if (jni_check_clear(env) || arr_len <= 0) {
-        goto cleanup;
+        return NULL;
     }
-    if ((int64_t) offset + (int64_t) length > (int64_t) arr_len) {
-        goto cleanup;
+    if (uvu_dovi_validate_nalu_slice((size_t) arr_len, (size_t) offset, (size_t) length, NULL) != 0) {
+        return NULL;
     }
 
-    bytes = (*env)->GetByteArrayElements(env, jNalu, NULL);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, jNalu, NULL);
     if (jni_check_clear(env) || !bytes) {
-        goto cleanup;
+        return NULL;
     }
 
-    rpu = g_dovi.parse_unspec62((const uint8_t *) (bytes + offset), (size_t) length);
+    uint8_t stack_buf[4096];
+    UvuDoviScratchBuf scratch;
+    uvu_dovi_scratch_init_inline(&scratch, stack_buf, sizeof(stack_buf));
+
+    int conv_rc = uvu_dovi_convert_rpu_to_81_core(
+        &g_dovi.vtable,
+        (const uint8_t *) (bytes + offset),
+        (size_t) length,
+        &scratch);
+
     (*env)->ReleaseByteArrayElements(env, jNalu, bytes, JNI_ABORT);
-    bytes = NULL;
-    if (jni_check_clear(env) || !rpu) {
-        goto cleanup;
+    if (jni_check_clear(env) || conv_rc != 0 || scratch.len == 0u) {
+        uvu_dovi_scratch_free(&scratch);
+        return NULL;
     }
 
-    /* Mode 2: Convert Dolby Vision RPU to Profile 8.1 (strips EL/NLQ mapping). */
-    if (g_dovi.convert_mode(rpu, 2) != 0) {
-        goto cleanup;
-    }
-
-    out = g_dovi.write_unspec62(rpu);
-    if (!out || !out->data || out->len == 0 || out->len > UVU_DOVI_MAX_RPU_BYTES) {
-        goto cleanup;
-    }
-
-    result = (*env)->NewByteArray(env, (jsize) out->len);
+    jbyteArray result = (*env)->NewByteArray(env, (jsize) scratch.len);
     if (jni_check_clear(env) || !result) {
-        goto cleanup;
+        uvu_dovi_scratch_free(&scratch);
+        return NULL;
     }
 
-    (*env)->SetByteArrayRegion(env, result, 0, (jsize) out->len, (const jbyte *) out->data);
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize) scratch.len, (const jbyte *) scratch.data);
+    uvu_dovi_scratch_free(&scratch);
     if (jni_check_clear(env)) {
-        goto cleanup;
-    }
-
-    ok = 1;
-
-cleanup:
-    if (bytes) {
-        (*env)->ReleaseByteArrayElements(env, jNalu, bytes, JNI_ABORT);
-    }
-    if (out) {
-        g_dovi.data_free(out);
-    }
-    if (rpu) {
-        g_dovi.rpu_free(rpu);
-    }
-    if (!ok && result) {
         (*env)->DeleteLocalRef(env, result);
-        result = NULL;
+        return NULL;
     }
+
     return result;
 }

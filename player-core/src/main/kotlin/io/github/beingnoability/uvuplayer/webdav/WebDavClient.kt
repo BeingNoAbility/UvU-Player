@@ -457,27 +457,6 @@ class WebDavClient(
     }
 
     /**
-     * DELETE 文件/目录(WebDAV DELETE, 删 collection 递归删内容, RFC 4918)。
-     * @param path 同 [resolvePlayUrl] 的 path(PROPFIND href)
-     * @return true=2xx 成功; false=失败/异常
-     */
-    suspend fun delete(path: String): Boolean = try {
-        val url = resolvePlayUrl(path)
-        executeWithDigestRetry(url = url, httpMethod = HttpMethod("DELETE")) { resp ->
-            val channel = resp.bodyAsChannel()
-            try {
-                resp.status.isSuccess()
-            } finally {
-                channel.cancel(null)
-            }
-        }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
-        false
-    }
-
-    /**
      * 拉远程小文件文本(nfo/ini 解析用, 全量 GET)。
      * 带基本认证或 Digest 认证, 8MiB 限量(复用 readLimitedText 防 OOM)。失败/不存在返回 null。
      * @param path 文件路径(同 resolvePlayUrl 的 path, PROPFIND href)
@@ -568,6 +547,7 @@ class WebDavClient(
         configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
         block: suspend (io.ktor.client.statement.HttpResponse) -> T,
     ): T {
+        assertReadOnlyMediaWebDavMethod(httpMethod)
         var currentUrl = url
         var currentMethod = httpMethod
         var redirectsFollowed = 0
@@ -618,6 +598,7 @@ class WebDavClient(
                         } else {
                             currentMethod
                         }
+                        assertReadOnlyMediaWebDavMethod(nextRedirectMethod)
                         runSuspendCatching { resp.bodyAsChannel().cancel(null) }
                         return@execute null
                     }
@@ -712,6 +693,14 @@ class WebDavClient(
             }
             buffer.decodeToString(0, totalRead)
         }
+    }
+}
+
+private val READ_ONLY_MEDIA_WEBDAV_METHODS = setOf("PROPFIND", "GET", "HEAD", "OPTIONS")
+
+internal fun assertReadOnlyMediaWebDavMethod(method: HttpMethod) {
+    require(method.value.uppercase() in READ_ONLY_MEDIA_WEBDAV_METHODS) {
+        "Media source WebDAV client is strictly read-only; forbidden method: ${method.value}"
     }
 }
 

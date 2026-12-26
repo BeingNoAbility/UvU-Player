@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sync_webdav_entry_title">WebDAV 加密云备份同步</string>
+    <string name="sync_webdav_entry_subtitle_unconfigured">配置独立的 WebDAV 目标，手动推送与拉取加密备份快照</string>
+    <string name="sync_webdav_entry_subtitle_configured">目标：%1$s%2$s/%3$s</string>
+    <string name="sync_webdav_entry_configured_badge">已配置</string>
+    <string name="sync_webdav_tv_bridge_saved_msg">已从手机接收 WebDAV 云同步配置</string>
+
+    <string name="sync_webdav_dialog_title">WebDAV 加密云备份同步</string>
+    <string name="sync_webdav_isolation_notice">独立于只读媒体源 — UvU-Player 绝不会修改或在您的媒体源中创建任何文件。</string>
+    <string name="sync_webdav_cred_unavailable">Android Keystore 无法解密已保存凭据，请重新输入并保存。</string>
+    <string name="sync_webdav_tv_qr_hint">提示：建议使用「手机扫码助手」在手机端输入长地址与密码。</string>
+    <string name="sync_webdav_tv_open_qr">通过手机扫码配置</string>
+
+    <string name="sync_webdav_section_config">备份目标（独立配置）</string>
+    <string name="sync_webdav_url_label">WebDAV 服务器地址（推荐 https://）</string>
+    <string name="sync_webdav_http_warn">风险提示：明文 http:// 会以未加密方式传输凭据，仅建议在受信任局域网使用。</string>
+    <string name="sync_webdav_allow_cleartext">允许明文 http://（仅受信任局域网）</string>
+    <string name="sync_webdav_dir_label">远端目录（最多 4 层）</string>
+    <string name="sync_webdav_file_label">快照文件名（须以 .uvubak 结尾）</string>
+    <string name="sync_webdav_user_label">用户名</string>
+    <string name="sync_webdav_pass_label">密码</string>
+    <string name="sync_webdav_allow_tls">允许自签 HTTPS 证书（仅限此同步端点）</string>
+    <string name="sync_webdav_include_secrets">快照中包含媒体源密码与插件令牌</string>
+    <string name="sync_webdav_remember_passphrase">在 Android Keystore 中记住备份加密口令</string>
+    <string name="sync_webdav_saved_passphrase_label">已保存的备份加密口令</string>
+
+    <string name="sync_webdav_action_test">测试目标</string>
+    <string name="sync_webdav_action_save">保存配置</string>
+    <string name="sync_webdav_action_clear">清除配置</string>
+    <string name="sync_webdav_saved_msg">WebDAV 同步目标已保存</string>
+    <string name="sync_webdav_cleared_msg">WebDAV 同步配置已清除</string>
+    <string name="sync_webdav_last_sync_status">上次推送：%1$s · 上次拉取：%2$s</string>
+    <string name="sync_webdav_never">从未</string>
+
+    <string name="sync_webdav_test_ok_exists">连接成功 — 目标目录已存在</string>
+    <string name="sync_webdav_test_ok_will_create">连接成功 — 目录尚未创建（首次推送时自动创建）</string>
+    <string name="sync_webdav_test_auth_failed">认证失败，请检查用户名与密码。</string>
+    <string name="sync_webdav_test_tls_untrusted">TLS 证书不受信任。仅在自有私有服务器上勾选允许自签证书。</string>
+    <string name="sync_webdav_test_timeout">连接超时（20 秒）。</string>
+    <string name="sync_webdav_test_redirect">服务器返回重定向（HTTP %1$d），同步需要直连 WebDAV 地址。</string>
+    <string name="sync_webdav_test_network_error">连接失败：%1$s</string>
+
+    <string name="sync_webdav_section_actions">手动加密同步</string>
+    <string name="sync_webdav_manual_only_hint">仅手动触发，无后台轮询、绝不静默覆盖；同步配置本身绝不写入 .uvubak。</string>
+    <string name="sync_webdav_unsaved_changes_notice">请先保存配置改动后再执行推送或拉取</string>
+    <string name="sync_webdav_passphrase_input_label">备份加密口令</string>
+    <string name="sync_webdav_action_push">推送加密快照</string>
+    <string name="sync_webdav_action_pull">拉取并合并快照</string>
+    <string name="sync_webdav_working">同步中…</string>
+
+    <string name="sync_webdav_push_success">加密快照推送成功（%1$s）</string>
+    <string name="sync_webdav_push_success_incognito">加密快照推送成功（%1$s；无痕模式下已跳过播放历史与目录偏好）</string>
+    <string name="sync_webdav_pull_success">已合并：%1$d 个 WebDAV、%2$d 个 SMB、%3$d 个收藏、%4$d 条历史、%5$d 项目录偏好、%6$d 个插件</string>
+    <string name="sync_webdav_pull_success_incognito">已合并（%1$d 个 WebDAV、%2$d 个 SMB、%3$d 个收藏、%4$d 个插件；无痕模式下已跳过历史与目录偏好）</string>
+    <string name="sync_webdav_err_not_configured">请先保存有效的 WebDAV 同步配置</string>
+    <string name="sync_webdav_err_not_found">远端路径尚未找到备份快照</string>
+    <string name="sync_webdav_err_size_limit">备份快照超出 8 MiB 同步体积上限</string>
+    <string name="sync_webdav_err_redirect_blocked">已阻止上传：服务器返回了 HTTP 重定向（严禁跨重定向重放凭据）</string>
+    <string name="sync_webdav_err_downgrade_blocked">已阻止下载：拒绝不安全的 HTTPS 到 HTTP 降级重定向</string>
+    <string name="sync_webdav_err_generic">同步失败：%1$s</string>
+
+    <string name="sync_webdav_overlap_title">与只读媒体源路径重叠</string>
+    <string name="sync_webdav_overlap_body">当前同步路径与已添加的只读媒体源地址存在重叠。UvU-Player 建议为备份同步使用独立目录或独立账号，避免在媒体目录区域内写入快照文件。</string>
+    <string name="sync_webdav_overlap_save_anyway">仍要保存</string>
+
+    <string name="sync_webdav_conflict_title">远端快照已更新（冲突提醒）</string>
+    <string name="sync_webdav_conflict_body">远端快照与上次同步版本不一致（大小：%1$s，修改时间：%2$s）。建议先拉取并合并以避免覆盖其他设备的变更，或显式覆盖远端。</string>
+    <string name="sync_webdav_conflict_pull_first">先拉取合并</string>
+    <string name="sync_webdav_conflict_overwrite">覆盖远端</string>
+
+    <string name="sync_webdav_pull_preview_title">确认拉取并合并快照</string>
+    <string name="sync_webdav_pull_preview_counts">导出时间：%1$s\nWebDAV：%2$d · SMB：%3$d · 收藏：%4$d\n历史：%5$d · 目录偏好：%6$d · 插件：%7$d</string>
+    <string name="sync_webdav_pull_preview_merge_note">合并策略：播放进度按最新时间取新，媒体源、收藏与绑定按并集合并；不设删除墓碑，在一端删除的条目不会同步删掉另一端。</string>
+    <string name="sync_webdav_pull_incognito_note">当前处于无痕模式：本次拉取将跳过播放历史与目录播放偏好。</string>
+    <string name="sync_webdav_pull_confirm_action">确认合并</string>
+    <string name="sync_webdav_unknown">未知</string>
+
+    <string name="sync_webdav_val_empty_url">请输入 WebDAV 服务器地址</string>
+    <string name="sync_webdav_val_invalid_scheme">服务器地址必须以 https:// 或 http:// 开头</string>
+    <string name="sync_webdav_val_cleartext_required">保存明文 http:// 前请勾选确认风险提示</string>
+    <string name="sync_webdav_val_missing_host">服务器地址缺少有效主机名或 IP</string>
+    <string name="sync_webdav_val_userinfo">地址中不能包含 user:password@，请在下方账号密码栏填写</string>
+    <string name="sync_webdav_val_query_fragment">地址与目录不能包含查询参数（?）或锚点（#）</string>
+    <string name="sync_webdav_val_control_char">地址或目录包含非法控制字符或空格</string>
+    <string name="sync_webdav_val_invalid_url">WebDAV 服务器地址格式无效</string>
+    <string name="sync_webdav_val_invalid_dir">远端目录包含非法路径或穿越字符</string>
+    <string name="sync_webdav_val_dir_depth">远端目录深度不能超过 4 层</string>
+    <string name="sync_webdav_val_invalid_file">文件名仅允许字母、数字、.、_、- 且必须以 .uvubak 结尾</string>
+</resources>

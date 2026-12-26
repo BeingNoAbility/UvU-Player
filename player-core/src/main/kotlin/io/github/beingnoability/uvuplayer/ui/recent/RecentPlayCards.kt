@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -93,6 +95,8 @@ internal fun PhoneHeroContinueCard(
     onContinue: () -> Unit,
     onPlayFromStart: () -> Unit,
     onRemove: () -> Unit,
+    onOpenFolder: (() -> Unit)? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val displayTitle = remember(record.title) { cleanMediaDisplayTitle(record.title) }
@@ -158,6 +162,8 @@ internal fun PhoneHeroContinueCard(
                         onContinue = onContinue,
                         onPlayFromStart = onPlayFromStart,
                         onRemove = onRemove,
+                        onOpenFolder = onOpenFolder,
+                        onPlayNextEpisode = onPlayNextEpisode,
                     )
                 }
             }
@@ -251,6 +257,8 @@ internal fun PhoneRecentCard(
     onContinue: () -> Unit,
     onPlayFromStart: () -> Unit,
     onRemove: () -> Unit,
+    onOpenFolder: (() -> Unit)? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val displayTitle = remember(record.title) { cleanMediaDisplayTitle(record.title) }
@@ -344,6 +352,8 @@ internal fun PhoneRecentCard(
                 onContinue = onContinue,
                 onPlayFromStart = onPlayFromStart,
                 onRemove = onRemove,
+                onOpenFolder = onOpenFolder,
+                onPlayNextEpisode = onPlayNextEpisode,
             )
         }
     }
@@ -355,6 +365,8 @@ private fun RecentRecordOverflowMenu(
     onContinue: () -> Unit,
     onPlayFromStart: () -> Unit,
     onRemove: () -> Unit,
+    onOpenFolder: (() -> Unit)? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Box {
@@ -378,6 +390,16 @@ private fun RecentRecordOverflowMenu(
                     },
                 )
             }
+            if (onPlayNextEpisode != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ui_recent_action_play_next)) },
+                    leadingIcon = { Icon(Icons.Rounded.SkipNext, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onPlayNextEpisode()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.ui_recent_action_restart)) },
                 leadingIcon = { Icon(Icons.Rounded.Replay, contentDescription = null) },
@@ -386,6 +408,16 @@ private fun RecentRecordOverflowMenu(
                     onPlayFromStart()
                 },
             )
+            if (onOpenFolder != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ui_recent_action_open_folder)) },
+                    leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenFolder()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.ui_recent_action_remove)) },
                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
@@ -421,7 +453,10 @@ internal fun TvContinueWatchingCard(
             .fillMaxWidth()
             .tvFocusHighlight(shape = UvUShapes.medium, scaleOnFocus = 1.04f)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.Menu) {
+                if (event.type == KeyEventType.KeyDown &&
+                    event.nativeKeyEvent.repeatCount == 0 &&
+                    event.key == Key.Menu
+                ) {
                     onOpenMenu()
                     true
                 } else {
@@ -527,6 +562,8 @@ internal fun TvRecentRecordActionDialog(
     onResume: () -> Unit,
     onRestart: () -> Unit,
     onRemove: () -> Unit,
+    onOpenFolder: (() -> Unit)? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -544,11 +581,25 @@ internal fun TvRecentRecordActionDialog(
                     label = stringResource(R.string.ui_recent_action_resume),
                     onClick = onResume,
                 )
+                if (onPlayNextEpisode != null) {
+                    TvRecordActionItem(
+                        icon = Icons.Rounded.SkipNext,
+                        label = stringResource(R.string.ui_recent_action_play_next),
+                        onClick = onPlayNextEpisode,
+                    )
+                }
                 TvRecordActionItem(
                     icon = Icons.Rounded.Replay,
                     label = stringResource(R.string.ui_recent_action_restart),
                     onClick = onRestart,
                 )
+                if (onOpenFolder != null) {
+                    TvRecordActionItem(
+                        icon = Icons.Rounded.FolderOpen,
+                        label = stringResource(R.string.ui_recent_action_open_folder),
+                        onClick = onOpenFolder,
+                    )
+                }
                 TvRecordActionItem(
                     icon = Icons.Rounded.DeleteOutline,
                     label = stringResource(R.string.ui_recent_action_remove_this),

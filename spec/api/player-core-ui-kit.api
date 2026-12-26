@@ -44,6 +44,11 @@ public sealed interface UvUFormField {
 
 public data class UvUFormFieldVisibility(val fieldKey: String, val expectedValues: Set<String>)
 
+public sealed interface UvUFormTestResult {
+    public data class Failure(val message: String) : UvUFormTestResult
+    public data class Success(val message: String) : UvUFormTestResult
+}
+
 public data class UvUPickerOption<T>(val value: T, val label: String, val subtitle: String? = ...)
 
 public data class UvUSegmentedOption<T>(val value: T, val label: String)
@@ -58,7 +63,7 @@ public val LocalTvSettingsFirstFocusRequester: ProvidableCompositionLocal<FocusR
 
 @Composable public fun UvUCollapsibleCard(title: String, summary: String, icon: ImageVector, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = ..., headerTrailing: @Composable (() -> Unit)? = ..., content: @Composable ColumnScope.() -> Unit)
 
-@Composable public fun UvUDeclarativeFormDialog(formId: String, title: String, fields: List<UvUFormField>, isTv: Boolean, loadInitial: suspend () -> Pair<Map<String, String>, Map<String, String>>, validate: (values: Map<String, String>, secrets: Map<String, String>) -> Map<String, String>, save: suspend (values: Map<String, String>, secrets: Map<String, String>) -> Unit, onSaved: () -> Unit, onDismiss: () -> Unit)
+@Composable public fun UvUDeclarativeFormDialog(formId: String, title: String, fields: List<UvUFormField>, isTv: Boolean, loadInitial: suspend () -> Pair<Map<String, String>, Map<String, String>>, validate: (values: Map<String, String>, secrets: Map<String, String>) -> Map<String, String>, save: suspend (values: Map<String, String>, secrets: Map<String, String>) -> Unit, onSaved: () -> Unit, onDismiss: () -> Unit, onTestConnection: (suspend (values: Map<String, String>, secrets: Map<String, String>) -> UvUFormTestResult)? = ..., testConnectionLabel: String? = ...)
 
 @Composable public fun UvUDeferredSliderRow(title: String, valueLabel: (Float) -> String, value: Float, valueRange: ClosedFloatingPointRange<Float>, onCommitValue: (Float) -> Unit, modifier: Modifier = ..., steps: Int = ..., horizontalPadding: Dp = ..., verticalPadding: Dp = ..., isTv: Boolean = ...)
 

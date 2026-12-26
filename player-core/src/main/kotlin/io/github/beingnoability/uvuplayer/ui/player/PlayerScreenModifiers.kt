@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -72,6 +73,8 @@ internal class PlayerScreenUiHolders {
     var backProgress by mutableFloatStateOf(0f)
     var blindSeekPreview by mutableStateOf<BlindSeekPreviewState?>(null)
     var blindSeekCommitJob by mutableStateOf<Job?>(null)
+    var skipPillTvFocused by mutableStateOf(false)
+    val rootFocusRequester = FocusRequester()
     val activeTvScrubCanceler: MutableState<(() -> Boolean)?> = mutableStateOf(null)
 
     fun renewControlsDeadline(show: Boolean = false) {
@@ -105,6 +108,7 @@ internal data class PlayerControlsUiModelInput(
     val ui: PlayerScreenUiHolders,
     val overlayState: PlayerOverlayState,
     val visibleExtActions: List<ControlBarActionSlotItem>,
+    val timelineDensityCurve: TimelineDensityCurve = TimelineDensityCurve.EMPTY,
     val isTv: Boolean,
     val isPortraitCompanion: Boolean,
     val portraitFullscreenRequested: Boolean,
@@ -310,6 +314,14 @@ internal fun rememberPlayerBackAndKeyBinding(
                 onCloseSiblingSubs = { viewModel.setShowSiblingSubDialog(false) },
                 onCloseMoreActions = { ui.showMoreActionsDrawer = false },
                 onCloseAutoNextCountdown = { viewModel.cancelAutoNextCountdown() },
+                onDismissSkipSegmentPill = {
+                    val wasFocused = ui.skipPillTvFocused
+                    ui.skipPillTvFocused = false
+                    viewModel.dismissSkipSegmentPill()
+                    if (wasFocused && policy.isTv && !ui.showControls) {
+                        runCatching { ui.rootFocusRequester.requestFocus() }
+                    }
+                },
                 onClosePlaybackError = onBack,
             ),
         )
@@ -345,7 +357,7 @@ internal fun rememberPlayerBackAndKeyBinding(
     }
     val predictiveBackEnabled = shouldEnablePlayerPredictiveBack(
         isTv = policy.isTv,
-        hasAnyModal = overlayState.hasAnyModal,
+        hasAnyModal = overlayState.hasCloseableOverlay,
         isScreenLocked = ui.isScreenLocked,
         willReturnToPortrait = willReturnToPortraitOnBack,
     )
@@ -361,7 +373,7 @@ internal fun rememberPlayerBackAndKeyBinding(
         }
     }
     AppBackHandler(
-        enabled = !predictiveBackEnabled && (ui.isScreenLocked || overlayState.hasAnyModal || willReturnToPortraitOnBack),
+        enabled = !predictiveBackEnabled && (ui.isScreenLocked || overlayState.hasCloseableOverlay || willReturnToPortraitOnBack),
         onBack = handleBack,
     )
     DisposableEffect(Unit) {
@@ -391,44 +403,90 @@ internal fun rememberPlayerBackAndKeyBinding(
             viewModel.performSeekTo(committed.targetPositionMs)
         }
     }
-    val handleHardwareKeyDown: (KeyEvent) -> Boolean = { keyEvent ->
-        dispatchPlayerHardwareKeyDown(
-            HardwareKeyDispatchContext(
-                keyEvent = keyEvent,
-                viewModel = viewModel,
-                sessionState = sessionState,
-                state = state,
-                showControls = ui.showControls,
-                overlayState = overlayState,
-                hasPendingBlindSeek = ui.blindSeekPreview != null,
-                onStepBlindSeek = stepBlindSeek,
-                onCancelBlindSeek = cancelBlindSeek,
-                onStopAndExit = onBack,
-                onSetShowControls = { ui.showControls = it },
-                onSetShowInfoPanel = { open ->
-                    if (open) {
-                        if (mediaInfo == null) {
-                            viewModel.showToast(context.localizedStringOrFallback(R.string.player_toast_media_info_loading, "Loading media info…"))
-                        } else {
-                            closeAllOtherDrawers(true)
-                            ui.showInfoPanel = true
-                        }
-                    } else {
-                        ui.showInfoPanel = false
-                    }
-                },
-                onCloseTopOverlay = closeTopOverlay,
-                onCancelActiveScrub = { ui.activeTvScrubCanceler.value?.invoke() == true },
-                onRenewControlsDeadline = ui::renewControlsDeadline,
-            ),
-        )
-    }
+    val handleHardwareKeyDown = buildPlayerHardwareKeyHandler(
+        HardwareKeyHandlerDeps(
+            context = context,
+            viewModel = viewModel,
+            ui = ui,
+            sessionState = sessionState,
+            state = state,
+            mediaInfo = mediaInfo,
+            overlayState = overlayState,
+            isTv = policy.isTv,
+            stepBlindSeek = stepBlindSeek,
+            cancelBlindSeek = cancelBlindSeek,
+            closeAllOtherDrawers = closeAllOtherDrawers,
+            closeTopOverlay = closeTopOverlay,
+            onBack = onBack,
+        ),
+    )
     val latestHandleHardwareKeyDown by rememberUpdatedState(handleHardwareKeyDown)
     DisposableEffect(onRegisterKeyEventHandler) {
         onRegisterKeyEventHandler?.invoke { event -> latestHandleHardwareKeyDown(event) }
         onDispose { onRegisterKeyEventHandler?.invoke { false } }
     }
     return PlayerBackAndKeyBinding(handleBack, closeAllOtherDrawers, handleHardwareKeyDown)
+}
+
+private data class HardwareKeyHandlerDeps(
+    val context: Context,
+    val viewModel: PlayerSessionViewModel,
+    val ui: PlayerScreenUiHolders,
+    val sessionState: PlayerSessionUiState,
+    val state: PlayerState,
+    val mediaInfo: MediaInfo?,
+    val overlayState: PlayerOverlayState,
+    val isTv: Boolean,
+    val stepBlindSeek: (Long) -> Unit,
+    val cancelBlindSeek: () -> Boolean,
+    val closeAllOtherDrawers: (Boolean) -> Unit,
+    val closeTopOverlay: () -> Boolean,
+    val onBack: () -> Unit,
+)
+
+private fun buildPlayerHardwareKeyHandler(deps: HardwareKeyHandlerDeps): (KeyEvent) -> Boolean = { keyEvent ->
+    dispatchPlayerHardwareKeyDown(
+        HardwareKeyDispatchContext(
+            keyEvent = keyEvent,
+            viewModel = deps.viewModel,
+            sessionState = deps.sessionState,
+            state = deps.state,
+            showControls = deps.ui.showControls,
+            overlayState = deps.overlayState,
+            hasPendingBlindSeek = deps.ui.blindSeekPreview != null,
+            isSkipPillTvFocused = deps.isTv && deps.ui.skipPillTvFocused,
+            onTriggerSkipSegmentPill = {
+                deps.sessionState.activeSkipSegment?.let(deps.viewModel::triggerSkipSegment)
+            },
+            onClearSkipPillFocus = {
+                deps.ui.skipPillTvFocused = false
+                if (deps.isTv && !deps.ui.showControls) {
+                    runCatching { deps.ui.rootFocusRequester.requestFocus() }
+                }
+            },
+            onStepBlindSeek = deps.stepBlindSeek,
+            onCancelBlindSeek = deps.cancelBlindSeek,
+            onStopAndExit = deps.onBack,
+            onSetShowControls = { deps.ui.showControls = it },
+            onSetShowInfoPanel = { open ->
+                if (open) {
+                    if (deps.mediaInfo == null) {
+                        deps.viewModel.showToast(
+                            deps.context.localizedStringOrFallback(R.string.player_toast_media_info_loading, "Loading media info…"),
+                        )
+                    } else {
+                        deps.closeAllOtherDrawers(true)
+                        deps.ui.showInfoPanel = true
+                    }
+                } else {
+                    deps.ui.showInfoPanel = false
+                }
+            },
+            onCloseTopOverlay = deps.closeTopOverlay,
+            onCancelActiveScrub = { deps.ui.activeTvScrubCanceler.value?.invoke() == true },
+            onRenewControlsDeadline = deps.ui::renewControlsDeadline,
+        ),
+    )
 }
 
 @Composable
@@ -529,6 +587,7 @@ internal fun buildPlayerOverlayState(
         showInfoPanel = effectiveShowInfoPanel,
         hasExtensionModal = anyExtensionModal,
         hasAutoNextCountdown = sessionState.autoNextCountdownSec != null,
+        hasSkipSegmentPill = sessionState.activeSkipSegment != null,
         hasPlaybackError = effectiveError != null,
     )
 }
@@ -568,6 +627,12 @@ internal fun buildPlayerControlsUiModel(input: PlayerControlsUiModelInput): Play
         isScreenLocked = input.ui.isScreenLocked,
         sleepTimerMode = input.sessionState.sleepTimerMode,
         sleepTimerRemainingSec = input.sessionState.sleepTimerRemainingSec,
+        timelineDensityCurve = input.timelineDensityCurve,
+        abLoopState = input.sessionState.abLoopState,
+        folderPrefs = input.sessionState.folderPrefs,
+        canPersistFolderPrefs = input.sessionState.canPersistFolderPrefs,
+        autoSkipIntro = input.sessionState.autoSkipIntro,
+        autoSkipOutro = input.sessionState.autoSkipOutro,
     )
 }
 
@@ -585,7 +650,10 @@ internal fun buildPlayerControlCallbacks(ctx: PlayerControlCallbacksContext): Pl
             val target = (ctx.viewModel.engine.position.value + deltaMs).coerceIn(0L, ctx.state.durationMs.coerceAtLeast(0L))
             ctx.viewModel.performSeekTo(target)
         },
-        onSliderDraggingChange = { ctx.ui.sliderDragging = it },
+        onSliderDraggingChange = { dragging ->
+            ctx.ui.sliderDragging = dragging
+            ctx.viewModel.setUserScrubbing(dragging)
+        },
         onCaptureScreenshot = { launchPlayerScreenshotCapture(ctx.context, ctx.scope, ctx.viewModel, ctx.ui) },
         onOpenSettings = { openSettingsAt(PlayerSettingsPane.SUBTITLE) },
         onOpenSettingsPane = openSettingsAt,
@@ -645,6 +713,14 @@ internal fun buildPlayerControlCallbacks(ctx: PlayerControlCallbacksContext): Pl
         onSelectVideoAspectMode = ctx.viewModel::selectVideoAspectMode,
         onSelectSleepTimer = ctx.viewModel::setSleepTimer,
         onSeekToChapter = ctx.viewModel::seekToChapter,
+        onAutoSkipIntroChange = ctx.viewModel::setAutoSkipIntro,
+        onAutoSkipOutroChange = ctx.viewModel::setAutoSkipOutro,
+        onMarkFolderIntroEnd = ctx.viewModel::markCurrentAsFolderIntroEnd,
+        onMarkFolderOutroStart = ctx.viewModel::markCurrentAsFolderOutroStart,
+        onClearFolderSkipPrefs = ctx.viewModel::clearFolderSkipPrefs,
+        onSetAbLoopPointA = ctx.viewModel::setAbLoopPointA,
+        onSetAbLoopPointB = ctx.viewModel::setAbLoopPointB,
+        onClearAbLoop = ctx.viewModel::clearAbLoop,
         onTriggerExtensionAction = { slot ->
             if (slot.action.opensSideDrawer) {
                 ctx.closeAllOtherDrawers(false)

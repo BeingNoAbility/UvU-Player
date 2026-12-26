@@ -18,4 +18,6 @@
     <string name="uikit_move_down">下移</string>
     <string name="uikit_secret_show">显示</string>
     <string name="uikit_secret_hide">隐藏</string>
+    <string name="uikit_test_connection">测试连接</string>
+    <string name="uikit_testing_connection">正在测试…</string>
 </resources>

@@ -238,7 +238,14 @@ class MpvPlayerEngine internal constructor(
     override fun seekTo(positionMs: Long, exact: Boolean) { actor.postAction { seekOnActor(positionMs, exact) } }
     override fun setVolume(volume: Int) { actor.postAction { setVolumeOnActor(volume) } }
     override fun setMuted(muted: Boolean) { actor.postAction { setMutedOnActor(muted) } }
-    override fun setNightAudioDrc(enabled: Boolean) { actor.postAction { setNightAudioDrcOnActor(enabled) } }
+    override fun setNightAudioDrc(enabled: Boolean) {
+        // Android 预编译 libmpv (`--disable-filters`) 未编入 dynaudnorm 滤镜，避免误写 lavfi 导致静音；
+        // 夜间动态范围压缩在默认 Media3 主核经 VolumeBoostAudioProcessor 完整执行。
+        if (enabled) return
+    }
+    override fun setStereoDownmixMode(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) {
+        actor.postAction { setStereoDownmixModeOnActor(mode) }
+    }
     override fun setRate(rate: Float) { actor.postAction { setRateOnActor(rate) } }
     override fun forceError(message: String) = actor.forceError(message)
 

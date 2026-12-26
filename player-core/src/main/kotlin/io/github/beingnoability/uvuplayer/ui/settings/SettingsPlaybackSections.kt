@@ -43,6 +43,7 @@ import io.github.beingnoability.uvuplayer.domain.DEFAULT_SUBTITLE_TRACK_PATTERN
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.PlaybackOptionDescriptors
 import io.github.beingnoability.uvuplayer.domain.PlaybackPrefs
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsState
@@ -108,6 +109,24 @@ internal fun PlaybackAudioContent(
         },
         isTv = isTv,
         firstOptionFocusRequester = firstFocusRequester,
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_auto_skip_intro_title),
+        subtitle = stringResource(R.string.ui_settings_auto_skip_intro_subtitle),
+        checked = playback.autoSkipIntro,
+        onCheckedChange = { enabled ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(autoSkipIntro = enabled)) } }
+        },
+    )
+    UvUSettingDivider()
+    UvUSwitchRow(
+        title = stringResource(R.string.ui_settings_auto_skip_outro_title),
+        subtitle = stringResource(R.string.ui_settings_auto_skip_outro_subtitle),
+        checked = playback.autoSkipOutro,
+        onCheckedChange = { enabled ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(autoSkipOutro = enabled)) } }
+        },
     )
 
     if (!isTv) {
@@ -240,6 +259,17 @@ private fun PlaybackEngineAndAudioRows(
         onCheckedChange = { enabled ->
             scope.launch { repository.update { it.copy(playback = it.playback.copy(nightAudioDrc = enabled)) } }
         },
+    )
+    UvUSettingDivider()
+    UvUSegmentedRow(
+        title = stringResource(R.string.player_audio_stereo_downmix),
+        subtitle = stringResource(R.string.player_audio_stereo_downmix_subtitle),
+        options = StereoDownmixMode.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) },
+        selectedValue = playback.stereoDownmixMode,
+        onSelect = { mode ->
+            scope.launch { repository.update { it.copy(playback = it.playback.copy(stereoDownmixMode = mode)) } }
+        },
+        isTv = isTv,
     )
     // TV 客厅高频直通与刷新率留主区；手机端 HDMI 直通下沉至高级区瘦身主卡片
     if (isTv) {

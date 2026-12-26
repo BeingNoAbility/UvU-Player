@@ -394,8 +394,8 @@ class WebDavConnectionRepositoryTest {
             .executeAsList().single { it.first == id }.second
 
     @Test
-    fun `SQLDelight 干净 v1 表结构支持 allow_insecure_tls 持久化并默认严格校验证书`() = runBlocking {
-        assertEquals(1L, UvuPureDatabase.Schema.version)
+    fun `SQLDelight 干净 v2 表结构支持 allow_insecure_tls 持久化并默认严格校验证书`() = runBlocking {
+        assertEquals(2L, UvuPureDatabase.Schema.version)
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             UvuPureDatabase.Schema.create(driver)

@@ -19,6 +19,8 @@
     <string name="dm_ext_short_name">弹幕</string>
     <string name="dm_cache_bucket_title">弹幕匹配缓存</string>
     <string name="dm_cache_bucket_subtitle">自动匹配与手动弹幕绑定记录（清理后重新自动匹配）</string>
+    <string name="dm_payload_cache_bucket_title">弹幕正文离线缓存</string>
+    <string name="dm_payload_cache_bucket_subtitle">已下载的弹幕正文离线缓存（上限 32 MiB，按 LRU 自动淘汰）</string>
 
     <!-- Player control actions -->
     <string name="dm_action_hide">关闭弹幕</string>
@@ -121,6 +123,8 @@
     <string name="dm_settings_enable_subtitle">从已启用弹幕源与本地旁挂文件自动匹配弹幕</string>
     <string name="dm_settings_default_show">起播默认显示弹幕</string>
     <string name="dm_settings_show_toast">显示匹配方式提示</string>
+    <string name="dm_settings_timeline_density_title">进度条弹幕高能曲线</string>
+    <string name="dm_settings_timeline_density_subtitle">在播放进度条上绘制弹幕密度轮廓</string>
     <string name="dm_settings_style_title">弹幕外观与屏蔽规则</string>
     <string name="dm_settings_style_summary">去重合并 · 粗体 · 屏蔽词 · 描边 · 同屏上限</string>
     <string name="dm_settings_merge_title">合并刷屏重复弹幕</string>
@@ -150,6 +154,7 @@
     <string name="dm_settings_source_configured">已就绪</string>
     <string name="dm_settings_source_unconfigured">需配置</string>
     <string name="dm_settings_source_saved">已保存 %1$s 设置</string>
+    <string name="dm_test_connection_unsupported">当前弹幕源不支持测试连接</string>
     <string name="dm_status_low_confidence">已跳过低置信度匹配 · 可点选疑似候选或手动匹配</string>
     <string name="dm_toast_low_confidence">已跳过低置信度弹幕匹配，点开「弹幕设置」可快速确认</string>
     <string name="dm_quick_suggested_label">疑似匹配 · 点选一键绑定</string>

@@ -60,6 +60,23 @@ internal object UvuFfmpegAudioBridge {
         if (handle != 0L) nativeReleaseDecoder(handle)
     }
 
+    fun downmixToStereo(
+        inBuffer: ByteBuffer,
+        inOffset: Int,
+        outBuffer: ByteBuffer,
+        outOffset: Int,
+        frameCount: Int,
+        inChannels: Int,
+        isFloat: Boolean,
+        mode: Int,
+    ): Boolean {
+        if (!inBuffer.isDirect || !outBuffer.isDirect) return false
+        if (!UvuNativeLoader.ensureBridgeLoaded()) return false
+        return runCatching {
+            nativeDownmixToStereo(inBuffer, inOffset, outBuffer, outOffset, frameCount, inChannels, isFloat, mode)
+        }.getOrDefault(false)
+    }
+
     @JvmStatic private external fun nativeIsAvailable(): Boolean
     @JvmStatic private external fun nativeSupportsCodec(codecName: String): Boolean
     @JvmStatic private external fun nativeCreateDecoder(
@@ -83,4 +100,14 @@ internal object UvuFfmpegAudioBridge {
         byteCount: Int,
     ): Boolean
     @JvmStatic private external fun nativeReleaseDecoder(handle: Long)
+    @JvmStatic private external fun nativeDownmixToStereo(
+        inBuf: ByteBuffer,
+        inOff: Int,
+        outBuf: ByteBuffer,
+        outOff: Int,
+        frameCount: Int,
+        inChannels: Int,
+        isFloat: Boolean,
+        mode: Int,
+    ): Boolean
 }

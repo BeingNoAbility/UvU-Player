@@ -588,6 +588,8 @@ static void test_ensure_pcm_capacity(void) {
     uvu_pcm_buffer_free(&buf);
 }
 
+extern void run_v13_native_core_tests(int *tests_run);
+
 int main(void) {
     test_scale_dimmer_256();
     test_next_pow2();
@@ -597,6 +599,7 @@ int main(void) {
     test_log_ring();
     test_android_standard_channel_mask();
     test_ensure_pcm_capacity();
+    run_v13_native_core_tests(&g_tests_run);
 
     printf("ALL %d C11 NATIVE CORE ASAN/UBSAN TEST SUITES PASSED.\n", g_tests_run);
     return 0;

@@ -9,6 +9,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuItem
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMode
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuPreprocessOptions
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuPreprocessor
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuTimelineDensity
 import io.github.beingnoability.uvuplayer.ext.danmaku.FixedLaneAllocator
 import io.github.beingnoability.uvuplayer.ext.danmaku.ScrollLaneAllocator
 import io.github.beingnoability.uvuplayer.ext.identity.EpisodeNumberExtractor
@@ -327,5 +328,46 @@ class ExtSourceSpiGoldenAndContractTest {
         assertEquals(DanmakuBounds.STROKE_MAX, clamped.strokeWidth)
         assertEquals(DanmakuBounds.MAX_ON_SCREEN_MAX, clamped.maxOnScreen)
         assertEquals(DanmakuBounds.TIME_OFFSET_MIN, clamped.timeOffsetSec)
+    }
+
+    @Test
+    fun `danmaku_density golden fixture`() {
+        val root = loadFixture("danmaku_density.json")
+        for (elem in root["cases"]!!.jsonArray) {
+            val c = elem.jsonObject
+            val name = c["name"]!!.jsonPrimitive.content
+            val durationSec = c["durationSec"]!!.jsonPrimitive.double
+            val timeOffsetSec = c["timeOffsetSec"]!!.jsonPrimitive.double
+            val bucketCount = c["bucketCount"]!!.jsonPrimitive.int
+            val items = c["timestamps"]!!.jsonArray.map {
+                DanmakuItem(
+                    timeSec = it.jsonPrimitive.double,
+                    text = "dm",
+                    mode = DanmakuMode.SCROLL,
+                    colorRgb = 0xFFFFFF,
+                    sourceId = "test",
+                )
+            }
+            val buckets = DanmakuTimelineDensity.computeNormalizedBuckets(
+                items = items,
+                durationSec = durationSec,
+                timeOffsetSec = timeOffsetSec,
+                bucketCount = bucketCount,
+            )
+            if (c["expectEmpty"]!!.jsonPrimitive.boolean) {
+                assertTrue(buckets.isEmpty(), "$name expected empty buckets")
+            } else {
+                assertEquals(c["expectedLength"]!!.jsonPrimitive.int, buckets.size, "$name length")
+                assertTrue(buckets.all { it in 0f..1f && it.isFinite() }, "$name bounds")
+                val peakIdx = buckets.indices.maxBy { buckets[it] }
+                assertEquals(c["expectedPeakBucket"]!!.jsonPrimitive.int, peakIdx, "$name peak")
+                val minBucket0 = c.doubleOrNull("minValueAtBucket0")
+                val maxBucket0 = c.doubleOrNull("maxValueAtBucket0")
+                val maxBucket7 = c.doubleOrNull("maxValueAtBucket7")
+                assertTrue(minBucket0 == null || buckets[0] >= minBucket0.toFloat(), "$name bucket[0]=${buckets[0]} < $minBucket0")
+                assertTrue(maxBucket0 == null || buckets[0] <= maxBucket0.toFloat(), "$name bucket[0]=${buckets[0]} > $maxBucket0")
+                assertTrue(maxBucket7 == null || buckets[7] <= maxBucket7.toFloat(), "$name bucket[7]=${buckets[7]} > $maxBucket7")
+            }
+        }
     }
 }

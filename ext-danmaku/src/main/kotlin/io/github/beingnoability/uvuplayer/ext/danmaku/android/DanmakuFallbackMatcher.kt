@@ -40,6 +40,7 @@ internal data class SuggestedDanmakuCandidates(
 internal data class SingleSourceAttempt(
     val hit: DanmakuMatchHit? = null,
     val items: List<DanmakuItem> = emptyList(),
+    val persistedUserOffsetSec: Double? = null,
     val suggested: SuggestedDanmakuCandidates? = null,
     val error: DanmakuSourceError? = null,
 )
@@ -48,6 +49,7 @@ internal data class HintRescueHit(
     val source: DanmakuSource,
     val hit: DanmakuMatchHit,
     val items: List<DanmakuItem>,
+    val persistedUserOffsetSec: Double? = null,
 )
 
 internal sealed interface FallbackChainOutcome {
@@ -55,6 +57,7 @@ internal sealed interface FallbackChainOutcome {
         val source: DanmakuSource,
         val hit: DanmakuMatchHit,
         val items: List<DanmakuItem>,
+        val persistedUserOffsetSec: Double? = null,
     ) : FallbackChainOutcome
 
     data class Unmatched(
@@ -79,6 +82,7 @@ internal class DanmakuFallbackMatcher(
     private val hasStructuredIdentifiers: Boolean,
     private val singleSourceTimeoutMs: Long,
     private val fetchTimeoutMs: Long,
+    private val payloadCache: DanmakuPayloadCache? = null,
 ) {
     private sealed interface CacheProbeResult {
         data class Terminal(val attempt: SingleSourceAttempt) : CacheProbeResult
@@ -88,6 +92,7 @@ internal class DanmakuFallbackMatcher(
     suspend fun runFallbackChain(
         orderedSources: List<DanmakuSource>,
         matchCtx: DanmakuMatchContext,
+        forceRefresh: Boolean = false,
         isStillCurrent: () -> Boolean,
     ): FallbackChainOutcome {
         var lastError: DanmakuSourceError? = null
@@ -95,10 +100,15 @@ internal class DanmakuFallbackMatcher(
         for (source in orderedSources) {
             if (!isStillCurrent()) return FallbackChainOutcome.Cancelled
             if (!source.isConfigured) continue
-            val attempt = tryMatchSingleSource(source, matchCtx)
+            val attempt = tryMatchSingleSource(source, matchCtx, forceRefresh = forceRefresh)
             if (!isStillCurrent()) return FallbackChainOutcome.Cancelled
             if (attempt.hit != null) {
-                return FallbackChainOutcome.Matched(source, attempt.hit, attempt.items)
+                return FallbackChainOutcome.Matched(
+                    source = source,
+                    hit = attempt.hit,
+                    items = attempt.items,
+                    persistedUserOffsetSec = attempt.persistedUserOffsetSec,
+                )
             }
             if (bestSuggested == null && attempt.suggested != null) bestSuggested = attempt.suggested
             if (attempt.error != null) lastError = attempt.error
@@ -109,34 +119,72 @@ internal class DanmakuFallbackMatcher(
     suspend fun tryMatchSingleSource(
         source: DanmakuSource,
         matchCtx: DanmakuMatchContext,
+        forceRefresh: Boolean = false,
     ): SingleSourceAttempt {
         var singleError: DanmakuSourceError? = null
 
-        when (val epProbe = probeEpisodeBindingCache(source)) {
+        when (val epProbe = probeEpisodeBindingCache(source, forceRefresh)) {
             is CacheProbeResult.Terminal -> return epProbe.attempt
             is CacheProbeResult.Continue -> epProbe.error?.let { singleError = it }
         }
 
-        when (val folderProbe = probeFolderBindingCache(source, matchCtx)) {
+        when (val folderProbe = probeFolderBindingCache(source, matchCtx, forceRefresh)) {
             is CacheProbeResult.Terminal -> return folderProbe.attempt
             is CacheProbeResult.Continue -> folderProbe.error?.let { singleError = it }
         }
 
-        return executeAutoMatchAndClassify(source, matchCtx, priorError = singleError)
+        return executeAutoMatchAndClassify(source, matchCtx, priorError = singleError, forceRefresh = forceRefresh)
     }
 
-    private suspend fun probeEpisodeBindingCache(source: DanmakuSource): CacheProbeResult {
+    private fun isCacheableRemote(sourceId: String, originKind: MatchOriginKind): Boolean =
+        sourceId != LOCAL_DANMAKU_SOURCE_ID &&
+            originKind != MatchOriginKind.LOCAL_SIDECAR &&
+            originKind != MatchOriginKind.EXTERNAL_ATTACHED &&
+            originKind != MatchOriginKind.LOCAL_IMPORT
+
+    private suspend fun fetchItemsWithCache(
+        source: DanmakuSource,
+        itemId: String,
+        originKind: MatchOriginKind,
+        forceRefresh: Boolean,
+    ): Result<List<DanmakuItem>>? {
+        val cacheable = isCacheableRemote(source.sourceId, originKind)
+        if (!forceRefresh && persistHistory && cacheable) {
+            val cachedItems = payloadCache?.get(source.sourceId, itemId, persistHistory = persistHistory)
+            if (!cachedItems.isNullOrEmpty()) {
+                return Result.success(cachedItems)
+            }
+        }
+        val fetchedRes = withTimeoutOrNull(fetchTimeoutMs) {
+            runSuspendCatching { source.fetchDanmaku(itemId) }.getOrElse { Result.failure(it) }
+        } ?: return null
+        val items = fetchedRes.getOrNull()
+        if (!items.isNullOrEmpty() && persistHistory && cacheable) {
+            payloadCache?.put(source.sourceId, itemId, items, persistHistory = persistHistory)
+        }
+        return fetchedRes
+    }
+
+    private suspend fun loadPersistedUserOffset(sourceId: String, itemId: String): Double? {
+        if (!persistHistory || sourceId == LOCAL_DANMAKU_SOURCE_ID || itemId.isBlank()) return null
+        val binding = bindingStore.loadEpisode(sourceId, mediaCacheKey) ?: return null
+        return if (binding.itemId == itemId) binding.userTimeOffsetSec else null
+    }
+
+    private suspend fun probeEpisodeBindingCache(
+        source: DanmakuSource,
+        forceRefresh: Boolean,
+    ): CacheProbeResult {
         val cached = if (persistHistory) bindingStore.loadEpisode(source.sourceId, mediaCacheKey) else null
         if (cached == null || cached.explicitlyEmpty || cached.itemId.isBlank() || (!cached.manual && hasStructuredIdentifiers)) {
             return CacheProbeResult.Continue()
         }
-        val fetchedRes = withTimeoutOrNull(fetchTimeoutMs) {
-            runSuspendCatching { source.fetchDanmaku(cached.itemId) }.getOrElse { Result.failure(it) }
-        } ?: return CacheProbeResult.Continue(DanmakuSourceError.Network("Timeout"))
+        val originKind = runCatching { MatchOriginKind.valueOf(cached.originKind) }.getOrDefault(MatchOriginKind.FOLDER_CACHE)
+        val fetchedRes = fetchItemsWithCache(source, cached.itemId, originKind, forceRefresh)
+            ?: return CacheProbeResult.Continue(DanmakuSourceError.Network("Timeout"))
 
         val items = fetchedRes.getOrNull()
         if (!items.isNullOrEmpty()) {
-            val originKind = runCatching { MatchOriginKind.valueOf(cached.originKind) }.getOrDefault(MatchOriginKind.FOLDER_CACHE)
             val cachedHit = DanmakuMatchHit(
                 sourceId = source.sourceId,
                 itemId = cached.itemId,
@@ -145,7 +193,13 @@ internal class DanmakuFallbackMatcher(
                 itemTitle = cached.itemTitle,
                 origin = DanmakuMatchOrigin(originKind),
             )
-            return CacheProbeResult.Terminal(SingleSourceAttempt(hit = cachedHit, items = items))
+            return CacheProbeResult.Terminal(
+                SingleSourceAttempt(
+                    hit = cachedHit,
+                    items = items,
+                    persistedUserOffsetSec = cached.userTimeOffsetSec,
+                ),
+            )
         }
         if (fetchedRes.isFailure) {
             val err = source.classifyError(fetchedRes.exceptionOrNull())
@@ -160,6 +214,7 @@ internal class DanmakuFallbackMatcher(
     private suspend fun probeFolderBindingCache(
         source: DanmakuSource,
         matchCtx: DanmakuMatchContext,
+        forceRefresh: Boolean,
     ): CacheProbeResult {
         if (!persistHistory || !source.capabilities.supportsFolderPropagation || hasStructuredIdentifiers || folderCacheKey.isNullOrBlank()) {
             return CacheProbeResult.Continue()
@@ -172,12 +227,13 @@ internal class DanmakuFallbackMatcher(
 
         val hit = folderOutcome.hit
         if (hit != null && !hit.ambiguous && hit.confidence != MatchConfidence.LOW) {
-            val items = hit.preloadedItems ?: withTimeoutOrNull(fetchTimeoutMs) {
-                runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
-            }
+            val items = hit.preloadedItems ?: fetchItemsWithCache(source, hit.itemId, hit.origin.kind, forceRefresh)?.getOrNull()
             if (!items.isNullOrEmpty()) {
                 persistAutoHit(source, hit, matchCtx)
-                return CacheProbeResult.Terminal(SingleSourceAttempt(hit = hit, items = items))
+                val savedOffset = loadPersistedUserOffset(source.sourceId, hit.itemId)
+                return CacheProbeResult.Terminal(
+                    SingleSourceAttempt(hit = hit, items = items, persistedUserOffsetSec = savedOffset),
+                )
             }
         } else if (folderOutcome.error != null) {
             if (folderOutcome.error is DanmakuSourceError.RateLimited || folderOutcome.error is DanmakuSourceError.AuthFailed) {
@@ -192,6 +248,7 @@ internal class DanmakuFallbackMatcher(
         source: DanmakuSource,
         matchCtx: DanmakuMatchContext,
         priorError: DanmakuSourceError?,
+        forceRefresh: Boolean,
     ): SingleSourceAttempt {
         val autoOutcome = withTimeoutOrNull(singleSourceTimeoutMs) {
             runSuspendCatching { source.autoMatch(matchCtx) }
@@ -206,19 +263,16 @@ internal class DanmakuFallbackMatcher(
         }
 
         val items = hit.preloadedItems ?: run {
-            val fetchRes = withTimeoutOrNull(fetchTimeoutMs) {
-                runSuspendCatching { source.fetchDanmaku(hit.itemId) }.getOrElse { Result.failure(it) }
-            } ?: return SingleSourceAttempt(error = DanmakuSourceError.Network("Timeout"))
+            val fetchRes = fetchItemsWithCache(source, hit.itemId, hit.origin.kind, forceRefresh)
+                ?: return SingleSourceAttempt(error = DanmakuSourceError.Network("Timeout"))
             if (fetchRes.isFailure) return SingleSourceAttempt(error = source.classifyError(fetchRes.exceptionOrNull()))
             fetchRes.getOrDefault(emptyList())
         }
-        if (hit.origin.kind != MatchOriginKind.LOCAL_SIDECAR &&
-            hit.origin.kind != MatchOriginKind.EXTERNAL_ATTACHED &&
-            hit.origin.kind != MatchOriginKind.LOCAL_IMPORT
-        ) {
+        if (isCacheableRemote(source.sourceId, hit.origin.kind)) {
             persistAutoHit(source, hit, matchCtx)
         }
-        return SingleSourceAttempt(hit = hit, items = items)
+        val savedOffset = loadPersistedUserOffset(source.sourceId, hit.itemId)
+        return SingleSourceAttempt(hit = hit, items = items, persistedUserOffsetSec = savedOffset)
     }
 
     private fun classifySuggestedCandidates(
@@ -362,10 +416,14 @@ internal class DanmakuFallbackMatcher(
             } ?: continue
             val hit = outcome.hit ?: continue
             if (outcome.lowConfidenceSkipped || hit.ambiguous || hit.confidence == MatchConfidence.LOW) continue
-            val items = hit.preloadedItems ?: withTimeoutOrNull(fetchTimeoutMs) {
-                runSuspendCatching { source.fetchDanmaku(hit.itemId).getOrNull() }.getOrNull()
+            val items = hit.preloadedItems ?: fetchItemsWithCache(source, hit.itemId, hit.origin.kind, forceRefresh = false)?.getOrNull()
+            if (!items.isNullOrEmpty()) {
+                if (persistHistory && isCacheableRemote(source.sourceId, hit.origin.kind)) {
+                    persistAutoHit(source, hit, matchCtx)
+                }
+                val savedOffset = loadPersistedUserOffset(source.sourceId, hit.itemId)
+                return HintRescueHit(source, hit, items, persistedUserOffsetSec = savedOffset)
             }
-            if (!items.isNullOrEmpty()) return HintRescueHit(source, hit, items)
         }
         return null
     }

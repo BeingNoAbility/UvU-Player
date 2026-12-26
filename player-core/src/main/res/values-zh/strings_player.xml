@@ -137,6 +137,8 @@
     <string name="player_audio_volume_boost">软件音量增益</string>
     <string name="player_audio_night_drc">夜间响度平衡</string>
     <string name="player_audio_night_drc_subtitle">柔和提升轻声对白并抑制突发爆音</string>
+    <string name="player_audio_stereo_downmix">多声道智能下混 (5.1/7.1 → 2.0)</string>
+    <string name="player_audio_stereo_downmix_subtitle">改善耳机与电视双扬声器对白清晰度，不影响 HDMI 源码直通</string>
     <string name="player_audio_output_mpv_title">音频输出后端（兼容内核）</string>
     <string name="player_speed_title">播放倍速</string>
     <string name="player_video_aspect_title">画面比例 / 填充模式</string>
@@ -351,4 +353,45 @@
     <string name="player_err_font_create_dir">无法创建字体目录</string>
     <string name="player_err_font_unsafe_dir">字体存储路径不是安全目录</string>
     <string name="player_err_font_table_bounds">字体表范围越界</string>
+
+    <!-- 片头片尾智能跳过、目录记忆、A-B 循环与多视频轨 -->
+    <string name="player_skip_intro">跳过片头</string>
+    <string name="player_skip_outro">跳过片尾</string>
+    <string name="player_skip_outro_next">跳过片尾 · 下一集</string>
+    <string name="player_skip_recap">跳过前情提要</string>
+    <string name="player_skip_preview">跳过预告</string>
+    <string name="player_cd_dismiss_skip_pill">关闭跳过提示</string>
+    <string name="player_toast_skipped_intro">已跳过片头</string>
+    <string name="player_toast_skipped_outro">已跳过片尾</string>
+    <string name="player_toast_skipped_outro_next">已跳过片尾 · 播放下一集</string>
+    <string name="player_toast_skipped_recap">已跳过前情提要</string>
+    <string name="player_toast_skipped_preview">已跳过预告</string>
+    <string name="player_toast_folder_intro_marked">已标记本目录片头结束于 %1$s</string>
+    <string name="player_toast_folder_outro_marked">已标记本目录片尾为最后 %1$s</string>
+    <string name="player_toast_folder_skip_cleared">已清除本目录片头/片尾标记</string>
+    <string name="player_toast_folder_skip_unavailable">无痕模式或外部直链不支持目录跳过记忆</string>
+    <string name="player_toast_folder_intro_invalid">片头结束时刻需在前半段 1 秒至 10 分钟内</string>
+    <string name="player_toast_folder_outro_invalid">片尾起点需在后半段最后 10 分钟内</string>
+    <string name="player_more_skip_section">片头 / 片尾跳过</string>
+    <string name="player_more_auto_skip_intro">自动跳过片头</string>
+    <string name="player_more_auto_skip_outro">自动跳过片尾</string>
+    <string name="player_more_mark_intro_end">标记片头结束</string>
+    <string name="player_more_mark_outro_start">标记片尾起点</string>
+    <string name="player_more_clear_folder_skip">清除标记</string>
+    <string name="player_more_folder_skip_summary_both">目录记忆：片头 %1$s · 片尾最后 %2$s</string>
+    <string name="player_more_folder_skip_summary_intro">目录记忆：片头 %1$s</string>
+    <string name="player_more_folder_skip_summary_outro">目录记忆：片尾最后 %1$s</string>
+    <string name="player_more_ab_loop_section">A-B 片段循环</string>
+    <string name="player_more_ab_loop_set_a">设 A 点</string>
+    <string name="player_more_ab_loop_set_b">设 B 点</string>
+    <string name="player_more_ab_loop_clear">清除</string>
+    <string name="player_ab_loop_badge_a">A %1$s</string>
+    <string name="player_ab_loop_badge_active">A-B %1$s–%2$s</string>
+    <string name="player_toast_ab_point_a_set">已设置 A-B 循环起点 A：%1$s</string>
+    <string name="player_toast_ab_loop_active">A-B 循环已开启：%1$s – %2$s</string>
+    <string name="player_toast_ab_loop_cleared">已关闭 A-B 循环</string>
+    <string name="player_toast_ab_point_b_invalid">B 点必须晚于 A 点至少 1 秒</string>
+    <string name="player_toast_ab_need_point_a">请先设置 A 点</string>
+    <string name="player_video_track_title">视频轨</string>
+    <string name="player_sub_secondary_scale_mpv_note">兼容内核下副字幕随主字幕比例缩放</string>
 </resources>

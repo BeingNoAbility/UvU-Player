@@ -70,7 +70,8 @@ internal class MpvEngineActor(
     private var phase: EnginePhase = EnginePhase.Idle
     private var launchProfile: MpvLaunchProfile = MpvLaunchProfile.COMPAT_SW
     private var scaletempoActive: Boolean = false
-    private var nightDrcActive: Boolean = false
+    private var stereoDownmixMode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode =
+        io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF
     private var desiredVolume: Int? = null
     private var desiredMuted: Boolean? = null
     private var activeSecondarySubId: Int? = null
@@ -323,8 +324,14 @@ internal class MpvEngineActor(
             launchProfile = profile
             lastSubtitleStyle = MpvActorTrackAndInfoReader.toSubtitleStyleConfig(config, lastSubtitleStyle.hdrBrightness)
             scaletempoActive = false
-            if (nightDrcActive) {
-                MpvActorTrackAndInfoReader.rebuildAudioFilters(mpv, config, scaletempoActive, nightDrcActive)
+            val effectiveDownmix = if (stereoDownmixMode != io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF) {
+                stereoDownmixMode
+            } else {
+                config.stereoDownmixMode
+            }
+            stereoDownmixMode = effectiveDownmix
+            if (effectiveDownmix != io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF) {
+                MpvActorTrackAndInfoReader.applyStereoDownmixProperties(mpv, effectiveDownmix)
             }
             desiredVolume?.let { vol -> runCatching { mpv.setPropertyDouble("volume", vol.toDouble()) } }
             desiredMuted?.let { muted -> runCatching { mpv.setPropertyBoolean("mute", muted) } }
@@ -350,6 +357,10 @@ internal class MpvEngineActor(
         val ready = phase as? EnginePhase.Ready ?: return
         logsEnabled = config.enableLogs
         MpvActorTrackAndInfoReader.applyRuntimeConfig(ready, config, isConstrainedMemory(), logger)
+        if (stereoDownmixMode != config.stereoDownmixMode) {
+            stereoDownmixMode = config.stereoDownmixMode
+            MpvActorTrackAndInfoReader.applyStereoDownmixProperties(ready.mpv, stereoDownmixMode)
+        }
         lastSubtitleStyle = MpvActorTrackAndInfoReader.toSubtitleStyleConfig(config, lastSubtitleStyle.hdrBrightness)
         ready.config = config
     }
@@ -578,20 +589,21 @@ internal class MpvEngineActor(
         runCatching { ready.mpv.setPropertyBoolean("mute", muted) }
     }
 
-    fun setNightAudioDrcOnActor(enabled: Boolean) {
-        nightDrcActive = enabled
+    fun setStereoDownmixModeOnActor(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) {
+        stereoDownmixMode = mode
         val ready = phase as? EnginePhase.Ready ?: return
-        MpvActorTrackAndInfoReader.rebuildAudioFilters(ready.mpv, ready.config, scaletempoActive, nightDrcActive)
+        ready.config = ready.config.copy(stereoDownmixMode = mode)
+        MpvActorTrackAndInfoReader.applyStereoDownmixProperties(ready.mpv, mode)
     }
 
-    /** 倍速 `!= 1.0x` 才动态挂载 `scaletempo2`，默认 `1.0x` 卸下滤镜节省 32 位电视 CPU；与夜间 DRC 统一编排。 */
+    /** 倍速 `!= 1.0x` 才动态挂载 `scaletempo2`，默认 `1.0x` 卸下滤镜节省 32 位电视 CPU。 */
     fun setRateOnActor(rate: Float) {
         val ready = phase as? EnginePhase.Ready ?: return
         val clamped = rate.coerceIn(0.25f, 8.0f)
         val needFilter = kotlin.math.abs(clamped - 1.0f) > 0.01f
         if (needFilter != scaletempoActive) {
             scaletempoActive = needFilter
-            MpvActorTrackAndInfoReader.rebuildAudioFilters(ready.mpv, ready.config, scaletempoActive, nightDrcActive)
+            MpvActorTrackAndInfoReader.rebuildAudioFilters(ready.mpv, ready.config, scaletempoActive)
         }
         runCatching { ready.mpv.setPropertyDouble("speed", clamped.toDouble()) }
     }

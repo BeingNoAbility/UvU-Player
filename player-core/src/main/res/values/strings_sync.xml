@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sync_webdav_entry_title">WebDAV Cloud Backup Sync</string>
+    <string name="sync_webdav_entry_subtitle_unconfigured">Configure an independent WebDAV target for manual encrypted snapshot push &amp; pull</string>
+    <string name="sync_webdav_entry_subtitle_configured">Target: %1$s%2$s/%3$s</string>
+    <string name="sync_webdav_entry_configured_badge">Configured</string>
+    <string name="sync_webdav_tv_bridge_saved_msg">WebDAV cloud sync configuration received from phone</string>
+
+    <string name="sync_webdav_dialog_title">WebDAV Cloud Backup Sync</string>
+    <string name="sync_webdav_isolation_notice">Independent from read-only media sources — UvU-Player never modifies or creates files in your media sources.</string>
+    <string name="sync_webdav_cred_unavailable">Saved credentials could not be decrypted by Android Keystore. Please re-enter and save.</string>
+    <string name="sync_webdav_tv_qr_hint">Tip: Use Phone QR Companion to enter long URLs and passwords from your phone.</string>
+    <string name="sync_webdav_tv_open_qr">Configure via Phone QR</string>
+
+    <string name="sync_webdav_section_config">Backup Target (Independent)</string>
+    <string name="sync_webdav_url_label">WebDAV Server URL (https:// recommended)</string>
+    <string name="sync_webdav_http_warn">Warning: plain http:// transmits credentials unencrypted. Use only on a trusted LAN.</string>
+    <string name="sync_webdav_allow_cleartext">Allow unencrypted http:// (trusted LAN only)</string>
+    <string name="sync_webdav_dir_label">Remote Directory (max depth 4)</string>
+    <string name="sync_webdav_file_label">Snapshot File Name (.uvubak)</string>
+    <string name="sync_webdav_user_label">Username</string>
+    <string name="sync_webdav_pass_label">Password</string>
+    <string name="sync_webdav_allow_tls">Allow self-signed HTTPS certificate (this endpoint only)</string>
+    <string name="sync_webdav_include_secrets">Include media source passwords &amp; plugin tokens in snapshots</string>
+    <string name="sync_webdav_remember_passphrase">Remember encryption passphrase in Android Keystore</string>
+    <string name="sync_webdav_saved_passphrase_label">Saved Backup Passphrase</string>
+
+    <string name="sync_webdav_action_test">Test Target</string>
+    <string name="sync_webdav_action_save">Save Config</string>
+    <string name="sync_webdav_action_clear">Clear</string>
+    <string name="sync_webdav_saved_msg">WebDAV sync target saved</string>
+    <string name="sync_webdav_cleared_msg">WebDAV sync configuration cleared</string>
+    <string name="sync_webdav_last_sync_status">Last push: %1$s · Last pull: %2$s</string>
+    <string name="sync_webdav_never">Never</string>
+
+    <string name="sync_webdav_test_ok_exists">Reachable — target directory exists</string>
+    <string name="sync_webdav_test_ok_will_create">Reachable — directory not created yet (will be created on first push)</string>
+    <string name="sync_webdav_test_auth_failed">Authentication failed. Check username and password.</string>
+    <string name="sync_webdav_test_tls_untrusted">TLS certificate untrusted. Enable self-signed HTTPS only for your own private server.</string>
+    <string name="sync_webdav_test_timeout">Connection timed out (20s).</string>
+    <string name="sync_webdav_test_redirect">Server returned redirect (HTTP %1$d); sync requires a direct WebDAV URL.</string>
+    <string name="sync_webdav_test_network_error">Connection failed: %1$s</string>
+
+    <string name="sync_webdav_section_actions">Manual Encrypted Sync</string>
+    <string name="sync_webdav_manual_only_hint">Manual only — no background polling and no silent overwrite. Sync config is never stored inside .uvubak.</string>
+    <string name="sync_webdav_unsaved_changes_notice">Save configuration changes before pushing or pulling</string>
+    <string name="sync_webdav_passphrase_input_label">Backup Encryption Passphrase</string>
+    <string name="sync_webdav_action_push">Push Encrypted Snapshot</string>
+    <string name="sync_webdav_action_pull">Pull &amp; Merge Snapshot</string>
+    <string name="sync_webdav_working">Syncing…</string>
+
+    <string name="sync_webdav_push_success">Encrypted snapshot pushed (%1$s)</string>
+    <string name="sync_webdav_push_success_incognito">Encrypted snapshot pushed (%1$s; history skipped in Incognito mode)</string>
+    <string name="sync_webdav_pull_success">Merged: %1$d WebDAV, %2$d SMB, %3$d pins, %4$d history, %5$d folder prefs, %6$d plugins</string>
+    <string name="sync_webdav_pull_success_incognito">Merged (%1$d WebDAV, %2$d SMB, %3$d pins, %4$d plugins; history &amp; folder prefs skipped in Incognito mode)</string>
+    <string name="sync_webdav_err_not_configured">Save a valid WebDAV sync configuration first</string>
+    <string name="sync_webdav_err_not_found">No remote backup snapshot found at this path yet</string>
+    <string name="sync_webdav_err_size_limit">Backup snapshot exceeds the 8 MiB sync size limit</string>
+    <string name="sync_webdav_err_redirect_blocked">Upload blocked: server returned an HTTP redirect (credentials are never replayed across redirects)</string>
+    <string name="sync_webdav_err_downgrade_blocked">Download blocked: insecure HTTPS to HTTP redirect downgrade rejected</string>
+    <string name="sync_webdav_err_generic">Sync failed: %1$s</string>
+
+    <string name="sync_webdav_overlap_title">Overlaps With Read-Only Media Source</string>
+    <string name="sync_webdav_overlap_body">This sync path overlaps with an existing read-only media source URL. UvU-Player recommends using a separate directory or account for backup sync so media folders remain completely untouched.</string>
+    <string name="sync_webdav_overlap_save_anyway">Save Anyway</string>
+
+    <string name="sync_webdav_conflict_title">Remote Snapshot Has Changed</string>
+    <string name="sync_webdav_conflict_body">The remote snapshot differs from your last synced version (size: %1$s, modified: %2$s). Pull &amp; merge first to avoid losing changes from another device, or overwrite remote.</string>
+    <string name="sync_webdav_conflict_pull_first">Pull &amp; Merge First</string>
+    <string name="sync_webdav_conflict_overwrite">Overwrite Remote</string>
+
+    <string name="sync_webdav_pull_preview_title">Confirm Snapshot Merge</string>
+    <string name="sync_webdav_pull_preview_counts">Exported: %1$s\nWebDAV: %2$d · SMB: %3$d · Pins: %4$d\nHistory: %5$d · Folder prefs: %6$d · Plugins: %7$d</string>
+    <string name="sync_webdav_pull_preview_merge_note">Merge policy: playback progress keeps the latest timestamp; sources, pins, and bindings merge by union. Deletions are not propagated across devices (no tombstones).</string>
+    <string name="sync_webdav_pull_incognito_note">Incognito mode active: playback history and folder playback preferences will not be imported.</string>
+    <string name="sync_webdav_pull_confirm_action">Merge &amp; Restore</string>
+    <string name="sync_webdav_unknown">Unknown</string>
+
+    <string name="sync_webdav_val_empty_url">Please enter a WebDAV server URL</string>
+    <string name="sync_webdav_val_invalid_scheme">Server URL must start with https:// or http://</string>
+    <string name="sync_webdav_val_cleartext_required">Confirm unencrypted http:// option before saving</string>
+    <string name="sync_webdav_val_missing_host">Server URL is missing a valid host or IP</string>
+    <string name="sync_webdav_val_userinfo">URL cannot contain user:password@; use the username/password fields</string>
+    <string name="sync_webdav_val_query_fragment">URL and directory cannot contain query (?) or fragment (#)</string>
+    <string name="sync_webdav_val_control_char">URL or directory contains invalid control characters or spaces</string>
+    <string name="sync_webdav_val_invalid_url">Invalid WebDAV server URL format</string>
+    <string name="sync_webdav_val_invalid_dir">Remote directory contains invalid path or traversal characters</string>
+    <string name="sync_webdav_val_dir_depth">Remote directory depth cannot exceed 4 levels</string>
+    <string name="sync_webdav_val_invalid_file">File name may only use letters, digits, ., _, - and must end with .uvubak</string>
+</resources>

@@ -4,7 +4,12 @@
     <string name="enum_startup_home_recent">继续观看</string>
 
     <string name="enum_end_behavior_auto_next">自动下一集</string>
+    <string name="enum_end_behavior_repeat_one">单集循环</string>
     <string name="enum_end_behavior_pause">播完暂停</string>
+
+    <string name="enum_stereo_downmix_off">关闭</string>
+    <string name="enum_stereo_downmix_standard">标准 2.0</string>
+    <string name="enum_stereo_downmix_dialogue_boost">人声增强</string>
 
     <string name="enum_engine_auto">自动（推荐）</string>
     <string name="enum_engine_media3">Media3（硬解 / HDR / 省电）</string>

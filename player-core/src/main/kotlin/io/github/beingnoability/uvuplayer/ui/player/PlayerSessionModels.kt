@@ -10,11 +10,13 @@ import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
+import io.github.beingnoability.uvuplayer.core.player.SkipSegment
 import io.github.beingnoability.uvuplayer.core.player.SubtitleStyleConfig
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.domain.LoggingPrefs
 import io.github.beingnoability.uvuplayer.domain.PlaybackPrefs
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.domain.SubtitlePrefs
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
@@ -24,6 +26,7 @@ import io.github.beingnoability.uvuplayer.extension.ExternalMediaAttachment
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
 import io.github.beingnoability.uvuplayer.platform.AppLogger
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,6 +104,13 @@ data class PlayerSessionSettings(
                     curP.audioVolumeBoostPercent
                 },
                 nightAudioDrc = if (incP.nightAudioDrc != prevP.nightAudioDrc) incP.nightAudioDrc else curP.nightAudioDrc,
+                stereoDownmixMode = if (incP.stereoDownmixMode != prevP.stereoDownmixMode) {
+                    incP.stereoDownmixMode
+                } else {
+                    curP.stereoDownmixMode
+                },
+                autoSkipIntro = if (incP.autoSkipIntro != prevP.autoSkipIntro) incP.autoSkipIntro else curP.autoSkipIntro,
+                autoSkipOutro = if (incP.autoSkipOutro != prevP.autoSkipOutro) incP.autoSkipOutro else curP.autoSkipOutro,
             ),
             subtitle = incS.copy(
                 scale = if (incS.scale != prevS.scale) incS.scale else curS.scale,
@@ -207,6 +217,7 @@ data class PlayerSessionUiState(
     val audioDelayMs: Long = 0L,
     val audioVolumeBoostPercent: Int = 100,
     val nightAudioDrc: Boolean = false,
+    val stereoDownmixMode: StereoDownmixMode = StereoDownmixMode.OFF,
     val hdrOverlayBrightness: Float = 0.72f,
     val extensionOverlayAboveSubtitles: Boolean = true,
     val recordPlaybackHistory: Boolean = true,
@@ -219,6 +230,12 @@ data class PlayerSessionUiState(
     val autoNextTargetIndex: Int? = null,
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepTimerRemainingSec: Int? = null,
+    val activeSkipSegment: SkipSegment? = null,
+    val abLoopState: AbLoopState = AbLoopState.Off,
+    val folderPrefs: FolderPlaybackPrefs? = null,
+    val canPersistFolderPrefs: Boolean = false,
+    val autoSkipIntro: Boolean = false,
+    val autoSkipOutro: Boolean = false,
     val episodeGeneration: Long = 0L,
 ) {
     fun syncFromSettings(previous: PlayerSessionSettings, effective: PlayerSessionSettings): PlayerSessionUiState {
@@ -267,8 +284,23 @@ data class PlayerSessionUiState(
             } else {
                 nightAudioDrc
             },
+            stereoDownmixMode = if (!initialized || prevP.stereoDownmixMode != effP.stereoDownmixMode) {
+                effP.stereoDownmixMode
+            } else {
+                stereoDownmixMode
+            },
             extensionOverlayAboveSubtitles = effS.extensionOverlayAboveSubtitles,
             recordPlaybackHistory = effective.recordPlaybackHistory,
+            autoSkipIntro = if (!initialized || prevP.autoSkipIntro != effP.autoSkipIntro) {
+                effP.autoSkipIntro
+            } else {
+                autoSkipIntro
+            },
+            autoSkipOutro = if (!initialized || prevP.autoSkipOutro != effP.autoSkipOutro) {
+                effP.autoSkipOutro
+            } else {
+                autoSkipOutro
+            },
         )
     }
 
@@ -300,8 +332,11 @@ data class PlayerSessionUiState(
             hdrOverlayBrightness = settings.subtitle.hdrOverlayBrightness,
             audioVolumeBoostPercent = settings.playback.audioVolumeBoostPercent,
             nightAudioDrc = settings.playback.nightAudioDrc,
+            stereoDownmixMode = settings.playback.stereoDownmixMode,
             extensionOverlayAboveSubtitles = settings.subtitle.extensionOverlayAboveSubtitles,
             recordPlaybackHistory = settings.recordPlaybackHistory,
+            autoSkipIntro = settings.playback.autoSkipIntro,
+            autoSkipOutro = settings.playback.autoSkipOutro,
             sleepTimerMode = sleepTimerMode,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             episodeGeneration = requestId,

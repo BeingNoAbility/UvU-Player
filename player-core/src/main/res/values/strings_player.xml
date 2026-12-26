@@ -139,6 +139,8 @@
     <string name="player_audio_volume_boost">Software Volume Boost</string>
     <string name="player_audio_night_drc">Night Volume Balance</string>
     <string name="player_audio_night_drc_subtitle">Gently boosts quiet dialogue and limits sudden peaks</string>
+    <string name="player_audio_stereo_downmix">Stereo Downmix (5.1/7.1 → 2.0)</string>
+    <string name="player_audio_stereo_downmix_subtitle">Enhances vocal clarity for headphones and TV speakers without breaking HDMI passthrough</string>
     <string name="player_audio_output_mpv_title">Audio Output Backend (Compatibility Engine)</string>
     <string name="player_speed_title">Playback Speed</string>
     <string name="player_video_aspect_title">Aspect Ratio / Fill Mode</string>
@@ -353,4 +355,45 @@
     <string name="player_err_font_create_dir">Failed to create font directory</string>
     <string name="player_err_font_unsafe_dir">Font storage path is not a safe directory</string>
     <string name="player_err_font_table_bounds">Font table range is out of bounds</string>
+
+    <!-- Intro/outro smart skip, folder memory, A-B loop & multi-video track -->
+    <string name="player_skip_intro">Skip Intro</string>
+    <string name="player_skip_outro">Skip Outro</string>
+    <string name="player_skip_outro_next">Next Episode</string>
+    <string name="player_skip_recap">Skip Recap</string>
+    <string name="player_skip_preview">Skip Preview</string>
+    <string name="player_cd_dismiss_skip_pill">Dismiss skip prompt</string>
+    <string name="player_toast_skipped_intro">Skipped intro</string>
+    <string name="player_toast_skipped_outro">Skipped outro</string>
+    <string name="player_toast_skipped_outro_next">Skipped outro · Playing next episode</string>
+    <string name="player_toast_skipped_recap">Skipped recap</string>
+    <string name="player_toast_skipped_preview">Skipped preview</string>
+    <string name="player_toast_folder_intro_marked">Folder intro end marked at %1$s</string>
+    <string name="player_toast_folder_outro_marked">Folder outro set to last %1$s</string>
+    <string name="player_toast_folder_skip_cleared">Cleared folder intro/outro markers</string>
+    <string name="player_toast_folder_skip_unavailable">Folder skip memory is unavailable in incognito mode or for external links</string>
+    <string name="player_toast_folder_intro_invalid">Intro end must be between 1s and 10 min within the first half</string>
+    <string name="player_toast_folder_outro_invalid">Outro start must be within the last 10 min in the second half</string>
+    <string name="player_more_skip_section">Intro / Outro Skip</string>
+    <string name="player_more_auto_skip_intro">Auto-skip intro</string>
+    <string name="player_more_auto_skip_outro">Auto-skip outro</string>
+    <string name="player_more_mark_intro_end">Mark Intro End</string>
+    <string name="player_more_mark_outro_start">Mark Outro Start</string>
+    <string name="player_more_clear_folder_skip">Clear</string>
+    <string name="player_more_folder_skip_summary_both">Folder: intro %1$s · outro last %2$s</string>
+    <string name="player_more_folder_skip_summary_intro">Folder: intro %1$s</string>
+    <string name="player_more_folder_skip_summary_outro">Folder: outro last %1$s</string>
+    <string name="player_more_ab_loop_section">A-B Loop</string>
+    <string name="player_more_ab_loop_set_a">Set A</string>
+    <string name="player_more_ab_loop_set_b">Set B</string>
+    <string name="player_more_ab_loop_clear">Clear</string>
+    <string name="player_ab_loop_badge_a">A %1$s</string>
+    <string name="player_ab_loop_badge_active">A-B %1$s–%2$s</string>
+    <string name="player_toast_ab_point_a_set">A-B loop point A set at %1$s</string>
+    <string name="player_toast_ab_loop_active">A-B loop active: %1$s – %2$s</string>
+    <string name="player_toast_ab_loop_cleared">A-B loop cleared</string>
+    <string name="player_toast_ab_point_b_invalid">Point B must be at least 1 second after Point A</string>
+    <string name="player_toast_ab_need_point_a">Set Point A first</string>
+    <string name="player_video_track_title">Video track</string>
+    <string name="player_sub_secondary_scale_mpv_note">On Compatibility Engine, secondary subtitle scales with primary subtitle</string>
 </resources>

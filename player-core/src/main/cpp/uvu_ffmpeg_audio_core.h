@@ -10,6 +10,10 @@
 #define UVU_AUDIO_INITIAL_PCM_CAP ((size_t) 65536u)
 #define UVU_AUDIO_MAX_PCM_BYTES ((size_t) (16u * 1024u * 1024u))
 
+#define UVU_DOWNMIX_MODE_OFF 0
+#define UVU_DOWNMIX_MODE_STANDARD 1
+#define UVU_DOWNMIX_MODE_DIALOGUE_BOOST 2
+
 /* Bit positions matching FFmpeg AV_CH_* / Android AudioTrack standard layouts. */
 #define UVU_CH_FRONT_LEFT    (UINT64_C(1) << 0)
 #define UVU_CH_FRONT_RIGHT   (UINT64_C(1) << 1)
@@ -66,5 +70,36 @@ int ensure_pcm_capacity_for_samples(
  * Safe on NULL and safe to call repeatedly (idempotent / double-free safe).
  */
 void uvu_pcm_buffer_free(UvuPcmBuffer *buf);
+
+/**
+ * Smooth soft clipper (linear inside [-0.85, 0.85], asymptotic toward +/-1.0).
+ * Non-finite inputs (NaN / Inf) are sanitized to 0.0f.
+ */
+float uvu_soft_clip_f32(float x);
+
+/**
+ * Downmixes interleaved 3..8ch PCM float samples (Android standard channel order)
+ * into 2ch stereo using STANDARD (ITU-R BS.775-3, LFE=0) or DIALOGUE_BOOST
+ * (center +6dB over surrounds, LFE=0) with soft clipping.
+ * Returns 0 on success, -1 on invalid arguments or overflow.
+ */
+int uvu_audio_downmix_f32(
+    const float *in_samples,
+    size_t frame_count,
+    int in_channels,
+    int mode,
+    float *out_stereo);
+
+/**
+ * Downmixes interleaved 3..8ch PCM signed-16 samples into 2ch stereo.
+ * Uses float normalization without INT16_MIN negation UB.
+ * Returns 0 on success, -1 on invalid arguments or overflow.
+ */
+int uvu_audio_downmix_s16(
+    const int16_t *in_samples,
+    size_t frame_count,
+    int in_channels,
+    int mode,
+    int16_t *out_stereo);
 
 #endif /* UVU_FFMPEG_AUDIO_CORE_H */

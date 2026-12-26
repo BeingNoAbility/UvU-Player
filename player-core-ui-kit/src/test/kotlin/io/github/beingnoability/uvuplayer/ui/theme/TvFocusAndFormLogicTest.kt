@@ -6,10 +6,23 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.text.input.VisualTransformation
 import io.github.beingnoability.uvuplayer.platform.computeTvNormalizedDensityDpi
+import io.github.beingnoability.uvuplayer.ui.components.FormConnectionTestState
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormChoiceOption
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormField
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormFieldVisibility
+import io.github.beingnoability.uvuplayer.ui.components.UvUFormTestResult
 import io.github.beingnoability.uvuplayer.ui.components.isVisibleFor
+import io.github.beingnoability.uvuplayer.ui.components.shouldCancelFormTestOnDraftChange
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -368,5 +381,230 @@ class TvFocusAndFormLogicTest {
         assertEquals(240, computeTvNormalizedDensityDpi(currentDensityDpi = 240, widthPx = -1920))
         assertEquals(0, computeTvNormalizedDensityDpi(currentDensityDpi = 0, widthPx = 1920))
         assertEquals(-160, computeTvNormalizedDensityDpi(currentDensityDpi = -160, widthPx = 1920))
+    }
+
+    @Test
+    fun `shouldCancelFormTestOnDraftChange skips initial load and triggers only on post-load draft edits`() {
+        val initial = mapOf("url" to "https://a.example") to mapOf("token" to "s1")
+        val editedValue = mapOf("url" to "https://b.example") to mapOf("token" to "s1")
+        val editedSecret = mapOf("url" to "https://a.example") to mapOf("token" to "s2")
+
+        assertFalse(shouldCancelFormTestOnDraftChange(loaded = false, previousDraftSnapshot = null, currentDraftSnapshot = initial))
+        assertFalse(shouldCancelFormTestOnDraftChange(loaded = false, previousDraftSnapshot = initial, currentDraftSnapshot = editedValue))
+        assertFalse(shouldCancelFormTestOnDraftChange(loaded = true, previousDraftSnapshot = null, currentDraftSnapshot = initial))
+        assertFalse(shouldCancelFormTestOnDraftChange(loaded = true, previousDraftSnapshot = initial, currentDraftSnapshot = initial))
+        assertTrue(shouldCancelFormTestOnDraftChange(loaded = true, previousDraftSnapshot = initial, currentDraftSnapshot = editedValue))
+        assertTrue(shouldCancelFormTestOnDraftChange(loaded = true, previousDraftSnapshot = initial, currentDraftSnapshot = editedSecret))
+    }
+
+    @Test
+    fun `FormConnectionTestState cancels in-flight test on draft edit and never publishes stale result`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = FormConnectionTestState()
+            val started = CompletableDeferred<Unit>()
+            val allowReturn = CompletableDeferred<Unit>()
+            val cancelledSignal = CompletableDeferred<Unit>()
+
+            state.start(
+                scope = scope,
+                callback = { _, _ ->
+                    started.complete(Unit)
+                    try {
+                        allowReturn.await()
+                        UvUFormTestResult.Success("STALE_OK")
+                    } finally {
+                        cancelledSignal.complete(Unit)
+                    }
+                },
+                values = mapOf("url" to "https://old.example"),
+                secrets = emptyMap(),
+            )
+            started.await()
+            assertTrue(state.inProgress)
+            assertNull(state.result)
+
+            // User edits draft while test is in flight -> cancels job, resets inProgress and result immediately
+            state.cancelAndClear()
+            assertFalse(state.inProgress)
+            assertNull(state.result)
+
+            allowReturn.complete(Unit)
+            cancelledSignal.await()
+            state.cancelAndAwaitSettled()
+            assertFalse(state.inProgress)
+            assertNull(state.result)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `FormConnectionTestState cancelAndAwaitSettled waits for in-flight finally cleanup before save`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = FormConnectionTestState()
+            val events = Collections.synchronizedList(mutableListOf<String>())
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+
+            state.start(
+                scope = scope,
+                callback = { _, _ ->
+                    started.complete(Unit)
+                    try {
+                        gate.await()
+                        UvUFormTestResult.Success("OK")
+                    } finally {
+                        withContext(NonCancellable) {
+                            delay(40L)
+                            events.add("evict_finished")
+                        }
+                    }
+                },
+                values = mapOf("url" to "https://selfsigned.local"),
+                secrets = emptyMap(),
+            )
+            started.await()
+
+            // Clicking Save cancels in-flight test and joins until finally { evictInsecureOrigin } finishes
+            state.cancelAndAwaitSettled()
+            events.add("save_started")
+
+            assertEquals(listOf("evict_finished", "save_started"), events.toList())
+            assertFalse(state.inProgress)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `FormConnectionTestState edit then immediate save still awaits cancelling test finally before save`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = FormConnectionTestState()
+            val events = Collections.synchronizedList(mutableListOf<String>())
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+
+            state.start(
+                scope = scope,
+                callback = { _, _ ->
+                    started.complete(Unit)
+                    try {
+                        gate.await()
+                        UvUFormTestResult.Success("OK")
+                    } finally {
+                        withContext(NonCancellable) {
+                            delay(40L)
+                            events.add("evict_finished")
+                        }
+                    }
+                },
+                values = mapOf("url" to "https://selfsigned.local"),
+                secrets = emptyMap(),
+            )
+            started.await()
+
+            // User edits field (cancelling test) and immediately clicks Save before finally completes
+            state.cancelAndClear()
+            assertFalse(state.inProgress)
+            assertNull(state.result)
+
+            state.cancelAndAwaitSettled()
+            events.add("save_started")
+
+            assertEquals(listOf("evict_finished", "save_started"), events.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `TvConfirmKeySymmetryGuard blocks cross-focus long-press repeat KeyDown and release KeyUp`() {
+        val guard = TvConfirmKeySymmetryGuard()
+        guard.onFocusChanged(true)
+
+        // Newly focused dialog item never received repeatCount==0 KeyDown:
+        // held-over repeat KeyDowns and trailing KeyUp must ALL be consumed so onClick never misfires.
+        for (key in listOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar)) {
+            assertEquals(
+                TvConfirmKeyDecision.CONSUME,
+                guard.onPreviewKey(key, KeyEventType.KeyDown, repeatCount = 1, downTime = 1000L, hasModifiers = false),
+            )
+            assertEquals(
+                TvConfirmKeyDecision.CONSUME,
+                guard.onPreviewKey(key, KeyEventType.KeyDown, repeatCount = 2, downTime = 1000L, hasModifiers = false),
+            )
+            assertEquals(
+                TvConfirmKeyDecision.CONSUME,
+                guard.onPreviewKey(key, KeyEventType.KeyUp, repeatCount = 0, downTime = 1000L, hasModifiers = false),
+            )
+        }
+
+        // Immediate subsequent intentional click (repeatCount==0 KeyDown -> matching downTime KeyUp) passes cleanly.
+        assertEquals(
+            TvConfirmKeyDecision.PASS,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyDown, repeatCount = 0, downTime = 2000L, hasModifiers = false),
+        )
+        assertEquals(
+            TvConfirmKeyDecision.PASS,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyUp, repeatCount = 0, downTime = 2000L, hasModifiers = false),
+        )
+        // Duplicate trailing KeyUp after completing click is still consumed.
+        assertEquals(
+            TvConfirmKeyDecision.CONSUME,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyUp, repeatCount = 0, downTime = 2000L, hasModifiers = false),
+        )
+    }
+
+    @Test
+    fun `TvConfirmKeySymmetryGuard passes same-node long-press repeats and rejects mismatched downTime or focus loss`() {
+        val guard = TvConfirmKeySymmetryGuard()
+        guard.onFocusChanged(true)
+
+        // Same node holding DirectionCenter to trigger combinedClickable long-press: same-downTime repeats pass.
+        assertEquals(
+            TvConfirmKeyDecision.PASS,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyDown, repeatCount = 0, downTime = 3000L, hasModifiers = false),
+        )
+        assertEquals(
+            TvConfirmKeyDecision.PASS,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyDown, repeatCount = 1, downTime = 3000L, hasModifiers = false),
+        )
+
+        // Even if a separate AlertDialog window leaves this background node focused (no onFocusChanged(false)),
+        // a different physical press (downTime != 3000L) leaking a repeat or KeyUp must STILL be consumed.
+        assertEquals(
+            TvConfirmKeyDecision.CONSUME,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyDown, repeatCount = 1, downTime = 4500L, hasModifiers = false),
+        )
+        assertEquals(
+            TvConfirmKeyDecision.CONSUME,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyUp, repeatCount = 0, downTime = 4500L, hasModifiers = false),
+        )
+
+        // Focus moves away -> guard disarms; any stray KeyUp (even same downTime) is blocked.
+        guard.onFocusChanged(false)
+        assertEquals(
+            TvConfirmKeyDecision.CONSUME,
+            guard.onPreviewKey(Key.DirectionCenter, KeyEventType.KeyUp, repeatCount = 0, downTime = 3000L, hasModifiers = false),
+        )
+
+        // Non-confirm keys (D-Pad arrows, Menu, Back) and modified keys always pass through untouched.
+        for (nonConfirm in listOf(Key.DirectionDown, Key.DirectionLeft, Key.Menu, Key.Back)) {
+            assertEquals(
+                TvConfirmKeyDecision.PASS,
+                guard.onPreviewKey(nonConfirm, KeyEventType.KeyDown, repeatCount = 2, downTime = 5000L, hasModifiers = false),
+            )
+            assertEquals(
+                TvConfirmKeyDecision.PASS,
+                guard.onPreviewKey(nonConfirm, KeyEventType.KeyUp, repeatCount = 0, downTime = 5000L, hasModifiers = false),
+            )
+        }
+        assertEquals(
+            TvConfirmKeyDecision.PASS,
+            guard.onPreviewKey(Key.Enter, KeyEventType.KeyUp, repeatCount = 0, downTime = 5000L, hasModifiers = true),
+        )
     }
 }

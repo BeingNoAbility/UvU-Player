@@ -5,6 +5,22 @@ import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefs
+
+/** 协议中立的进度条密度曲线不可变包装（基于内容比较，保证 Compose 重组稳定性且空数组零开销）。 */
+@Immutable
+internal class TimelineDensityCurve(val buckets: FloatArray) {
+    val isEmpty: Boolean get() = buckets.isEmpty()
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is TimelineDensityCurve && buckets.contentEquals(other.buckets))
+
+    override fun hashCode(): Int = buckets.contentHashCode()
+
+    companion object {
+        val EMPTY = TimelineDensityCurve(FloatArray(0))
+    }
+}
 
 /** 宿主层互斥模态窗口类型（同一时刻最多激活一种）。 */
 internal enum class HostPlayerModalKind {
@@ -30,6 +46,7 @@ internal data class PlayerOverlayState(
     val showInfoPanel: Boolean = false,
     val hasExtensionModal: Boolean = false,
     val hasAutoNextCountdown: Boolean = false,
+    val hasSkipSegmentPill: Boolean = false,
     val hasPlaybackError: Boolean = false,
 ) {
     val hasNonInfoModal: Boolean
@@ -40,6 +57,9 @@ internal data class PlayerOverlayState(
 
     val hasAnyModal: Boolean
         get() = hasNonInfoModal || showInfoPanel
+
+    val hasCloseableOverlay: Boolean
+        get() = hasAnyModal || hasSkipSegmentPill
 
     val infoPanelOnlyOpen: Boolean
         get() = showInfoPanel && !hasNonInfoModal
@@ -55,13 +75,14 @@ internal enum class TopOverlayCloseAction {
     CLOSE_SIBLING_SUBS,
     CLOSE_MORE_ACTIONS,
     CLOSE_AUTO_NEXT_COUNTDOWN,
+    DISMISS_SKIP_SEGMENT_PILL,
     CLOSE_PLAYBACK_ERROR,
     NONE,
 }
 
 /**
  * 严格按层叠顺序仲裁最顶层待关闭对象：
- * `ExtensionModal → SideDrawer → InfoPanel → HostModal → AutoNextCountdown → PlaybackError`。
+ * `ExtensionModal → SideDrawer → InfoPanel → HostModal → AutoNextCountdown → SkipSegmentPill → PlaybackError`。
  * 当 SideDrawer 内弹出扩展弹窗（如条目选择或手动匹配弹窗）时，只关闭弹窗而保留原抽屉与滚位。
  */
 internal fun resolveTopOverlayCloseAction(state: PlayerOverlayState): TopOverlayCloseAction = when {
@@ -74,6 +95,7 @@ internal fun resolveTopOverlayCloseAction(state: PlayerOverlayState): TopOverlay
     state.hostModal == HostPlayerModalKind.SIBLING_SUBS -> TopOverlayCloseAction.CLOSE_SIBLING_SUBS
     state.hostModal == HostPlayerModalKind.MORE_ACTIONS -> TopOverlayCloseAction.CLOSE_MORE_ACTIONS
     state.hasAutoNextCountdown -> TopOverlayCloseAction.CLOSE_AUTO_NEXT_COUNTDOWN
+    state.hasSkipSegmentPill -> TopOverlayCloseAction.DISMISS_SKIP_SEGMENT_PILL
     state.hasPlaybackError -> TopOverlayCloseAction.CLOSE_PLAYBACK_ERROR
     else -> TopOverlayCloseAction.NONE
 }
@@ -105,6 +127,12 @@ internal data class PlayerControlsUiModel(
     val isScreenLocked: Boolean = false,
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepTimerRemainingSec: Int? = null,
+    val timelineDensityCurve: TimelineDensityCurve = TimelineDensityCurve.EMPTY,
+    val abLoopState: AbLoopState = AbLoopState.Off,
+    val folderPrefs: FolderPlaybackPrefs? = null,
+    val canPersistFolderPrefs: Boolean = false,
+    val autoSkipIntro: Boolean = false,
+    val autoSkipOutro: Boolean = false,
 ) {
     val hasEpisodeQueue: Boolean
         get() = queueSize > 1
@@ -131,6 +159,14 @@ internal data class PlayerControlCallbacks(
     val onSelectVideoAspectMode: (VideoAspectMode) -> Unit = {},
     val onSelectSleepTimer: (SleepTimerMode) -> Unit = {},
     val onSeekToChapter: (ChapterInfo) -> Unit = {},
+    val onAutoSkipIntroChange: (Boolean) -> Unit = {},
+    val onAutoSkipOutroChange: (Boolean) -> Unit = {},
+    val onMarkFolderIntroEnd: () -> Unit = {},
+    val onMarkFolderOutroStart: () -> Unit = {},
+    val onClearFolderSkipPrefs: () -> Unit = {},
+    val onSetAbLoopPointA: () -> Unit = {},
+    val onSetAbLoopPointB: () -> Unit = {},
+    val onClearAbLoop: () -> Unit = {},
     val onTriggerExtensionAction: (ControlBarActionSlotItem) -> Unit,
     val onRenewControlsDeadline: (Boolean) -> Unit,
     val onExtensionMenuExpandedChange: (Boolean) -> Unit,

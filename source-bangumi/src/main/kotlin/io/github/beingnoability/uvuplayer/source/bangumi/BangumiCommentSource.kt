@@ -28,6 +28,8 @@ import io.github.beingnoability.uvuplayer.ext.runtime.UVU_PLUGIN_USER_AGENT
 import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionErrorKind
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
@@ -91,6 +93,8 @@ class BangumiMediaPolicy internal constructor(
 class BangumiCommentSource internal constructor(
     private val runtime: SourceRuntimeContext,
     private val builtinGateway: BangumiBuiltinGatewaySpec,
+    private val testConnectionTimeoutMs: Long = BANGUMI_TEST_CONNECTION_TIMEOUT_MS,
+    private val officialApiBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
 ) : CommentSource {
 
     constructor(runtime: SourceRuntimeContext) : this(runtime, defaultBangumiBuiltinGatewaySpec())
@@ -98,6 +102,7 @@ class BangumiCommentSource internal constructor(
     override val sourceId: String = BANGUMI_SOURCE_ID
     override val displayName: LocalizedText = LocalizedText(en = "Bangumi", zh = "Bangumi 番组计划")
     override val defaultPriority: Int = 10
+    override val supportsConnectionTest: Boolean = true
 
     override val capabilities: CommentSourceCapabilities = CommentSourceCapabilities(
         granularity = CommentGranularity.EPISODE,
@@ -282,6 +287,79 @@ class BangumiCommentSource internal constructor(
         lastConfigValues = values
         lastConfigSecrets = secrets
         rebuildStack(values, secrets, runtime.sharedProxyUrlFlow.value)
+    }
+
+    override suspend fun testConnection(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ): SourceConnectionTestResult {
+        val validationErrors = validateSettings(values, secrets)
+        if (validationErrors.isNotEmpty()) {
+            return SourceConnectionTestResult.Failure(
+                message = validationErrors.first().message,
+                kind = SourceConnectionErrorKind.INVALID_CONFIG,
+            )
+        }
+        val preset = resolveEffectivePreset(values[KEY_PRESET])
+        val activeInsecure = lastInsecureOrigins
+        val spec = when (preset) {
+            BangumiSourcePreset.GATEWAY -> {
+                if (!builtinGateway.isConfigured) {
+                    return SourceConnectionTestResult.Failure(
+                        message = LocalizedText(
+                            en = "Built-in gateway is not configured in this build.",
+                            zh = "当前构建未配置内置网关。",
+                        ),
+                        kind = SourceConnectionErrorKind.INVALID_CONFIG,
+                    )
+                }
+                BangumiConnectionProbeSpec(
+                    isGatewayMode = true,
+                    baseUrl = builtinGateway.normalizedBaseUrl,
+                    bearerKey = builtinGateway.apiKey,
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+            BangumiSourcePreset.CUSTOM_GATEWAY -> {
+                val gwUrl = normalizeBangumiGatewayBaseUrl(values[KEY_CUSTOM_GATEWAY_URL].orEmpty())
+                val gwKey = secrets[KEY_CUSTOM_GATEWAY_API_KEY].orEmpty().trim()
+                val allowSelfSigned = values[KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+                val draftInsecure = if (allowSelfSigned && gwUrl.isNotBlank() && !isOfficialLainUrl(gwUrl)) {
+                    setOf(gwUrl)
+                } else {
+                    emptySet()
+                }
+                BangumiConnectionProbeSpec(
+                    isGatewayMode = true,
+                    baseUrl = gwUrl,
+                    bearerKey = gwKey,
+                    draftInsecureOrigins = draftInsecure,
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+            BangumiSourcePreset.OFFICIAL -> BangumiConnectionProbeSpec(
+                isGatewayMode = false,
+                baseUrl = officialApiBaseUrl,
+                activeInsecureOrigins = activeInsecure,
+            )
+            BangumiSourcePreset.CUSTOM -> {
+                val customApi = parseHttpsBaseUrl(values[KEY_CUSTOM_API_URL].orEmpty()).normalizedUrl
+                    ?: OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl
+                val allowSelfSigned = values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+                val draftInsecure = if (allowSelfSigned && customApi.isNotBlank() && !isOfficialLainUrl(customApi)) {
+                    setOf(customApi)
+                } else {
+                    emptySet()
+                }
+                BangumiConnectionProbeSpec(
+                    isGatewayMode = false,
+                    baseUrl = customApi,
+                    draftInsecureOrigins = draftInsecure,
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+        }
+        return BangumiConnectionTester.test(runtime, spec, timeoutMs = testConnectionTimeoutMs)
     }
 
     override fun validateSettings(

@@ -206,40 +206,19 @@ internal fun PlaybackQueueSheet(
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.focusGroup()) {
-                    PlaybackEndBehavior.entries.forEach { behavior ->
-                        val selected = endBehavior == behavior
-                        Surface(
-                            modifier = Modifier
-                                .tvFocusHighlight()
-                                .clickable { onEndBehaviorChange(behavior) },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            },
-                        ) {
-                            Text(
-                                stringResource(behavior.labelRes),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                    }
-                }
+                Text(
+                    stringResource(R.string.player_queue_progress, queue.currentIndex + 1, queue.items.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
-            Text(
-                stringResource(R.string.player_queue_progress, queue.currentIndex + 1, queue.items.size),
-                modifier = Modifier.padding(bottom = 6.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            PlaybackEndBehaviorChipRow(
+                endBehavior = endBehavior,
+                onEndBehaviorChange = onEndBehaviorChange,
             )
             HorizontalDivider()
             LazyColumn(
@@ -311,6 +290,54 @@ internal fun PlaybackQueueSheet(
                     .height(sheetHeight)
                     .padding(horizontal = spacing.lg, vertical = spacing.md),
             )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackEndBehaviorChipRow(
+    endBehavior: PlaybackEndBehavior,
+    onEndBehaviorChange: (PlaybackEndBehavior) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PlaybackEndBehavior.entries.forEach { behavior ->
+            val selected = endBehavior == behavior
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .tvFocusHighlight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onEndBehaviorChange(behavior) },
+                shape = RoundedCornerShape(8.dp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(behavior.labelRes),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
         }
     }
 }

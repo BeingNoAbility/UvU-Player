@@ -17,7 +17,9 @@ COMMON_WARN_FLAGS=(
 SOURCES=(
   player-core/src/main/cpp/uvu_libass_core.c
   player-core/src/main/cpp/uvu_ffmpeg_audio_core.c
+  player-core/src/main/cpp/uvu_dovi_core.c
   player-core/src/test/cpp/test_native_core.c
+  player-core/src/test/cpp/test_native_v13_core.c
 )
 
 # Always enforce strict Clang C11 front-end warnings whenever clang is installed.

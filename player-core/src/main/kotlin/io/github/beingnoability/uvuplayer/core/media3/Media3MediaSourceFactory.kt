@@ -51,6 +51,7 @@ import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineRouter
 import io.github.beingnoability.uvuplayer.core.player.PlaybackMediaSource
 import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.core.subtitle.UvuSubtitleRenderer
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
@@ -385,12 +386,18 @@ internal class Media3MediaSourceFactory(
 }
 
 @OptIn(UnstableApi::class)
+internal data class Media3AudioPipelineConfig(
+    val stereoDownmixAudioProcessor: StereoDownmixAudioProcessor,
+    val delayAudioProcessor: DelayAudioProcessor,
+    val volumeBoostAudioProcessor: VolumeBoostAudioProcessor,
+    val passthroughModeProvider: () -> AudioPassthroughMode,
+    val audioDelayMsProvider: () -> Long,
+)
+
+@OptIn(UnstableApi::class)
 internal class UvuMedia3RenderersFactory(
     context: Context,
-    private val delayAudioProcessor: DelayAudioProcessor,
-    private val volumeBoostAudioProcessor: VolumeBoostAudioProcessor,
-    private val passthroughModeProvider: () -> AudioPassthroughMode,
-    private val audioDelayMsProvider: () -> Long,
+    private val audioPipeline: Media3AudioPipelineConfig,
     private val videoEventListener: VideoRendererEventListener,
     private val audioEventListener: AudioRendererEventListener,
     private val subtitleEngine: SubtitleEngine,
@@ -406,12 +413,21 @@ internal class UvuMedia3RenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
+        // Media3 DefaultAudioSink.configure() 在 enableFloatOutput=true 且输入为高分辨率 PCM（如 PCM_FLOAT）时
+        // 会直接跳过整个 audioProcessorChain（仅保留 toFloatPcmAudioProcessor），导致立体声下混、音频延迟与音量增益/夜间 DRC 全部失效；
+        // 保持 enableFloatOutput=false 让全部解码 PCM 统一经 16-bit 处理器链（HDMI 源码直通走非 audio/raw 分支不受影响）。
         val builder = DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(true)
+            .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(delayAudioProcessor, volumeBoostAudioProcessor))
+            .setAudioProcessors(
+                arrayOf(
+                    audioPipeline.stereoDownmixAudioProcessor,
+                    audioPipeline.delayAudioProcessor,
+                    audioPipeline.volumeBoostAudioProcessor,
+                ),
+            )
 
-        when (passthroughModeProvider()) {
+        when (audioPipeline.passthroughModeProvider()) {
             AudioPassthroughMode.OFF -> {
                 builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
             }
@@ -471,8 +487,9 @@ internal class UvuMedia3RenderersFactory(
                 eventHandler = eventHandler,
                 eventListener = combinedListener,
                 audioSink = audioSink,
-                passthroughModeProvider = passthroughModeProvider,
-                audioDelayMsProvider = audioDelayMsProvider,
+                passthroughModeProvider = audioPipeline.passthroughModeProvider,
+                audioDelayMsProvider = audioPipeline.audioDelayMsProvider,
+                stereoDownmixModeProvider = audioPipeline.stereoDownmixAudioProcessor::currentMode,
             ),
         )
         super.buildAudioRenderers(

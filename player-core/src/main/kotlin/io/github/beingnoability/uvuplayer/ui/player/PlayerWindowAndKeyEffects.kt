@@ -225,6 +225,7 @@ internal data class OverlayCloseContext(
     val onCloseSiblingSubs: () -> Unit,
     val onCloseMoreActions: () -> Unit = {},
     val onCloseAutoNextCountdown: () -> Unit = {},
+    val onDismissSkipSegmentPill: () -> Unit = {},
     val onClosePlaybackError: () -> Unit,
 )
 
@@ -259,6 +260,10 @@ internal fun executeTopOverlayClose(context: OverlayCloseContext): Boolean =
         }
         TopOverlayCloseAction.CLOSE_AUTO_NEXT_COUNTDOWN -> {
             context.onCloseAutoNextCountdown()
+            true
+        }
+        TopOverlayCloseAction.DISMISS_SKIP_SEGMENT_PILL -> {
+            context.onDismissSkipSegmentPill()
             true
         }
         TopOverlayCloseAction.CLOSE_PLAYBACK_ERROR -> {
@@ -298,6 +303,9 @@ internal data class HardwareKeyDispatchContext(
     val showControls: Boolean,
     val overlayState: PlayerOverlayState,
     val hasPendingBlindSeek: Boolean = false,
+    val isSkipPillTvFocused: Boolean = false,
+    val onTriggerSkipSegmentPill: () -> Unit = {},
+    val onClearSkipPillFocus: () -> Unit = {},
     val onStepBlindSeek: ((Long) -> Unit)? = null,
     val onCancelBlindSeek: () -> Boolean = { false },
     val onStopAndExit: () -> Unit = {},
@@ -308,8 +316,30 @@ internal data class HardwareKeyDispatchContext(
     val onRenewControlsDeadline: (Boolean) -> Unit,
 )
 
+private fun shouldClearSkipPillFocusFor(command: TvRemoteKeyCommand): Boolean = when (command) {
+    TvRemoteKeyCommand.PLAY_PAUSE,
+    TvRemoteKeyCommand.PLAY,
+    TvRemoteKeyCommand.PAUSE,
+    TvRemoteKeyCommand.SEEK_DELTA,
+    TvRemoteKeyCommand.SHOW_HUD,
+    TvRemoteKeyCommand.TOGGLE_HUD,
+    TvRemoteKeyCommand.CLOSE_TOP_OVERLAY,
+    -> true
+    else -> false
+}
+
 internal fun dispatchPlayerHardwareKeyDown(context: HardwareKeyDispatchContext): Boolean {
     if (context.keyEvent.action != KeyEvent.ACTION_DOWN) return false
+    if (context.isSkipPillTvFocused &&
+        !context.showControls &&
+        !context.overlayState.hasAnyModal &&
+        (context.keyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            context.keyEvent.keyCode == KeyEvent.KEYCODE_ENTER)
+    ) {
+        context.onClearSkipPillFocus()
+        context.onTriggerSkipSegmentPill()
+        return true
+    }
     val action = resolveTvRemoteKeyDown(
         keyCode = context.keyEvent.keyCode,
         repeatCount = context.keyEvent.repeatCount,
@@ -317,7 +347,11 @@ internal fun dispatchPlayerHardwareKeyDown(context: HardwareKeyDispatchContext):
         hasModalOrDrawer = context.overlayState.hasAnyModal,
         infoPanelOnlyOpen = context.overlayState.infoPanelOnlyOpen,
         hasPendingBlindSeek = context.hasPendingBlindSeek,
+        hasSkipSegmentPill = context.overlayState.hasSkipSegmentPill,
     )
+    if (context.isSkipPillTvFocused && shouldClearSkipPillFocusFor(action.command)) {
+        context.onClearSkipPillFocus()
+    }
     return when (action.command) {
         TvRemoteKeyCommand.PLAY_PAUSE -> {
             if (context.state.paused) context.viewModel.requestPlay() else context.viewModel.requestPause()

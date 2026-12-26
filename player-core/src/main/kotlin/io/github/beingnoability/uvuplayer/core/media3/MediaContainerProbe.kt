@@ -461,14 +461,10 @@ internal object MediaContainerProbe {
         return t == "ftyp" || t == "moov" || t == "wide" || t == "free" || t == "mdat" || t == "skip"
     }
 
-    private fun probeMp4(source: MediaByteSource): ContainerProbeResult {
-        val fileLen = source.length
+    private fun findMp4MoovBox(source: MediaByteSource, fileLen: Long): Pair<Long, Long>? {
         val header = ByteArray(16)
         var pos = 0L
-        var moovDataOffset = -1L
-        var moovDataSize = 0L
         var boxes = 0
-
         while (pos + 8 <= fileLen && boxes < MAX_MOOV_WALK_BOXES) {
             boxes++
             val read = source.readFullyAt(pos, header, 0, 16)
@@ -485,16 +481,18 @@ internal object MediaContainerProbe {
             }
             if (boxSize < hdrLen || boxSize > fileLen - pos) break
             if (boxType == "moov") {
-                moovDataOffset = pos + hdrLen
-                moovDataSize = boxSize - hdrLen
-                break
+                val dataSize = boxSize - hdrLen
+                return if (dataSize > 0L) (pos + hdrLen) to dataSize else null
             }
             pos += boxSize
         }
+        return null
+    }
 
-        if (moovDataOffset < 0L || moovDataSize <= 0L) {
-            return ContainerProbeResult(containerKind = ProbedContainerKind.MP4)
-        }
+    private fun probeMp4(source: MediaByteSource): ContainerProbeResult {
+        val fileLen = source.length
+        val (moovDataOffset, moovDataSize) = findMp4MoovBox(source, fileLen)
+            ?: return ContainerProbeResult(containerKind = ProbedContainerKind.MP4)
 
         var videoCodec: String? = null
         var isHi10P = false
@@ -502,8 +500,12 @@ internal object MediaContainerProbe {
         var isAv1 = false
         var isVp9 = false
         var isVc1 = false
+        var chapters: List<ChapterInfo> = emptyList()
+        var udtaBudget = Mp4ChapterProbe.MAX_TOTAL_READ_BYTES
+        var udtaCount = 0
+        val maxUdtaBoxes = 4
 
-        // Walk moov -> trak -> mdia -> minf -> stbl -> stsd without loading whole sample tables!
+        // Walk moov -> trak -> mdia -> minf -> stbl -> stsd & udta -> chpl without loading whole sample tables!
         fun walkContainers(start: Long, end: Long, depth: Int) {
             if (depth > 6 || start >= end) return
             var cursor = start
@@ -528,6 +530,20 @@ internal object MediaContainerProbe {
                 val childEnd = cursor + sz
                 when (type) {
                     "trak", "mdia", "minf", "stbl" -> walkContainers(childStart, childEnd, depth + 1)
+                    "udta" -> {
+                        if (chapters.isEmpty() && udtaCount < maxUdtaBoxes && udtaBudget > 0) {
+                            udtaCount++
+                            val boxBudget = udtaBudget
+                            val visitedBytes = sz.coerceAtMost(boxBudget.toLong()).toInt()
+                            chapters = Mp4ChapterProbe.parseUdtaChapters(
+                                source = source,
+                                udtaStart = childStart,
+                                udtaEnd = childEnd,
+                                maxTotalBytesBudget = boxBudget,
+                            )
+                            udtaBudget = (udtaBudget - visitedBytes).coerceAtLeast(0)
+                        }
+                    }
                     "stsd" -> {
                         val stsdLen = (childEnd - childStart).coerceAtMost(64 * 1024L).toInt()
                         if (stsdLen >= 16) {
@@ -558,6 +574,7 @@ internal object MediaContainerProbe {
             isAv1 = isAv1,
             isVp9 = isVp9,
             isVc1OrRealVideo = isVc1,
+            chapters = chapters,
         )
     }
 

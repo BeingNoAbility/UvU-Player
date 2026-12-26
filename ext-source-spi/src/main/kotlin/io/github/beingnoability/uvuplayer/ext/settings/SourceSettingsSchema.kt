@@ -153,6 +153,29 @@ public data class SourceSettingsValidationError(
     val message: LocalizedText,
 )
 
+/** 声明式扩展源连通性探测错误分类（供宿主与源统一区分鉴权 / 证书 / 超时 / 限流 / 配置错误）。 */
+public enum class SourceConnectionErrorKind {
+    AUTH_FAILED,
+    TLS_ERROR,
+    TIMEOUT,
+    RATE_LIMITED,
+    INVALID_CONFIG,
+    NETWORK,
+}
+
+/** 声明式扩展源「测试连接」结果模型（纯 JVM，零 Android 依赖）。 */
+public sealed interface SourceConnectionTestResult {
+    public data class Success(
+        val message: LocalizedText,
+        val latencyMs: Long? = null,
+    ) : SourceConnectionTestResult
+
+    public data class Failure(
+        val message: LocalizedText,
+        val kind: SourceConnectionErrorKind = SourceConnectionErrorKind.NETWORK,
+    ) : SourceConnectionTestResult
+}
+
 public data class SourceSettingsSnapshot(
     val values: Map<String, String>,
     val secrets: Map<String, String>,

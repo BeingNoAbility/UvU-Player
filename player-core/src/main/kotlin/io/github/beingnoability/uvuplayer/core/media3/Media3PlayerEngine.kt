@@ -36,6 +36,7 @@ import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
@@ -110,6 +111,7 @@ internal class Media3PlayerEngine(
         appLogger = appLogger,
     )
 
+    private val stereoDownmixAudioProcessor = StereoDownmixAudioProcessor()
     private val delayAudioProcessor = DelayAudioProcessor()
     private val volumeBoostAudioProcessor = VolumeBoostAudioProcessor()
     private val isConstrained = platformInfo.isConstrainedMemoryDevice
@@ -221,6 +223,7 @@ internal class Media3PlayerEngine(
 
     override fun init(config: PlayerConfig) {
         released = false
+        stereoDownmixAudioProcessor.setMode(config.stereoDownmixMode)
         runOnMain {
             if (player != null) return@runOnMain
             buildExoPlayerLocked()
@@ -232,6 +235,7 @@ internal class Media3PlayerEngine(
     }
 
     override fun applyRuntimeConfig(config: PlayerConfig) {
+        setStereoDownmixMode(config.stereoDownmixMode)
         subtitleEngine.applyStyle(
             Media3TrackAndStatsMapper.buildSubtitleStyleConfig(config, hdrOverlayBrightnessProvider()),
         )
@@ -525,6 +529,25 @@ internal class Media3PlayerEngine(
     override fun setVolume(volume: Int) { volumePercent = volume.coerceIn(0, 200); applyEffectiveVolume() }
     override fun setMuted(muted: Boolean) { isMuted = muted; applyEffectiveVolume() }
     override fun setNightAudioDrc(enabled: Boolean) { volumeBoostAudioProcessor.setNightDrcEnabled(enabled) }
+    override fun setStereoDownmixMode(mode: StereoDownmixMode) {
+        val previous = stereoDownmixAudioProcessor.currentMode()
+        stereoDownmixAudioProcessor.setMode(mode)
+        val channelCountTransition = (previous == StereoDownmixMode.OFF) != (mode == StereoDownmixMode.OFF)
+        if (!channelCountTransition) return
+        runOnMain {
+            val exo = player ?: return@runOnMain
+            val source = currentSource ?: return@runOnMain
+            if (exo.playbackState == Player.STATE_IDLE) return@runOnMain
+            val resumePosMs = maxOf(exo.currentPosition, _position.value).coerceAtLeast(0L)
+            val wasPlaying = exo.playWhenReady
+            val configured = mediaSourceFactory.createConfiguredMediaSource(source, loadGeneration.get(), activeDv7TransformMode)
+                ?: return@runOnMain
+            activeExternalAudioLabels = configured.externalAudioLabels
+            exo.setMediaSource(configured.mediaSource, resumePosMs)
+            exo.playWhenReady = wasPlaying
+            exo.prepare()
+        }
+    }
     override fun setRate(rate: Float) {
         val clamped = rate.coerceIn(0.25f, 8.0f)
         playbackRate = clamped
@@ -681,8 +704,17 @@ internal class Media3PlayerEngine(
     private fun buildExoPlayerLocked(): ExoPlayer {
         builtPassthroughMode = passthroughModeProvider()
         val renderersFactory = UvuMedia3RenderersFactory(
-            context, delayAudioProcessor, volumeBoostAudioProcessor, passthroughModeProvider,
-            { audioDelayMs }, videoEventListener, audioEventListener, subtitleEngine,
+            context = context,
+            audioPipeline = Media3AudioPipelineConfig(
+                stereoDownmixAudioProcessor = stereoDownmixAudioProcessor,
+                delayAudioProcessor = delayAudioProcessor,
+                volumeBoostAudioProcessor = volumeBoostAudioProcessor,
+                passthroughModeProvider = passthroughModeProvider,
+                audioDelayMsProvider = { audioDelayMs },
+            ),
+            videoEventListener = videoEventListener,
+            audioEventListener = audioEventListener,
+            subtitleEngine = subtitleEngine,
         )
         val built = mediaSourceFactory.buildExoPlayer(renderersFactory)
         trackSelector = built.trackSelector

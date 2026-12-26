@@ -35,8 +35,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +62,8 @@ import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.resolvePlayMediaWithQueue
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
+import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStore
+import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.components.UvUEmptyPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvUErrorPlaceholder
@@ -291,12 +296,15 @@ private fun BrowserEntriesBody(
     onPlay: (PlayableMedia) -> Unit,
 ) {
     val uiContext = LocalContext.current
+    val appContext = uiContext.applicationContext
+    val thumbnailStore = remember(appContext) { PlaybackThumbnailStoreProvider.get(appContext) }
     val scope = rememberCoroutineScope()
     val spacing = UvUDesignTokens.spacing
     val navUi = runtime.navUi
     val visibleEntries = dirState.entries.orEmpty()
     val folderCount = remember(visibleEntries) { visibleEntries.count { it.isDirectory } }
     val effectiveGridMode = display.browserGridMode && folderCount > 0
+    var fileActionTarget by remember(currentPath) { mutableStateOf<MediaEntry?>(null) }
     val triggerCoverAndListRefresh: () -> Unit = {
         val dirKeys = visibleEntries.filter { it.isDirectory }.map { "${display.adapter.saveKey}|${it.path}" }
         scope.launch {
@@ -356,32 +364,20 @@ private fun BrowserEntriesBody(
                 bottom = 8.dp,
             )
         }
+        val playbackCtx = BrowserPlaybackLaunchContext(
+            scope = scope,
+            uiContext = uiContext,
+            display = display,
+            dirState = dirState,
+            navUi = navUi,
+            onPlay = onPlay,
+        )
         val onEntryClick: (Int, MediaEntry) -> Unit = { index, entry ->
             if (entry.isDirectory) {
                 navUi.savedIndexByPath[currentPath] = if (display.isTv) index else runtime.scrollController.firstVisibleItemIndex
                 runtime.navigator.push(display.adapter.buildChildCrumb(currentPath, entry))
-            } else if (!dirState.playing) {
-                dirState.playing = true
-                navUi.coverRepo.cancelActiveProbes()
-                scope.launch {
-                    try {
-                        runSuspendCatching {
-                            withContext(Dispatchers.IO) { display.source.resolvePlayMediaWithQueue(entry, visibleEntries) }
-                        }.fold(
-                            onSuccess = onPlay,
-                            onFailure = {
-                                dirState.error = display.adapter.playErrorMessage.ifBlank {
-                                    uiContext.localizedStringOrFallback(
-                                        R.string.ui_browser_play_error,
-                                        "Failed to open media. Please refresh and retry",
-                                    )
-                                }
-                            },
-                        )
-                    } finally {
-                        dirState.playing = false
-                    }
-                }
+            } else {
+                launchBrowserEntryPlayback(playbackCtx, entry, visibleEntries)
             }
         }
         val tvKeyModifier = Modifier.tvFastNavKeys(
@@ -390,7 +386,11 @@ private fun BrowserEntriesBody(
             effectiveGridMode = effectiveGridMode,
             lastIndex = visibleEntries.lastIndex,
             navUi = navUi,
+            isFocusedItemDirectory = { visibleEntries.getOrNull(navUi.lastTvFocusedIndex)?.isDirectory == true },
         )
+        val openFileMenu: (MediaEntry) -> Unit = { entry ->
+            if (!entry.isDirectory) fileActionTarget = entry
+        }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             if (display.isTv) {
                 BrowserEntriesGridOrList(
@@ -400,6 +400,7 @@ private fun BrowserEntriesBody(
                     runtime = runtime,
                     listContentPadding = listContentPadding,
                     onEntryClick = onEntryClick,
+                    onOpenFileMenu = openFileMenu,
                     modifier = tvKeyModifier,
                 )
                 TvBrowserPositionTrack(scrollController = runtime.scrollController, totalCount = fastIndex.totalCount)
@@ -420,11 +421,120 @@ private fun BrowserEntriesBody(
                         runtime = runtime,
                         listContentPadding = listContentPadding,
                         onEntryClick = onEntryClick,
+                        onOpenFileMenu = openFileMenu,
                         modifier = tvKeyModifier,
                     )
                 }
                 PhoneBrowserFastNavigator(scrollController = runtime.scrollController, fastIndex = fastIndex)
             }
+        }
+        fileActionTarget?.let { target ->
+            BrowserFileActionDialogHost(
+                target = target,
+                visibleEntries = visibleEntries,
+                playbackCtx = playbackCtx,
+                thumbnailStore = thumbnailStore,
+                onDismiss = { fileActionTarget = null },
+            )
+        }
+    }
+}
+
+private data class BrowserPlaybackLaunchContext(
+    val scope: kotlinx.coroutines.CoroutineScope,
+    val uiContext: android.content.Context,
+    val display: BrowserDisplayConfig,
+    val dirState: BrowserDirectoryState,
+    val navUi: BrowserNavUiState,
+    val onPlay: (PlayableMedia) -> Unit,
+)
+
+@Composable
+private fun BrowserFileActionDialogHost(
+    target: MediaEntry,
+    visibleEntries: List<MediaEntry>,
+    playbackCtx: BrowserPlaybackLaunchContext,
+    thumbnailStore: PlaybackThumbnailStore,
+    onDismiss: () -> Unit,
+) {
+    val display = playbackCtx.display
+    val dirState = playbackCtx.dirState
+    val scope = playbackCtx.scope
+    val mediaKey = display.adapter.mediaKeyFor(target)
+    val existingRecord = dirState.progressMap[mediaKey]
+    BrowserFileActionDialog(
+        entry = target,
+        playbackRecord = existingRecord,
+        recordPlaybackHistory = display.recordPlaybackHistory,
+        onPlayFromStart = {
+            onDismiss()
+            launchBrowserEntryPlayback(playbackCtx, target, visibleEntries, resetRecordBeforePlay = existingRecord)
+        },
+        onMarkWatched = {
+            onDismiss()
+            scope.launch {
+                runSuspendCatching {
+                    markBrowserEntryWatched(
+                        entry = target,
+                        mediaKey = mediaKey,
+                        source = display.source,
+                        existingRecord = existingRecord,
+                        playbackRepository = display.playbackRepository,
+                        recordPlaybackHistory = display.recordPlaybackHistory,
+                    )
+                }
+            }
+        },
+        onMarkUnwatched = {
+            onDismiss()
+            scope.launch {
+                runSuspendCatching {
+                    markBrowserEntryUnwatched(
+                        mediaKey = mediaKey,
+                        playbackRepository = display.playbackRepository,
+                        recordPlaybackHistory = display.recordPlaybackHistory,
+                        thumbnailStore = thumbnailStore,
+                    )
+                }
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+private fun launchBrowserEntryPlayback(
+    ctx: BrowserPlaybackLaunchContext,
+    entry: MediaEntry,
+    visibleEntries: List<MediaEntry>,
+    resetRecordBeforePlay: PlaybackRecord? = null,
+) {
+    if (ctx.dirState.playing) return
+    ctx.dirState.playing = true
+    ctx.navUi.coverRepo.cancelActiveProbes()
+    ctx.scope.launch {
+        try {
+            runSuspendCatching {
+                if (resetRecordBeforePlay != null) {
+                    resetBrowserEntryProgressForRestart(
+                        existingRecord = resetRecordBeforePlay,
+                        playbackRepository = ctx.display.playbackRepository,
+                        recordPlaybackHistory = ctx.display.recordPlaybackHistory,
+                    )
+                }
+                withContext(Dispatchers.IO) { ctx.display.source.resolvePlayMediaWithQueue(entry, visibleEntries) }
+            }.fold(
+                onSuccess = ctx.onPlay,
+                onFailure = {
+                    ctx.dirState.error = ctx.display.adapter.playErrorMessage.ifBlank {
+                        ctx.uiContext.localizedStringOrFallback(
+                            R.string.ui_browser_play_error,
+                            "Failed to open media. Please refresh and retry",
+                        )
+                    }
+                },
+            )
+        } finally {
+            ctx.dirState.playing = false
         }
     }
 }
@@ -435,6 +545,7 @@ private fun Modifier.tvFastNavKeys(
     effectiveGridMode: Boolean,
     lastIndex: Int,
     navUi: BrowserNavUiState,
+    isFocusedItemDirectory: () -> Boolean,
 ): Modifier {
     if (!enabled) return this
     return this.onPreviewKeyEvent { keyEvent ->
@@ -442,7 +553,7 @@ private fun Modifier.tvFastNavKeys(
             return@onPreviewKeyEvent false
         }
         when (keyEvent.key) {
-            Key.Menu -> if (useAlphabeticIndex) {
+            Key.Menu -> if (keyEvent.nativeKeyEvent.repeatCount == 0 && useAlphabeticIndex && isFocusedItemDirectory()) {
                 navUi.showTvJumpDialog = true
                 true
             } else {
@@ -477,6 +588,7 @@ private fun BrowserEntriesGridOrList(
     runtime: BrowserNavigationRuntime,
     listContentPadding: PaddingValues,
     onEntryClick: (Int, MediaEntry) -> Unit,
+    onOpenFileMenu: (MediaEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val navUi = runtime.navUi
@@ -522,6 +634,7 @@ private fun BrowserEntriesGridOrList(
                     EntryRow(
                         entry = entry,
                         playbackRecord = progressMap[display.adapter.mediaKeyFor(entry)],
+                        onOpenFileMenu = { onOpenFileMenu(entry) },
                         modifier = focusMod,
                         onClick = { onEntryClick(index, entry) },
                     )
@@ -542,6 +655,7 @@ private fun BrowserEntriesGridOrList(
                 EntryRow(
                     entry = entry,
                     playbackRecord = if (entry.isDirectory) null else progressMap[display.adapter.mediaKeyFor(entry)],
+                    onOpenFileMenu = if (entry.isDirectory) null else ({ onOpenFileMenu(entry) }),
                     modifier = itemFocusModifier(index),
                     onClick = { onEntryClick(index, entry) },
                 )

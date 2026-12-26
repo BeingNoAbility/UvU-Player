@@ -1,0 +1,54 @@
+{
+  "schema": "danmaku_density_v1",
+  "cases": [
+    {
+      "name": "too_few_items_returns_empty",
+      "durationSec": 1440.0,
+      "timeOffsetSec": 0.0,
+      "bucketCount": 16,
+      "timestamps": [10.0, 20.0, 30.0, 40.0, 50.0],
+      "expectEmpty": true
+    },
+    {
+      "name": "short_duration_returns_empty",
+      "durationSec": 25.0,
+      "timeOffsetSec": 0.0,
+      "bucketCount": 16,
+      "timestamps": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0],
+      "expectEmpty": true
+    },
+    {
+      "name": "peak_and_p95_spike_robustness",
+      "durationSec": 100.0,
+      "timeOffsetSec": 0.0,
+      "bucketCount": 10,
+      "timestamps": [
+        5.0, 6.0, 7.0, 8.0, 9.0,
+        15.0, 16.0, 17.0, 18.0, 19.0,
+        25.0, 26.0, 27.0, 28.0, 29.0,
+        51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 59.5, 59.6, 59.7, 59.8, 59.9, 55.5,
+        85.0, 86.0, 87.0, 88.0, 89.0
+      ],
+      "expectEmpty": false,
+      "expectedLength": 10,
+      "expectedPeakBucket": 5,
+      "minValueAtBucket0": 0.25,
+      "maxValueAtBucket7": 0.45
+    },
+    {
+      "name": "positive_offset_shifts_peak_right",
+      "durationSec": 100.0,
+      "timeOffsetSec": 20.0,
+      "bucketCount": 10,
+      "timestamps": [
+        10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0,
+        10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.5, 18.5, 19.5
+      ],
+      "expectEmpty": false,
+      "expectedLength": 10,
+      "expectedPeakBucket": 3,
+      "minValueAtBucket0": 0.0,
+      "maxValueAtBucket0": 0.01
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.core.player.PlayerMediaSessionController
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
+import io.github.beingnoability.uvuplayer.core.player.SkipSegment
 import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
@@ -141,10 +142,15 @@ class PlayerSessionViewModel(
     var awaitPreviousHostRelease: (suspend () -> Unit)? = null
     var onTerminalPlaybackCompleted: (() -> Unit)? = null
 
-    private val sessionHostBridge = object : SessionSettingHost, QueueAndTimerHost {
+    private val sessionHostBridge = object : SessionSettingHost, QueueAndTimerHost, BingeAndLoopHost {
         override val latestSettings: PlayerSessionSettings get() = this@PlayerSessionViewModel.latestSettings
         override val currentUiState: PlayerSessionUiState get() = _uiState.value
         override val activeLoadRequestId: Long get() = this@PlayerSessionViewModel.activeLoadRequestId
+        override fun effectivePersistHistory(): Boolean = this@PlayerSessionViewModel.effectivePersistHistoryFor()
+        override fun hasNextEpisode(): Boolean {
+            val q = _uiState.value.queue ?: return false
+            return q.currentIndex + 1 in q.items.indices
+        }
         override fun applyRuntimeSetting(
             settingsTransform: (PlayerSessionSettings) -> PlayerSessionSettings,
             uiTransform: (PlayerSessionUiState) -> PlayerSessionUiState,
@@ -155,12 +161,21 @@ class PlayerSessionViewModel(
             afterStateUpdated()
         }
         override fun updateUiState(transform: (PlayerSessionUiState) -> PlayerSessionUiState) = _uiState.update(transform)
+        override fun updateRuntimeSettings(transform: (PlayerSessionSettings) -> PlayerSessionSettings) {
+            this@PlayerSessionViewModel.latestSettings = transform(this@PlayerSessionViewModel.latestSettings)
+        }
         override fun setTargetVolumeAndApply(percent: Int) {
             targetVolumePercent = percent
             applyEffectiveEngineVolume()
         }
         override fun showToast(message: String) = this@PlayerSessionViewModel.showToast(message)
+        override fun requestPlay() = this@PlayerSessionViewModel.requestPlay()
         override fun requestPause() = this@PlayerSessionViewModel.requestPause()
+        override fun performSeekTo(targetMs: Long, exact: Boolean) = this@PlayerSessionViewModel.performSeekTo(targetMs, exact)
+        override fun performInternalSeekTo(targetMs: Long) = this@PlayerSessionViewModel.performInternalSeekTo(targetMs)
+        override fun selectQueueIndexImmediate(index: Int) = queueAndTimer.selectQueueIndex(index)
+        override fun onFolderAspectModeChanged(mode: VideoAspectMode) { bingeAndLoop.persistFolderAspectMode(mode) }
+        override fun onFolderSubDelayChanged(delayMs: Int) { bingeAndLoop.persistFolderSubDelayMs(delayMs) }
         override fun syncMediaSessionState(force: Boolean) = this@PlayerSessionViewModel.syncMediaSessionState(force)
         override fun onQueueSelectionCommitted(index: Int, updatedQueue: PlaybackQueue) {
             this@PlayerSessionViewModel.onQueueSelectionCommitted?.invoke(index, updatedQueue)
@@ -173,11 +188,14 @@ class PlayerSessionViewModel(
         }
     }
 
-    private val settingActions = PlayerSessionSettingActions(
+    private val settingActions: PlayerSessionSettingActions = PlayerSessionSettingActions(
         appContext, viewModelScope, engine, episodeLoader, subtitleTrackCoordinator, sessionHostBridge,
     )
-    private val queueAndTimer = PlayerSessionQueueAndTimer(
+    private val queueAndTimer: PlayerSessionQueueAndTimer = PlayerSessionQueueAndTimer(
         appContext, viewModelScope, subtitleTrackCoordinator, sessionHostBridge,
+    )
+    private val bingeAndLoop: PlayerBingeAndLoopCoordinator = PlayerBingeAndLoopCoordinator(
+        appContext, viewModelScope, engine, sessionHostBridge,
     )
 
     internal val audioFocusController = AudioFocusController(
@@ -221,9 +239,11 @@ class PlayerSessionViewModel(
         viewModelScope.launch {
             engine.position.collect { pos ->
                 progressCoordinator.onPositionUpdate(pos)
+                bingeAndLoop.onPositionTick(pos)
                 syncMediaSessionState(force = false)
             }
         }
+        viewModelScope.launch { engine.chapters.collect { bingeAndLoop.onPositionTick(engine.position.value) } }
         viewModelScope.launch { _seekEvents.collect { syncMediaSessionState(force = true) } }
         viewModelScope.launch {
             engine.mediaInfo.collect { info ->
@@ -263,6 +283,7 @@ class PlayerSessionViewModel(
                     audioFocusController.abandonForPlayback()
                 }
                 syncMediaSessionState(force = true)
+                bingeAndLoop.onPositionTick(engine.position.value)
                 handleEofStateIfNeeded(state)
             }
         }
@@ -403,6 +424,7 @@ class PlayerSessionViewModel(
             )
         }
         progressCoordinator.recordHistoryEnabled = effectivePersistHistoryFor(request)
+        bingeAndLoop.onNewEpisode(requestId, keepActiveExtensions)
         _playbackIntent.update { it.onNewLoad(requestId) }
     }
 
@@ -431,6 +453,8 @@ class PlayerSessionViewModel(
                     audioDelayMs = prevUi.audioDelayMs, videoAspectMode = prevUi.videoAspectMode,
                     activeVideoZoom = prevUi.activeVideoZoom, activeSideDrawerExtId = prevUi.activeSideDrawerExtId,
                     selectedPortraitCompanionExtId = prevUi.selectedPortraitCompanionExtId,
+                    abLoopState = prevUi.abLoopState, folderPrefs = prevUi.folderPrefs,
+                    canPersistFolderPrefs = prevUi.canPersistFolderPrefs,
                 )
             } else {
                 base
@@ -457,6 +481,8 @@ class PlayerSessionViewModel(
             )
             applyEffectiveEngineVolume()
             engine.setNightAudioDrc(latestSettings.playback.nightAudioDrc)
+            engine.setStereoDownmixMode(latestSettings.playback.stereoDownmixMode)
+            bingeAndLoop.onEpisodePrepared(requestId, prep)
             syncMediaSessionState(force = true)
         },
         onError = { msg -> _uiState.update { it.copy(isPreparing = false, credentialError = msg) } },
@@ -479,6 +505,7 @@ class PlayerSessionViewModel(
                 val formatted = formatTimeMs(targetMs)
                 showToast(appContext.localizedStringOrFallback(R.string.player_toast_resumed_from, "Resumed from $formatted", formatted))
             }
+            bingeAndLoop.onPositionTick(targetMs ?: engine.position.value)
         },
         onSeekTo = ::performSeekTo,
         onShowToast = ::showToast,
@@ -541,6 +568,14 @@ class PlayerSessionViewModel(
         val duration = engine.state.value.durationMs
         val clamped = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
         engine.seekTo(clamped, exact = exact)
+        _seekEvents.tryEmit(clamped)
+        bingeAndLoop.onUserSeek(clamped)
+    }
+
+    private fun performInternalSeekTo(targetMs: Long) {
+        val duration = engine.state.value.durationMs
+        val clamped = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
+        engine.seekTo(clamped, exact = true)
         _seekEvents.tryEmit(clamped)
     }
 
@@ -605,6 +640,8 @@ class PlayerSessionViewModel(
     fun resetAudioDelayMs() = settingActions.resetAudioDelayMs()
     fun updateAudioVolumeBoostPercent(percent: Int) = settingActions.updateAudioVolumeBoostPercent(percent)
     fun updateNightAudioDrc(enabled: Boolean) = settingActions.updateNightAudioDrc(enabled)
+    fun updateStereoDownmixMode(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) =
+        settingActions.updateStereoDownmixMode(mode)
     fun selectHwdec(mode: String) = settingActions.selectHwdec(mode)
     fun selectAudioOutput(ao: String) = settingActions.selectAudioOutput(ao)
     fun updateSubScale(value: Float) = settingActions.updateSubScale(value)
@@ -638,14 +675,28 @@ class PlayerSessionViewModel(
     fun selectSubtitleTrack(id: Int) {
         _uiState.update { it.copy(userPickedSubtitle = true) }
         engine.setSubtitleTrack(id)
+        bingeAndLoop.persistFolderSubtitleTrack(id, engine.tracks.value.subtitle)
     }
 
     fun selectAudioTrack(id: Int) {
         _uiState.update { it.copy(userPickedAudio = true) }
         engine.setAudioTrack(id)
+        bingeAndLoop.persistFolderAudioTrack(id, engine.tracks.value.audio)
     }
 
+    fun selectVideoTrack(id: Int) = engine.setVideoTrack(id)
     fun selectSpeed(rate: Float) = engine.setRate(rate)
+    fun triggerSkipSegment(segment: SkipSegment) = bingeAndLoop.triggerSkipSegment(segment)
+    fun dismissSkipSegmentPill() = bingeAndLoop.dismissSkipSegmentPill()
+    fun markCurrentAsFolderIntroEnd() = bingeAndLoop.markCurrentAsFolderIntroEnd()
+    fun markCurrentAsFolderOutroStart() = bingeAndLoop.markCurrentAsFolderOutroStart()
+    fun clearFolderSkipPrefs() = bingeAndLoop.clearFolderSkipPrefs()
+    fun setAutoSkipIntro(enabled: Boolean) = bingeAndLoop.setAutoSkipIntro(enabled)
+    fun setAutoSkipOutro(enabled: Boolean) = bingeAndLoop.setAutoSkipOutro(enabled)
+    fun setAbLoopPointA() = bingeAndLoop.setAbLoopPointA()
+    fun setAbLoopPointB() = bingeAndLoop.setAbLoopPointB()
+    fun clearAbLoop() = bingeAndLoop.clearAbLoop()
+    fun setUserScrubbing(scrubbing: Boolean) = bingeAndLoop.setUserScrubbing(scrubbing)
 
     fun setShowEpisodeSheet(visible: Boolean) {
         if (visible) queueAndTimer.cancelAutoNextCountdown()
@@ -712,11 +763,14 @@ class PlayerSessionViewModel(
     }
 
     private fun applyDefaultTrackSelectionIfNeeded(trackList: TrackList) {
+        val (folderAppliedAudio, folderAppliedSub) = bingeAndLoop.tryApplyFolderTracks(trackList)
         val state = _uiState.value
         subtitleTrackCoordinator.applyDefaultTrackSelectionIfNeeded(
             trackList = trackList, settings = latestSettings, preparedPresent = state.prepared != null,
-            episodeGeneration = state.episodeGeneration, userPickedAudio = state.userPickedAudio,
-            userPickedSubtitle = state.userPickedSubtitle, engine = engine,
+            episodeGeneration = state.episodeGeneration,
+            userPickedAudio = state.userPickedAudio || folderAppliedAudio,
+            userPickedSubtitle = state.userPickedSubtitle || folderAppliedSub,
+            engine = engine,
         )
     }
 
@@ -736,6 +790,7 @@ class PlayerSessionViewModel(
 
     private fun cancelActiveEpisodeJobs() {
         queueAndTimer.cancelEpisodeJobs()
+        bingeAndLoop.cancelJobs()
         loadJob?.cancel()
         periodicSaveJob?.cancel()
         settingActions.cancelSubtitleJobs()

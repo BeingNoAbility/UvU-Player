@@ -38,6 +38,8 @@ FULL_EXTENSION_SEEDS = [
 
 PLAY_FORBIDDEN_DEX_MARKERS = [
     b"DanmakuPlayerExtension",
+    b"DanmakuPayloadCache",
+    b"DanmakuTimelineDensity",
     b"CommentPlayerExtension",
     b"DandanplayDanmakuSource",
     b"BangumiCommentSource",

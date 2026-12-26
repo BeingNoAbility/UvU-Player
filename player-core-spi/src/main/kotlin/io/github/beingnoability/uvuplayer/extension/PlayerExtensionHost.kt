@@ -355,6 +355,8 @@ private val DEFAULT_EMPTY_CONTROL_ACTIONS_FLOW: StateFlow<List<ExtensionControlA
     MutableStateFlow<List<ExtensionControlAction>>(emptyList()).asStateFlow()
 private val DEFAULT_EMPTY_STRING_LIST_FLOW: StateFlow<List<String>> =
     MutableStateFlow<List<String>>(emptyList()).asStateFlow()
+private val DEFAULT_EMPTY_FLOAT_ARRAY_FLOW: StateFlow<FloatArray> =
+    MutableStateFlow(FloatArray(0)).asStateFlow()
 private val DEFAULT_FULL_BRIGHTNESS_FLOW: StateFlow<Float> =
     MutableStateFlow(1.0f).asStateFlow()
 private val DEFAULT_NULL_MEDIA_INFO_FLOW: StateFlow<ExtensionMediaInfo?> =
@@ -437,6 +439,10 @@ public interface ExtensionSessionController {
     /** 声明式控制栏扩展动作（宿主据此按 priority/placement 统一布局并在超额时自动折叠到“更多”菜单）。 */
     public val controlActions: StateFlow<List<ExtensionControlAction>>
         get() = DEFAULT_EMPTY_CONTROL_ACTIONS_FLOW
+
+    /** 协议中立时间轴密度归一化桶（0f..1f，空数组表示不绘制；纯数据流零插件焦点/触控冲突）。 */
+    public val timelineDensityBuckets: StateFlow<FloatArray>
+        get() = DEFAULT_EMPTY_FLOAT_ARRAY_FLOW
 
     /** 插件会话内部是否存在打开的弹窗/覆盖层（宿主据此抑制自动隐藏、TV 抢焦与预测返回）。 */
     public val hasActiveModal: StateFlow<Boolean>

@@ -73,6 +73,7 @@ internal object MpvActorTrackAndInfoReader {
         orderedChaptersPlaylistPath: String?,
         onBeforeCommand: () -> Unit,
     ) {
+        runCatching { mpv.setPropertyString("vid", "auto") }
         mpv.setPropertyString("secondary-sid", "no")
         mpv.setPropertyDouble("sub-delay", 0.0)
         mpv.setPropertyDouble("audio-delay", 0.0)
@@ -190,20 +191,31 @@ internal object MpvActorTrackAndInfoReader {
         secondaryScale = config.secondarySubtitleScale,
     )
 
+    fun applyStereoDownmixProperties(
+        mpv: NativeMpv,
+        mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode,
+    ) {
+        val isOff = mode == io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF
+        runCatching { mpv.setPropertyString("audio-channels", MpvConfigSpec.resolveAudioChannelsOption(mode)) }
+        runCatching { mpv.setPropertyString("audio-normalize-downmix", if (isOff) "no" else "yes") }
+        runCatching { mpv.setPropertyString("audio-swresample-o", MpvConfigSpec.resolveAudioSwresampleOption(mode)) }
+    }
+
+    /**
+     * 仅挂载 Android `libmpv` 原生内置的 `scaletempo2` 变速保调滤镜；
+     * 因预编译 `libavfilter.so` 启用了 `--disable-filters`（无 `pan`/`dynaudnorm`），绝不写入 `lavfi=[...]`，
+     * 避免触发音频滤镜图构建失败而静音。
+     */
     fun rebuildAudioFilters(
         mpv: NativeMpv,
         config: PlayerConfig,
         scaletempoActive: Boolean,
-        nightDrcActive: Boolean,
     ) {
-        val filters = buildList {
-            if (scaletempoActive) {
-                add("scaletempo2=min-speed=${config.minSpeed}:max-speed=${config.maxSpeed}")
-            }
-            if (nightDrcActive) {
-                add("lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5.0]")
-            }
-        }.joinToString(",")
+        val filters = if (scaletempoActive) {
+            "scaletempo2=min-speed=${config.minSpeed}:max-speed=${config.maxSpeed}"
+        } else {
+            ""
+        }
         runCatching { mpv.setPropertyString("af", filters) }
     }
 

@@ -96,6 +96,7 @@ public interface CommentSource {
     public val mediaPolicyFlow: StateFlow<CommentMediaPolicy>
     public val settingsSchema: SourceSettingsSchema
     public val sourceId: String
+    public val supportsConnectionTest: Boolean
     public suspend fun clearMemoryCache()
     public fun close()
     public suspend fun fetchComments(target: CommentTarget, sort: CommentSortOrder = ..., cursor: String? = ..., refresh: Boolean = ...): CommentPage
@@ -106,6 +107,7 @@ public interface CommentSource {
     public suspend fun resolveAttribution(context: CommentAttributionContext): CommentAttributionResult
     public suspend fun resolveEpisodes(subjectId: String, refresh: Boolean = ...): List<CommentEpisodeRef>
     public suspend fun searchSubjects(keyword: String, limit: Int = ...): List<CommentSubjectCandidate>
+    public suspend fun testConnection(values: Map<String, String>, secrets: Map<String, String>): SourceConnectionTestResult?
     public fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError>
 }
 
@@ -193,6 +195,7 @@ public interface DanmakuSource {
     public val isConfigured: Boolean
     public val settingsSchema: SourceSettingsSchema
     public val sourceId: String
+    public val supportsConnectionTest: Boolean
     public suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome
     public fun classifyError(t: Throwable?): DanmakuSourceError?
     public fun close()
@@ -206,6 +209,7 @@ public interface DanmakuSource {
     public suspend fun resolveDirectId(rawInput: String): Result<DanmakuItemCandidate?>
     public suspend fun searchItems(keyword: String): Result<List<DanmakuItemCandidate>>
     public suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>>
+    public suspend fun testConnection(values: Map<String, String>, secrets: Map<String, String>): SourceConnectionTestResult?
     public fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError>
 }
 
@@ -278,6 +282,13 @@ public object DanmakuPreprocessor {
     public const val MERGE_WINDOW_SEC: Double
     public fun normalizeForDedup(text: String): String
     public fun preprocess(entries: List<DanmakuItem>, options: DanmakuPreprocessOptions): List<DanmakuItem>
+}
+
+public object DanmakuTimelineDensity {
+    public const val DEFAULT_BUCKET_COUNT: Int
+    public const val MIN_DURATION_SEC: Double
+    public const val MIN_ITEMS_FOR_DENSITY: Int
+    public fun computeNormalizedBuckets(items: List<DanmakuItem>, durationSec: Double, timeOffsetSec: Double = ..., bucketCount: Int = ...): FloatArray
 }
 
 public fun canWriteFolderDanmakuBinding(folderCacheKey: String?, signals: MediaIdentitySignals?, pickedNumericEpisode: Int?, localNumericEpisode: Int?): Boolean
@@ -473,6 +484,20 @@ public data class LocalizedText(val en: String, val zh: String) {
 }
 
 public data class SettingChoiceOption(val value: String, val label: LocalizedText)
+
+public enum class SourceConnectionErrorKind {
+    enum entry AUTH_FAILED
+    enum entry TLS_ERROR
+    enum entry TIMEOUT
+    enum entry RATE_LIMITED
+    enum entry INVALID_CONFIG
+    enum entry NETWORK
+}
+
+public sealed interface SourceConnectionTestResult {
+    public data class Failure(val message: LocalizedText, val kind: SourceConnectionErrorKind = ...) : SourceConnectionTestResult
+    public data class Success(val message: LocalizedText, val latencyMs: Long? = ...) : SourceConnectionTestResult
+}
 
 public sealed interface SourceSettingField {
     public data class HttpsEndpoint(override val key: String, override val label: LocalizedText, override val description: LocalizedText? = ..., val defaultUrl: String = ..., val placeholder: LocalizedText? = ..., val allowSelfSignedToggleKey: String? = ..., val allowSelfSignedLabel: LocalizedText? = ..., val allowSelfSignedDefault: Boolean = ..., override val visibleWhen: FieldVisibilityCondition? = ..., override val advanced: Boolean = ...) : SourceSettingField

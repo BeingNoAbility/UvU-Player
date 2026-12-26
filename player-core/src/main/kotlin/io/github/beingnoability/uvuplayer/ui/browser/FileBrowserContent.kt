@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,11 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +64,7 @@ import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.media.MediaEntry
 import io.github.beingnoability.uvuplayer.core.media.MediaSource
 import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
+import io.github.beingnoability.uvuplayer.domain.FileFormatUtil
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
@@ -68,8 +74,10 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUOptionPickerSheetOrDi
 import io.github.beingnoability.uvuplayer.ui.components.UvUPickerOption
 import io.github.beingnoability.uvuplayer.ui.components.cleanMediaDisplayTitle
 import io.github.beingnoability.uvuplayer.ui.components.formatEpisodeBadge
+import io.github.beingnoability.uvuplayer.ui.components.isMediaWatched
 import io.github.beingnoability.uvuplayer.ui.theme.UvUShapes
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import io.github.beingnoability.uvuplayer.util.formatTimeMs
 import io.github.beingnoability.uvuplayer.webdav.WebDavSearchResult
 import kotlinx.coroutines.delay
 
@@ -79,13 +87,152 @@ internal fun EntryRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     playbackRecord: PlaybackRecord? = null,
+    onOpenFileMenu: (() -> Unit)? = null,
 ) {
-    UvUMediaEntryRow(
-        entry = entry,
-        onClick = onClick,
-        modifier = modifier,
-        playbackRecord = playbackRecord,
-    )
+    if (entry.isDirectory || onOpenFileMenu == null) {
+        UvUMediaEntryRow(
+            entry = entry,
+            onClick = onClick,
+            modifier = modifier,
+            playbackRecord = playbackRecord,
+        )
+    } else {
+        BrowserVideoEntryRow(
+            entry = entry,
+            playbackRecord = playbackRecord,
+            onClick = onClick,
+            onOpenFileMenu = onOpenFileMenu,
+            modifier = modifier,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BrowserVideoEntryRow(
+    entry: MediaEntry,
+    playbackRecord: PlaybackRecord?,
+    onClick: () -> Unit,
+    onOpenFileMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val displayTitle = remember(entry.name) { cleanMediaDisplayTitle(entry.name) }
+    val badge = remember(entry.name) { formatEpisodeBadge(entry.name) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = UvUShapes.medium,
+        modifier = modifier
+            .fillMaxWidth()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.nativeKeyEvent.repeatCount == 0 &&
+                    keyEvent.key == Key.Menu
+                ) {
+                    onOpenFileMenu()
+                    true
+                } else {
+                    false
+                }
+            }
+            .tvFocusHighlight(shape = UvUShapes.medium)
+            .clip(UvUShapes.medium)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onOpenFileMenu,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Movie,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (badge != null) EpisodeBadge(badge)
+                    if (entry.size > 0L) {
+                        Text(
+                            text = FileFormatUtil.formatSize(entry.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (entry.lastModified > 0L) {
+                        Text(
+                            text = FileFormatUtil.formatDate(entry.lastModified),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                val progress = playbackRecord?.watch_progress ?: 0.0
+                if (playbackRecord != null && (progress > 0.0 || playbackRecord.is_completed == 1L)) {
+                    Spacer(Modifier.height(6.dp))
+                    val effectiveProgress = if (playbackRecord.is_completed == 1L) 1.0 else progress
+                    val pct = (effectiveProgress * 100).toInt().coerceIn(0, 100)
+                    val isWatched = playbackRecord.is_completed == 1L ||
+                        (playbackRecord.duration_ms > 0L && isMediaWatched(playbackRecord.position_ms, playbackRecord.duration_ms))
+                    val statusLabel = when {
+                        isWatched -> stringResource(R.string.ui_remaining_watched)
+                        playbackRecord.duration_ms > 0L ->
+                            "${formatTimeMs(playbackRecord.position_ms)} / ${formatTimeMs(playbackRecord.duration_ms)} · $pct%"
+                        else -> stringResource(R.string.ui_entry_watched_percent, pct)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { effectiveProgress.toFloat().coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -400,7 +547,10 @@ internal fun RemoteSearchPanel(
                             .fillMaxWidth()
                             .then(firstItemModifier)
                             .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Menu) {
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    keyEvent.nativeKeyEvent.repeatCount == 0 &&
+                                    keyEvent.key == Key.Menu
+                                ) {
                                     onNavigate(result)
                                     true
                                 } else {

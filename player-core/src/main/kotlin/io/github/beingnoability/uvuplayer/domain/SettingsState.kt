@@ -29,13 +29,22 @@ enum class StartupHome(@param:StringRes val labelRes: Int) {
 
 enum class PlaybackEndBehavior(@param:StringRes val labelRes: Int) {
     AUTO_NEXT(R.string.enum_end_behavior_auto_next),
+    REPEAT_ONE(R.string.enum_end_behavior_repeat_one),
     PAUSE(R.string.enum_end_behavior_pause),
+}
+
+/** 5.1/7.1 多声道智能立体声下混模式（Media3 C11 DSP 与 MPV `pan=` 1:1 语义对齐）。 */
+enum class StereoDownmixMode(@param:StringRes val labelRes: Int) {
+    OFF(R.string.enum_stereo_downmix_off),
+    STANDARD(R.string.enum_stereo_downmix_standard),
+    DIALOGUE_BOOST(R.string.enum_stereo_downmix_dialogue_boost),
 }
 
 /** 播放内核、音频与手势子模型。 */
 data class PlaybackPrefs(
     val enginePreference: EnginePreference = EnginePreference.AUTO,
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
+    val stereoDownmixMode: StereoDownmixMode = StereoDownmixMode.OFF,
     val audioVolumeBoostPercent: Int = 100,
     val nightAudioDrc: Boolean = false,
     val tvRefreshRateMode: TvRefreshRateMode = TvRefreshRateMode.SEAMLESS_ONLY,
@@ -43,6 +52,8 @@ data class PlaybackPrefs(
     val audioOutput: String = defaultAudioOutput(),
     val cacheSize: Int = 64,
     val playbackEndBehavior: PlaybackEndBehavior = PlaybackEndBehavior.AUTO_NEXT,
+    val autoSkipIntro: Boolean = false,
+    val autoSkipOutro: Boolean = false,
     val autoLandscapeForWideVideo: Boolean = true,
     val longPressSpeed: Float = 2f,
     val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,

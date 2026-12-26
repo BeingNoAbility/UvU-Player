@@ -164,6 +164,7 @@ interface PlaybackEngine : AutoCloseable {
     fun setVolume(volume: Int)
     fun setMuted(muted: Boolean)
     fun setNightAudioDrc(enabled: Boolean) {}
+    fun setStereoDownmixMode(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) {}
     fun setRate(rate: Float)
     fun forceError(message: String)
 

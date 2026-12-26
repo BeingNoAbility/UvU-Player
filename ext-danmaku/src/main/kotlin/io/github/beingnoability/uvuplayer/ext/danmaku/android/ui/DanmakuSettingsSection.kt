@@ -44,6 +44,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuExtensionSe
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuExtensionSettingsStore
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.DanmakuSourceRegistry
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.R
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUActionRow
@@ -54,6 +55,7 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUDeferredSliderRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormChoiceOption
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormField
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormFieldVisibility
+import io.github.beingnoability.uvuplayer.ui.components.UvUFormTestResult
 import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedOption
 import io.github.beingnoability.uvuplayer.ui.components.UvUSegmentedRow
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
@@ -121,6 +123,12 @@ internal fun DanmakuSettingsSection(
                 title = stringResource(R.string.dm_settings_show_toast),
                 checked = settings.showMatchToast,
                 onCheckedChange = { v -> updateSettings { it.copy(showMatchToast = v) } },
+            )
+            UvUSwitchRow(
+                title = stringResource(R.string.dm_settings_timeline_density_title),
+                subtitle = stringResource(R.string.dm_settings_timeline_density_subtitle),
+                checked = settings.showTimelineDensity,
+                onCheckedChange = { v -> updateSettings { it.copy(showTimelineDensity = v) } },
             )
             DanmakuStyleFoldout(
                 expanded = styleExpanded,
@@ -404,9 +412,34 @@ private fun DanmakuSourceConfigDialog(
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val uiFields = remember(source.sourceId, isChinese) {
         source.settingsSchema.fields.map { it.toUvUFormField(isChinese) }
     }
+    val onTestConnection: (suspend (Map<String, String>, Map<String, String>) -> UvUFormTestResult)? =
+        remember(source.sourceId, source.supportsConnectionTest, isChinese) {
+            if (!source.supportsConnectionTest) {
+                null
+            } else {
+                { vMap, sMap ->
+                    when (val result = source.testConnection(vMap, sMap)) {
+                        is SourceConnectionTestResult.Success -> {
+                            val baseMsg = result.message.resolve(isChinese)
+                            val msg = result.latencyMs?.let { "$baseMsg (${it}ms)" } ?: baseMsg
+                            UvUFormTestResult.Success(msg)
+                        }
+                        is SourceConnectionTestResult.Failure ->
+                            UvUFormTestResult.Failure(result.message.resolve(isChinese))
+                        null -> UvUFormTestResult.Failure(
+                            context.localizedStringOrFallback(
+                                R.string.dm_test_connection_unsupported,
+                                "Connection test is not supported",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     UvUDeclarativeFormDialog(
         formId = "dm:${source.sourceId}",
         title = source.displayName.resolve(isChinese),
@@ -421,6 +454,7 @@ private fun DanmakuSourceConfigDialog(
         },
         onSaved = onSaved,
         onDismiss = onDismiss,
+        onTestConnection = onTestConnection,
     )
 }
 

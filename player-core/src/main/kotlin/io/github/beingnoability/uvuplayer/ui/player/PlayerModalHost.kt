@@ -319,6 +319,7 @@ private fun PlayerSettingsModalLayer(
         audioDelayMs = session.audioDelayMs,
         audioVolumeBoostPercent = session.audioVolumeBoostPercent,
         nightAudioDrc = session.nightAudioDrc,
+        stereoDownmixMode = session.stereoDownmixMode,
         audioPassthroughActive = state.mediaInfo?.audioPassthroughActive == true,
         showHdrBrightnessSlider = state.mediaInfo?.hdrInfo?.isHDR == true,
         hdrOverlayBrightness = session.hdrOverlayBrightness,
@@ -340,6 +341,7 @@ private fun PlayerSettingsModalLayer(
         onClearSecondarySubtitle = viewModel::clearSecondarySubtitle,
         onSelectSubtitle = viewModel::selectSubtitleTrack,
         onSelectAudio = viewModel::selectAudioTrack,
+        onSelectVideoTrack = viewModel::selectVideoTrack,
         onSelectSpeed = viewModel::selectSpeed,
         onSelectHwdec = viewModel::selectHwdec,
         onSelectAudioOutput = viewModel::selectAudioOutput,
@@ -359,6 +361,7 @@ private fun PlayerSettingsModalLayer(
         onResetAudioDelayMs = viewModel::resetAudioDelayMs,
         onAudioVolumeBoostChange = viewModel::updateAudioVolumeBoostPercent,
         onNightAudioDrcChange = viewModel::updateNightAudioDrc,
+        onStereoDownmixModeChange = viewModel::updateStereoDownmixMode,
         onHdrOverlayBrightnessChange = viewModel::updateHdrOverlayBrightness,
         onSelectVideoAspectMode = viewModel::selectVideoAspectMode,
         onSwitchSessionEngine = callbacks.onSwitchSessionEngine,
@@ -457,13 +460,8 @@ private fun PlayerMoreActionsModalLayer(
         ) {
             PlayerMoreActionsDrawer(
                 uiModel = controlsUiModel,
+                callbacks = controlCallbacks,
                 overflowExtensionActions = overflowExt,
-                onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
-                onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
-                onSelectSleepTimer = controlCallbacks.onSelectSleepTimer,
-                onSeekToChapter = controlCallbacks.onSeekToChapter,
-                onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
-                onToggleInfo = controlCallbacks.onToggleInfo,
                 onDismiss = callbacks.onDismissMoreActionsDrawer,
                 isTv = state.isTv,
                 modifier = Modifier.animateEnterExit(
@@ -475,13 +473,8 @@ private fun PlayerMoreActionsModalLayer(
     } else if (state.showMoreActionsDrawer) {
         PlayerMoreActionsDrawer(
             uiModel = controlsUiModel,
+            callbacks = controlCallbacks,
             overflowExtensionActions = overflowExt,
-            onTriggerExtensionAction = controlCallbacks.onTriggerExtensionAction,
-            onSelectAspectMode = controlCallbacks.onSelectVideoAspectMode,
-            onSelectSleepTimer = controlCallbacks.onSelectSleepTimer,
-            onSeekToChapter = controlCallbacks.onSeekToChapter,
-            onCaptureScreenshot = controlCallbacks.onCaptureScreenshot,
-            onToggleInfo = controlCallbacks.onToggleInfo,
             onDismiss = callbacks.onDismissMoreActionsDrawer,
             isTv = false,
         )

@@ -25,6 +25,8 @@ import io.github.beingnoability.uvuplayer.ext.runtime.runSourceCatching
 import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionErrorKind
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
@@ -68,6 +70,8 @@ class DandanplayDanmakuSourceFactory : DanmakuSourceFactory {
 class DandanplayDanmakuSource internal constructor(
     private val runtime: SourceRuntimeContext,
     private val builtinGateway: DandanBuiltinGatewaySpec,
+    private val testConnectionTimeoutMs: Long = DANDANPLAY_TEST_CONNECTION_TIMEOUT_MS,
+    private val officialBaseUrl: String = DandanplayApi.OFFICIAL_BASE_URL,
 ) : DanmakuSource {
 
     constructor(runtime: SourceRuntimeContext) : this(runtime, defaultDandanBuiltinGatewaySpec())
@@ -75,6 +79,7 @@ class DandanplayDanmakuSource internal constructor(
     override val sourceId: String = DANDANPLAY_SOURCE_ID
     override val displayName: LocalizedText = LocalizedText(en = "Dandanplay", zh = "弹弹play")
     override val defaultPriority: Int = 10
+    override val supportsConnectionTest: Boolean = true
 
     override val capabilities: DanmakuSourceCapabilities = DanmakuSourceCapabilities(
         usesFingerprint = true,
@@ -261,6 +266,86 @@ class DandanplayDanmakuSource internal constructor(
 
     override suspend fun resetTransientHealth() {
         DandanplaySourceCircuitGate.resetAll()
+    }
+
+    override suspend fun testConnection(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ): SourceConnectionTestResult {
+        val validationErrors = validateSettings(values, secrets)
+        if (validationErrors.isNotEmpty()) {
+            return SourceConnectionTestResult.Failure(
+                message = validationErrors.first().message,
+                kind = SourceConnectionErrorKind.INVALID_CONFIG,
+            )
+        }
+        val appId = values[KEY_APP_ID].orEmpty().trim()
+        val appSecret = secrets[KEY_APP_SECRET].orEmpty().trim()
+        val rawMode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { defaultMode }
+        val mode = resolveEffectiveMode(rawMode, appId, appSecret)
+        val activeInsecure = setOfNotNull(lastInsecureOrigin)
+        val spec = when (mode) {
+            MODE_BUILTIN_PROXY -> {
+                if (!builtinGateway.isConfigured) {
+                    return SourceConnectionTestResult.Failure(
+                        message = LocalizedText(
+                            en = "Built-in gateway is not configured in this build.",
+                            zh = "当前构建未配置内置网关。",
+                        ),
+                        kind = SourceConnectionErrorKind.INVALID_CONFIG,
+                    )
+                }
+                DandanplayConnectionProbeSpec(
+                    isGatewayMode = true,
+                    baseUrl = builtinGateway.normalizedBaseUrl,
+                    bearerKey = builtinGateway.apiKey,
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+            MODE_CUSTOM_GATEWAY -> {
+                val gwUrl = normalizeDandanBaseUrl(values[KEY_CUSTOM_GATEWAY_URL].orEmpty())
+                val gwKey = secrets[KEY_GATEWAY_API_KEY].orEmpty().trim()
+                val allowSelfSigned = values[KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+                DandanplayConnectionProbeSpec(
+                    isGatewayMode = true,
+                    baseUrl = gwUrl,
+                    bearerKey = gwKey,
+                    draftInsecureOrigins = if (allowSelfSigned && gwUrl.isNotBlank()) setOf(gwUrl) else emptySet(),
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+            MODE_OFFICIAL_DIRECT -> {
+                if (appId.isBlank() || appSecret.isBlank()) {
+                    return SourceConnectionTestResult.Failure(
+                        message = LocalizedText(
+                            en = "AppId and AppSecret are required for Official Direct mode.",
+                            zh = "官方直连模式需要填写 AppId 与 AppSecret。",
+                        ),
+                        kind = SourceConnectionErrorKind.INVALID_CONFIG,
+                    )
+                }
+                DandanplayConnectionProbeSpec(
+                    isGatewayMode = false,
+                    baseUrl = officialBaseUrl,
+                    appId = appId,
+                    appSecret = appSecret,
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+            else -> {
+                val customUrl = normalizeDandanBaseUrl(values[KEY_CUSTOM_BASE_URL].orEmpty())
+                val allowSelfSigned = values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+                DandanplayConnectionProbeSpec(
+                    isGatewayMode = false,
+                    baseUrl = customUrl,
+                    appId = appId,
+                    appSecret = appSecret,
+                    draftInsecureOrigins = if (allowSelfSigned && customUrl.isNotBlank()) setOf(customUrl) else emptySet(),
+                    activeInsecureOrigins = activeInsecure,
+                )
+            }
+        }
+        return DandanplayConnectionTester.test(runtime, spec, timeoutMs = testConnectionTimeoutMs)
     }
 
     override fun validateSettings(

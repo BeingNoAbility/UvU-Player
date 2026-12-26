@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sandboxed 100%-Kill Curated Mutation Testing Suite for UvU-Player.
 
-Covers all 8 high-stakes security & state-machine domains (64 non-equivalent
+Covers all 9 high-stakes security & state-machine domains (74 non-equivalent
 semantic mutants) inside an isolated temporary `git worktree` sandbox so the
 main working tree is NEVER modified.
 
@@ -54,7 +54,7 @@ class MutantResult:
 
 MUTANTS: tuple[Mutant, ...] = (
     # =========================================================================
-    # G1: Encrypted Backup (8 mutants, M1-01..M1-08)
+    # G1: Encrypted Backup & Isolated WebDAV Sync (10 mutants, M1-01..M1-10)
     # =========================================================================
     Mutant(
         mutant_id="M1-01",
@@ -168,6 +168,44 @@ MUTANTS: tuple[Mutant, ...] = (
         test_filters=("*BackupArchiveAndTvQrBridgeTest",),
         old="        val recordsToUpsert = if (!bs.recordPlaybackHistory) {",
         new="        val recordsToUpsert = if (!bs.recordPlaybackHistory && payload.playbackHistory.isEmpty()) {",
+    ),
+    Mutant(
+        mutant_id="M1-09",
+        group="G1",
+        subgroup="G1_WEBDAV_SYNC",
+        domain="Encrypted Backup & Isolated WebDAV Sync",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/backup/webdav/WebDavBackupSyncClient.kt",
+        description="WebDavBackupSyncClient pushSnapshot allows 3xx redirect instead of failing fast on PUT",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*WebDavBackupSyncTest",),
+        old=(
+            "                // CRITICAL: NEVER follow or replay PUT across ANY 3xx redirect\n"
+            "                if (status in 300..399) {"
+        ),
+        new=(
+            "                // CRITICAL: NEVER follow or replay PUT across ANY 3xx redirect\n"
+            "                if (status < 0) {"
+        ),
+    ),
+    Mutant(
+        mutant_id="M1-10",
+        group="G1",
+        subgroup="G1_WEBDAV_SYNC",
+        domain="Encrypted Backup & Isolated WebDAV Sync",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/backup/webdav/WebDavSyncConfigRepository.kt",
+        description="validateSyncRemoteFileName weakens leading-dot and '..' path traversal guard",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*WebDavBackupSyncTest",),
+        old=(
+            "    if (fileName.startsWith('.') || fileName.contains(\"..\")) {\n"
+            "        return invalidTarget(SyncTargetValidationError.INVALID_FILE_NAME, \"Backup file name must not contain path traversal\")\n"
+            "    }"
+        ),
+        new=(
+            "    if (fileName.isEmpty() && fileName.contains(\"..\")) {\n"
+            "        return invalidTarget(SyncTargetValidationError.INVALID_FILE_NAME, \"Backup file name must not contain path traversal\")\n"
+            "    }"
+        ),
     ),
     # =========================================================================
     # G2: Redaction & External Header Sanitizer (8 mutants, M2-01..M2-08)
@@ -661,6 +699,18 @@ MUTANTS: tuple[Mutant, ...] = (
             "        if (looksLikeHtmlOrErrorJson(text) && text.isEmpty()) return null"
         ),
     ),
+    Mutant(
+        mutant_id="M4-09",
+        group="G4",
+        subgroup="G4_MP4_CHAPTER",
+        domain="Network Redirect, Anti-Soft-404 & Container Probe",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/media3/Mp4ChapterProbe.kt",
+        description="Mp4ChapterProbe relaxes MAX_CHAPTER_COUNT bomb cap from 128 to 1024",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*IntroOutroSkipAndMp4ChapterTest",),
+        old="    internal const val MAX_CHAPTER_COUNT: Int = 128",
+        new="    internal const val MAX_CHAPTER_COUNT: Int = 1024",
+    ),
     # =========================================================================
     # G5: Circuit Breaker & Half-Open State Machine (8 mutants, M5-01..M5-08)
     # =========================================================================
@@ -978,6 +1028,48 @@ MUTANTS: tuple[Mutant, ...] = (
             "            selectedExternalTrackId = null"
         ),
     ),
+    Mutant(
+        mutant_id="M6-09",
+        group="G6",
+        subgroup="G6_SKIP_AUDIO",
+        domain="Dual-Engine Router, Subtitle Races, Skip & Downmix",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/player/IntroOutroSkipPolicy.kt",
+        description="SkipSegmentStateMachine disables anti-rewind autoSkippedIds edge latch",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*IntroOutroSkipAndMp4ChapterTest",),
+        old=(
+            "        if (canEvaluateAutoSkip) {\n"
+            "            if (segment.id in autoSkippedIds) {\n"
+            "                return SkipEvaluation(activePillSegment = null, autoSkipTarget = null)\n"
+            "            }"
+        ),
+        new=(
+            "        if (canEvaluateAutoSkip) {\n"
+            "            if (segment.id in autoSkippedIds && segment.id.isEmpty()) {\n"
+            "                return SkipEvaluation(activePillSegment = null, autoSkipTarget = null)\n"
+            "            }"
+        ),
+    ),
+    Mutant(
+        mutant_id="M6-10",
+        group="G6",
+        subgroup="G6_SKIP_AUDIO",
+        domain="Dual-Engine Router, Subtitle Races, Skip & Downmix",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/core/media3/StereoDownmixAudioProcessor.kt",
+        description="StereoDownmixAudioProcessor breaks <=2ch bypass guard in onConfigure",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*StereoDownmixAndMpvAudioTest",),
+        old=(
+            "        if (inputAudioFormat.channelCount <= 2 || inputAudioFormat.channelCount > MAX_SUPPORTED_CHANNELS) {\n"
+            "            return AudioProcessor.AudioFormat.NOT_SET\n"
+            "        }"
+        ),
+        new=(
+            "        if (inputAudioFormat.channelCount < 1 || inputAudioFormat.channelCount > MAX_SUPPORTED_CHANNELS) {\n"
+            "            return AudioProcessor.AudioFormat.NOT_SET\n"
+            "        }"
+        ),
+    ),
     # =========================================================================
     # G7: LAN QR Bridge Auth (6 mutants, M7-01..M7-06)
     # =========================================================================
@@ -1207,6 +1299,119 @@ MUTANTS: tuple[Mutant, ...] = (
         new=(
             "    private suspend fun persistEpisodeBinding(binding: CommentEpisodeBinding) {\n"
             "        if (!session.media.persistHistory && binding.subjectId.isEmpty()) return"
+        ),
+    ),
+    Mutant(
+        mutant_id="M8-09",
+        group="G8",
+        subgroup="G8_FOLDER_PREFS",
+        domain="Multi-Source Attribution, Anti-Poisoning & Incognito",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/playback/FolderPlaybackPrefsRepository.kt",
+        description="FolderPlaybackPrefsRepositoryImpl upsert bypasses historyEnabled=false incognito guard",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*FolderPlaybackPrefsAndReadOnlyGuardTest",),
+        old=(
+            "    override suspend fun upsert(prefs: FolderPlaybackPrefs, historyEnabled: Boolean) {\n"
+            "        if (!historyEnabled) return"
+        ),
+        new=(
+            "    override suspend fun upsert(prefs: FolderPlaybackPrefs, historyEnabled: Boolean) {\n"
+            "        if (!historyEnabled && prefs.folderKey.isEmpty()) return"
+        ),
+    ),
+    Mutant(
+        mutant_id="M8-10",
+        group="G8",
+        subgroup="G8_DANMAKU_CACHE",
+        domain="Multi-Source Attribution, Anti-Poisoning & Incognito",
+        file_path="ext-danmaku/src/main/kotlin/io/github/beingnoability/uvuplayer/ext/danmaku/android/DanmakuPayloadCache.kt",
+        description="DanmakuPayloadCache put bypasses persistHistory=false incognito guard",
+        gradle_task=":ext-danmaku:testDebugUnitTest",
+        test_filters=("*DanmakuPayloadCacheAndDensityTest",),
+        old=(
+            "    suspend fun put(\n"
+            "        sourceId: String,\n"
+            "        itemId: String,\n"
+            "        items: List<DanmakuItem>,\n"
+            "        persistHistory: Boolean,\n"
+            "    ) {\n"
+            "        if (!persistHistory) return"
+        ),
+        new=(
+            "    suspend fun put(\n"
+            "        sourceId: String,\n"
+            "        itemId: String,\n"
+            "        items: List<DanmakuItem>,\n"
+            "        persistHistory: Boolean,\n"
+            "    ) {\n"
+            "        if (!persistHistory && itemId.isEmpty()) return"
+        ),
+    ),
+    Mutant(
+        mutant_id="M8-11",
+        group="G8",
+        subgroup="G8_DANMAKU_CACHE",
+        domain="Multi-Source Attribution, Anti-Poisoning & Incognito",
+        file_path="ext-danmaku/src/main/kotlin/io/github/beingnoability/uvuplayer/ext/danmaku/android/DanmakuPayloadCache.kt",
+        description="DanmakuPayloadCache readGzipBoundedOrNull weakens 8 MiB decompressed bomb guard",
+        gradle_task=":ext-danmaku:testDebugUnitTest",
+        test_filters=("*DanmakuPayloadCacheAndDensityTest",),
+        old=(
+            "                    totalDecompressed += read\n"
+            "                    if (totalDecompressed > maxDecompressedBytes) {"
+        ),
+        new=(
+            "                    totalDecompressed += read\n"
+            "                    if (totalDecompressed > maxDecompressedBytes * 64) {"
+        ),
+    ),
+    # =========================================================================
+    # G9: Read-Only Media Source Iron Rule & Source Connection Test (2 mutants, M9-01..M9-02)
+    # =========================================================================
+    Mutant(
+        mutant_id="M9-01",
+        group="G9",
+        subgroup="G9_READONLY",
+        domain="Read-Only Media Source Guard & Connection Test",
+        file_path="player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/webdav/WebDavClient.kt",
+        description="WebDavClient runtime read-only verb whitelist allows HTTP write methods",
+        gradle_task=":player-core:testDebugUnitTest",
+        test_filters=("*FolderPlaybackPrefsAndReadOnlyGuardTest",),
+        old=(
+            "internal fun assertReadOnlyMediaWebDavMethod(method: HttpMethod) {\n"
+            "    require(method.value.uppercase() in READ_ONLY_MEDIA_WEBDAV_METHODS) {"
+        ),
+        new=(
+            "internal fun assertReadOnlyMediaWebDavMethod(method: HttpMethod) {\n"
+            "    require(method.value.isNotEmpty() || method.value.uppercase() in READ_ONLY_MEDIA_WEBDAV_METHODS) {"
+        ),
+    ),
+    Mutant(
+        mutant_id="M9-02",
+        group="G9",
+        subgroup="G9_DANDAN_TEST",
+        domain="Read-Only Media Source Guard & Connection Test",
+        file_path="source-dandanplay/src/main/kotlin/io/github/beingnoability/uvuplayer/source/dandanplay/DandanplayConnectionTester.kt",
+        description="DandanplayConnectionTester misclassifies HTTP 401 as Success instead of AUTH_FAILED",
+        gradle_task=":source-dandanplay:test",
+        test_filters=("*DandanplayConnectionTesterTest",),
+        old=(
+            "        401 -> SourceConnectionTestResult.Failure(\n"
+            "            message = LocalizedText(\n"
+            "                en = \"Gateway authentication failed (HTTP 401). Check your API key.\",\n"
+            "                zh = \"网关鉴权失败（HTTP 401），请检查网关 API Key。\",\n"
+            "            ),\n"
+            "            kind = SourceConnectionErrorKind.AUTH_FAILED,\n"
+            "        )"
+        ),
+        new=(
+            "        401 -> SourceConnectionTestResult.Success(\n"
+            "            message = LocalizedText(\n"
+            "                en = \"Gateway authentication failed (HTTP 401). Check your API key.\",\n"
+            "                zh = \"网关鉴权失败（HTTP 401），请检查网关 API Key。\",\n"
+            "            ),\n"
+            "            latencyMs = latencyMs,\n"
+            "        )"
         ),
     ),
 )
@@ -1647,7 +1852,7 @@ def print_summary(results: list[MutantResult], total_elapsed: float) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sandboxed 100%-Kill curated mutation testing suite for UvU-Player (8 domains, 64 mutants)."
+        description="Sandboxed 100%-Kill curated mutation testing suite for UvU-Player (9 domains, 74 mutants)."
     )
     parser.add_argument(
         "--target",

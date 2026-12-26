@@ -13,6 +13,7 @@ import io.github.beingnoability.uvuplayer.domain.SettingsRepository
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.StartupHome
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
@@ -21,6 +22,8 @@ import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.PlayerExtensionHost
 import io.github.beingnoability.uvuplayer.extension.normalizePluginNetworkProxyUrl
 import io.github.beingnoability.uvuplayer.platform.SystemFonts
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepository
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PinnedFolder
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepository
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
@@ -84,6 +87,7 @@ data class UvuBackupEnvelope(
 data class BackupSettingsV1(
     val enginePreference: String = EnginePreference.AUTO.name,
     val audioPassthroughMode: String = AudioPassthroughMode.AUTO.name,
+    val stereoDownmixMode: String = StereoDownmixMode.OFF.name,
     val audioVolumeBoostPercent: Int = 100,
     val nightAudioDrc: Boolean = false,
     val tvRefreshRateMode: String = TvRefreshRateMode.SEAMLESS_ONLY.name,
@@ -110,6 +114,8 @@ data class BackupSettingsV1(
     val defaultAudioTrackPattern: String = "",
     val appLanguage: String = AppLanguage.SYSTEM.tag,
     val playbackEndBehavior: String = PlaybackEndBehavior.AUTO_NEXT.name,
+    val autoSkipIntro: Boolean = false,
+    val autoSkipOutro: Boolean = false,
     val autoLandscapeForWideVideo: Boolean = true,
     val dynamicColor: Boolean = true,
     val themeMode: String = ThemeMode.SYSTEM.name,
@@ -190,6 +196,7 @@ data class UvuBackupPayloadV1(
     val smbConnections: List<BackupSmbConnectionV1> = emptyList(),
     val pinnedFolders: List<BackupPinnedFolderV1> = emptyList(),
     val playbackHistory: List<BackupPlaybackRecordV1> = emptyList(),
+    val folderPlaybackPrefs: List<BackupFolderPlaybackPrefV1> = emptyList(),
     val extensions: Map<String, BackupExtensionDataV1> = emptyMap(),
 )
 
@@ -204,6 +211,7 @@ data class BackupImportSummary(
     val secretsRestored: Boolean,
     val languageChanged: Boolean,
     val missingCredentialsCount: Int = 0,
+    val folderPlaybackPrefsCount: Int = 0,
 )
 
 /**
@@ -374,6 +382,7 @@ class UvuBackupManager(
         io.github.beingnoability.uvuplayer.playback.PlaybackProgressWriter.default,
     private val availableSystemFonts: () -> Set<String> = { SystemFonts.listSystemFontNames().toSet() },
     private val availableImportedFonts: () -> Pair<Set<String>, String?> = { emptySet<String>() to null },
+    private val folderPlaybackPrefsRepository: FolderPlaybackPrefsRepository? = null,
 ) {
     suspend fun exportArchive(
         passphrase: String,
@@ -457,7 +466,7 @@ class UvuBackupManager(
                     schemaVersion = data.schemaVersion,
                     settings = data.settings,
                     secrets = if (includeSecrets) data.secrets else emptyMap(),
-                    opaquePayloadJson = data.opaquePayloadJson,
+                    opaquePayloadJson = if (a.recordPlaybackHistory) data.opaquePayloadJson else null,
                 )
             }
             val payload = UvuBackupPayloadV1(
@@ -467,6 +476,7 @@ class UvuBackupManager(
                 settings = BackupSettingsV1(
                     enginePreference = p.enginePreference.name,
                     audioPassthroughMode = p.audioPassthroughMode.name,
+                    stereoDownmixMode = p.stereoDownmixMode.name,
                     audioVolumeBoostPercent = p.audioVolumeBoostPercent,
                     nightAudioDrc = p.nightAudioDrc,
                     tvRefreshRateMode = p.tvRefreshRateMode.name,
@@ -493,6 +503,8 @@ class UvuBackupManager(
                     defaultAudioTrackPattern = p.defaultAudioTrackPattern,
                     appLanguage = a.appLanguage.tag,
                     playbackEndBehavior = p.playbackEndBehavior.name,
+                    autoSkipIntro = p.autoSkipIntro,
+                    autoSkipOutro = p.autoSkipOutro,
                     autoLandscapeForWideVideo = p.autoLandscapeForWideVideo,
                     dynamicColor = a.dynamicColor,
                     themeMode = a.themeMode.name,
@@ -511,6 +523,7 @@ class UvuBackupManager(
                 smbConnections = smbs,
                 pinnedFolders = pins,
                 playbackHistory = records,
+                folderPlaybackPrefs = exportFolderPlaybackPrefsForBackup(folderPlaybackPrefsRepository, a.recordPlaybackHistory),
                 extensions = extData,
             )
             UvuBackupCodec.encrypt(payload, chars)
@@ -559,6 +572,7 @@ class UvuBackupManager(
                 playback = curP.copy(
                     enginePreference = runCatching { EnginePreference.valueOf(bs.enginePreference) }.getOrDefault(curP.enginePreference),
                     audioPassthroughMode = runCatching { AudioPassthroughMode.valueOf(bs.audioPassthroughMode) }.getOrDefault(curP.audioPassthroughMode),
+                    stereoDownmixMode = parseStereoDownmixMode(bs.stereoDownmixMode, curP.stereoDownmixMode),
                     audioVolumeBoostPercent = bs.audioVolumeBoostPercent.coerceIn(
                         SettingBounds.VOLUME_BOOST_MIN_PERCENT,
                         SettingBounds.VOLUME_BOOST_MAX_PERCENT,
@@ -569,6 +583,8 @@ class UvuBackupManager(
                     audioOutput = SettingBounds.sanitizeWhitelisted(bs.audioOutput, SettingBounds.ALLOWED_AUDIO_OUTPUT, curP.audioOutput),
                     cacheSize = bs.cacheSize.coerceIn(SettingBounds.CACHE_SIZE_MIN_MIB, SettingBounds.CACHE_SIZE_MAX_MIB),
                     playbackEndBehavior = runCatching { PlaybackEndBehavior.valueOf(bs.playbackEndBehavior) }.getOrDefault(curP.playbackEndBehavior),
+                    autoSkipIntro = bs.autoSkipIntro,
+                    autoSkipOutro = bs.autoSkipOutro,
                     autoLandscapeForWideVideo = bs.autoLandscapeForWideVideo,
                     longPressSpeed = SettingBounds.sanitizeFiniteFloat(
                         bs.longPressSpeed,
@@ -779,13 +795,19 @@ class UvuBackupManager(
             progressWriter?.runBarrier { doBatch() } ?: doBatch()
         }
 
+        val restoredFolderPrefs = importFolderPlaybackPrefsFromBackup(
+            repository = folderPlaybackPrefsRepository,
+            entries = payload.folderPlaybackPrefs,
+            recordPlaybackHistory = bs.recordPlaybackHistory,
+        )
+
         // Restore installed extensions and report actual restored installed extension count
         val extMap = payload.extensions.mapValues { (_, data) ->
             ExtensionBackupData(
                 schemaVersion = data.schemaVersion,
                 settings = data.settings,
                 secrets = if (effectiveRestoreSecrets) data.secrets else emptyMap(),
-                opaquePayloadJson = data.opaquePayloadJson,
+                opaquePayloadJson = if (bs.recordPlaybackHistory) data.opaquePayloadJson else null,
             )
         }
         val restoredExtensions = importExtensions(extMap, effectiveRestoreSecrets)
@@ -801,6 +823,7 @@ class UvuBackupManager(
             secretsRestored = effectiveRestoreSecrets,
             languageChanged = prevLang != restoredLang,
             missingCredentialsCount = missingCreds,
+            folderPlaybackPrefsCount = restoredFolderPrefs,
         )
     }
 
@@ -820,6 +843,7 @@ class UvuBackupManager(
                     val imported = SystemFonts.listImportedFonts(app).map { it.family }.toSet()
                     imported to SystemFonts.fontDirPath(app).takeIf { imported.isNotEmpty() }
                 },
+                folderPlaybackPrefsRepository = FolderPlaybackPrefsRepositoryImpl.get(app),
             )
         }
     }

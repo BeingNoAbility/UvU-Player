@@ -13,6 +13,7 @@ add_library(
     uvu_libass_core.c
     uvu_libass_render.c
     uvu_libass_jni.c
+    uvu_dovi_core.c
     uvu_dovi.c
 )
 

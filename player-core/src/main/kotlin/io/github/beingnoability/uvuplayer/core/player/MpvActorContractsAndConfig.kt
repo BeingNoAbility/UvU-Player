@@ -4,6 +4,7 @@ import android.content.Context
 import dev.jdtech.mpv.MPVLib
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -130,7 +131,9 @@ internal object MpvConfigSpec {
         add("dscale" to "bilinear")
         add("dither-depth" to "no")
         add("deband" to "no")
-        add("audio-channels" to "7.1,5.1,stereo")
+        add("audio-channels" to resolveAudioChannelsOption(config.stereoDownmixMode))
+        add("audio-normalize-downmix" to if (config.stereoDownmixMode == StereoDownmixMode.OFF) "no" else "yes")
+        add("audio-swresample-o" to resolveAudioSwresampleOption(config.stereoDownmixMode))
         add("audio-pitch-correction" to "yes")
         add("volume-max" to "200")
         add("audio-spdif" to resolveAudioSpdifOption(config.audioPassthroughMode))
@@ -167,6 +170,24 @@ internal object MpvConfigSpec {
         appendSubtitleStyleStringProperties(this, config, previousConfig = null)
     }
 
+    internal fun resolveAudioChannelsOption(mode: StereoDownmixMode): String = when (mode) {
+        StereoDownmixMode.OFF -> "7.1,5.1,stereo"
+        StereoDownmixMode.STANDARD,
+        StereoDownmixMode.DIALOGUE_BOOST,
+        -> "stereo"
+    }
+
+    /**
+     * 通过 libmpv 内置 libswresample (`audio-swresample-o`) 原生完成 5.1/6.1/7.1 → 2.0 下混系数配置，
+     * 不依赖 Android libmpv (`--disable-filters`) 未编译的 libavfilter `pan` 滤镜；
+     * 2.0 输入不触发 rematrix 保持 0 dB 透明，HDMI `spdif` 直通自动旁路。
+     */
+    internal fun resolveAudioSwresampleOption(mode: StereoDownmixMode): String = when (mode) {
+        StereoDownmixMode.OFF -> ""
+        StereoDownmixMode.STANDARD -> "lfe_mix_level=0"
+        StereoDownmixMode.DIALOGUE_BOOST -> "center_mix_level=1.345,surround_mix_level=0.603,lfe_mix_level=0"
+    }
+
     internal fun resolveAudioSpdifOption(mode: AudioPassthroughMode): String = when (mode) {
         AudioPassthroughMode.OFF -> ""
         AudioPassthroughMode.AUTO,
@@ -197,6 +218,11 @@ internal object MpvConfigSpec {
         }
         if (previousConfig == null || previousConfig.audioPassthroughMode != config.audioPassthroughMode) {
             add("audio-spdif" to resolveAudioSpdifOption(config.audioPassthroughMode))
+        }
+        if (previousConfig == null || previousConfig.stereoDownmixMode != config.stereoDownmixMode) {
+            add("audio-channels" to resolveAudioChannelsOption(config.stereoDownmixMode))
+            add("audio-normalize-downmix" to if (config.stereoDownmixMode == StereoDownmixMode.OFF) "no" else "yes")
+            add("audio-swresample-o" to resolveAudioSwresampleOption(config.stereoDownmixMode))
         }
         if (previousConfig == null || previousConfig.cacheSize != config.cacheSize) {
             val effectiveCacheMb = if (isConstrainedMemory) config.cacheSize.coerceAtMost(24) else config.cacheSize

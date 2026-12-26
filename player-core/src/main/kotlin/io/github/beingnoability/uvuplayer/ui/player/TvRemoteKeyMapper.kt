@@ -111,6 +111,7 @@ internal fun resolveTvRemoteKeyDown(
     hasModalOrDrawer: Boolean,
     infoPanelOnlyOpen: Boolean = false,
     hasPendingBlindSeek: Boolean = false,
+    hasSkipSegmentPill: Boolean = false,
 ): TvRemoteKeyAction = when (keyCode) {
     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> TvRemoteKeyAction(TvRemoteKeyCommand.PLAY_PAUSE)
 
@@ -137,7 +138,7 @@ internal fun resolveTvRemoteKeyDown(
     }
 
     KeyEvent.KEYCODE_BACK,
-    KeyEvent.KEYCODE_ESCAPE -> if (hasPendingBlindSeek || hasModalOrDrawer || hudVisible) {
+    KeyEvent.KEYCODE_ESCAPE -> if (hasPendingBlindSeek || hasModalOrDrawer || hudVisible || hasSkipSegmentPill) {
         TvRemoteKeyAction(TvRemoteKeyCommand.CLOSE_TOP_OVERLAY)
     } else {
         TvRemoteKeyAction(TvRemoteKeyCommand.NONE)

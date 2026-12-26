@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -291,7 +292,172 @@ object SuppressionAndSecurityRules {
             }
         }
 
+        // 6. Strictly read-only media sources & isolated WebDAV backup sync boundary
+        checkReadOnlyMediaSourceIsolation(snapshot, violations)
+
         return violations
+    }
+
+    private val FORBIDDEN_MEDIA_HTTP_WRITE_VERBS = setOf(
+        "PUT",
+        "DELETE",
+        "MKCOL",
+        "MOVE",
+        "COPY",
+        "PROPPATCH",
+    )
+    private val FORBIDDEN_MEDIA_KTOR_WRITE_METHODS = setOf("Put", "Delete", "Patch")
+    private val FORBIDDEN_SMB_WRITE_FLAGS = setOf(
+        "GENERIC_WRITE",
+        "GENERIC_ALL",
+        "FILE_WRITE_DATA",
+        "FILE_APPEND_DATA",
+        "FILE_DELETE_CHILD",
+        "FILE_DELETE",
+        "WRITE_DAC",
+        "WRITE_OWNER",
+        "FILE_CREATE",
+        "FILE_SUPERSEDE",
+        "FILE_OVERWRITE",
+        "FILE_OVERWRITE_IF",
+        "FILE_OPEN_IF",
+    )
+    private val FORBIDDEN_BACKUP_SYNC_MEDIA_REFS = setOf(
+        "WebDavConnection",
+        "WebDavConnectionRepository",
+        "WebDavConnectionRepositoryProvider",
+        "WebDavSource",
+        "WebDavClient",
+        "WebDavMediaSourceProvider",
+    )
+
+    private fun checkReadOnlyMediaSourceIsolation(
+        snapshot: RepoSnapshot,
+        violations: MutableList<Violation>,
+    ) {
+        for (file in snapshot.nonTestProductionKotlinFiles) {
+            val path = file.relativePath
+            val isBackupSyncPkg = path.contains("/backup/webdav/") || file.fileName.startsWith("WebDavBackupSync")
+            val isMediaSourcePkg = !isBackupSyncPkg && !path.contains("/backup/") &&
+                (path.contains("/webdav/") || path.contains("/smb/") || path.contains("/local/"))
+
+            if (isMediaSourcePkg && path.startsWith("player-core/")) {
+                for (str in file.ktFile.collectDescendantsOfType<KtStringTemplateExpression>()) {
+                    val lit = str.staticStringLiteralOrNull()?.trim()?.uppercase() ?: continue
+                    if (lit in FORBIDDEN_MEDIA_HTTP_WRITE_VERBS) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(str.textRange.startOffset),
+                                message = "Media sources are strictly read-only; HTTP write verb \"$lit\" is forbidden in '$path'.",
+                            ),
+                        )
+                    }
+                }
+                for (qual in file.ktFile.collectDescendantsOfType<KtQualifiedExpression>()) {
+                    val recvText = qual.receiverExpression.text.trim()
+                    val selRef = (qual.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+                    if (recvText.endsWith("HttpMethod") && selRef in FORBIDDEN_MEDIA_KTOR_WRITE_METHODS) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(qual.textRange.startOffset),
+                                message = "Media sources are strictly read-only; HttpMethod.$selRef is forbidden in '$path'.",
+                            ),
+                        )
+                    }
+                    if ((recvText.endsWith("AccessMask") || recvText.endsWith("SMB2AccessMask")) && selRef == "DELETE") {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(qual.textRange.startOffset),
+                                message = "Media sources are strictly read-only; $recvText.DELETE is forbidden in '$path'.",
+                            ),
+                        )
+                    }
+                    val selCall = qual.selectorExpression as? KtCallExpression
+                    val callName = selCall?.calleeSimpleName()
+                    if (callName == "deleteRecursively" || (callName == "delete" && recvText.contains("DocumentFile"))) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(qual.textRange.startOffset),
+                                message = "Media sources are strictly read-only; '$callName()' is forbidden in '$path'.",
+                            ),
+                        )
+                    }
+                }
+                for (ref in file.ktFile.collectDescendantsOfType<KtNameReferenceExpression>()) {
+                    val name = ref.getReferencedName()
+                    if (name.startsWith("WebDavBackupSync")) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(ref.textRange.startOffset),
+                                message = "Media source package '$path' must not reference '$name'.",
+                            ),
+                        )
+                    } else if (path.contains("/smb/") && name in FORBIDDEN_SMB_WRITE_FLAGS) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(ref.textRange.startOffset),
+                                message = "SMB media source is strictly read-only; write flag '$name' is forbidden in '$path'.",
+                            ),
+                        )
+                    }
+                }
+                for (imp in file.ktFile.importDirectives) {
+                    val impPath = imp.importPath?.pathStr ?: continue
+                    if (impPath.contains(".backup.webdav.") || impPath.endsWith(".WebDavBackupSyncClient") || impPath.endsWith(".WebDavBackupSyncCoordinator")) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(imp.textRange.startOffset),
+                                message = "Media source package '$path' must not import backup sync symbol '$impPath'.",
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (isBackupSyncPkg && path.startsWith("player-core/")) {
+                for (imp in file.ktFile.importDirectives) {
+                    val impPath = imp.importPath?.pathStr ?: continue
+                    val simpleName = impPath.substringAfterLast('.')
+                    if (simpleName in FORBIDDEN_BACKUP_SYNC_MEDIA_REFS || impPath.contains(".webdav.WebDavConnection")) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(imp.textRange.startOffset),
+                                message = "App backup sync '$path' must stay physically isolated from media-source type '$impPath'.",
+                            ),
+                        )
+                    }
+                }
+                for (ref in file.ktFile.collectDescendantsOfType<KtNameReferenceExpression>()) {
+                    val name = ref.getReferencedName()
+                    if (name in FORBIDDEN_BACKUP_SYNC_MEDIA_REFS) {
+                        violations.add(
+                            Violation(
+                                rule = RuleId.UG_15,
+                                path = path,
+                                line = file.lineIndex.lineOfOffset(ref.textRange.startOffset),
+                                message = "App backup sync '$path' must not reference media-source symbol '$name'.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun checkLockedLintXml(

@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [--gate fast|full|mutation|all]"
             echo "  fast:     tools/arch-guard (UG-01..UG-20 + self-tests) + C11 ASan/UBSan + schema-only contracts (<15s)"
             echo "  full:     9-module zero-warning unit tests + 6-module zero-warning Lint + SQLDelight + androidTest + contracts + libmpv AAR"
-            echo "  mutation: 64-mutant sandboxed 100%-Kill mutation test suite"
+            echo "  mutation: 74-mutant sandboxed 100%-Kill mutation test suite"
             echo "  all:      fast -> full -> mutation (default)"
             exit 0
             ;;
@@ -98,7 +98,7 @@ run_full_gate() {
 }
 
 run_mutation_gate() {
-    echo "=== [Gate 3: MUTATION] 64-Mutant Sandboxed 100%-Kill Suite ==="
+    echo "=== [Gate 3: MUTATION] 74-Mutant Sandboxed 100%-Kill Suite ==="
     python3 scripts/mutation_test.py
     echo "=== [Gate 3: MUTATION] PASSED ==="
 }

@@ -30,9 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
+import io.github.beingnoability.uvuplayer.ext.comment.CommentSource
 import io.github.beingnoability.uvuplayer.ext.comment.android.CommentExtensionSettingsStore
 import io.github.beingnoability.uvuplayer.ext.comment.android.CommentSourceRegistry
 import io.github.beingnoability.uvuplayer.ext.comment.android.R
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUAdvancedFoldout
@@ -41,6 +43,7 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUDeclarativeFormDialog
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormChoiceOption
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormField
 import io.github.beingnoability.uvuplayer.ui.components.UvUFormFieldVisibility
+import io.github.beingnoability.uvuplayer.ui.components.UvUFormTestResult
 import io.github.beingnoability.uvuplayer.ui.components.UvUSwitchRow
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.launch
@@ -171,27 +174,18 @@ internal fun CommentSettingsSection(
     }
 
     editingSource?.let { src ->
-        val uiFields = remember(src.sourceId, isChinese) {
-            src.settingsSchema.fields.map { it.toUvUFormField(isChinese) }
-        }
-        UvUDeclarativeFormDialog(
-            formId = "cm:${src.sourceId}",
-            title = src.displayName.resolve(isChinese),
-            fields = uiFields,
+        CommentSourceConfigDialog(
+            source = src,
+            sourceRegistry = sourceRegistry,
             isTv = isTv,
-            loadInitial = { sourceRegistry.loadSourceSettings(src.sourceId) },
-            validate = { vMap, sMap ->
-                src.validateSettings(vMap, sMap).associate { it.fieldKey to it.message.resolve(isChinese) }
-            },
-            save = { vMap, sMap ->
-                sourceRegistry.saveSourceSettings(src.sourceId, vMap, sMap)
-            },
+            isChinese = isChinese,
             onSaved = {
+                val name = src.displayName.resolve(isChinese)
                 showMessage(
                     context.localizedStringOrFallback(
                         R.string.cm_settings_source_saved,
-                        "Saved ${src.displayName.resolve(isChinese)} settings",
-                        src.displayName.resolve(isChinese),
+                        "Saved $name settings",
+                        name,
                     ),
                 )
                 editingSourceId = null
@@ -199,6 +193,61 @@ internal fun CommentSettingsSection(
             onDismiss = { editingSourceId = null },
         )
     }
+}
+
+@Composable
+private fun CommentSourceConfigDialog(
+    source: CommentSource,
+    sourceRegistry: CommentSourceRegistry,
+    isTv: Boolean,
+    isChinese: Boolean,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val uiFields = remember(source.sourceId, isChinese) {
+        source.settingsSchema.fields.map { it.toUvUFormField(isChinese) }
+    }
+    val onTestConnection: (suspend (Map<String, String>, Map<String, String>) -> UvUFormTestResult)? =
+        remember(source.sourceId, source.supportsConnectionTest, isChinese) {
+            if (!source.supportsConnectionTest) {
+                null
+            } else {
+                { vMap, sMap ->
+                    when (val result = source.testConnection(vMap, sMap)) {
+                        is SourceConnectionTestResult.Success -> {
+                            val baseMsg = result.message.resolve(isChinese)
+                            val msg = result.latencyMs?.let { "$baseMsg (${it}ms)" } ?: baseMsg
+                            UvUFormTestResult.Success(msg)
+                        }
+                        is SourceConnectionTestResult.Failure ->
+                            UvUFormTestResult.Failure(result.message.resolve(isChinese))
+                        null -> UvUFormTestResult.Failure(
+                            context.localizedStringOrFallback(
+                                R.string.cm_test_connection_unsupported,
+                                "Connection test is not supported",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    UvUDeclarativeFormDialog(
+        formId = "cm:${source.sourceId}",
+        title = source.displayName.resolve(isChinese),
+        fields = uiFields,
+        isTv = isTv,
+        loadInitial = { sourceRegistry.loadSourceSettings(source.sourceId) },
+        validate = { vMap, sMap ->
+            source.validateSettings(vMap, sMap).associate { it.fieldKey to it.message.resolve(isChinese) }
+        },
+        save = { vMap, sMap ->
+            sourceRegistry.saveSourceSettings(source.sourceId, vMap, sMap)
+        },
+        onSaved = onSaved,
+        onDismiss = onDismiss,
+        onTestConnection = onTestConnection,
+    )
 }
 
 private fun SourceSettingField.toUvUFormField(isChinese: Boolean): UvUFormField {

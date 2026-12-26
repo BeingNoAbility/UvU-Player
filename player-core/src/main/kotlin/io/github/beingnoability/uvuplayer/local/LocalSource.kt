@@ -199,17 +199,6 @@ class LocalSource(
             succeeded
         }
 
-    override suspend fun deleteFile(path: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            if (isDirectFilesystem) {
-                val file = File(path.toUri().path ?: path)
-                file.deleteRecursively()
-            } else {
-                DocumentFile.fromTreeUri(context, path.toUri())?.delete() == true
-            }
-        }.getOrDefault(false)
-    }
-
     override suspend fun loadFolderCover(
         folderPath: String,
         candidateNames: List<String>,

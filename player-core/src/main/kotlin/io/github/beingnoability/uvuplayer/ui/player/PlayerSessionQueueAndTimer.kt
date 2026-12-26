@@ -28,11 +28,31 @@ internal interface QueueAndTimerHost {
     val activeLoadRequestId: Long
     fun updateUiState(transform: (PlayerSessionUiState) -> PlayerSessionUiState)
     fun showToast(message: String)
+    fun requestPlay()
     fun requestPause()
+    fun performSeekTo(targetMs: Long, exact: Boolean = true)
     fun syncMediaSessionState(force: Boolean)
     fun onQueueSelectionCommitted(index: Int, updatedQueue: PlaybackQueue)
     fun launchQueueIndex(request: PlayerLaunchRequest)
     fun onTerminalPlaybackCompleted()
+}
+
+internal enum class PostPauseEofAction {
+    SLEEP_TIMER_END_OF_EPISODE,
+    REPEAT_ONE,
+    AUTO_NEXT,
+    TERMINAL_PAUSE,
+}
+
+internal fun resolvePostPauseEofAction(
+    sleepTimerMode: SleepTimerMode,
+    endBehavior: PlaybackEndBehavior,
+    hasNextEpisode: Boolean,
+): PostPauseEofAction = when {
+    sleepTimerMode == SleepTimerMode.END_OF_EPISODE -> PostPauseEofAction.SLEEP_TIMER_END_OF_EPISODE
+    endBehavior == PlaybackEndBehavior.REPEAT_ONE -> PostPauseEofAction.REPEAT_ONE
+    endBehavior == PlaybackEndBehavior.AUTO_NEXT && hasNextEpisode -> PostPauseEofAction.AUTO_NEXT
+    else -> PostPauseEofAction.TERMINAL_PAUSE
 }
 
 /**
@@ -187,23 +207,37 @@ internal class PlayerSessionQueueAndTimer(
     }
 
     fun handlePostPauseEofTransition(currentLoadId: Long) {
-        if (host.currentUiState.sleepTimerMode == SleepTimerMode.END_OF_EPISODE) {
-            cancelSleepTimer()
-            host.updateUiState { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = null) }
-            host.showToast(
-                appContext.localizedStringOrFallback(
-                    R.string.player_toast_sleep_ep_done,
-                    "Episode finished; sleep timer paused playback",
-                ),
-            )
-            return
-        }
         val queue = host.currentUiState.queue
         val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
-        if (host.latestSettings.playback.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT && nextIndex != null) {
-            startAutoNextCountdown(currentLoadId, nextIndex, queue.items[nextIndex].title)
-        } else {
-            host.onTerminalPlaybackCompleted()
+        when (
+            resolvePostPauseEofAction(
+                sleepTimerMode = host.currentUiState.sleepTimerMode,
+                endBehavior = host.latestSettings.playback.playbackEndBehavior,
+                hasNextEpisode = nextIndex != null,
+            )
+        ) {
+            PostPauseEofAction.SLEEP_TIMER_END_OF_EPISODE -> {
+                cancelSleepTimer()
+                host.updateUiState { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = null) }
+                host.showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_sleep_ep_done,
+                        "Episode finished; sleep timer paused playback",
+                    ),
+                )
+            }
+            PostPauseEofAction.REPEAT_ONE -> {
+                host.performSeekTo(0L, exact = true)
+                host.requestPlay()
+            }
+            PostPauseEofAction.AUTO_NEXT -> {
+                if (queue != null && nextIndex != null) {
+                    startAutoNextCountdown(currentLoadId, nextIndex, queue.items[nextIndex].title)
+                } else {
+                    host.onTerminalPlaybackCompleted()
+                }
+            }
+            PostPauseEofAction.TERMINAL_PAUSE -> host.onTerminalPlaybackCompleted()
         }
     }
 

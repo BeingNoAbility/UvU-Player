@@ -32,6 +32,7 @@ internal data class PlayerExtensionUiState(
     val activePortraitCompanionCollapsed: Boolean,
     val anyExtensionModal: Boolean,
     val declarativeExtensionActions: List<ControlBarActionSlotItem>,
+    val timelineDensityCurve: TimelineDensityCurve = TimelineDensityCurve.EMPTY,
 )
 
 @Composable
@@ -52,11 +53,15 @@ internal fun rememberPlayerExtensionUiState(
     var extensionActionsMap by remember(controllers) {
         mutableStateOf(controllers.mapValues { it.value.controlActions.value })
     }
+    var densityBucketsMap by remember(controllers) {
+        mutableStateOf(controllers.mapValues { it.value.timelineDensityBuckets.value })
+    }
     LaunchedEffect(controllers) {
         portraitCompanionMap = controllers.mapValues { it.value.hasPortraitCompanion.value }
         portraitCompanionCollapsedMap = controllers.mapValues { it.value.isPortraitCompanionCollapsed.value }
         extensionModalMap = controllers.mapValues { it.value.hasActiveModal.value }
         extensionActionsMap = controllers.mapValues { it.value.controlActions.value }
+        densityBucketsMap = controllers.mapValues { it.value.timelineDensityBuckets.value }
         controllers.forEach { (extId, ctrl) ->
             launch {
                 ctrl.hasPortraitCompanion.collect { enabled ->
@@ -78,6 +83,11 @@ internal fun rememberPlayerExtensionUiState(
                     extensionActionsMap = extensionActionsMap + (extId to actions)
                 }
             }
+            launch {
+                ctrl.timelineDensityBuckets.collect { buckets ->
+                    densityBucketsMap = densityBucketsMap + (extId to buckets)
+                }
+            }
         }
     }
 
@@ -97,6 +107,12 @@ internal fun rememberPlayerExtensionUiState(
             }
         }
     }
+    val timelineDensityCurve = remember(extensions, densityBucketsMap) {
+        val firstNonEmpty = extensions.firstNotNullOfOrNull { ext ->
+            densityBucketsMap[ext.id]?.takeIf { it.isNotEmpty() }
+        } ?: densityBucketsMap.values.firstOrNull { it.isNotEmpty() }
+        if (firstNonEmpty != null) TimelineDensityCurve(firstNonEmpty) else TimelineDensityCurve.EMPTY
+    }
     return PlayerExtensionUiState(
         portraitCompanionExtIds = portraitCompanionExtIds,
         activePortraitCompanionExtId = activePortraitCompanionExtId,
@@ -104,6 +120,7 @@ internal fun rememberPlayerExtensionUiState(
         activePortraitCompanionCollapsed = activePortraitCompanionCollapsed,
         anyExtensionModal = extensionModalMap.values.any { it },
         declarativeExtensionActions = declarativeExtensionActions,
+        timelineDensityCurve = timelineDensityCurve,
     )
 }
 

@@ -243,6 +243,9 @@ class SettingsRepositoryImpl(
                 audioPassthroughMode = readString("audioPassthroughMode", AudioPassthroughMode.AUTO.name)
                     ?.let { runCatching { AudioPassthroughMode.valueOf(it) }.getOrNull() }
                     ?: AudioPassthroughMode.AUTO,
+                stereoDownmixMode = readString("stereoDownmixMode", StereoDownmixMode.OFF.name)
+                    ?.let { runCatching { StereoDownmixMode.valueOf(it) }.getOrNull() }
+                    ?: StereoDownmixMode.OFF,
                 audioVolumeBoostPercent = readInt("audioVolumeBoostPercent", 100),
                 nightAudioDrc = readBoolean("nightAudioDrc", false),
                 tvRefreshRateMode = readString("tvRefreshRateMode", TvRefreshRateMode.SEAMLESS_ONLY.name)
@@ -254,6 +257,8 @@ class SettingsRepositoryImpl(
                 playbackEndBehavior = readString("playbackEndBehavior", PlaybackEndBehavior.AUTO_NEXT.name)
                     ?.let { runCatching { PlaybackEndBehavior.valueOf(it) }.getOrNull() }
                     ?: PlaybackEndBehavior.AUTO_NEXT,
+                autoSkipIntro = readBoolean("autoSkipIntro", false),
+                autoSkipOutro = readBoolean("autoSkipOutro", false),
                 autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
                 longPressSpeed = readString("longPressSpeed", "2")?.toFloatOrNull() ?: 2f,
                 defaultAudioTrackPattern = readString("defaultAudioTrackPattern", DEFAULT_AUDIO_TRACK_PATTERN)
@@ -307,6 +312,7 @@ class SettingsRepositoryImpl(
         val p = s.playback
         putString("enginePreference", p.enginePreference.name)
         putString("audioPassthroughMode", p.audioPassthroughMode.name)
+        putString("stereoDownmixMode", p.stereoDownmixMode.name)
         putInt("audioVolumeBoostPercent", p.audioVolumeBoostPercent)
         putBoolean("nightAudioDrc", p.nightAudioDrc)
         putString("tvRefreshRateMode", p.tvRefreshRateMode.name)
@@ -314,6 +320,8 @@ class SettingsRepositoryImpl(
         putString("audioOutput", p.audioOutput)
         putInt("cacheSize", p.cacheSize)
         putString("playbackEndBehavior", p.playbackEndBehavior.name)
+        putBoolean("autoSkipIntro", p.autoSkipIntro)
+        putBoolean("autoSkipOutro", p.autoSkipOutro)
         putBoolean("autoLandscapeForWideVideo", p.autoLandscapeForWideVideo)
         putString("longPressSpeed", p.longPressSpeed.toString())
         putString("defaultAudioTrackPattern", p.defaultAudioTrackPattern)

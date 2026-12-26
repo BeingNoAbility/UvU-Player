@@ -9,6 +9,7 @@ import io.github.beingnoability.uvuplayer.ext.runtime.MediaWindowStreamer
 import io.github.beingnoability.uvuplayer.ext.runtime.SidecarFile
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
+import io.github.beingnoability.uvuplayer.ext.settings.SourceConnectionTestResult
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
 import kotlinx.serialization.Serializable
@@ -227,11 +228,17 @@ public interface DanmakuSource {
     public val capabilities: DanmakuSourceCapabilities
     public val settingsSchema: SourceSettingsSchema get() = SourceSettingsSchema()
     public val isConfigured: Boolean get() = true
+    public val supportsConnectionTest: Boolean get() = false
 
     public suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {}
 
     public fun validateSettings(values: Map<String, String>, secrets: Map<String, String>): List<SourceSettingsValidationError> =
         emptyList()
+
+    public suspend fun testConnection(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+    ): SourceConnectionTestResult? = null
 
     public suspend fun autoMatch(context: DanmakuMatchContext): DanmakuMatchOutcome
 

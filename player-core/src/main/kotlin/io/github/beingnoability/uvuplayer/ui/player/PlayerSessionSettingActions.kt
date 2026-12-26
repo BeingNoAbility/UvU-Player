@@ -32,6 +32,8 @@ internal interface SessionSettingHost {
     fun updateUiState(transform: (PlayerSessionUiState) -> PlayerSessionUiState)
     fun setTargetVolumeAndApply(percent: Int)
     fun showToast(message: String)
+    fun onFolderAspectModeChanged(mode: VideoAspectMode) = Unit
+    fun onFolderSubDelayChanged(delayMs: Int) = Unit
 }
 
 /**
@@ -73,6 +75,9 @@ internal class PlayerSessionSettingActions(
         }
         if (previous.playback.nightAudioDrc != effective.playback.nightAudioDrc) {
             engine.setNightAudioDrc(effective.playback.nightAudioDrc)
+        }
+        if (previous.playback.stereoDownmixMode != effective.playback.stereoDownmixMode) {
+            engine.setStereoDownmixMode(effective.playback.stereoDownmixMode)
         }
         if (!engine.needsInit() &&
             (previous.logging.enableLogs != effective.logging.enableLogs ||
@@ -169,6 +174,7 @@ internal class PlayerSessionSettingActions(
         zoomThrottle.reset()
         host.updateUiState { it.copy(videoAspectMode = mode, activeVideoZoom = 1f) }
         engine.setVideoAspectMode(mode)
+        host.onFolderAspectModeChanged(mode)
         val modeLabel = appContext.localizedStringOrFallback(mode.labelRes, mode.fallbackLabel())
         host.showToast(
             appContext.localizedStringOrFallback(R.string.player_toast_aspect_mode, "Aspect ratio: $modeLabel", modeLabel),
@@ -177,13 +183,16 @@ internal class PlayerSessionSettingActions(
 
     fun adjustSubDelay(deltaSec: Double) {
         val next = stepSubDelaySec(host.currentUiState.subDelaySec, deltaSec)
+        val delayMs = (next * 1000.0).toLong()
         host.updateUiState { it.copy(subDelaySec = next) }
-        engine.setSubtitleDelayMs((next * 1000.0).toLong())
+        engine.setSubtitleDelayMs(delayMs)
+        host.onFolderSubDelayChanged(delayMs.toInt())
     }
 
     fun resetSubDelay() {
         host.updateUiState { it.copy(subDelaySec = 0.0) }
         engine.setSubtitleDelayMs(0L)
+        host.onFolderSubDelayChanged(0)
     }
 
     fun adjustAudioDelayMs(deltaMs: Long) {
@@ -215,6 +224,16 @@ internal class PlayerSessionSettingActions(
         ) {
             engine.setNightAudioDrc(enabled)
             persistSettings { it.copy(playback = it.playback.copy(nightAudioDrc = enabled)) }
+        }
+    }
+
+    fun updateStereoDownmixMode(mode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode) {
+        host.applyRuntimeSetting(
+            { it.copy(playback = it.playback.copy(stereoDownmixMode = mode)) },
+            { it.copy(stereoDownmixMode = mode) },
+        ) {
+            engine.setStereoDownmixMode(mode)
+            persistSettings { it.copy(playback = it.playback.copy(stereoDownmixMode = mode)) }
         }
     }
 

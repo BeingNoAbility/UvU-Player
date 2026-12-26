@@ -9,6 +9,9 @@ import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceEntryItem
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceProvider
+import io.github.beingnoability.uvuplayer.playback.FolderKeyResolver
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepository
+import io.github.beingnoability.uvuplayer.playback.FolderPlaybackPrefsRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.PinnedFolder
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepository
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
@@ -44,6 +47,7 @@ class MediaSourceViewModel(
     private val loadProvidersItems: suspend (List<MediaSourceProvider>) -> List<MediaSourceEntryItem>,
     private val removeProviderItem: suspend (MediaSourceProvider, String) -> Unit,
     private val pinnedFolderRepo: PinnedFolderRepository? = null,
+    private val folderPrefsRepo: FolderPlaybackPrefsRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scopeOverride: CoroutineScope? = null,
 ) : ViewModel() {
@@ -170,9 +174,28 @@ class MediaSourceViewModel(
                     runSuspendCatching {
                         withContext(ioDispatcher) {
                             removeProviderItem(provider, itemId)
-                            // 删除父媒体源时级联清除归属该源的全部收藏目录
+                            // 删除父媒体源时级联清除归属该源的全部收藏目录与目录播放偏好
                             pinnedFolderRepo?.let { repo ->
                                 runSuspendCatching { repo.deleteBySource(provider.providerId, itemId) }
+                            }
+                            folderPrefsRepo?.let { repo ->
+                                val prefix = when (provider.providerId) {
+                                    "WEBDAV" -> FolderKeyResolver.webDavPrefix(itemId)
+                                    "SMB" -> FolderKeyResolver.smbPrefix(itemId)
+                                    "LOCAL" -> FolderKeyResolver.localPrefixForSourceId(itemId)
+                                    else -> null
+                                }
+                                if (prefix != null) {
+                                    runSuspendCatching {
+                                        if (prefix.startsWith("local:path:")) {
+                                            // 直连本地路径无尾斜杠，精确删本目录 + 尾斜杠前缀删子目录，避免误清 /Movies2 等同名兄弟目录
+                                            repo.delete(prefix)
+                                            repo.deleteByPrefix("$prefix/")
+                                        } else {
+                                            repo.deleteByPrefix(prefix)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }.onSuccess {
@@ -239,6 +262,7 @@ class MediaSourceViewModelFactory(
                 provider.removeItem(context, itemId)
             },
             pinnedFolderRepo = PinnedFolderRepositoryImpl.get(context),
+            folderPrefsRepo = FolderPlaybackPrefsRepositoryImpl.get(context),
         ) as T
     }
 }

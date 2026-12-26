@@ -1,0 +1,63 @@
+-- 目录级核心播放偏好表 (uvu_v1.db schema v2)
+-- 严守 UG-05：仅存核心播放字段（片头片尾跳过、音字幕偏好特征、字幕延迟、画面比例），绝不混入弹幕/评论列。
+CREATE TABLE FolderPlaybackPrefsEntity (
+    folder_key TEXT NOT NULL PRIMARY KEY,
+    intro_skip_sec INTEGER,
+    outro_skip_sec INTEGER,
+    audio_track_signature TEXT,
+    subtitle_track_signature TEXT,
+    sub_delay_ms INTEGER,
+    aspect_mode TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_folder_prefs_updated ON FolderPlaybackPrefsEntity(updated_at DESC);
+
+getByFolderKey:
+SELECT * FROM FolderPlaybackPrefsEntity WHERE folder_key = :folder_key LIMIT 1;
+
+listAll:
+SELECT * FROM FolderPlaybackPrefsEntity ORDER BY updated_at DESC;
+
+-- API 26 SQLite 3.18 不支持 ON CONFLICT DO UPDATE (3.24+)，采用两段式事务 upsert
+upsertUpdate:
+UPDATE FolderPlaybackPrefsEntity
+SET intro_skip_sec = :intro_skip_sec,
+    outro_skip_sec = :outro_skip_sec,
+    audio_track_signature = :audio_track_signature,
+    subtitle_track_signature = :subtitle_track_signature,
+    sub_delay_ms = :sub_delay_ms,
+    aspect_mode = :aspect_mode,
+    updated_at = :updated_at
+WHERE folder_key = :folder_key;
+
+upsertUpdateIfNewer:
+UPDATE FolderPlaybackPrefsEntity
+SET intro_skip_sec = :intro_skip_sec,
+    outro_skip_sec = :outro_skip_sec,
+    audio_track_signature = :audio_track_signature,
+    subtitle_track_signature = :subtitle_track_signature,
+    sub_delay_ms = :sub_delay_ms,
+    aspect_mode = :aspect_mode,
+    updated_at = :updated_at
+WHERE folder_key = :folder_key AND updated_at <= :updated_at;
+
+upsertInsertIfAbsent:
+INSERT OR IGNORE INTO FolderPlaybackPrefsEntity(
+    folder_key, intro_skip_sec, outro_skip_sec,
+    audio_track_signature, subtitle_track_signature,
+    sub_delay_ms, aspect_mode, updated_at
+) VALUES (
+    :folder_key, :intro_skip_sec, :outro_skip_sec,
+    :audio_track_signature, :subtitle_track_signature,
+    :sub_delay_ms, :aspect_mode, :updated_at
+);
+
+deleteByFolderKey:
+DELETE FROM FolderPlaybackPrefsEntity WHERE folder_key = :folder_key;
+
+deleteByPrefix:
+DELETE FROM FolderPlaybackPrefsEntity WHERE folder_key >= :prefix AND instr(folder_key, :prefix) = 1;
+
+deleteAll:
+DELETE FROM FolderPlaybackPrefsEntity;

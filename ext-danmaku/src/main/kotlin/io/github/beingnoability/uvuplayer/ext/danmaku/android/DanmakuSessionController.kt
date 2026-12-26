@@ -30,6 +30,7 @@ import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchHit
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuMatchOrigin
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSeriesCandidate
 import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuSource
+import io.github.beingnoability.uvuplayer.ext.danmaku.DanmakuTimelineDensity
 import io.github.beingnoability.uvuplayer.ext.danmaku.MatchOriginKind
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.render.DanmakuLayer
 import io.github.beingnoability.uvuplayer.ext.danmaku.android.ui.DanmakuManualMatchCallbacks
@@ -55,15 +56,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class DanmakuSessionController(
@@ -76,10 +81,20 @@ internal class DanmakuSessionController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val singleSourceTimeoutMs: Long = DEFAULT_SINGLE_SOURCE_TIMEOUT_MS,
     private val fetchTimeoutMs: Long = DEFAULT_FETCH_TIMEOUT_MS,
+    private val payloadCache: DanmakuPayloadCache? = null,
+    private val densityDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val offsetPersistDebounceMs: Long = DEFAULT_OFFSET_PERSIST_DEBOUNCE_MS,
+    private val persistScope: CoroutineScope = DanmakuPlayerExtension.extScope,
 ) : ExtensionSessionController {
+
+    private data class PendingOffsetPersist(val sourceId: String, val mediaCacheKey: String, val offsetSec: Double)
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private var activeSourceJob: Job? = null
+    private var densityJob: Job? = null
+    private var offsetPersistJob: Job? = null
+    private val pendingOffsetLock = Any()
+    @Volatile private var pendingEpisodeOffsetPersist: PendingOffsetPersist? = null
     private val pipelineMutex = Mutex()
 
     private val cleanedFileName: String = session.media.fileName
@@ -110,6 +125,7 @@ internal class DanmakuSessionController(
         hasStructuredIdentifiers = session.media.metadataBag.hasStructuredIdentifiers,
         singleSourceTimeoutMs = singleSourceTimeoutMs,
         fetchTimeoutMs = fetchTimeoutMs,
+        payloadCache = payloadCache,
     )
 
     var entries by mutableStateOf<List<DanmakuItem>>(emptyList())
@@ -126,6 +142,7 @@ internal class DanmakuSessionController(
         private set
     private var sessionTimeOffsetSec: Double = 0.0
     private var sessionShowOverride: Boolean? = null
+    private var lastObservedDurationMs: Long = session.playbackState.value.durationMs
 
     private var activeSettings = settingsStore.state.value
     private var showQuickSettings by mutableStateOf(false)
@@ -143,6 +160,9 @@ internal class DanmakuSessionController(
     private val mutableControlActions = MutableStateFlow<List<ExtensionControlAction>>(emptyList())
     override val controlActions: StateFlow<List<ExtensionControlAction>> = mutableControlActions.asStateFlow()
 
+    private val mutableTimelineDensityBuckets = MutableStateFlow(FloatArray(0))
+    override val timelineDensityBuckets: StateFlow<FloatArray> = mutableTimelineDensityBuckets.asStateFlow()
+
     override val hasPortraitCompanion: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
     override val hasSideDrawer: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
@@ -157,6 +177,15 @@ internal class DanmakuSessionController(
             initialDone = true
         }
         scope.launch { settingsStore.state.collect(::applySettings) }
+        scope.launch {
+            session.playbackState
+                .map { it.durationMs }
+                .distinctUntilChanged()
+                .collect { durationMs ->
+                    lastObservedDurationMs = durationMs
+                    scheduleTimelineDensityUpdate()
+                }
+        }
         scope.launch {
             session.signalBus.hints.collect { hints ->
                 if (hints.isEmpty() || hintRescueDone || !initialDone || !activeSettings.featureEnabled) return@collect
@@ -194,6 +223,7 @@ internal class DanmakuSessionController(
     internal companion object {
         const val DEFAULT_SINGLE_SOURCE_TIMEOUT_MS = 20_000L
         const val DEFAULT_FETCH_TIMEOUT_MS = 12_000L
+        const val DEFAULT_OFFSET_PERSIST_DEBOUNCE_MS = 500L
     }
 
     private fun isChineseLocale(): Boolean {
@@ -213,21 +243,27 @@ internal class DanmakuSessionController(
         )
         if (!settings.featureEnabled) {
             activeSourceJob?.cancel()
+            cancelPendingEpisodeOffsetPersist()
             entries = emptyList()
             suggestedCandidates = null
             matchStatus = DanmakuUiMatchStatus.Idle
         }
         syncControlActions()
+        scheduleTimelineDensityUpdate()
     }
 
     /** 多源有序回落调度（FALLBACK_CHAIN）：先检域级 MANUAL_EMPTY，再按优先级依次探测首个命中即短路。 */
     internal suspend fun runFallbackChainLocked(
         preferredSourceId: String?,
+        forceRefresh: Boolean = false,
     ) = pipelineMutex.withLock {
-        runFallbackChainUnlocked(preferredSourceId)
+        runFallbackChainUnlocked(preferredSourceId, forceRefresh = forceRefresh)
     }
 
-    private suspend fun runFallbackChainUnlocked(preferredSourceId: String?) {
+    private suspend fun runFallbackChainUnlocked(
+        preferredSourceId: String?,
+        forceRefresh: Boolean = false,
+    ) {
         val runEpoch = ++matchEpoch
         activeSourceJob?.cancel()
         if (!activeSettings.featureEnabled) return
@@ -258,9 +294,21 @@ internal class DanmakuSessionController(
         matchStatus = DanmakuUiMatchStatus.Matching
         syncControlActions()
         val job = scope.launch(ioDispatcher) {
-            when (val outcome = fallbackMatcher.runFallbackChain(orderedSources, matchCtx) { matchEpoch == runEpoch }) {
+            val outcome = fallbackMatcher.runFallbackChain(
+                orderedSources = orderedSources,
+                matchCtx = matchCtx,
+                forceRefresh = forceRefresh,
+            ) { matchEpoch == runEpoch }
+            when (outcome) {
                 is FallbackChainOutcome.Matched -> {
-                    applyHitOnMain(outcome.source, outcome.hit, outcome.items, runEpoch, showToast = activeSettings.showMatchToast)
+                    applyHitOnMain(
+                        source = outcome.source,
+                        hit = outcome.hit,
+                        items = outcome.items,
+                        expectedEpoch = runEpoch,
+                        showToast = activeSettings.showMatchToast,
+                        persistedUserOffsetSec = outcome.persistedUserOffsetSec,
+                    )
                     publishHintsAsync(outcome.source, outcome.hit)
                 }
                 is FallbackChainOutcome.Unmatched -> applyUnmatchedOnMain(orderedSources, outcome, runEpoch)
@@ -298,6 +346,7 @@ internal class DanmakuSessionController(
     }
 
     private fun resetClearedStateOnMain() {
+        cancelPendingEpisodeOffsetPersist()
         entries = emptyList()
         suggestedCandidates = null
         pendingManualSeries = null
@@ -306,6 +355,7 @@ internal class DanmakuSessionController(
         activeConfig = activeConfig.copy(timeOffsetSec = 0.0)
         matchStatus = DanmakuUiMatchStatus.ClearedByUser
         syncControlActions()
+        scheduleTimelineDensityUpdate()
     }
 
     private suspend fun runHintRescueLocked(hints: Map<String, String>) {
@@ -315,7 +365,14 @@ internal class DanmakuSessionController(
             .filter { it.sourceId != LOCAL_DANMAKU_SOURCE_ID && it.isConfigured }
         val rescue = withContext(ioDispatcher) { fallbackMatcher.probeHintRescue(sources, matchCtx) } ?: return
         if (matchEpoch == runEpoch && !isManuallyCleared) {
-            applyHitOnMain(rescue.source, rescue.hit, rescue.items, runEpoch, showToast = activeSettings.showMatchToast)
+            applyHitOnMain(
+                source = rescue.source,
+                hit = rescue.hit,
+                items = rescue.items,
+                expectedEpoch = runEpoch,
+                showToast = activeSettings.showMatchToast,
+                persistedUserOffsetSec = rescue.persistedUserOffsetSec,
+            )
         }
     }
 
@@ -325,18 +382,22 @@ internal class DanmakuSessionController(
         items: List<DanmakuItem>,
         expectedEpoch: Long,
         showToast: Boolean,
+        persistedUserOffsetSec: Double? = null,
     ) = withContext(mainDispatcher) {
         if (matchEpoch != expectedEpoch) return@withContext
+        cancelPendingEpisodeOffsetPersist()
         activeSourceId = source.sourceId
         entries = items
         suggestedCandidates = null
-        if (source.capabilities.supportsOfficialShift && hit.shiftSec != 0) {
-            officialShiftSec = hit.shiftSec.toDouble().coerceIn(-60.0, 60.0)
-            sessionTimeOffsetSec = officialShiftSec
-            activeConfig = activeConfig.copy(timeOffsetSec = sessionTimeOffsetSec)
+        val officialShift = if (source.capabilities.supportsOfficialShift && hit.shiftSec != 0) {
+            hit.shiftSec.toDouble().coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX)
         } else {
-            officialShiftSec = 0.0
+            null
         }
+        officialShiftSec = officialShift ?: 0.0
+        val userOffset = DanmakuBindingStore.normalizeEpisodeOffset(persistedUserOffsetSec)
+        sessionTimeOffsetSec = userOffset ?: officialShift ?: 0.0
+        activeConfig = activeConfig.copy(timeOffsetSec = sessionTimeOffsetSec)
         val srcLabel = sourceName(source)
         matchStatus = DanmakuUiMatchStatus.Matched(
             sourceId = source.sourceId,
@@ -347,6 +408,7 @@ internal class DanmakuSessionController(
             count = items.size,
         )
         syncControlActions()
+        scheduleTimelineDensityUpdate()
         if (showToast) {
             session.showToast(formatMatchedDanmakuToast(session.context, hit.origin.kind, srcLabel, hit.seriesTitle, items.size))
         }
@@ -424,11 +486,28 @@ internal class DanmakuSessionController(
             return
         }
         val fetched = fetchRes.getOrDefault(emptyList())
+        cancelPendingEpisodeOffsetPersist()
+        if (fetched.isNotEmpty() && source.sourceId != LOCAL_DANMAKU_SOURCE_ID) {
+            withContext(ioDispatcher) {
+                payloadCache?.put(source.sourceId, candidate.itemId, fetched, persistHistory = session.media.persistHistory)
+            }
+        }
+        val savedOffset = if (session.media.persistHistory && source.sourceId != LOCAL_DANMAKU_SOURCE_ID) {
+            withContext(ioDispatcher) {
+                bindingStore.loadEpisode(source.sourceId, mediaCacheKey)
+                    ?.takeIf { it.itemId == candidate.itemId }
+                    ?.userTimeOffsetSec
+            }
+        } else {
+            null
+        }
         activeSourceId = source.sourceId
         entries = fetched
         suggestedCandidates = null
         pendingManualSeries = null
         officialShiftSec = 0.0
+        sessionTimeOffsetSec = DanmakuBindingStore.normalizeEpisodeOffset(savedOffset) ?: 0.0
+        activeConfig = activeConfig.copy(timeOffsetSec = sessionTimeOffsetSec)
         matchStatus = DanmakuUiMatchStatus.Matched(
             sourceId = source.sourceId,
             sourceDisplayName = sourceName(source),
@@ -438,6 +517,7 @@ internal class DanmakuSessionController(
             count = fetched.size,
         )
         syncControlActions()
+        scheduleTimelineDensityUpdate()
         withContext(ioDispatcher) {
             fallbackMatcher.persistManualBinding(
                 source,
@@ -484,6 +564,9 @@ internal class DanmakuSessionController(
                 activeSourceId = LOCAL_DANMAKU_SOURCE_ID
                 entries = parsed
                 suggestedCandidates = null
+                officialShiftSec = 0.0
+                sessionTimeOffsetSec = 0.0
+                activeConfig = activeConfig.copy(timeOffsetSec = 0.0)
                 matchStatus = DanmakuUiMatchStatus.Matched(
                     sourceId = LOCAL_DANMAKU_SOURCE_ID,
                     sourceDisplayName = sourceName(sourceRegistry.localSource),
@@ -493,6 +576,7 @@ internal class DanmakuSessionController(
                     count = parsed.size,
                 )
                 syncControlActions()
+                scheduleTimelineDensityUpdate()
                 session.showToast(
                     session.context.localizedStringOrFallback(R.string.dm_toast_local_loaded, "Loaded local danmaku (${parsed.size})", parsed.size),
                 )
@@ -531,7 +615,7 @@ internal class DanmakuSessionController(
             withContext(ioDispatcher) { bindingStore.clearDomainExplicitEmpty(mediaCacheKey) }
         }
         session.showToast(session.context.localizedStringOrFallback(R.string.dm_toast_reset_auto, "Restoring automatic danmaku match…"))
-        runFallbackChainLocked(preferredSourceId = null)
+        runFallbackChainLocked(preferredSourceId = null, forceRefresh = true)
     }
 
     fun toggleOverlay() {
@@ -541,6 +625,7 @@ internal class DanmakuSessionController(
         val next = activeConfig.copy(enabled = nextEnabled)
         activeConfig = next
         syncControlActions()
+        scheduleTimelineDensityUpdate()
         session.showToast(
             if (next.enabled) session.context.localizedStringOrFallback(R.string.dm_toast_enabled, "Danmaku enabled")
             else session.context.localizedStringOrFallback(R.string.dm_toast_disabled, "Danmaku disabled"),
@@ -549,12 +634,59 @@ internal class DanmakuSessionController(
 
     fun updateConfig(next: DanmakuConfig) {
         val clampedOffset = next.timeOffsetSec.coerceIn(DanmakuBounds.TIME_OFFSET_MIN, DanmakuBounds.TIME_OFFSET_MAX)
+        val offsetChanged = abs(clampedOffset - sessionTimeOffsetSec) >= 1e-6
+        val enabledChanged = next.enabled != activeConfig.enabled
         sessionTimeOffsetSec = clampedOffset
-        if (next.enabled != activeConfig.enabled) sessionShowOverride = next.enabled
+        if (enabledChanged) sessionShowOverride = next.enabled
         val normalized = next.copy(timeOffsetSec = clampedOffset).clamped()
         activeConfig = normalized
         syncControlActions()
+        if (offsetChanged || enabledChanged) scheduleTimelineDensityUpdate()
+        if (offsetChanged) scheduleEpisodeOffsetPersist(clampedOffset)
         scope.launch { settingsStore.update { it.withDanmakuStyleConfig(normalized) } }
+    }
+
+    private fun cancelPendingEpisodeOffsetPersist() {
+        offsetPersistJob?.cancel()
+        synchronized(pendingOffsetLock) { pendingEpisodeOffsetPersist = null }
+    }
+
+    private fun scheduleEpisodeOffsetPersist(offsetSec: Double) {
+        cancelPendingEpisodeOffsetPersist()
+        val targetSourceId = activeSourceId?.takeIf { session.media.persistHistory && it != LOCAL_DANMAKU_SOURCE_ID } ?: return
+        val pending = PendingOffsetPersist(targetSourceId, mediaCacheKey, offsetSec)
+        synchronized(pendingOffsetLock) { pendingEpisodeOffsetPersist = pending }
+        offsetPersistJob = scope.launch {
+            if (offsetPersistDebounceMs > 0L) delay(offsetPersistDebounceMs)
+            withContext(ioDispatcher) {
+                bindingStore.updateEpisodeOffset(pending.sourceId, pending.mediaCacheKey, pending.offsetSec)
+            }
+            synchronized(pendingOffsetLock) {
+                if (pendingEpisodeOffsetPersist === pending) pendingEpisodeOffsetPersist = null
+            }
+        }
+    }
+
+    private fun scheduleTimelineDensityUpdate() {
+        densityJob?.cancel()
+        val enabled = activeSettings.featureEnabled && activeConfig.enabled && activeSettings.showTimelineDensity
+        val items = entries
+        val durationSec = lastObservedDurationMs / 1000.0
+        val offsetSec = activeConfig.timeOffsetSec
+        if (!enabled || items.size < DanmakuTimelineDensity.MIN_ITEMS_FOR_DENSITY ||
+            !durationSec.isFinite() || durationSec < DanmakuTimelineDensity.MIN_DURATION_SEC
+        ) {
+            if (mutableTimelineDensityBuckets.value.isNotEmpty()) mutableTimelineDensityBuckets.value = FloatArray(0)
+            return
+        }
+        densityJob = scope.launch(densityDispatcher) {
+            val buckets = DanmakuTimelineDensity.computeNormalizedBuckets(items, durationSec, offsetSec)
+            withContext(mainDispatcher) {
+                if (buckets.isNotEmpty() || mutableTimelineDensityBuckets.value.isNotEmpty()) {
+                    mutableTimelineDensityBuckets.value = buckets
+                }
+            }
+        }
     }
 
     private fun manualCapableSources(): List<DanmakuSource> =
@@ -742,7 +874,19 @@ internal class DanmakuSessionController(
     }
 
     override fun release() {
+        val pendingOffset = synchronized(pendingOffsetLock) {
+            pendingEpisodeOffsetPersist.also { pendingEpisodeOffsetPersist = null }
+        }
+        if (pendingOffset != null && session.media.persistHistory) {
+            persistScope.launch(ioDispatcher) {
+                runSuspendCatching {
+                    bindingStore.updateEpisodeOffset(pendingOffset.sourceId, pendingOffset.mediaCacheKey, pendingOffset.offsetSec)
+                }
+            }
+        }
         activeSourceJob?.cancel()
+        densityJob?.cancel()
+        offsetPersistJob?.cancel()
         scope.cancel()
     }
 }

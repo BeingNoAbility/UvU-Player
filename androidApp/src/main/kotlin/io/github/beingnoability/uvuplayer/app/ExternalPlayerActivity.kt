@@ -38,6 +38,7 @@ import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegist
 import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
+import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -279,7 +280,9 @@ class ExternalPlayerActivity : PlayerActivity() {
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     ) {
                         OutlinedButton(
-                            modifier = Modifier.focusRequester(cancelFocusRequester),
+                            modifier = Modifier
+                                .focusRequester(cancelFocusRequester)
+                                .tvFocusHighlight(),
                             onClick = {
                                 pendingConfirmationState.value = null
                                 setResult(RESULT_CANCELED)
@@ -290,6 +293,7 @@ class ExternalPlayerActivity : PlayerActivity() {
                             Text(stringResource(R.string.ext_confirm_saved_source_cancel))
                         }
                         Button(
+                            modifier = Modifier.tvFocusHighlight(),
                             enabled = confirmArmed && !confirming,
                             onClick = {
                                 if (!confirmArmed || confirming) return@Button

@@ -258,4 +258,86 @@ class SuppressionAndSecurityRulesTest {
         assertTrue(bypassReport.violations.any { it.path == "player-core/build.gradle.kts" && it.message.contains("baseline") }, "${bypassReport.violations}")
         assertTrue(bypassReport.violations.any { it.path == "player-core/build.gradle.kts" && it.message.contains("lintConfig") }, "${bypassReport.violations}")
     }
+
+    @Test
+    fun ug15EnforcesReadOnlyMediaSourcesAndBackupSyncPhysicalIsolation() = withTempRepo { repo ->
+        repo
+            .file(
+                "androidApp/build.gradle.kts",
+                "android { bundle { language { enableSplit = false } } }\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/webdav/CleanWebDavClient.kt",
+                """
+                package io.github.beingnoability.uvuplayer.webdav
+                val allowed = setOf("PROPFIND", "GET", "HEAD", "OPTIONS")
+                """.trimIndent() + "\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/smb/CleanSmbClient.kt",
+                """
+                package io.github.beingnoability.uvuplayer.smb
+                object AccessMask { const val GENERIC_READ = 1 }
+                object SMB2ShareAccess { const val FILE_SHARE_DELETE = 4 }
+                val readOnly = AccessMask.GENERIC_READ + SMB2ShareAccess.FILE_SHARE_DELETE
+                """.trimIndent() + "\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/backup/webdav/CleanBackupSync.kt",
+                """
+                package io.github.beingnoability.uvuplayer.backup.webdav
+                val putMethod = "PUT"
+                """.trimIndent() + "\n",
+            )
+
+        val cleanReport = repo.runRules(RuleId.UG_15)
+        assertTrue(cleanReport.violations.isEmpty(), "Expected 0 violations, got: ${cleanReport.violations}")
+
+        // Inject write violations into media source packages and cross-reference into backup/webdav
+        repo
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/webdav/BadWebDavWrite.kt",
+                """
+                package io.github.beingnoability.uvuplayer.webdav
+                import io.ktor.http.HttpMethod
+                val v1 = HttpMethod("PUT")
+                val v2 = HttpMethod.Delete
+                """.trimIndent() + "\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/smb/BadSmbWrite.kt",
+                """
+                package io.github.beingnoability.uvuplayer.smb
+                val w1 = AccessMask.GENERIC_WRITE
+                val w2 = AccessMask.DELETE
+                val w3 = SMB2CreateDisposition.FILE_OVERWRITE_IF
+                """.trimIndent() + "\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/local/BadLocalDelete.kt",
+                """
+                package io.github.beingnoability.uvuplayer.local
+                fun wipe(f: java.io.File, ctx: Any, uri: Any) {
+                    f.deleteRecursively()
+                    DocumentFile.fromTreeUri(ctx, uri)?.delete()
+                }
+                """.trimIndent() + "\n",
+            )
+            .file(
+                "player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/backup/webdav/BadSyncCrossImport.kt",
+                """
+                package io.github.beingnoability.uvuplayer.backup.webdav
+                import io.github.beingnoability.uvuplayer.domain.WebDavConnection
+                import io.github.beingnoability.uvuplayer.webdav.WebDavSource
+                fun leak(c: WebDavConnection, s: WebDavSource) = c.toString() + s.toString()
+                """.trimIndent() + "\n",
+            )
+
+        val badReport = repo.runRules(RuleId.UG_15)
+        val byPath = badReport.violations.groupBy { it.path }
+        assertTrue(byPath["player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/webdav/BadWebDavWrite.kt"].orEmpty().size >= 2, "${badReport.violations}")
+        assertTrue(byPath["player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/smb/BadSmbWrite.kt"].orEmpty().size >= 3, "${badReport.violations}")
+        assertTrue(byPath["player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/local/BadLocalDelete.kt"].orEmpty().size >= 2, "${badReport.violations}")
+        assertTrue(byPath["player-core/src/main/kotlin/io/github/beingnoability/uvuplayer/backup/webdav/BadSyncCrossImport.kt"].orEmpty().size >= 2, "${badReport.violations}")
+    }
 }

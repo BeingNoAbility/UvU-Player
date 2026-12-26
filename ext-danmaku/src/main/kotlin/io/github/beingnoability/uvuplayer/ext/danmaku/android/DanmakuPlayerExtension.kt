@@ -69,6 +69,7 @@ class DanmakuPlayerExtension : PlayerExtension {
         @Volatile var settingsStore: DanmakuExtensionSettingsStore? = null
         @Volatile var cacheKvFile: FileSourceKeyValueStore? = null
         @Volatile var bindingStore: DanmakuBindingStore? = null
+        @Volatile var payloadCache: DanmakuPayloadCache? = null
         @Volatile var sourceRegistry: DanmakuSourceRegistry? = null
     }
 
@@ -83,6 +84,9 @@ class DanmakuPlayerExtension : PlayerExtension {
                 val kv = FileSourceKeyValueStore(File(services.appFilesDir, "danmaku_bindings.json"))
                 cacheKvFile = kv
                 bindingStore = DanmakuBindingStore(kv)
+            }
+            if (payloadCache == null) {
+                payloadCache = DanmakuPayloadCache(File(services.appFilesDir, "payload_cache"))
             }
             if (sourceRegistry == null) {
                 val reg = DanmakuSourceRegistry(services, services.sharedProxyUrlFlow)
@@ -104,7 +108,10 @@ class DanmakuPlayerExtension : PlayerExtension {
     }
 
     override fun onMediaHistoryCleared() {
-        extScope.launch { cacheKvFile?.clearAll() }
+        extScope.launch {
+            cacheKvFile?.clearAll()
+            payloadCache?.clearAll()
+        }
     }
 
     override fun storageCacheBuckets(context: Context): List<ExtensionCacheBucket> = listOf(
@@ -119,6 +126,18 @@ class DanmakuPlayerExtension : PlayerExtension {
             requiresConfirm = true,
             computeSizeBytes = { cacheKvFile?.sizeBytes() ?: 0L },
             clear = { cacheKvFile?.clearAll() },
+        ),
+        ExtensionCacheBucket(
+            id = "danmaku_payload_cache",
+            title = context.localizedStringOrFallback(R.string.dm_payload_cache_bucket_title, "Danmaku Offline Cache"),
+            subtitle = context.localizedStringOrFallback(
+                R.string.dm_payload_cache_bucket_subtitle,
+                "Offline cached danmaku payloads (up to 32 MiB, auto-evicted by LRU)",
+            ),
+            includeInClearAll = true,
+            requiresConfirm = false,
+            computeSizeBytes = { payloadCache?.sizeBytes() ?: 0L },
+            clear = { payloadCache?.clearAll() },
         ),
     )
 
@@ -147,6 +166,8 @@ class DanmakuPlayerExtension : PlayerExtension {
             bindingStore = bindings,
             sourceRegistry = registry,
             hasDocumentPicker = services.hasDocumentPicker,
+            payloadCache = payloadCache,
+            persistScope = extScope,
         )
     }
 

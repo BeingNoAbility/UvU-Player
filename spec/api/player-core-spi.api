@@ -43,7 +43,6 @@ public data class MediaEntry(val name: String, val path: String, val isDirectory
 public interface MediaSource : AutoCloseable {
     public val displayName: String
     public val kind: MediaSourceKind
-    public suspend fun deleteFile(path: String): Boolean
     public suspend fun downloadToFile(path: String, dest: File, maxBytes: Long = ...): Boolean
     public suspend fun listFolder(path: String): List<MediaEntry>
     public suspend fun listFolderAll(path: String): List<MediaEntry>
@@ -311,6 +310,7 @@ public interface ExtensionSessionController {
     public val hasPortraitCompanion: StateFlow<Boolean>
     public val hasSideDrawer: StateFlow<Boolean>
     public val isPortraitCompanionCollapsed: StateFlow<Boolean>
+    public val timelineDensityBuckets: StateFlow<FloatArray>
     @Composable public fun OverlayDialogsContent()
     @Composable public fun PortraitCompanionContent(modifier: Modifier)
     @Composable public fun SideDrawerContent(isTv: Boolean, onClose: () -> Unit, modifier: Modifier)

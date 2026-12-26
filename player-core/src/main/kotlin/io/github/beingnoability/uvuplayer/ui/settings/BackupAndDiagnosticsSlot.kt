@@ -15,7 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -30,7 +32,11 @@ import io.github.beingnoability.uvuplayer.backup.CorruptedBackupArchiveException
 import io.github.beingnoability.uvuplayer.backup.InvalidBackupPassphraseException
 import io.github.beingnoability.uvuplayer.backup.UvuBackupManager
 import io.github.beingnoability.uvuplayer.backup.minBackupPassphraseLength
+import io.github.beingnoability.uvuplayer.backup.webdav.WebDavSyncConfig
+import io.github.beingnoability.uvuplayer.backup.webdav.WebDavSyncConfigRepositoryProvider
+import io.github.beingnoability.uvuplayer.bridge.TvLanQrBridgeSyncEndpoints
 import io.github.beingnoability.uvuplayer.core.R
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.platform.findActivity
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.platform.DiagnosticsBundleBuilder
@@ -40,6 +46,8 @@ import io.github.beingnoability.uvuplayer.ui.components.UvUSettingDivider
 import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
 import io.github.beingnoability.uvuplayer.ui.theme.TvFriendlyOutlinedTextField
 import io.github.beingnoability.uvuplayer.ui.theme.TvTextFieldConfig
+import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
+import io.github.beingnoability.uvuplayer.webdav.WebDavConnectionRepositoryProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,7 +86,25 @@ fun BackupAndDiagnosticsSlot(
     val supportsSaf = remember(context) { hasOpenDocumentHandler(context) }
 
     var showTvBridge by remember { mutableStateOf(false) }
+    var showWebDavSync by remember { mutableStateOf(false) }
+    var syncConfigRefreshNonce by remember { mutableIntStateOf(0) }
+    var syncConfigSummary by remember { mutableStateOf(WebDavSyncConfig()) }
+    var readOnlyMediaBaseUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var showExportDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(context, syncConfigRefreshNonce) {
+        syncConfigSummary = runSuspendCatching {
+            WebDavSyncConfigRepositoryProvider.get(context).load()
+        }.getOrDefault(WebDavSyncConfig())
+    }
+
+    LaunchedEffect(context, showWebDavSync) {
+        if (showWebDavSync) {
+            readOnlyMediaBaseUrls = runSuspendCatching {
+                WebDavConnectionRepositoryProvider.get(context).loadAll().map { it.baseUrl }
+            }.getOrDefault(emptyList())
+        }
+    }
     var pendingExportPassphrase by remember { mutableStateOf("") }
     var pendingExportIncludeSecrets by remember { mutableStateOf(true) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -102,26 +128,15 @@ fun BackupAndDiagnosticsSlot(
         }
     }
 
-    val openBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
+    val openBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             activeOp = ActiveBackupOp.IMPORT
             try {
-                val bytes = readSafBackupBytes(context, uri)
-                importErrorRes = null
-                pendingImportBytes = bytes
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                showMessage(
-                    context.localizedStringOrFallback(
-                        R.string.ui_backup_err_io,
-                        "Backup read failed: ${t.message.orEmpty()}",
-                        t.message.orEmpty(),
-                    ),
-                )
+                readSafBackupOrShowError(context, uri, showMessage)?.let { bytes ->
+                    importErrorRes = null
+                    pendingImportBytes = bytes
+                }
             } finally {
                 activeOp = null
             }
@@ -134,46 +149,43 @@ fun BackupAndDiagnosticsSlot(
         )
     }
 
-    if (isTv) {
-        UvUActionRow(
-            title = stringResource(R.string.ui_tv_bridge_entry_title),
-            subtitle = stringResource(R.string.ui_tv_bridge_entry_subtitle),
-            onClick = { showTvBridge = true },
-        )
-    } else {
-        PhoneBackupAndDiagnosticsRows(
-            activeOp = activeOp,
-            onExportClick = {
-                if (activeOp != null) return@PhoneBackupAndDiagnosticsRows
-                if (!supportsSaf) showNoSafMessage() else showExportDialog = true
-            },
-            onImportClick = {
-                if (activeOp != null) return@PhoneBackupAndDiagnosticsRows
-                if (!supportsSaf) {
-                    showNoSafMessage()
-                } else {
-                    runCatching { openBackupLauncher.launch(arrayOf("*/*")) }.onFailure { showNoSafMessage() }
-                }
-            },
-            onDiagnosticsClick = {
-                if (activeOp != null) return@PhoneBackupAndDiagnosticsRows
-                scope.launch {
-                    activeOp = ActiveBackupOp.DIAGNOSTICS
-                    try {
-                        shareDiagnosticsBundle(context, buildInfo, showMessage)
-                    } finally {
-                        activeOp = null
-                    }
-                }
-            },
-        )
+    val launchSafOpen: () -> Unit = {
+        if (!supportsSaf) showNoSafMessage() else runCatching { openBackupLauncher.launch(arrayOf("*/*")) }.onFailure { showNoSafMessage() }
+    }
+    val launchDiagnostics: () -> Unit = {
+        scope.launch {
+            activeOp = ActiveBackupOp.DIAGNOSTICS
+            try {
+                shareDiagnosticsBundle(context, buildInfo, showMessage)
+            } finally {
+                activeOp = null
+            }
+        }
     }
 
+    BackupAndSyncRows(
+        isTv = isTv,
+        activeOp = activeOp,
+        syncConfigSummary = syncConfigSummary,
+        onTvBridgeClick = { showTvBridge = true },
+        onWebDavSyncClick = { if (activeOp == null) showWebDavSync = true },
+        onExportClick = {
+            if (activeOp == null) {
+                if (!supportsSaf) showNoSafMessage() else showExportDialog = true
+            }
+        },
+        onImportClick = { if (activeOp == null) launchSafOpen() },
+        onDiagnosticsClick = { if (activeOp == null) launchDiagnostics() },
+    )
+
     BackupAndBridgeDialogsHost(
+        isTv = isTv,
         showExportDialog = showExportDialog,
         pendingImportBytes = pendingImportBytes,
         importErrorRes = importErrorRes,
         showTvBridge = showTvBridge,
+        showWebDavSync = showWebDavSync,
+        readOnlyMediaBaseUrls = readOnlyMediaBaseUrls,
         activeOp = activeOp,
         buildInfo = buildInfo,
         callbacks = BackupDialogCallbacks(
@@ -209,6 +221,9 @@ fun BackupAndDiagnosticsSlot(
                 }
             },
             onDismissTvBridge = { showTvBridge = false },
+            onOpenTvBridgeFromSync = { showWebDavSync = false; showTvBridge = true },
+            onDismissWebDavSync = { showWebDavSync = false },
+            onSyncConfigChanged = { syncConfigRefreshNonce++ },
             showMessage = showMessage,
         ),
     )
@@ -221,15 +236,21 @@ private data class BackupDialogCallbacks(
     val onDismissImport: () -> Unit,
     val onConfirmImport: (bytes: ByteArray, passphrase: String, restoreSecrets: Boolean) -> Unit,
     val onDismissTvBridge: () -> Unit,
+    val onOpenTvBridgeFromSync: () -> Unit,
+    val onDismissWebDavSync: () -> Unit,
+    val onSyncConfigChanged: () -> Unit,
     val showMessage: (String) -> Unit,
 )
 
 @Composable
 private fun BackupAndBridgeDialogsHost(
+    isTv: Boolean,
     showExportDialog: Boolean,
     pendingImportBytes: ByteArray?,
     importErrorRes: Int?,
     showTvBridge: Boolean,
+    showWebDavSync: Boolean,
+    readOnlyMediaBaseUrls: List<String>,
     activeOp: ActiveBackupOp?,
     buildInfo: AppBuildInfo,
     callbacks: BackupDialogCallbacks,
@@ -253,15 +274,35 @@ private fun BackupAndBridgeDialogsHost(
         )
     }
 
+    if (showWebDavSync) {
+        WebDavBackupSyncDialog(
+            isTv = isTv,
+            readOnlyMediaBaseUrls = readOnlyMediaBaseUrls,
+            onDismiss = callbacks.onDismissWebDavSync,
+            showMessage = callbacks.showMessage,
+            onConfigChanged = callbacks.onSyncConfigChanged,
+            onOpenTvQrBridge = if (isTv) callbacks.onOpenTvBridgeFromSync else null,
+        )
+    }
+
     if (showTvBridge) {
         TvLanQrBridgeDialog(
             buildInfo = buildInfo,
             onDismiss = callbacks.onDismissTvBridge,
             onCompleted = { action, langChanged ->
-                val msg = if (action == "backup_imported") {
-                    context.localizedStringOrFallback(R.string.ui_tv_bridge_backup_msg, "Backup restored from phone")
-                } else {
-                    context.localizedStringOrFallback(R.string.ui_tv_bridge_pushed_msg, "Configuration received from phone")
+                if (action == TvLanQrBridgeSyncEndpoints.ACTION_SYNC_SAVED) {
+                    callbacks.onSyncConfigChanged()
+                }
+                val msg = when (action) {
+                    "backup_imported" ->
+                        context.localizedStringOrFallback(R.string.ui_tv_bridge_backup_msg, "Backup restored from phone")
+                    TvLanQrBridgeSyncEndpoints.ACTION_SYNC_SAVED ->
+                        context.localizedStringOrFallback(
+                            R.string.sync_webdav_tv_bridge_saved_msg,
+                            "WebDAV cloud sync configuration received from phone",
+                        )
+                    else ->
+                        context.localizedStringOrFallback(R.string.ui_tv_bridge_pushed_msg, "Configuration received from phone")
                 }
                 callbacks.showMessage(msg)
                 if (langChanged) {
@@ -273,13 +314,76 @@ private fun BackupAndBridgeDialogsHost(
 }
 
 @Composable
-private fun PhoneBackupAndDiagnosticsRows(
+private fun BackupAndSyncRows(
+    isTv: Boolean,
     activeOp: ActiveBackupOp?,
+    syncConfigSummary: WebDavSyncConfig,
+    onTvBridgeClick: () -> Unit,
+    onWebDavSyncClick: () -> Unit,
     onExportClick: () -> Unit,
     onImportClick: () -> Unit,
     onDiagnosticsClick: () -> Unit,
 ) {
-    // 保持三行独立点击波纹，不共用 enabled = !busy 导致兄弟行同时闪灰；仅在正在执行的那一行展示状态胶囊并拦截重入。
+    val syncSubtitle = if (syncConfigSummary.isConfigured) {
+        val dirPrefix = syncConfigSummary.remoteDirectory.trimEnd('/').let { if (it == "/") "" else it }
+        stringResource(
+            R.string.sync_webdav_entry_subtitle_configured,
+            syncConfigSummary.baseUrl,
+            dirPrefix,
+            syncConfigSummary.remoteFileName,
+        )
+    } else {
+        stringResource(R.string.sync_webdav_entry_subtitle_unconfigured)
+    }
+    val syncBadge = if (syncConfigSummary.isConfigured) {
+        stringResource(R.string.sync_webdav_entry_configured_badge)
+    } else {
+        ""
+    }
+    if (isTv) {
+        UvUActionRow(
+            title = stringResource(R.string.ui_tv_bridge_entry_title),
+            subtitle = stringResource(R.string.ui_tv_bridge_entry_subtitle),
+            onClick = onTvBridgeClick,
+        )
+        UvUSettingDivider()
+        UvUActionRow(
+            title = stringResource(R.string.sync_webdav_entry_title),
+            subtitle = syncSubtitle,
+            trailingText = syncBadge,
+            onClick = onWebDavSyncClick,
+        )
+    } else {
+        PhoneBackupAndDiagnosticsRows(
+            activeOp = activeOp,
+            syncSubtitle = syncSubtitle,
+            syncBadge = syncBadge,
+            onWebDavSyncClick = onWebDavSyncClick,
+            onExportClick = onExportClick,
+            onImportClick = onImportClick,
+            onDiagnosticsClick = onDiagnosticsClick,
+        )
+    }
+}
+
+@Composable
+private fun PhoneBackupAndDiagnosticsRows(
+    activeOp: ActiveBackupOp?,
+    syncSubtitle: String,
+    syncBadge: String,
+    onWebDavSyncClick: () -> Unit,
+    onExportClick: () -> Unit,
+    onImportClick: () -> Unit,
+    onDiagnosticsClick: () -> Unit,
+) {
+    // 保持各行独立点击波纹，不共用 enabled = !busy 导致兄弟行同时闪灰；仅在正在执行的那一行展示状态胶囊并拦截重入。
+    UvUActionRow(
+        title = stringResource(R.string.sync_webdav_entry_title),
+        subtitle = syncSubtitle,
+        trailingText = syncBadge,
+        onClick = onWebDavSyncClick,
+    )
+    UvUSettingDivider()
     UvUActionRow(
         title = stringResource(R.string.ui_backup_export_title),
         subtitle = stringResource(R.string.ui_backup_export_subtitle),
@@ -300,6 +404,25 @@ private fun PhoneBackupAndDiagnosticsRows(
         trailingText = if (activeOp == ActiveBackupOp.DIAGNOSTICS) stringResource(R.string.ui_diag_packaging) else "",
         onClick = onDiagnosticsClick,
     )
+}
+
+private suspend fun readSafBackupOrShowError(
+    context: Context,
+    uri: Uri,
+    showMessage: (String) -> Unit,
+): ByteArray? = try {
+    readSafBackupBytes(context, uri)
+} catch (c: CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    showMessage(
+        context.localizedStringOrFallback(
+            R.string.ui_backup_err_io,
+            "Backup read failed: ${t.message.orEmpty()}",
+            t.message.orEmpty(),
+        ),
+    )
+    null
 }
 
 private suspend fun readSafBackupBytes(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
@@ -472,6 +595,7 @@ private fun BackupExportPassphraseDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvFocusHighlight()
                         .clickable { includeSecrets = !includeSecrets; errorRes = null },
                 ) {
                     Checkbox(
@@ -513,10 +637,13 @@ private fun BackupExportPassphraseDialog(
                         else -> onConfirm(pass, includeSecrets)
                     }
                 },
+                modifier = Modifier.tvFocusHighlight(),
             ) { Text(stringResource(R.string.ui_backup_action_export)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_action_cancel)) }
+            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                Text(stringResource(R.string.ui_action_cancel))
+            }
         },
     )
 }
@@ -562,6 +689,7 @@ private fun BackupImportPassphraseDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvFocusHighlight()
                         .clickable(enabled = !busy) { restoreSecrets = !restoreSecrets },
                 ) {
                     Checkbox(
@@ -594,10 +722,13 @@ private fun BackupImportPassphraseDialog(
                         onConfirm(pass, restoreSecrets)
                     }
                 },
+                modifier = Modifier.tvFocusHighlight(),
             ) { Text(stringResource(R.string.ui_backup_action_import)) }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.ui_action_cancel)) }
+            TextButton(enabled = !busy, onClick = onDismiss, modifier = Modifier.tvFocusHighlight()) {
+                Text(stringResource(R.string.ui_action_cancel))
+            }
         },
     )
 }

@@ -7,6 +7,8 @@ data class PlayerConfig(
     val hwdec: String = "mediacodec",
     val audioOutput: String = "audiotrack",
     val audioPassthroughMode: AudioPassthroughMode = AudioPassthroughMode.AUTO,
+    val stereoDownmixMode: io.github.beingnoability.uvuplayer.domain.StereoDownmixMode =
+        io.github.beingnoability.uvuplayer.domain.StereoDownmixMode.OFF,
     val maxSpeed: Float = 16f,
     val minSpeed: Float = 0.1f,
     val cacheSize: Int = 64,

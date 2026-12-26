@@ -1,0 +1,13 @@
+-- Schema migration 1 -> 2: add FolderPlaybackPrefsEntity for per-folder core playback preferences
+CREATE TABLE FolderPlaybackPrefsEntity (
+    folder_key TEXT NOT NULL PRIMARY KEY,
+    intro_skip_sec INTEGER,
+    outro_skip_sec INTEGER,
+    audio_track_signature TEXT,
+    subtitle_track_signature TEXT,
+    sub_delay_ms INTEGER,
+    aspect_mode TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_folder_prefs_updated ON FolderPlaybackPrefsEntity(updated_at DESC);
