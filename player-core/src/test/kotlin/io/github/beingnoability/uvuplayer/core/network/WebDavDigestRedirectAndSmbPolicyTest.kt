@@ -6,6 +6,7 @@ import androidx.media3.datasource.ContentDataSource
 import androidx.media3.exoplayer.upstream.Loader
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
+import io.github.beingnoability.uvuplayer.core.io.HttpRangeSharedState
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.media3.UvuLoadErrorHandlingPolicy
 import io.github.beingnoability.uvuplayer.core.player.HttpRedirectPolicy
@@ -38,6 +39,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -346,6 +348,292 @@ class WebDavDigestRedirectAndSmbPolicyTest {
                         assertEquals(0, cdnSawAuthHeader.get(), "CDN must never receive Authorization header")
                         assertTrue(cdnSawCustomUa.get() >= 2, "CDN should preserve custom User-Agent")
                     }
+                } finally {
+                    running.set(false)
+                    runCatching { originServer.close() }
+                    runCatching { cdnServer.close() }
+                    originThread.join(1_000)
+                    cdnThread.join(1_000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `HttpRangeSharedState reuses 302 CDN URL and totalLength across loopback instances after close without Auth leak`() {
+        val payload = ByteArray(256 * 1024) { (it % 239).toByte() }
+        val originHits = AtomicInteger(0)
+        val cdnHits = AtomicInteger(0)
+        val cdnZeroStartHits = AtomicInteger(0)
+        val cdnSawAuthHeader = AtomicInteger(0)
+
+        ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { originServer ->
+            ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { cdnServer ->
+                val originPort = originServer.localPort
+                val cdnPort = cdnServer.localPort
+                val running = AtomicBoolean(true)
+
+                val cdnThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { cdnServer.accept() }.getOrNull() ?: break
+                        try {
+                            sock.use { s ->
+                                val input = BufferedInputStream(s.getInputStream())
+                                var rangeHeader: String? = null
+                                while (true) {
+                                    val line = readLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                    if (line.startsWith("Authorization:", ignoreCase = true)) cdnSawAuthHeader.incrementAndGet()
+                                    if (line.startsWith("Range:", ignoreCase = true)) rangeHeader = line.substringAfter(':').trim()
+                                }
+                                cdnHits.incrementAndGet()
+                                val (start, end) = parseRange(rangeHeader, payload.size)
+                                if (start == 0) cdnZeroStartHits.incrementAndGet()
+                                val len = end - start + 1
+                                val header = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${payload.size}\r\nContent-Length: $len\r\nConnection: close\r\n\r\n"
+                                s.getOutputStream().write(header.toByteArray())
+                                s.getOutputStream().write(payload, start, len)
+                                s.getOutputStream().flush()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                val originThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { originServer.accept() }.getOrNull() ?: break
+                        try {
+                            sock.use { s ->
+                                val input = BufferedInputStream(s.getInputStream())
+                                while (true) {
+                                    val line = readLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                }
+                                originHits.incrementAndGet()
+                                val loc = "http://127.0.0.1:$cdnPort/cdn/movie.mkv?sig=v1"
+                                val resp = "HTTP/1.1 302 Found\r\nLocation: $loc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                s.getOutputStream().write(resp.toByteArray())
+                                s.getOutputStream().flush()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                try {
+                    val canonicalUrl = "http://127.0.0.1:$originPort/dav/movie.mkv"
+                    val headers = mapOf("Authorization" to "Basic dTpw")
+                    val okClient = PlaybackOkHttpFactory.createPlaybackClient(
+                        initialUrl = canonicalUrl,
+                        redirectPolicy = HttpRedirectPolicy.FOLLOW,
+                        baseClient = OkHttpClient(),
+                        headers = headers,
+                    )
+                    val sharedState = HttpRangeSharedState()
+
+                    // Instance 1 resolves 302 + probes totalLength, then closes (like LoopbackRangeBridge request #1)
+                    HttpRangeByteSource(
+                        client = okClient,
+                        url = canonicalUrl,
+                        headers = headers,
+                        sharedState = sharedState,
+                    ).use { src1 ->
+                        assertEquals(payload.size.toLong(), src1.length)
+                        val buf1 = ByteArray(1024)
+                        assertEquals(1024, src1.readAt(0L, buf1))
+                    }
+                    assertEquals(1, originHits.get())
+                    assertEquals(1, cdnZeroStartHits.get())
+                    assertEquals("http://127.0.0.1:$cdnPort/cdn/movie.mkv?sig=v1", sharedState.resolvedRedirectUrl.get())
+
+                    // Instance 2 (MPV seek) reuses both totalLength and CDN redirect: 0 origin hits, 0 extra 0-65535 probe, 0 Auth leak
+                    HttpRangeByteSource(
+                        client = okClient,
+                        url = canonicalUrl,
+                        headers = headers,
+                        sharedState = sharedState,
+                    ).use { src2 ->
+                        assertEquals(payload.size.toLong(), src2.length)
+                        val buf2 = ByteArray(1024)
+                        assertEquals(1024, src2.readAt(200_000L, buf2))
+                        assertEquals(payload.copyOfRange(200_000, 201_024).toList(), buf2.toList())
+                    }
+                    assertEquals(1, originHits.get(), "Second loopback instance must NOT hit origin 302 again")
+                    assertEquals(1, cdnZeroStartHits.get(), "Second loopback instance must NOT trigger a second 0-65535 length probe")
+                    assertEquals(0, cdnSawAuthHeader.get(), "CDN must never receive Authorization header on reused redirect")
+                } finally {
+                    running.set(false)
+                    runCatching { originServer.close() }
+                    runCatching { cdnServer.close() }
+                    originThread.join(1_000)
+                    cdnThread.join(1_000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `HttpRangeSharedState preserves cached redirect on abort and 429 and defends against stale v1 403 and ABA 206`() {
+        val payload = ByteArray(64 * 1024) { (it % 197).toByte() }
+        val originHits = AtomicInteger(0)
+        val v1Mode = java.util.concurrent.atomic.AtomicReference("HOLD_FOR_ABORT")
+        val v1Entered = CountDownLatch(1)
+        val v1ReleaseSlow206 = CountDownLatch(1)
+        val v1Slow206Entered = CountDownLatch(1)
+        val v1ReleaseLate403 = CountDownLatch(1)
+        val v1Late403Entered = CountDownLatch(1)
+
+        ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { originServer ->
+            ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { cdnServer ->
+                val originPort = originServer.localPort
+                val cdnPort = cdnServer.localPort
+                val running = AtomicBoolean(true)
+
+                val cdnThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { cdnServer.accept() }.getOrNull() ?: break
+                        thread(isDaemon = true) {
+                            try {
+                                sock.use { s ->
+                                    val input = BufferedInputStream(s.getInputStream())
+                                    val reqLine = readLine(input) ?: return@use
+                                    val path = reqLine.split(' ').getOrNull(1).orEmpty()
+                                    var rangeHeader: String? = null
+                                    while (true) {
+                                        val line = readLine(input) ?: break
+                                        if (line.isEmpty()) break
+                                        if (line.startsWith("Range:", ignoreCase = true)) rangeHeader = line.substringAfter(':').trim()
+                                    }
+                                    val out = s.getOutputStream()
+                                    if (path.contains("sig=v1")) {
+                                        when (v1Mode.get()) {
+                                            "HOLD_FOR_ABORT" -> {
+                                                v1Entered.countDown()
+                                                Thread.sleep(2_000)
+                                            }
+                                            "RATE_429_ONCE" -> {
+                                                v1Mode.set("OK_206")
+                                                out.write("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                                out.flush()
+                                                return@use
+                                            }
+                                            "STALE_403" -> {
+                                                out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                                out.flush()
+                                                return@use
+                                            }
+                                            "LATE_403" -> {
+                                                v1Late403Entered.countDown()
+                                                v1ReleaseLate403.await(3, TimeUnit.SECONDS)
+                                                out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                                out.flush()
+                                                return@use
+                                            }
+                                            "SLOW_206" -> {
+                                                v1Slow206Entered.countDown()
+                                                v1ReleaseSlow206.await(3, TimeUnit.SECONDS)
+                                            }
+                                        }
+                                    }
+                                    val (start, end) = parseRange(rangeHeader, payload.size)
+                                    val len = end - start + 1
+                                    val header = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${payload.size}\r\nContent-Length: $len\r\nConnection: close\r\n\r\n"
+                                    out.write(header.toByteArray())
+                                    out.write(payload, start, len)
+                                    out.flush()
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+                val originThread = thread(isDaemon = true) {
+                    while (running.get()) {
+                        val sock = runCatching { originServer.accept() }.getOrNull() ?: break
+                        try {
+                            sock.use { s ->
+                                val input = BufferedInputStream(s.getInputStream())
+                                while (true) {
+                                    val line = readLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                }
+                                originHits.incrementAndGet()
+                                val loc = "http://127.0.0.1:$cdnPort/cdn/video.mkv?sig=v2"
+                                val resp = "HTTP/1.1 302 Found\r\nLocation: $loc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                s.getOutputStream().write(resp.toByteArray())
+                                s.getOutputStream().flush()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                try {
+                    val canonicalUrl = "http://127.0.0.1:$originPort/dav/video.mkv"
+                    val v1Url = "http://127.0.0.1:$cdnPort/cdn/video.mkv?sig=v1"
+                    val v2Url = "http://127.0.0.1:$cdnPort/cdn/video.mkv?sig=v2"
+                    val okClient = PlaybackOkHttpFactory.createPlaybackClient(
+                        initialUrl = canonicalUrl,
+                        redirectPolicy = HttpRedirectPolicy.FOLLOW,
+                        baseClient = OkHttpClient(),
+                    )
+                    val sharedState = HttpRangeSharedState(payload.size.toLong()).apply {
+                        resolvedRedirectUrl.set(v1Url)
+                    }
+
+                    // 1. Seek abort() cancels OkHttp call -> IOException must NOT clear shared redirect URL
+                    val abortSrc = HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L), sharedState = sharedState)
+                    val abortThread = thread { runCatching { abortSrc.readAt(0L, ByteArray(1024)) } }
+                    assertTrue(v1Entered.await(3, TimeUnit.SECONDS))
+                    abortSrc.abort()
+                    abortThread.join(3_000)
+                    abortSrc.close()
+                    assertEquals(v1Url, sharedState.resolvedRedirectUrl.get(), "Seek abort must NOT evict shared 302 CDN URL")
+
+                    // 2. 429 rate-limit retries same CDN URL without hitting origin 302
+                    v1Mode.set("RATE_429_ONCE")
+                    HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L, 10L), sharedState = sharedState).use { src ->
+                        assertEquals(1024, src.readAt(0L, ByteArray(1024)))
+                    }
+                    assertEquals(0, originHits.get(), "429 must back off on cached CDN URL rather than re-hitting origin 302")
+                    assertEquals(v1Url, sharedState.resolvedRedirectUrl.get())
+
+                    // 3. Slow 206 on v1 returning AFTER another worker refreshed sharedState to v2 must NOT overwrite v2 (ABA guard)
+                    v1Mode.set("SLOW_206")
+                    val slowSrc = HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L), sharedState = sharedState)
+                    val slowThread = thread { slowSrc.readAt(0L, ByteArray(1024)) }
+                    assertTrue(v1Slow206Entered.await(3, TimeUnit.SECONDS))
+                    sharedState.resolvedRedirectUrl.set(v2Url)
+                    v1ReleaseSlow206.countDown()
+                    slowThread.join(3_000)
+                    slowSrc.close()
+                    assertEquals(v2Url, sharedState.resolvedRedirectUrl.get(), "Late 206 on v1 must NOT clobber refreshed v2")
+
+                    // 3b. Late 403 on stale v1 returning AFTER another worker refreshed sharedState to v2 must NOT evict v2 (CAS guard)
+                    sharedState.resolvedRedirectUrl.set(v1Url)
+                    v1Mode.set("LATE_403")
+                    val late403Src = HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L), sharedState = sharedState)
+                    val late403Thread = thread { runCatching { late403Src.readAt(0L, ByteArray(1024)) } }
+                    assertTrue(v1Late403Entered.await(3, TimeUnit.SECONDS))
+                    sharedState.resolvedRedirectUrl.set(v2Url)
+                    v1ReleaseLate403.countDown()
+                    late403Thread.join(3_000)
+                    late403Src.close()
+                    assertEquals(v2Url, sharedState.resolvedRedirectUrl.get(), "Late 403 on v1 must NOT evict refreshed v2 via CAS")
+                    assertEquals(0, originHits.get(), "Retry after non-evicted v2 should hit v2 directly, not origin")
+
+                    // 4. Current v1 hitting 403 evicts v1 via CAS, re-fetches origin -> v2, and next instance reuses v2
+                    sharedState.resolvedRedirectUrl.set(v1Url)
+                    v1Mode.set("STALE_403")
+                    HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L), sharedState = sharedState).use { src ->
+                        assertEquals(1024, src.readAt(0L, ByteArray(1024)))
+                    }
+                    assertEquals(1, originHits.get())
+                    assertEquals(v2Url, sharedState.resolvedRedirectUrl.get())
+                    HttpRangeByteSource(okClient, canonicalUrl, retryBackoffMs = longArrayOf(5L), sharedState = sharedState).use { src ->
+                        assertEquals(1024, src.readAt(4096L, ByteArray(1024)))
+                    }
+                    assertEquals(1, originHits.get(), "Next instance must immediately reuse refreshed v2")
                 } finally {
                     running.set(false)
                     runCatching { originServer.close() }

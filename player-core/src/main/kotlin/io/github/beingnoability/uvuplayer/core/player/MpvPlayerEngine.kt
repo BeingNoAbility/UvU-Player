@@ -6,6 +6,7 @@ import androidx.core.net.toUri
 import dev.jdtech.mpv.MPVLib
 import io.github.beingnoability.uvuplayer.core.R
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
+import io.github.beingnoability.uvuplayer.core.io.HttpRangeSharedState
 import io.github.beingnoability.uvuplayer.core.io.LoopbackRangeBridge
 import io.github.beingnoability.uvuplayer.core.io.MediaByteSource
 import io.github.beingnoability.uvuplayer.core.io.PrefetchingMediaByteSource
@@ -500,8 +501,17 @@ class MpvPlayerEngine internal constructor(
             val u = source.url
             val hdrs = source.headers
             val knownLen = source.fileSizeBytes ?: -1L
+            val sharedState = HttpRangeSharedState(knownLen)
             LoopbackFactoryResolution.Ready(
-                factory = { HttpRangeByteSource(url = u, headers = hdrs, client = client, knownLength = knownLen) },
+                factory = {
+                    HttpRangeByteSource(
+                        url = u,
+                        headers = hdrs,
+                        client = client,
+                        knownLength = knownLen,
+                        sharedState = sharedState,
+                    )
+                },
                 hasCreatedSession = false,
             )
         }
@@ -626,8 +636,15 @@ class MpvPlayerEngine internal constructor(
                     val ext = audio.displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
                     val entryId = "aud_${loopbackEntrySeq.incrementAndGet()}" + if (ext.isNotEmpty()) ".$ext" else ".mka"
                     val u = audio.uriOrPath
+                    val audioSharedState = HttpRangeSharedState()
                     bridge?.registerEntry(entryId) {
-                        HttpRangeByteSource(url = u, headers = safeHeaders, client = client, knownLength = -1L)
+                        HttpRangeByteSource(
+                            url = u,
+                            headers = safeHeaders,
+                            client = client,
+                            knownLength = -1L,
+                            sharedState = audioSharedState,
+                        )
                     }
                 }
                 else -> {
