@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.core.io
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -148,7 +149,21 @@ class LoopbackRangeBridge : AutoCloseable {
                 return
             }
 
-            val source = reg.sourceFactory()
+            val source = try {
+                reg.sourceFactory()
+            } catch (_: FileNotFoundException) {
+                writeError(output, 404, "Not Found")
+                return
+            } catch (_: IllegalArgumentException) {
+                writeError(output, 404, "Not Found")
+                return
+            } catch (_: SecurityException) {
+                writeError(output, 403, "Forbidden")
+                return
+            } catch (_: Exception) {
+                writeError(output, 502, "Bad Gateway")
+                return
+            }
             activeSource = source
             activeSources.add(source)
             if (closed.get()) {
@@ -158,6 +173,9 @@ class LoopbackRangeBridge : AutoCloseable {
             writeSourceResponse(source, reg.contentType, parsed.method, parsed.rangeHeader, output)
         } catch (_: IOException) {
             // 客户端 Seek 取消或关闭连接时，立刻中止底层阻塞读
+            runCatching { activeSource?.abort() }
+        } catch (_: Exception) {
+            // 防任意来源工厂/读取实现抛出未受检异常（如 SAF 文件删除抛 IllegalArgumentException）击穿后台工作线程闪退
             runCatching { activeSource?.abort() }
         } finally {
             activeSource?.let { src ->

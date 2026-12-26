@@ -255,6 +255,8 @@
     <string name="player_msg_sec_sub_loaded">Secondary subtitle loaded: %1$s</string>
     <string name="player_msg_audio_delay_passthrough_note">Audio delay applied (passthrough tracks will apply delay as PCM after switching)</string>
     <string name="player_err_media3_network">Network connection timed out or interrupted</string>
+    <string name="player_err_media3_file_not_found">File not found or has been moved/deleted</string>
+    <string name="player_err_media3_no_permission">Access denied: unable to read this file</string>
     <string name="player_err_media3_http_status">Media server denied access or file not found</string>
     <string name="player_err_media3_container">Unsupported container format or corrupted file header</string>
     <string name="player_err_media3_decoder">Hardware decoder initialization failed</string>

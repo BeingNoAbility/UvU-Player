@@ -5,6 +5,7 @@ import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
 import io.github.beingnoability.uvuplayer.smb.AndroidSmbClient
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URI
 import kotlin.test.Test
@@ -106,6 +107,44 @@ class MediaByteSourceAndLoopbackTest {
             bridge.close()
             assertFalse(m3u.exists())
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `LoopbackRangeBridge 安全隔离来源工厂抛出的未受检异常并返回准确 HTTP 状态码`() {
+        val okPayload = ByteArray(1024) { it.toByte() }
+        LoopbackRangeBridge().use { bridge ->
+            val missingSafUrl = bridge.registerEntry("missing_saf.mkv") {
+                throw IllegalArgumentException("Failed to determine if child: java.io.FileNotFoundException: Missing file")
+            }
+            val fnfUrl = bridge.registerEntry("missing_fnf.mkv") {
+                throw FileNotFoundException("No such file")
+            }
+            val deniedUrl = bridge.registerEntry("denied.mkv") {
+                throw SecurityException("SAF permission revoked")
+            }
+            val brokenUrl = bridge.registerEntry("broken.mkv") {
+                throw IllegalStateException("Unexpected factory failure")
+            }
+            val healthyUrl = bridge.registerEntry("healthy.mkv") {
+                CountingByteSource(okPayload)
+            }
+
+            fun getCode(u: String): Int {
+                val conn = URI(u).toURL().openConnection() as HttpURLConnection
+                return try {
+                    conn.responseCode
+                } finally {
+                    conn.disconnect()
+                }
+            }
+
+            assertEquals(404, getCode(missingSafUrl))
+            assertEquals(404, getCode(fnfUrl))
+            assertEquals(403, getCode(deniedUrl))
+            assertEquals(502, getCode(brokenUrl))
+            // 经历多种异常后工作线程与桥接器仍完全健康
+            assertEquals(200, getCode(healthyUrl))
         }
     }
 

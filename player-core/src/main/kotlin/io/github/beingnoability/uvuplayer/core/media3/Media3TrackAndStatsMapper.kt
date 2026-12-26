@@ -44,6 +44,7 @@ import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
 import io.github.beingnoability.uvuplayer.platform.AndroidPlatformInfo
 import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
+import java.io.FileNotFoundException
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
@@ -687,27 +688,34 @@ internal object Media3TrackAndStatsMapper {
         }
     }
 
-    fun buildUserErrorMessage(context: Context, error: PlaybackException): String = when (error.errorCode) {
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        -> context.localizedStringOrFallback(
+    fun buildUserErrorMessage(context: Context, error: PlaybackException): String = when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+            isMissingFileCauseChain(error) -> context.localizedStringOrFallback(
+            R.string.player_err_media3_file_not_found,
+            "File not found or has been moved/deleted",
+        )
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
+            hasCauseOfType(error, SecurityException::class.java) -> context.localizedStringOrFallback(
+            R.string.player_err_media3_no_permission,
+            "Access denied: unable to read this file",
+        )
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> context.localizedStringOrFallback(
             R.string.player_err_media3_network,
             "Network connection timed out or interrupted",
         )
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> context.localizedStringOrFallback(
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> context.localizedStringOrFallback(
             R.string.player_err_media3_http_status,
             "Media server denied access or file not found",
         )
-        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-        -> context.localizedStringOrFallback(
+        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> context.localizedStringOrFallback(
             R.string.player_err_media3_container,
             "Unsupported container format or corrupted file header",
         )
-        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-        PlaybackException.ERROR_CODE_DECODING_FAILED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        -> context.localizedStringOrFallback(
+        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> context.localizedStringOrFallback(
             R.string.player_err_media3_decoder,
             "Hardware decoder initialization failed",
         )
@@ -717,6 +725,36 @@ internal object Media3TrackAndStatsMapper {
                 "Playback error (${error.errorCodeName})",
                 error.errorCodeName,
             )
+    }
+
+    private fun isMissingFileCauseChain(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 10) {
+            if (cur is FileNotFoundException) return true
+            val msg = cur.message?.lowercase().orEmpty()
+            if (msg.contains("filenotfoundexception") ||
+                msg.contains("missing file") ||
+                msg.contains("no such file") ||
+                msg.contains("enoent")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun <T : Throwable> hasCauseOfType(error: Throwable?, cls: Class<T>): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 10) {
+            if (cls.isInstance(cur)) return true
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 
     fun loadSourceErrorMessage(context: Context, errMessage: String? = null): String =

@@ -253,6 +253,8 @@
     <string name="player_msg_sec_sub_loaded">已加载副字幕：%1$s</string>
     <string name="player_msg_audio_delay_passthrough_note">音频偏移已生效（直通轨将在切轨后以 PCM 应用延迟）</string>
     <string name="player_err_media3_network">网络连接超时或中断</string>
+    <string name="player_err_media3_file_not_found">文件不存在或已被移动/删除</string>
+    <string name="player_err_media3_no_permission">拒绝访问：无权读取该文件</string>
     <string name="player_err_media3_http_status">媒体服务器拒绝访问或文件不存在</string>
     <string name="player_err_media3_container">容器格式不支持或文件头损坏</string>
     <string name="player_err_media3_decoder">硬件解码初始化失败</string>

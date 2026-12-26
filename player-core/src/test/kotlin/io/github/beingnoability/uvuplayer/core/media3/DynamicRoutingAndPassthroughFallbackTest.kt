@@ -25,6 +25,7 @@ import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.TrackType
 import io.github.beingnoability.uvuplayer.core.subtitle.SubtitleEngine
 import io.github.beingnoability.uvuplayer.platform.DisplayHdrCapabilities
+import io.github.beingnoability.uvuplayer.ui.player.isSwitchEngineEligibleError
 import io.github.beingnoability.uvuplayer.ui.player.resolveRuntimeFallbackResumeMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -419,5 +420,25 @@ class DynamicRoutingAndPassthroughFallbackTest {
         } finally {
             cacheDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `buildUserErrorMessage maps missing SAF files and permission errors without triggering MPV fallback`() {
+        val fakeCtx = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+        }
+        val missingSafCause = IllegalArgumentException(
+            "Failed to determine if primary:Movies/test.mkv is child: java.io.FileNotFoundException: Missing file for primary:Movies/test.mkv",
+        )
+        val missingSafErr = PlaybackException("Source error", missingSafCause, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        val missingMsg = Media3TrackAndStatsMapper.buildUserErrorMessage(fakeCtx, missingSafErr)
+        assertTrue(missingMsg.contains("File not found", ignoreCase = true))
+        assertFalse("Missing SAF file must not trigger MPV engine fallback", isSwitchEngineEligibleError(missingMsg))
+
+        val revokedCause = SecurityException("Permission Denial: reading ExternalStorageProvider")
+        val revokedErr = PlaybackException("Source error", revokedCause, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        val revokedMsg = Media3TrackAndStatsMapper.buildUserErrorMessage(fakeCtx, revokedErr)
+        assertTrue(revokedMsg.contains("Access denied", ignoreCase = true))
+        assertFalse("Revoked permission must not trigger MPV engine fallback", isSwitchEngineEligibleError(revokedMsg))
     }
 }

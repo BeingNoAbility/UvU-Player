@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -510,9 +511,17 @@ class MpvPlayerEngine internal constructor(
             val knownLen = source.fileSizeBytes ?: -1L
             LoopbackFactoryResolution.Ready(
                 factory = {
-                    val pfd = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r")) {
-                        ctx.localizedStringOrFallback(R.string.player_err_mpv_open_saf, "Unable to open SAF file")
-                    }
+                    val pfd = try {
+                        ctx.contentResolver.openFileDescriptor(uri, "r")
+                    } catch (e: FileNotFoundException) {
+                        throw e
+                    } catch (e: SecurityException) {
+                        throw e
+                    } catch (e: IllegalArgumentException) {
+                        throw FileNotFoundException(e.message ?: "Missing SAF file").apply { initCause(e) }
+                    } ?: throw FileNotFoundException(
+                        ctx.localizedStringOrFallback(R.string.player_err_mpv_open_saf, "Unable to open SAF file"),
+                    )
                     SafParcelFdByteSource(pfd, if (knownLen > 0L) knownLen else pfd.statSize)
                 },
                 hasCreatedSession = false,
