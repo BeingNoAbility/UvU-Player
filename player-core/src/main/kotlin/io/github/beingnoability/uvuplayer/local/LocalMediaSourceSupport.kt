@@ -20,20 +20,121 @@ import io.github.beingnoability.uvuplayer.core.media.StreamingPrefixHasher
 import io.github.beingnoability.uvuplayer.core.media.copyExternalSubtitleTo
 import io.github.beingnoability.uvuplayer.core.media.isVideoFile
 import io.github.beingnoability.uvuplayer.core.media.maxExternalSubtitleBytesFor
+import io.github.beingnoability.uvuplayer.core.platform.decodeUrlComponentPreservingPlus
 import io.github.beingnoability.uvuplayer.core.platform.localizedStringOrFallback
 import io.github.beingnoability.uvuplayer.extension.MediaWindowReadResult
 import io.github.beingnoability.uvuplayer.extension.SidecarFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.URI
 
+internal enum class LocalMediaAccessStatus {
+    READABLE,
+    NOT_FOUND,
+    NO_PERMISSION,
+}
+
 internal object LocalMediaSourceSupport {
+    private const val MAX_CAUSE_CHAIN_DEPTH = 12
+
+    internal fun verifyLocalMediaReadable(
+        context: Context,
+        rawUriOrPath: String,
+        contentProbe: ((Context, String) -> LocalMediaAccessStatus)? = null,
+    ) {
+        val target = rawUriOrPath.trim()
+        if (target.isEmpty()) return
+        if (isDirectFileUri(target)) {
+            val file = File(extractDirectFilePath(target))
+            if (!file.exists() || !file.isFile) {
+                throw FileNotFoundException(
+                    context.localizedStringOrFallback(
+                        R.string.player_err_media3_file_not_found,
+                        "File not found or has been moved/deleted",
+                    ),
+                )
+            }
+            if (!file.canRead()) {
+                throw SecurityException(
+                    context.localizedStringOrFallback(
+                        R.string.player_err_media3_no_permission,
+                        "Access denied: unable to read this file",
+                    ),
+                )
+            }
+            return
+        }
+        if (target.startsWith("content://", ignoreCase = true)) {
+            val status = contentProbe?.invoke(context, target) ?: probeContentUriReadable(context, target)
+            when (status) {
+                LocalMediaAccessStatus.READABLE -> return
+                LocalMediaAccessStatus.NOT_FOUND -> throw FileNotFoundException(
+                    context.localizedStringOrFallback(
+                        R.string.player_err_media3_file_not_found,
+                        "File not found or has been moved/deleted",
+                    ),
+                )
+                LocalMediaAccessStatus.NO_PERMISSION -> throw SecurityException(
+                    context.localizedStringOrFallback(
+                        R.string.player_err_media3_no_permission,
+                        "Access denied: unable to read this file",
+                    ),
+                )
+            }
+        }
+    }
+
+    internal fun classifyContentOpenFailure(error: Throwable): LocalMediaAccessStatus {
+        var cur: Throwable? = error
+        var depth = 0
+        var sawIllegalArg = false
+        while (cur != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
+            when (cur) {
+                is SecurityException -> return LocalMediaAccessStatus.NO_PERMISSION
+                is FileNotFoundException -> return LocalMediaAccessStatus.NOT_FOUND
+                is IllegalArgumentException -> sawIllegalArg = true
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("permission denied", ignoreCase = true) ||
+                msg.contains("eacces", ignoreCase = true) ||
+                msg.contains("securityexception", ignoreCase = true)
+            ) {
+                return LocalMediaAccessStatus.NO_PERMISSION
+            }
+            if (msg.contains("filenotfoundexception", ignoreCase = true) ||
+                msg.contains("missing file", ignoreCase = true) ||
+                msg.contains("no such file", ignoreCase = true) ||
+                msg.contains("enoent", ignoreCase = true) ||
+                msg.contains("does not exist", ignoreCase = true)
+            ) {
+                return LocalMediaAccessStatus.NOT_FOUND
+            }
+            cur = cur.cause
+            depth++
+        }
+        return if (sawIllegalArg) LocalMediaAccessStatus.NOT_FOUND else LocalMediaAccessStatus.READABLE
+    }
+
+    private fun probeContentUriReadable(context: Context, rawUri: String): LocalMediaAccessStatus {
+        val resolver = context.contentResolver ?: return LocalMediaAccessStatus.READABLE
+        val uri = runCatching { rawUri.toUri() }.getOrNull() ?: return LocalMediaAccessStatus.READABLE
+        return try {
+            val afd = resolver.openAssetFileDescriptor(uri, "r") ?: return LocalMediaAccessStatus.NOT_FOUND
+            afd.use { LocalMediaAccessStatus.READABLE }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            classifyContentOpenFailure(e)
+        }
+    }
     suspend fun streamMediaWindow(
         context: Context?,
         rawUriOrPath: String,
@@ -378,8 +479,8 @@ internal object LocalMediaSourceSupport {
     private fun extractDirectFilePath(raw: String): String =
         if (raw.startsWith("file://", ignoreCase = true)) {
             runCatching { URI(raw).path }.getOrNull()
-                ?: raw.toUri().path
-                ?: raw.removePrefix("file://")
+                ?: runCatching { raw.toUri().path }.getOrNull()
+                ?: decodeUrlComponentPreservingPlus(raw.removePrefix("file://"))
         } else {
             raw
         }

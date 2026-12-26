@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -74,6 +76,7 @@ import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
 
 @Composable
 internal fun BrowserCredentialUnavailableView(
@@ -191,6 +194,7 @@ internal fun BrowserScaffoldContent(
     dirState: BrowserDirectoryState,
     runtime: BrowserNavigationRuntime,
     fastIndex: BrowserFastIndex,
+    snackbarHostState: SnackbarHostState,
     stalePinTarget: PinFolderTarget?,
     onRemoveStalePin: (PinFolderTarget) -> Unit,
     onPlay: (PlayableMedia) -> Unit,
@@ -237,6 +241,7 @@ internal fun BrowserScaffoldContent(
                     dirState = dirState,
                     runtime = runtime,
                     fastIndex = fastIndex,
+                    snackbarHostState = snackbarHostState,
                     onPlay = onPlay,
                 )
             }
@@ -293,6 +298,7 @@ private fun BrowserEntriesBody(
     dirState: BrowserDirectoryState,
     runtime: BrowserNavigationRuntime,
     fastIndex: BrowserFastIndex,
+    snackbarHostState: SnackbarHostState,
     onPlay: (PlayableMedia) -> Unit,
 ) {
     val uiContext = LocalContext.current
@@ -370,6 +376,7 @@ private fun BrowserEntriesBody(
             display = display,
             dirState = dirState,
             navUi = navUi,
+            snackbarHostState = snackbarHostState,
             onPlay = onPlay,
         )
         val onEntryClick: (Int, MediaEntry) -> Unit = { index, entry ->
@@ -446,6 +453,7 @@ private data class BrowserPlaybackLaunchContext(
     val display: BrowserDisplayConfig,
     val dirState: BrowserDirectoryState,
     val navUi: BrowserNavUiState,
+    val snackbarHostState: SnackbarHostState,
     val onPlay: (PlayableMedia) -> Unit,
 )
 
@@ -512,8 +520,11 @@ private fun launchBrowserEntryPlayback(
     ctx.dirState.playing = true
     ctx.navUi.coverRepo.cancelActiveProbes()
     ctx.scope.launch {
-        try {
+        val result = try {
             runSuspendCatching {
+                val media = withContext(Dispatchers.IO) {
+                    ctx.display.source.resolvePlayMediaWithQueue(entry, visibleEntries)
+                }
                 if (resetRecordBeforePlay != null) {
                     resetBrowserEntryProgressForRestart(
                         existingRecord = resetRecordBeforePlay,
@@ -521,21 +532,45 @@ private fun launchBrowserEntryPlayback(
                         recordPlaybackHistory = ctx.display.recordPlaybackHistory,
                     )
                 }
-                withContext(Dispatchers.IO) { ctx.display.source.resolvePlayMediaWithQueue(entry, visibleEntries) }
-            }.fold(
-                onSuccess = ctx.onPlay,
-                onFailure = {
+                media
+            }
+        } finally {
+            ctx.dirState.playing = false
+        }
+        result.fold(
+            onSuccess = ctx.onPlay,
+            onFailure = { err ->
+                if (err is FileNotFoundException || err is SecurityException) {
+                    val fallbackMsg = if (err is FileNotFoundException) {
+                        ctx.uiContext.localizedStringOrFallback(
+                            R.string.player_err_media3_file_not_found,
+                            "File not found or has been moved/deleted",
+                        )
+                    } else {
+                        ctx.uiContext.localizedStringOrFallback(
+                            R.string.player_err_media3_no_permission,
+                            "Access denied: unable to read this file",
+                        )
+                    }
+                    if (err is FileNotFoundException) {
+                        ctx.dirState.pullRefreshRequested = true
+                        ctx.dirState.retryTrigger++
+                    }
+                    ctx.snackbarHostState.currentSnackbarData?.dismiss()
+                    ctx.snackbarHostState.showSnackbar(
+                        message = err.message?.takeIf { it.isNotBlank() } ?: fallbackMsg,
+                        duration = SnackbarDuration.Short,
+                    )
+                } else {
                     ctx.dirState.error = ctx.display.adapter.playErrorMessage.ifBlank {
                         ctx.uiContext.localizedStringOrFallback(
                             R.string.ui_browser_play_error,
                             "Failed to open media. Please refresh and retry",
                         )
                     }
-                },
-            )
-        } finally {
-            ctx.dirState.playing = false
-        }
+                }
+            },
+        )
     }
 }
 

@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -121,6 +123,7 @@ fun UnifiedMediaBrowserScreen(
     val browserGridMode = settingsState.browser.gridMode
 
     val focusHandles = remember { BrowserFocusHandles() }
+    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     val coverRepo = remember(appContext) { FolderCoverRepositoryProvider.get(appContext) }
@@ -198,6 +201,7 @@ fun UnifiedMediaBrowserScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             BrowserTopBar(
                 display = display,
@@ -220,6 +224,7 @@ fun UnifiedMediaBrowserScreen(
             dirState = dirState,
             runtime = runtime,
             fastIndex = fastIndex,
+            snackbarHostState = snackbarHostState,
             stalePinTarget = currentPinTarget.takeIf { adapter.openedViaPinnedFolder && pinBarState?.isPinned == true },
             onRemoveStalePin = { target ->
                 scope.launch {

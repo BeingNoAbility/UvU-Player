@@ -89,6 +89,7 @@ private const val RECENT_SEARCH_THRESHOLD = 15
 private class RecentFocusState {
     var pendingRefocusIndex by mutableIntStateOf(-1)
     var pendingFocusEmptyAction by mutableStateOf(false)
+    var launchingRecord by mutableStateOf(false)
     val emptyAction = FocusRequester()
     val searchInput = FocusRequester()
 }
@@ -166,8 +167,17 @@ fun RecentPlayScreen(
             searchActive = true
         }
     }
+    val launchContext = RecentLaunchContext(
+        scope = scope,
+        uiContext = uiContext,
+        viewModel = viewModel,
+        snackbarHostState = snackbarHostState,
+        isTv = isTv,
+        focusState = focusState,
+        onPlay = onPlay,
+    )
     val launchRecord: (PlaybackRecord, Boolean) -> Unit = { rec, fromStart ->
-        launchRecentRecordAsync(scope, uiContext, viewModel, rec, fromStart, onPlay)
+        launchRecentRecordAsync(launchContext, rec, fromStart)
     }
     val recordActions = RecentRecordActions(
         onContinue = { launchRecord(it, false) },
@@ -180,7 +190,7 @@ fun RecentPlayScreen(
         onNavigateToMediaSource = onNavigateToMediaSource,
         resolveFolderRoute = { rec -> if (onOpenFolder != null) resolveFolderRouteForRecord(rec, savedLocalDirs) else null },
         onOpenFolder = onOpenFolder,
-        onPlayNextEpisode = { launchRecentNextEpisodeAsync(scope, uiContext, viewModel, snackbarHostState, it, onPlay) },
+        onPlayNextEpisode = { launchRecentNextEpisodeAsync(launchContext, it) },
     )
 
     Scaffold(
@@ -239,51 +249,81 @@ private fun filterRecentRecords(
     }
 }
 
+private data class RecentLaunchContext(
+    val scope: CoroutineScope,
+    val uiContext: Context,
+    val viewModel: RecentPlayViewModel,
+    val snackbarHostState: SnackbarHostState,
+    val isTv: Boolean,
+    val focusState: RecentFocusState,
+    val onPlay: (PlayableMedia) -> Unit,
+)
+
 private fun launchRecentRecordAsync(
-    scope: CoroutineScope,
-    uiContext: Context,
-    viewModel: RecentPlayViewModel,
+    ctx: RecentLaunchContext,
     record: PlaybackRecord,
     fromStart: Boolean,
-    onPlay: (PlayableMedia) -> Unit,
 ) {
-    scope.launch {
-        viewModel.flushPendingDeletes()
-        viewModel.reportError(null)
-        when (val result = prepareRecentRecordLaunch(uiContext, record)) {
+    if (ctx.focusState.launchingRecord) return
+    ctx.focusState.launchingRecord = true
+    ctx.scope.launch {
+        val result = try {
+            ctx.viewModel.flushPendingDeletes()
+            ctx.viewModel.reportError(null)
+            prepareRecentRecordLaunch(ctx.uiContext, record)
+        } finally {
+            ctx.focusState.launchingRecord = false
+        }
+        when (result) {
             is RecentRecordLaunchResult.Ready -> {
-                if (fromStart) viewModel.resetProgressForRestart(record)
-                onPlay(result.media)
+                if (fromStart) ctx.viewModel.resetProgressForRestart(record)
+                ctx.onPlay(result.media)
             }
-            is RecentRecordLaunchResult.Unavailable -> viewModel.reportError(result.message)
+            is RecentRecordLaunchResult.Unavailable -> {
+                ctx.snackbarHostState.currentSnackbarData?.dismiss()
+                val snackbarResult = ctx.snackbarHostState.showSnackbar(
+                    message = result.message,
+                    actionLabel = if (!ctx.isTv) {
+                        ctx.uiContext.localizedStringOrFallback(R.string.ui_recent_action_remove, "Remove item")
+                    } else {
+                        null
+                    },
+                    duration = SnackbarDuration.Short,
+                )
+                if (snackbarResult == SnackbarResult.ActionPerformed) {
+                    scheduleRecentUndoableDelete(ctx.scope, ctx.uiContext, ctx.viewModel, ctx.snackbarHostState, record)
+                }
+            }
         }
     }
 }
 
 private fun launchRecentNextEpisodeAsync(
-    scope: CoroutineScope,
-    uiContext: Context,
-    viewModel: RecentPlayViewModel,
-    snackbarHostState: SnackbarHostState,
+    ctx: RecentLaunchContext,
     record: PlaybackRecord,
-    onPlay: (PlayableMedia) -> Unit,
 ) {
-    scope.launch {
-        viewModel.flushPendingDeletes()
-        viewModel.reportError(null)
-        when (val result = resolveNextEpisodeForRecentRecord(uiContext, record)) {
-            is RecentNextEpisodeResult.Ready -> onPlay(result.media)
+    ctx.scope.launch {
+        ctx.viewModel.flushPendingDeletes()
+        ctx.viewModel.reportError(null)
+        when (val result = resolveNextEpisodeForRecentRecord(ctx.uiContext, record)) {
+            is RecentNextEpisodeResult.Ready -> ctx.onPlay(result.media)
             RecentNextEpisodeResult.NoNextEpisode -> {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar(
-                    message = uiContext.localizedStringOrFallback(
+                ctx.snackbarHostState.currentSnackbarData?.dismiss()
+                ctx.snackbarHostState.showSnackbar(
+                    message = ctx.uiContext.localizedStringOrFallback(
                         R.string.ui_recent_no_next_episode,
                         "No next episode found in this folder",
                     ),
                     duration = SnackbarDuration.Short,
                 )
             }
-            is RecentNextEpisodeResult.Unavailable -> viewModel.reportError(result.message)
+            is RecentNextEpisodeResult.Unavailable -> {
+                ctx.snackbarHostState.currentSnackbarData?.dismiss()
+                ctx.snackbarHostState.showSnackbar(
+                    message = result.message,
+                    duration = SnackbarDuration.Short,
+                )
+            }
         }
     }
 }

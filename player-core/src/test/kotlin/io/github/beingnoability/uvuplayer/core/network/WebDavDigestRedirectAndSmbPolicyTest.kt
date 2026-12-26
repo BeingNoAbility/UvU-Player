@@ -1,6 +1,9 @@
 package io.github.beingnoability.uvuplayer.core.network
 
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.ContentDataSource
+import androidx.media3.exoplayer.upstream.Loader
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.beingnoability.uvuplayer.core.io.HttpRangeByteSource
 import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
@@ -374,6 +377,37 @@ class WebDavDigestRedirectAndSmbPolicyTest {
         )
         assertTrue(
             smbPolicy.resolveRetryDelayMs(IOException("Connection reset by peer"), errorCount = 1) > 0L,
+        )
+
+        val localPolicy = UvuLoadErrorHandlingPolicy(MediaSourceKind.LOCAL) { false }
+        assertEquals(
+            C.TIME_UNSET,
+            localPolicy.resolveRetryDelayMs(
+                ContentDataSource.ContentDataSourceException(
+                    java.io.FileNotFoundException("Missing SAF file"),
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                ),
+                errorCount = 1,
+            ),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            localPolicy.resolveRetryDelayMs(
+                Loader.UnexpectedLoaderException(
+                    IllegalArgumentException(
+                        "Failed to determine if primary:Movies/04_truehd_sub_qa.mkv is child of primary:Movies: " +
+                            "java.io.FileNotFoundException: Missing file",
+                    ),
+                ),
+                errorCount = 1,
+            ),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            localPolicy.resolveRetryDelayMs(
+                IOException(SecurityException("Permission denied")),
+                errorCount = 1,
+            ),
         )
     }
 

@@ -54,9 +54,10 @@ class LocalSource(
         }
     }
 
-    override suspend fun resolvePlayMedia(entry: MediaEntry): PlayableMedia {
+    override suspend fun resolvePlayMedia(entry: MediaEntry): PlayableMedia = withContext(Dispatchers.IO) {
+        LocalMediaSourceSupport.verifyLocalMediaReadable(context, entry.path)
         val isLocalFile = isDirectFilesystem || entry.path.startsWith("/") || entry.path.startsWith("file://")
-        return PlayableMedia(
+        PlayableMedia(
             url = entry.path,
             title = entry.name,
             sourceKind = MediaSourceKind.LOCAL,

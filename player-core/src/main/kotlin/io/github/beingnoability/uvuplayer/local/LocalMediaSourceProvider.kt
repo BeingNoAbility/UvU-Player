@@ -138,9 +138,13 @@ class LocalMediaSourceProvider(
                 "Invalid local playback URL",
             )
         }
+        val playUrl = request.contentUri?.takeIf { it.isNotBlank() } ?: canonicalUrl
+        withContext(Dispatchers.IO) {
+            LocalMediaSourceSupport.verifyLocalMediaReadable(context, playUrl)
+        }
         val resolvedProviderId = if (request.providerId == "CONTENT_URI") "CONTENT_URI" else providerId
         return PreparedPlaybackTarget(
-            url = request.contentUri ?: canonicalUrl,
+            url = playUrl,
             recordUrl = canonicalUrl,
             headers = emptyMap(),
             httpRedirectPolicy = HttpRedirectPolicy.FOLLOW,
@@ -157,7 +161,10 @@ class LocalMediaSourceProvider(
         context: Context,
         request: PlaybackPrepareRequest,
     ): PreparedPlaybackTarget {
-        val playUrl = request.contentUri ?: request.url
+        val playUrl = request.contentUri?.takeIf { it.isNotBlank() } ?: request.url
+        withContext(Dispatchers.IO) {
+            LocalMediaSourceSupport.verifyLocalMediaReadable(context, playUrl)
+        }
         val resolvedProviderId = if (request.providerId == "CONTENT_URI") "CONTENT_URI" else providerId
         return PreparedPlaybackTarget(
             url = playUrl,

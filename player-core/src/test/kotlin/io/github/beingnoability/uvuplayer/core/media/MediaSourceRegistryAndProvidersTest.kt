@@ -10,7 +10,9 @@ import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavSortPreset
 import io.github.beingnoability.uvuplayer.webdav.SeasonFolderMatcher
+import io.github.beingnoability.uvuplayer.local.LocalMediaAccessStatus
 import io.github.beingnoability.uvuplayer.local.LocalMediaSourceProvider
+import io.github.beingnoability.uvuplayer.local.LocalMediaSourceSupport
 import io.github.beingnoability.uvuplayer.playback.PlaybackRecord
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepository
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionStore
@@ -528,5 +530,96 @@ class MediaSourceRegistryAndProvidersTest {
             ),
         )
         assertEquals("Anime/1.旧TV+剧场版/01.mkv", directLogical)
+    }
+
+    @Test
+    fun `LocalMediaSourceProvider pre-validates missing local files before launching PlayerActivity`() = runBlocking {
+        val tempDir = java.nio.file.Files.createTempDirectory("uvu_local_precheck").toFile()
+        try {
+            val existingFile = java.io.File(tempDir, "ep01.mkv").apply { writeBytes(byteArrayOf(0x1A, 0x45)) }
+            val deletedFile = java.io.File(tempDir, "04_truehd_sub_qa.mkv")
+            val context = android.content.ContextWrapper(null)
+            val local = LocalMediaSourceProvider()
+            val registry = MediaSourceRegistryStore { listOf(local) }
+
+            val existingRecord = PlaybackRecord(
+                id = 1L,
+                media_key = "local:${existingFile.absolutePath}",
+                source_kind = "LOCAL",
+                url = existingFile.absolutePath,
+                content_uri = null,
+                title = existingFile.name,
+                position_ms = 1_000L,
+                duration_ms = 60_000L,
+                watch_progress = 0.02,
+                is_completed = 0L,
+                last_played_at = 1_000L,
+            )
+            val okResult = prepareRecentRecordLaunch(context, existingRecord, registry)
+            assertIs<RecentRecordLaunchResult.Ready>(okResult)
+
+            val missingRecord = existingRecord.copy(
+                media_key = "local:${deletedFile.absolutePath}",
+                url = deletedFile.absolutePath,
+                title = deletedFile.name,
+            )
+            val missingResult = prepareRecentRecordLaunch(context, missingRecord, registry)
+            val unavailable = assertIs<RecentRecordLaunchResult.Unavailable>(missingResult)
+            assertTrue(unavailable.message.contains("File not found", ignoreCase = true))
+
+            val missingFileUri = "file://${deletedFile.absolutePath}"
+            val fileUriError = kotlin.runCatching {
+                local.preparePlayback(
+                    context,
+                    PlaybackPrepareRequest(
+                        url = missingFileUri,
+                        providerId = "LOCAL",
+                        mediaKey = "local:$missingFileUri",
+                        title = deletedFile.name,
+                    ),
+                )
+            }.exceptionOrNull()
+            assertIs<java.io.FileNotFoundException>(fileUriError)
+
+            val safMissingErr = kotlin.runCatching {
+                LocalMediaSourceSupport.verifyLocalMediaReadable(
+                    context = context,
+                    rawUriOrPath = "content://com.android.externalstorage.documents/tree/primary%3AMovies/document/primary%3AMovies%2F04_truehd_sub_qa.mkv",
+                    contentProbe = { _, _ -> LocalMediaAccessStatus.NOT_FOUND },
+                )
+            }.exceptionOrNull()
+            assertIs<java.io.FileNotFoundException>(safMissingErr)
+
+            val safDeniedErr = kotlin.runCatching {
+                LocalMediaSourceSupport.verifyLocalMediaReadable(
+                    context = context,
+                    rawUriOrPath = "content://com.android.externalstorage.documents/tree/primary%3AMovies/document/primary%3AMovies%2F04_truehd_sub_qa.mkv",
+                    contentProbe = { _, _ -> LocalMediaAccessStatus.NO_PERMISSION },
+                )
+            }.exceptionOrNull()
+            assertIs<SecurityException>(safDeniedErr)
+
+            assertEquals(
+                LocalMediaAccessStatus.NOT_FOUND,
+                LocalMediaSourceSupport.classifyContentOpenFailure(
+                    IllegalArgumentException(
+                        "Failed to determine if primary:Movies/04_truehd_sub_qa.mkv is child of primary:Movies: " +
+                            "java.io.FileNotFoundException: Missing file for primary:Movies/04_truehd_sub_qa.mkv",
+                    ),
+                ),
+            )
+            assertEquals(
+                LocalMediaAccessStatus.NO_PERMISSION,
+                LocalMediaSourceSupport.classifyContentOpenFailure(
+                    RuntimeException(SecurityException("Permission Denial: reading ExternalStorageProvider")),
+                ),
+            )
+            assertEquals(
+                LocalMediaAccessStatus.READABLE,
+                LocalMediaSourceSupport.classifyContentOpenFailure(java.io.IOException("Transient bus reset")),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }
