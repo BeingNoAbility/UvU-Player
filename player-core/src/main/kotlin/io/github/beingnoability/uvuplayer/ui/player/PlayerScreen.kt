@@ -76,6 +76,7 @@ private data class PlayerStageState(
     val effectiveShowInfoPanel: Boolean,
     val playbackEndBehavior: PlaybackEndBehavior,
     val hasAnyModal: Boolean,
+    val layoutSettled: Boolean = true,
 )
 
 private data class PlayerOverlayHostBundle(
@@ -94,6 +95,8 @@ private data class PlayerOverlayHostBundle(
     val controlCallbacks: PlayerControlCallbacks,
     val filePickers: PlayerFilePickerActions,
     val portraitCompanionCollapsed: Boolean,
+    val curtainVisible: Boolean,
+    val curtainCompactTopBar: Boolean,
     val perfMonitorOverlay: Boolean,
     val hasExtensions: Boolean,
     val isTv: Boolean,
@@ -133,6 +136,8 @@ fun PlayerScreen(
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val extensions by PlayerExtensionHost.extensions.collectAsStateWithLifecycle()
+    val extensionsInitialized by PlayerExtensionHost.initialized.collectAsStateWithLifecycle()
+    val extensionsReady = extensions.isEmpty() || extensionsInitialized
     val media3SubEngine by viewModel.engine.activeMedia3SubtitleEngine.collectAsStateWithLifecycle()
     val subContentVersion = media3SubEngine?.contentVersion?.collectAsStateWithLifecycle()?.value ?: 0L
 
@@ -141,7 +146,10 @@ fun PlayerScreen(
     val gestureState = rememberPlayerGestureState()
     val filePickers = rememberPlayerExternalFilePickers(viewModel)
     val orientationController = rememberPortraitOrientationController(activity, configuration.orientation, isInPipMode)
-    val extUi = rememberPlayerExtensionUiState(extensions, sessionState.controllers, sessionState.selectedPortraitCompanionExtId)
+    val extUi = rememberPlayerExtensionUiState(
+        extensions, sessionState.controllers, sessionState.selectedPortraitCompanionExtId,
+        isTv, extensionsReady, sessionState.preservedPortraitCollapsedByExtId,
+    )
 
     PlayerWindowSideEffects(
         activity, lifecycleOwner, viewModel, state, mediaInfo,
@@ -150,18 +158,27 @@ fun PlayerScreen(
 
     val isPortraitOrientation = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
     val isVerticalVideo = mediaInfo?.isVerticalVideo == true
-    val presentation = resolvePlayerPresentation(
+    val effectiveError = sessionState.credentialError ?: state.error
+    val rawPresentation = resolvePlayerPresentation(
         extUi.anyPortraitCompanion, orientationController.fullscreenRequested,
         isPortraitOrientation, isTv, isInPipMode, isVerticalVideo,
     )
+    val settlement = rememberPlayerPortraitSettlement(
+        PortraitPresentationSettlementParams(
+            viewModel, ui, sessionState, state, mediaInfo, tracks, extUi,
+            isTv, isInPipMode, isPortraitOrientation, orientationController.fullscreenRequested,
+            autoLandscapeForWideVideo, userManuallyToggledOrientation, extensionsReady, effectiveError,
+        ),
+    )
+    val presentation = if (settlement.layoutSettled) rawPresentation else PlayerPresentation.FULLSCREEN
     val isPortraitCompanion = presentation == PlayerPresentation.PORTRAIT_COMPANION
     val activeCompanionCollapsed = isPortraitCompanion && extUi.activePortraitCompanionCollapsed
-    val effectiveError = sessionState.credentialError ?: state.error
     val effectiveShowInfoPanel = ui.showInfoPanel && mediaInfo != null
     val overlayState = buildPlayerOverlayState(sessionState, ui, effectiveShowInfoPanel, extUi.anyExtensionModal, effectiveError)
     val policy = PlayerScreenPolicyParams(
         isTv, isInPipMode, isPortraitOrientation, isPortraitCompanion,
         orientationController.fullscreenRequested, autoLandscapeForWideVideo, effectiveError,
+        extensionsReady, settlement.curtainVisible,
     )
 
     PlayerAutoLandscapeAndControlEffects(
@@ -195,24 +212,16 @@ fun PlayerScreen(
     val scaleTransform = if (ui.backProgress > 0f && !isInPipMode) {
         val factor = 1f - ui.backProgress * 0.1f
         Modifier.graphicsLayer { scaleX = factor; scaleY = factor }
-    } else {
-        Modifier
-    }
+    } else Modifier
     val fallbackKeyMod = if (onRegisterKeyEventHandler == null) {
         Modifier.onPreviewKeyEvent { backAndKey.handleHardwareKeyDown(it.nativeKeyEvent) }
-    } else {
-        Modifier
-    }
+    } else Modifier
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .then(scaleTransform)
+        modifier = Modifier.fillMaxSize().background(Color.Black).then(scaleTransform)
             .focusRequester(rootFocusRequester)
             .focusProperties { canFocus = !overlayState.hasAnyModal && (!isTv || !ui.showControls) }
-            .focusable()
-            .then(fallbackKeyMod),
+            .focusable().then(fallbackKeyMod),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 始终保持 PlayerVideoStage 位于 Column 槽位 0，保护 SurfaceView 硬件打洞不重建
@@ -225,7 +234,7 @@ fun PlayerScreen(
                     activeEngineKind, engineGeneration, sessionState, state, mediaInfo, chapters,
                     media3SubEngine, subContentVersion, presentation, isTv, isInPipMode,
                     isPortraitOrientation, longPressSpeed, effectiveShowInfoPanel,
-                    playbackEndBehavior, overlayState.hasAnyModal,
+                    playbackEndBehavior, overlayState.hasAnyModal, settlement.layoutSettled,
                 ),
                 controlsUiModel, controlCallbacks, rootFocusRequester, stageModifier,
             )
@@ -244,8 +253,8 @@ fun PlayerScreen(
                     sessionState.prepared?.playTitle ?: sessionState.currentRequest?.title.orEmpty(),
                     effectiveError, effectiveShowInfoPanel, overlayState, activeEngineKind,
                     playbackEndBehavior, onPlaybackEndBehaviorChange, controlsUiModel, controlCallbacks,
-                    filePickers, isPortraitCompanion && activeCompanionCollapsed, perfMonitorOverlay,
-                    extensions.isNotEmpty(), isTv,
+                    filePickers, isPortraitCompanion && activeCompanionCollapsed, settlement.curtainVisible,
+                    rawPresentation == PlayerPresentation.PORTRAIT_COMPANION, perfMonitorOverlay, extensions.isNotEmpty(), isTv,
                 ),
                 onBack,
             )
@@ -381,7 +390,7 @@ private fun PlayerVideoStage(
             renderSubtitleLayer()
         }
 
-        if (!stageState.isInPipMode) {
+        if (!stageState.isInPipMode && stageState.layoutSettled) {
             PlayerControlsLayer(
                 uiModel = controlsUiModel,
                 callbacks = controlCallbacks,
@@ -465,6 +474,13 @@ private fun BoxScope.PlayerLandscapeAndTvLayout(
 ) {
     val canSwitchEngineFromError = bundle.sessionState.credentialError == null &&
         isSwitchEngineEligibleError(bundle.effectiveError)
+    PortraitLayoutTransitionCurtain(
+        visible = bundle.curtainVisible,
+        playTitle = bundle.playTitle,
+        compactTopBar = bundle.curtainCompactTopBar,
+        onBack = onBack,
+        modifier = Modifier.fillMaxSize(),
+    )
     PlayerGlobalOverlays(
         state = GlobalOverlaysState(
             sessionState = bundle.sessionState,

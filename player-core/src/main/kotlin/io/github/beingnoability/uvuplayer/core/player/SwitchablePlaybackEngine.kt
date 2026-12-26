@@ -269,6 +269,7 @@ class SwitchablePlaybackEngine internal constructor(
     }
 
     override suspend fun beginSourceSwitch() {
+        clearTransitionalEpisodeState()
         current?.beginSourceSwitch()
     }
 
@@ -370,6 +371,16 @@ class SwitchablePlaybackEngine internal constructor(
         desiredSubDelayMs = null
         desiredAudioDelayMs = null
         desiredZoom = null
+        clearTransitionalEpisodeState()
+    }
+
+    private fun clearTransitionalEpisodeState() {
+        _state.value = PlayerState(status = PlaybackStatus.LOADING)
+        _position.value = 0L
+        _frameClockAnchor.value = null
+        _mediaInfo.value = null
+        _tracks.value = TrackList()
+        _chapters.value = emptyList()
     }
 
     override fun setRate(rate: Float) {

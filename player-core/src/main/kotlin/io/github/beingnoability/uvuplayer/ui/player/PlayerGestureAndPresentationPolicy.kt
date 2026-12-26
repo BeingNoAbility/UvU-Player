@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon
 import io.github.beingnoability.uvuplayer.extension.ExtensionActionPlacement
 import io.github.beingnoability.uvuplayer.extension.ExtensionControlAction
@@ -20,6 +21,9 @@ internal enum class PlayerGestureIntent { TAP, DOUBLE_TAP, HORIZONTAL_DRAG, VERT
 
 internal enum class PlayerGestureOwner { SINGLE, TRANSFORM }
 
+internal const val PORTRAIT_LAYOUT_SETTLEMENT_TIMEOUT_MS: Long = 800L
+internal const val AUTO_LANDSCAPE_ROTATION_GRACE_MS: Long = 350L
+
 internal data class AutoLandscapeDecisionInput(
     val isTv: Boolean,
     val isInPipMode: Boolean,
@@ -30,7 +34,51 @@ internal data class AutoLandscapeDecisionInput(
     val videoWidth: Int,
     val videoHeight: Int,
     val alreadyAppliedForEpisode: Boolean,
+    val extensionsReady: Boolean = true,
 )
+
+internal data class PortraitLayoutSettlementInput(
+    val isTv: Boolean,
+    val isInPipMode: Boolean,
+    val isPortraitOrientation: Boolean,
+    val fullscreenRequested: Boolean,
+    val effectiveError: String?,
+    val settledForLaunch: Boolean,
+    val hasPotentialPortraitCompanion: Boolean,
+    val autoLandscapeForWideVideo: Boolean,
+    val extensionsReady: Boolean,
+    val launchSessionGeneration: Long,
+    val videoWidth: Int,
+    val videoHeight: Int,
+    val playbackStatus: PlaybackStatus,
+    val hasVideoTrack: Boolean,
+    val hasAudioTrack: Boolean,
+    val durationMs: Long,
+    val isPreparing: Boolean = false,
+)
+
+/** 是否需启用手机竖屏首帧布局稳定门控（TV / PiP / 横屏打开 / 手动全屏 / 纯净版关闭自动横屏均 0 延迟直放）。 */
+internal fun shouldGatePortraitInitialLayout(input: PortraitLayoutSettlementInput): Boolean =
+    !input.isTv &&
+        !input.isInPipMode &&
+        input.isPortraitOrientation &&
+        !input.fullscreenRequested &&
+        input.effectiveError == null &&
+        !input.settledForLaunch &&
+        (input.hasPotentialPortraitCompanion || input.autoLandscapeForWideVideo || !input.extensionsReady)
+
+/** 首帧门控是否已拿到足够信号可一次性锁定最终布局（视频宽高就绪、纯音频秒出、报错或已离开竖屏）。 */
+internal fun isPortraitLayoutReadyToSettle(input: PortraitLayoutSettlementInput): Boolean {
+    if (input.effectiveError != null) return true
+    if (!input.isPortraitOrientation || input.isTv || input.isInPipMode || input.fullscreenRequested) return true
+    if (input.launchSessionGeneration <= 0L || !input.extensionsReady || input.isPreparing) return false
+    if (input.videoWidth > 0 && input.videoHeight > 0) return true
+    val mediaReady = input.playbackStatus == PlaybackStatus.READY ||
+        input.playbackStatus == PlaybackStatus.PLAYING ||
+        input.playbackStatus == PlaybackStatus.PAUSED ||
+        input.playbackStatus == PlaybackStatus.ENDED
+    return mediaReady && !input.hasVideoTrack && (input.hasAudioTrack || input.durationMs > 0L)
+}
 
 internal fun resolvePlayerGestureOwner(
     current: PlayerGestureOwner,
@@ -93,6 +141,7 @@ internal fun resolvePlaybackRecordTitle(
 internal fun shouldAutoEnterLandscapeForWideVideo(input: AutoLandscapeDecisionInput): Boolean =
     !input.isTv &&
         !input.isInPipMode &&
+        input.extensionsReady &&
         input.autoLandscapeForWideVideo &&
         !input.anyPortraitCompanion &&
         !input.userManuallyToggledOrientation &&

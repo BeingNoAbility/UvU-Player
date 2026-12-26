@@ -285,6 +285,7 @@ class SpiV1IsolationAndContractTest {
               "initialize",
               "resolveDisplayName",
               "resolveShortDisplayName",
+              "initialPortraitCompanionHint",
               "onMediaHistoryRemoved",
               "onMediaHistoryCleared",
               "onPlaybackCompleted",

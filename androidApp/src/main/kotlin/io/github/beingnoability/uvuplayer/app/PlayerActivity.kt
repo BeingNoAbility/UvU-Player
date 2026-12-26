@@ -250,6 +250,7 @@ open class PlayerActivity : ComponentActivity(), ManagedPlayerHost {
                     request = request,
                     settings = sessionSettings,
                     forceReload = reloadSeq > 0,
+                    isNewHostLaunch = true,
                 )
             }
         }

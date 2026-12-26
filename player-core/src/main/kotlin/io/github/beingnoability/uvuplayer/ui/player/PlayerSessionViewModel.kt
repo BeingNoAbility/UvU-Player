@@ -127,11 +127,18 @@ class PlayerSessionViewModel(
     private val _overlayBrightness = MutableStateFlow(1.0f)
     private val extensionMediaInfoFlow = MutableStateFlow<ExtensionMediaInfo?>(null)
     private val loadRequestSeq = AtomicLong(0L)
+    private val launchSessionSeq = AtomicLong(0L)
     @Volatile private var activeLoadRequestId: Long = 0L
     @Volatile private var eofHandledForLoadId: Long = -1L
     @Volatile private var isAudioDucked: Boolean = false
     @Volatile private var targetVolumePercent: Int = 100
+    @Volatile var settledPortraitLayoutGen: Long = -1L
+        private set
     private val preservedPortraitCollapsedByExtId = mutableMapOf<String, Boolean>()
+
+    fun markPortraitLayoutSettled(launchSessionGen: Long) {
+        if (launchSessionGen > settledPortraitLayoutGen) settledPortraitLayoutGen = launchSessionGen
+    }
 
     private var loadJob: Job? = null
     private var periodicSaveJob: Job? = null
@@ -352,6 +359,7 @@ class PlayerSessionViewModel(
         engineOverride: SessionEngineOverride? = null,
         explicitResumeMs: Long? = null,
         preserveExtensions: Boolean = false,
+        isNewHostLaunch: Boolean = false,
     ) {
         require(request.initialPositionMs >= 0L) { "Initial playback position cannot be negative" }
         if (settings !== latestSettings) mergeGlobalSettings(settings)
@@ -361,6 +369,12 @@ class PlayerSessionViewModel(
         activeLoadRequestId = requestId
         activeEngineOverride = engineOverride
         val keepActiveExtensions = preserveExtensions && _uiState.value.controllers.isNotEmpty()
+        val launchGen = if (isNewHostLaunch || launchSessionSeq.get() == 0L) {
+            if (isNewHostLaunch && !keepActiveExtensions) preservedPortraitCollapsedByExtId.clear()
+            launchSessionSeq.incrementAndGet()
+        } else {
+            launchSessionSeq.get()
+        }
         finalizePreviousEpisodeForNewLoad(request, requestId, keepActiveExtensions)
 
         loadJob = viewModelScope.launch {
@@ -368,7 +382,9 @@ class PlayerSessionViewModel(
             awaitPreviousHostRelease?.invoke()
             if (activeLoadRequestId != requestId) return@launch
 
-            val hadNonZeroZoom = resetStateForIncomingEpisode(request, requestId, keepActiveExtensions)
+            val hadNonZeroZoom = resetStateForIncomingEpisode(
+                request, requestId, keepActiveExtensions, launchGen, preservePortraitCollapse = !isNewHostLaunch,
+            )
             val episodeSiblingNamesFlow = MutableStateFlow(EpisodeLoader.extractExtensionSiblingNames(request.queue))
             val startedEpisode = episodeLoader.executeEpisodePipeline(
                 scope = viewModelScope,
@@ -405,10 +421,6 @@ class PlayerSessionViewModel(
     ) {
         cancelActiveEpisodeJobs()
         subtitleTrackCoordinator.resetEpisodeTrackSelectionLatch()
-        if (!keepActiveExtensions) {
-            engine.resetPerEpisodeControlCaches()
-            subtitleTrackCoordinator.clearEpisodeTempSubtitles()
-        }
         val previousEpisode = progressCoordinator.activeEpisode
         val previousPos = engine.position.value
         val previousState = engine.state.value
@@ -425,6 +437,10 @@ class PlayerSessionViewModel(
                 previousEpisode, previousPos, previousState.durationMs, previousState.eof, appLogger,
             )
         }
+        if (!keepActiveExtensions) {
+            engine.resetPerEpisodeControlCaches()
+            subtitleTrackCoordinator.clearEpisodeTempSubtitles()
+        }
         progressCoordinator.recordHistoryEnabled = effectivePersistHistoryFor(request)
         bingeAndLoop.onNewEpisode(requestId, keepActiveExtensions)
         _playbackIntent.update { it.onNewLoad(requestId) }
@@ -434,11 +450,13 @@ class PlayerSessionViewModel(
         request: PlayerLaunchRequest,
         requestId: Long,
         keepActiveExtensions: Boolean,
+        launchSessionGen: Long,
+        preservePortraitCollapse: Boolean,
     ): Boolean {
         val preservedControllers = if (keepActiveExtensions) _uiState.value.controllers else emptyMap()
         val prevUi = _uiState.value
         if (!keepActiveExtensions) {
-            releaseActiveControllers(preservePortraitCollapse = true)
+            releaseActiveControllers(preservePortraitCollapse = preservePortraitCollapse)
             progressCoordinator.activateEpisode(null)
         }
         val hadNonZeroZoom = settingActions.hasNonZeroZoom
@@ -448,6 +466,8 @@ class PlayerSessionViewModel(
                 request = request, requestId = requestId, settings = latestSettings,
                 preservedToast = current.toastMessage, sleepTimerMode = current.sleepTimerMode,
                 sleepTimerRemainingSec = current.sleepTimerRemainingSec,
+                launchSessionGeneration = launchSessionGen,
+                preservedPortraitCollapsedByExtId = preservedPortraitCollapsedByExtId.toMap(),
             )
             if (keepActiveExtensions) {
                 base.copy(

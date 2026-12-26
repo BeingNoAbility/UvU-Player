@@ -304,6 +304,12 @@ public interface ExtensionPlayerSession {
     public fun showToast(message: String)
 }
 
+public enum class ExtensionPortraitCompanionHint {
+    enum entry NONE
+    enum entry EXPANDED
+    enum entry COLLAPSED
+}
+
 public interface ExtensionSessionController {
     public val controlActions: StateFlow<List<ExtensionControlAction>>
     public val hasActiveModal: StateFlow<Boolean>
@@ -373,6 +379,7 @@ public interface PlayerExtension {
     public fun createSession(session: ExtensionPlayerSession): ExtensionSessionController
     public suspend fun exportBackupData(includeSecrets: Boolean): ExtensionBackupData?
     public suspend fun importBackupData(data: ExtensionBackupData, includeSecrets: Boolean)
+    public fun initialPortraitCompanionHint(isTvDevice: Boolean): ExtensionPortraitCompanionHint
     public suspend fun initialize(services: ExtensionHostServices)
     public fun onMediaHistoryCleared()
     public fun onMediaHistoryRemoved(mediaKey: String)

@@ -31,6 +31,7 @@ import io.github.beingnoability.uvuplayer.extension.DefaultSessionSignalBus
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.ExtensionHttpClientProvider
 import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
+import io.github.beingnoability.uvuplayer.extension.ExtensionPortraitCompanionHint
 import io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind
 import io.github.beingnoability.uvuplayer.extension.MediaPlaybackContext
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
@@ -803,5 +804,53 @@ class CommentHostAndThirdPartySourceTest {
         """.trimIndent()
         File(outDir, "canonical-ext-comment-android.json").writeText(json, Charsets.UTF_8)
         assertTrue(File(outDir, "canonical-ext-comment-android.json").isFile)
+    }
+
+    @Test
+    fun `CommentPlayerExtension initialPortraitCompanionHint mirrors hydration, TV, featureEnabled, and defaultExpanded`() = runBlocking {
+        val dir = Files.createTempDirectory("uvu_comment_hint").toFile()
+        val prevStore = CommentPlayerExtension.settingsStore
+        val prevRegistry = CommentPlayerExtension.sourceRegistry
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val httpProvider = RealOkHttpProvider()
+        try {
+            val ext = CommentPlayerExtension()
+            val fakeSource = FakeMovieCommentSource(sourceId = "hint-test")
+            val services = ExtensionHostServices(
+                appContext = fakeContext(),
+                storage = FakeStorage(),
+                secretStorage = FakeSecretStorage(),
+                appFilesDir = dir,
+                httpClientProvider = httpProvider,
+            )
+            val store = CommentExtensionSettingsStore(services.storage, scope)
+            store.ensureLoaded()
+            val registry = CommentSourceRegistry(services, services.sharedProxyUrlFlow, extraSources = listOf(fakeSource))
+
+            // Unhydrated: settingsStore set without sourceRegistry must still return NONE
+            CommentPlayerExtension.settingsStore = store
+            CommentPlayerExtension.sourceRegistry = null
+            assertEquals(ExtensionPortraitCompanionHint.NONE, ext.initialPortraitCompanionHint(isTvDevice = false))
+
+            // Hydrated: TV always NONE; phone honors featureEnabled + portraitCommentsDefaultExpanded + active source
+            CommentPlayerExtension.sourceRegistry = registry
+            assertEquals(ExtensionPortraitCompanionHint.NONE, ext.initialPortraitCompanionHint(isTvDevice = true))
+            assertEquals(ExtensionPortraitCompanionHint.EXPANDED, ext.initialPortraitCompanionHint(isTvDevice = false))
+
+            store.update { it.copy(portraitCommentsDefaultExpanded = false) }
+            assertEquals(ExtensionPortraitCompanionHint.COLLAPSED, ext.initialPortraitCompanionHint(isTvDevice = false))
+
+            store.update { it.copy(featureEnabled = false, portraitCommentsDefaultExpanded = true) }
+            assertEquals(ExtensionPortraitCompanionHint.NONE, ext.initialPortraitCompanionHint(isTvDevice = false))
+
+            store.update { it.copy(featureEnabled = true, disabledSourceIds = setOf("hint-test")) }
+            assertEquals(ExtensionPortraitCompanionHint.NONE, ext.initialPortraitCompanionHint(isTvDevice = false))
+        } finally {
+            CommentPlayerExtension.settingsStore = prevStore
+            CommentPlayerExtension.sourceRegistry = prevRegistry
+            httpProvider.closeAll()
+            scope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

@@ -1,7 +1,12 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
+import io.github.beingnoability.uvuplayer.core.player.PlaybackStatus
 import io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon
 import io.github.beingnoability.uvuplayer.extension.ExtensionControlAction
+import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
+import io.github.beingnoability.uvuplayer.extension.ExtensionPortraitCompanionHint
+import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
+import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -341,5 +346,152 @@ class PlayerStage24PresentationAndBackTest {
         assertFalse(shouldHandlePlayerSurfaceTap(consumedByChild = true, dragged = false, longPressFired = false))
         assertFalse(shouldHandlePlayerSurfaceTap(consumedByChild = false, dragged = true, longPressFired = false))
         assertFalse(shouldHandlePlayerSurfaceTap(consumedByChild = false, dragged = false, longPressFired = true))
+    }
+
+    @Test
+    fun `resolvePreAttachPortraitCompanionState honors extension hint and episode-switch preserved collapse`() {
+        fun stubExt(extId: String, hint: ExtensionPortraitCompanionHint): PlayerExtension = object : PlayerExtension {
+            override val id: String = extId
+            override val displayName: String = extId
+            override fun initialPortraitCompanionHint(isTvDevice: Boolean): ExtensionPortraitCompanionHint =
+                if (isTvDevice) ExtensionPortraitCompanionHint.NONE else hint
+            override fun createSession(session: ExtensionPlayerSession): ExtensionSessionController = error("unused")
+            @androidx.compose.runtime.Composable
+            override fun SettingsSectionContent(isTv: Boolean, showMessage: (String) -> Unit) = Unit
+        }
+        val exts = listOf(
+            stubExt("uvu.ext.danmaku", ExtensionPortraitCompanionHint.NONE),
+            stubExt("uvu.ext.comment", ExtensionPortraitCompanionHint.EXPANDED),
+            stubExt("uvu.ext.wiki", ExtensionPortraitCompanionHint.COLLAPSED),
+        )
+
+        val tvState = resolvePreAttachPortraitCompanionState(exts, isTv = true)
+        assertTrue(tvState.extIds.isEmpty())
+        assertTrue(tvState.collapsedByExtId.isEmpty())
+
+        val phoneDefault = resolvePreAttachPortraitCompanionState(exts, isTv = false)
+        assertEquals(listOf("uvu.ext.comment", "uvu.ext.wiki"), phoneDefault.extIds)
+        assertEquals(false, phoneDefault.collapsedByExtId["uvu.ext.comment"])
+        assertEquals(true, phoneDefault.collapsedByExtId["uvu.ext.wiki"])
+
+        // Episode switch preserves user's manual collapse/expand choice while controllers re-attach
+        val preserved = resolvePreAttachPortraitCompanionState(
+            extensions = exts,
+            isTv = false,
+            preservedCollapsedByExtId = mapOf("uvu.ext.comment" to true, "uvu.ext.wiki" to false),
+        )
+        assertEquals(true, preserved.collapsedByExtId["uvu.ext.comment"])
+        assertEquals(false, preserved.collapsedByExtId["uvu.ext.wiki"])
+    }
+
+    @Test
+    fun `portrait initial layout settlement gates wide and vertical phone launches and skips TV, PiP, audio-only, and errors`() {
+        val base = PortraitLayoutSettlementInput(
+            isTv = false,
+            isInPipMode = false,
+            isPortraitOrientation = true,
+            fullscreenRequested = false,
+            effectiveError = null,
+            settledForLaunch = false,
+            hasPotentialPortraitCompanion = true,
+            autoLandscapeForWideVideo = true,
+            extensionsReady = true,
+            launchSessionGeneration = 1L,
+            videoWidth = 0,
+            videoHeight = 0,
+            playbackStatus = PlaybackStatus.LOADING,
+            hasVideoTrack = false,
+            hasAudioTrack = false,
+            durationMs = 0L,
+        )
+
+        // Active gate on phone portrait before video dimensions arrive; LOADING does NOT falsely settle as audio-only
+        assertTrue(shouldGatePortraitInitialLayout(base))
+        assertFalse(isPortraitLayoutReadyToSettle(base))
+        assertFalse(isPortraitLayoutReadyToSettle(base.copy(launchSessionGeneration = 0L, videoWidth = 1920, videoHeight = 1080)))
+        // During onNewIntent prepareEpisode IO window (isPreparing = true), stale PLAYING/dimensions must NOT prematurely settle
+        assertFalse(
+            isPortraitLayoutReadyToSettle(
+                base.copy(
+                    isPreparing = true,
+                    playbackStatus = PlaybackStatus.PLAYING,
+                    durationMs = 120_000L,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                ),
+            ),
+        )
+
+        // Cold-start dead process: wait for extensionsReady before settling or auto-rotating
+        assertFalse(isPortraitLayoutReadyToSettle(base.copy(extensionsReady = false, videoWidth = 1920, videoHeight = 1080)))
+        assertFalse(
+            shouldAutoEnterLandscapeForWideVideo(
+                AutoLandscapeDecisionInput(
+                    isTv = false,
+                    isInPipMode = false,
+                    autoLandscapeForWideVideo = true,
+                    anyPortraitCompanion = false,
+                    userManuallyToggledOrientation = false,
+                    isPortraitOrientation = true,
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    alreadyAppliedForEpisode = false,
+                    extensionsReady = false,
+                ),
+            ),
+        )
+
+        // Once extensionsReady && video dimensions arrive (landscape or portrait), settle immediately
+        assertTrue(isPortraitLayoutReadyToSettle(base.copy(videoWidth = 1920, videoHeight = 1080)))
+        assertTrue(isPortraitLayoutReadyToSettle(base.copy(videoWidth = 1080, videoHeight = 1920)))
+
+        // Audio-only file settles immediately once READY/PLAYING with no video track
+        assertTrue(
+            isPortraitLayoutReadyToSettle(
+                base.copy(
+                    playbackStatus = PlaybackStatus.READY,
+                    hasVideoTrack = false,
+                    hasAudioTrack = true,
+                ),
+            ),
+        )
+        assertFalse(
+            isPortraitLayoutReadyToSettle(
+                base.copy(
+                    playbackStatus = PlaybackStatus.READY,
+                    hasVideoTrack = true,
+                    hasAudioTrack = true,
+                ),
+            ),
+        )
+
+        // Error immediately drops gate (0 frames)
+        assertFalse(shouldGatePortraitInitialLayout(base.copy(effectiveError = "Network error")))
+        assertTrue(isPortraitLayoutReadyToSettle(base.copy(effectiveError = "Network error")))
+
+        // TV, PiP, landscape launch, settled episode switch, and Pure without autoLandscape skip gate with 0 delay
+        assertFalse(shouldGatePortraitInitialLayout(base.copy(isTv = true)))
+        assertFalse(shouldGatePortraitInitialLayout(base.copy(isInPipMode = true)))
+        assertFalse(shouldGatePortraitInitialLayout(base.copy(isPortraitOrientation = false)))
+        assertFalse(shouldGatePortraitInitialLayout(base.copy(settledForLaunch = true)))
+        assertFalse(
+            shouldGatePortraitInitialLayout(
+                base.copy(
+                    hasPotentialPortraitCompanion = false,
+                    autoLandscapeForWideVideo = false,
+                    extensionsReady = true,
+                ),
+            ),
+        )
+        // Pure build WITH autoLandscapeForWideVideo still gates until orientation settles
+        assertTrue(
+            shouldGatePortraitInitialLayout(
+                base.copy(
+                    hasPotentialPortraitCompanion = false,
+                    autoLandscapeForWideVideo = true,
+                    extensionsReady = true,
+                ),
+            ),
+        )
     }
 }

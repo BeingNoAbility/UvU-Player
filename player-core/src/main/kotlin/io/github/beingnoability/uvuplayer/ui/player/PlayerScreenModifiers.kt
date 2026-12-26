@@ -98,6 +98,8 @@ internal data class PlayerScreenPolicyParams(
     val portraitFullscreenRequested: Boolean,
     val autoLandscapeForWideVideo: Boolean,
     val effectiveError: String?,
+    val extensionsReady: Boolean = true,
+    val curtainVisible: Boolean = false,
 )
 
 internal data class PlayerControlsUiModelInput(
@@ -212,7 +214,7 @@ internal fun PlayerAutoLandscapeAndControlEffects(
         }
     }
     LaunchedEffect(
-        policy.isTv, policy.isInPipMode, policy.autoLandscapeForWideVideo, sessionState.episodeGeneration,
+        policy.isTv, policy.isInPipMode, policy.extensionsReady, policy.autoLandscapeForWideVideo, sessionState.episodeGeneration,
         mediaInfo?.width, mediaInfo?.height, mediaInfo?.rotation, mediaInfo?.pixelWidthHeightRatio,
         extUi.anyPortraitCompanion, policy.isPortraitOrientation, userManuallyToggledOrientation,
     ) {
@@ -227,6 +229,7 @@ internal fun PlayerAutoLandscapeAndControlEffects(
                     videoWidth = mediaInfo?.effectiveDisplayWidth ?: 0,
                     videoHeight = mediaInfo?.effectiveDisplayHeight ?: 0,
                     alreadyAppliedForEpisode = ui.autoLandscapeAppliedGen == sessionState.episodeGeneration,
+                    extensionsReady = policy.extensionsReady,
                 ),
             )
         ) {
@@ -247,8 +250,11 @@ internal fun PlayerAutoLandscapeAndControlEffects(
             ui.showUnlockPill = false
         }
     }
-    LaunchedEffect(policy.isTv, ui.showControls, ui.controlsInteractionGeneration, overlayState.hasAnyModal, ui.extensionOverflowMenuOpen) {
-        if (ui.showControls && !overlayState.hasAnyModal && !ui.extensionOverflowMenuOpen) {
+    LaunchedEffect(
+        policy.isTv, policy.curtainVisible, ui.showControls, ui.controlsInteractionGeneration,
+        overlayState.hasAnyModal, ui.extensionOverflowMenuOpen,
+    ) {
+        if (ui.showControls && !policy.curtainVisible && !overlayState.hasAnyModal && !ui.extensionOverflowMenuOpen) {
             val timeoutGeneration = ui.controlsInteractionGeneration
             delay(if (policy.isTv) 8_000L else 5_000L)
             if (shouldHidePlayerControls(timeoutGeneration, ui.controlsInteractionGeneration, gestureState.isGestureActive || ui.sliderDragging)) {

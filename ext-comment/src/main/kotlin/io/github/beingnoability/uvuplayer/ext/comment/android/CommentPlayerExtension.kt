@@ -9,6 +9,7 @@ import io.github.beingnoability.uvuplayer.extension.ExtensionBackupData
 import io.github.beingnoability.uvuplayer.extension.ExtensionCacheBucket
 import io.github.beingnoability.uvuplayer.extension.ExtensionHostServices
 import io.github.beingnoability.uvuplayer.extension.ExtensionPlayerSession
+import io.github.beingnoability.uvuplayer.extension.ExtensionPortraitCompanionHint
 import io.github.beingnoability.uvuplayer.extension.ExtensionSessionController
 import io.github.beingnoability.uvuplayer.extension.PlayerExtension
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,21 @@ class CommentPlayerExtension : PlayerExtension {
 
     override fun resolveShortDisplayName(context: Context): String =
         context.localizedStringOrFallback(R.string.cm_ext_short_name, shortDisplayName)
+
+    override fun initialPortraitCompanionHint(isTvDevice: Boolean): ExtensionPortraitCompanionHint {
+        if (isTvDevice) return ExtensionPortraitCompanionHint.NONE
+        val store = settingsStore ?: return ExtensionPortraitCompanionHint.NONE
+        val reg = sourceRegistry ?: return ExtensionPortraitCompanionHint.NONE
+        val settings = store.state.value
+        if (!settings.featureEnabled || reg.resolveDefaultSource(settings) == null) {
+            return ExtensionPortraitCompanionHint.NONE
+        }
+        return if (settings.portraitCommentsDefaultExpanded) {
+            ExtensionPortraitCompanionHint.EXPANDED
+        } else {
+            ExtensionPortraitCompanionHint.COLLAPSED
+        }
+    }
 
     internal companion object {
         const val EXTENSION_ID = "uvu.ext.comment"

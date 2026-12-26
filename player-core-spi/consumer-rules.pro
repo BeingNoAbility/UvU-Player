@@ -20,6 +20,7 @@
 -keep interface io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon { *; }
 -keep class * implements io.github.beingnoability.uvuplayer.extension.ExtensionActionIcon { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionActionPlacement { *; }
+-keep enum io.github.beingnoability.uvuplayer.extension.ExtensionPortraitCompanionHint { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.ExtensionSourceKind { *; }
 -keep enum io.github.beingnoability.uvuplayer.extension.MediaMetadataPriorityTier { *; }
 -keep class io.github.beingnoability.uvuplayer.extension.SidecarFile { *; }

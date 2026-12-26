@@ -482,6 +482,15 @@ public data class ExtensionBackupData(
             "secretsCount=${secrets.size}, hasOpaquePayload=${!opaquePayloadJson.isNullOrBlank()})"
 }
 
+/**
+ * 扩展插件在当前设备与已加载配置下预期的竖屏伴生槽初始形态（供播放页首帧及切集过渡期做零跳动占位）。
+ */
+public enum class ExtensionPortraitCompanionHint {
+    NONE,
+    EXPANDED,
+    COLLAPSED,
+}
+
 public interface PlayerExtension {
     public val id: String
     public val displayName: String
@@ -495,6 +504,13 @@ public interface PlayerExtension {
 
     /** 动态解析本地化扩展短名（供 TV 侧栏与折叠伴生 Tab 使用）。 */
     public fun resolveShortDisplayName(context: Context): String = shortDisplayName
+
+    /**
+     * 同步返回该扩展在当前设备与已加载设置下预期的竖屏伴生槽初始形态（纯内存零 I/O）。
+     * 默认返回 [ExtensionPortraitCompanionHint.NONE]；具备竖屏伴生区的扩展可覆写以消除进页首帧与切集跳动。
+     */
+    public fun initialPortraitCompanionHint(isTvDevice: Boolean): ExtensionPortraitCompanionHint =
+        ExtensionPortraitCompanionHint.NONE
 
     public suspend fun initialize(services: ExtensionHostServices) {}
     public fun onTrimMemory(level: Int) {}

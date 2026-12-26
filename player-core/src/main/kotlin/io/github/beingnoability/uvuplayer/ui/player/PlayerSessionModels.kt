@@ -225,6 +225,7 @@ data class PlayerSessionUiState(
     val activeVideoZoom: Float = 1f,
     val activeSideDrawerExtId: String? = null,
     val selectedPortraitCompanionExtId: String? = null,
+    val preservedPortraitCollapsedByExtId: Map<String, Boolean> = emptyMap(),
     val autoNextCountdownSec: Int? = null,
     val autoNextTargetTitle: String? = null,
     val autoNextTargetIndex: Int? = null,
@@ -237,6 +238,7 @@ data class PlayerSessionUiState(
     val autoSkipIntro: Boolean = false,
     val autoSkipOutro: Boolean = false,
     val episodeGeneration: Long = 0L,
+    val launchSessionGeneration: Long = 0L,
 ) {
     fun syncFromSettings(previous: PlayerSessionSettings, effective: PlayerSessionSettings): PlayerSessionUiState {
         val initialized = currentRequest != null
@@ -312,10 +314,13 @@ data class PlayerSessionUiState(
             preservedToast: String?,
             sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
             sleepTimerRemainingSec: Int? = null,
+            launchSessionGeneration: Long = 0L,
+            preservedPortraitCollapsedByExtId: Map<String, Boolean> = emptyMap(),
         ): PlayerSessionUiState = PlayerSessionUiState(
             currentRequest = request,
             queue = request.queue,
             isPreparing = true,
+            preservedPortraitCollapsedByExtId = preservedPortraitCollapsedByExtId,
             currentHwdec = settings.playback.hwdec,
             currentAudioOutput = settings.playback.audioOutput,
             tvRefreshRateMode = settings.playback.tvRefreshRateMode,
@@ -340,6 +345,7 @@ data class PlayerSessionUiState(
             sleepTimerMode = sleepTimerMode,
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             episodeGeneration = requestId,
+            launchSessionGeneration = launchSessionGeneration,
             toastMessage = preservedToast,
         )
     }
