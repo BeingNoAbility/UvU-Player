@@ -6,8 +6,10 @@ import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStor
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceSecretStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceCrypto
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -23,6 +25,7 @@ import java.io.File
 import java.util.ServiceLoader
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -146,28 +149,77 @@ class DandanplayGoldenAndSourceTest {
     }
 
     @Test
-    fun `ServiceLoader discovers DandanplayDanmakuSourceFactory and validates custom server settings`() {
+    fun `ServiceLoader discovers DandanplayDanmakuSourceFactory and validates builtin, custom cfdanban gateway, and custom server modes`() = runBlocking<Unit> {
         val factories = ServiceLoader.load(DanmakuSourceFactory::class.java).toList()
         val factory = factories.firstOrNull { it.sourceId == DANDANPLAY_SOURCE_ID }
         assertNotNull(factory)
         val http = HttpClient(OkHttp)
         try {
-            val source = factory.create(
-                object : SourceRuntimeContext {
-                    override val sourceId: String = DANDANPLAY_SOURCE_ID
-                    override val kvStore = InMemorySourceKeyValueStore()
-                    override val secretStore = InMemorySourceSecretStore()
-                    override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
-                    override fun httpClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyOverride: String?): HttpClient = http
-                },
-            )
-            assertTrue(source.isConfigured)
-            assertTrue(source.capabilities.usesFingerprint)
-            val errors = source.validateSettings(
+            val runtime = object : SourceRuntimeContext {
+                override val sourceId: String = DANDANPLAY_SOURCE_ID
+                override val kvStore = InMemorySourceKeyValueStore()
+                override val secretStore = InMemorySourceSecretStore()
+                override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
+                override fun httpClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyOverride: String?): HttpClient = http
+            }
+            val discovered = factory.create(runtime)
+            assertTrue(discovered.capabilities.usesFingerprint)
+            val errors = discovered.validateSettings(
                 mapOf("gateway_mode" to "CUSTOM_SERVER", "custom_base_url" to "http://remote.example.com"),
                 emptyMap(),
             )
             assertTrue(errors.any { it.fieldKey == "custom_base_url" })
+
+            // Configured built-in gateway exposes BUILTIN_PROXY as default and is immediately ready
+            val configured = DandanplayDanmakuSource(
+                runtime = runtime,
+                builtinGateway = DandanBuiltinGatewaySpec("https://api.example.com/dandan/api/v2/", "android_key_123"),
+            )
+            assertTrue(configured.isConfigured)
+            val configuredModes = (configured.settingsSchema.fields.first() as SourceSettingField.SingleChoice).options.map { it.value }
+            assertTrue("BUILTIN_PROXY" in configuredModes)
+            assertEquals("https://api.example.com/dandan", normalizeDandanBaseUrl("https://api.example.com/dandan/api/v2/"))
+            assertEquals("https://dandan.example.com", normalizeDandanBaseUrl("https://dandan.example.com/"))
+
+            // Unconfigured open-source build hides BUILTIN_PROXY and safely degrades persisted BUILTIN_PROXY
+            val unconfigured = DandanplayDanmakuSource(
+                runtime = runtime,
+                builtinGateway = DandanBuiltinGatewaySpec("", ""),
+            )
+            assertFalse(unconfigured.isConfigured)
+            val openModes = (unconfigured.settingsSchema.fields.first() as SourceSettingField.SingleChoice).options.map { it.value }
+            assertFalse("BUILTIN_PROXY" in openModes)
+            unconfigured.onSettingsChanged(mapOf("gateway_mode" to "BUILTIN_PROXY"), emptyMap())
+            assertFalse(unconfigured.isConfigured)
+
+            // CUSTOM_GATEWAY requires valid URL + non-blank API Key <= 512 bytes
+            val gwMissingKey = unconfigured.validateSettings(
+                mapOf("gateway_mode" to "CUSTOM_GATEWAY", "custom_gateway_url" to "https://api.example.com/dandan"),
+                emptyMap(),
+            )
+            assertTrue(gwMissingKey.any { it.fieldKey == "gateway_api_key" })
+            val gwOverlongKey = unconfigured.validateSettings(
+                mapOf("gateway_mode" to "CUSTOM_GATEWAY", "custom_gateway_url" to "https://api.example.com/dandan"),
+                mapOf("gateway_api_key" to "k".repeat(513)),
+            )
+            assertTrue(gwOverlongKey.any { it.fieldKey == "gateway_api_key" })
+            val gwValid = unconfigured.validateSettings(
+                mapOf("gateway_mode" to "CUSTOM_GATEWAY", "custom_gateway_url" to "http://127.0.0.1:8787/dandan"),
+                mapOf("gateway_api_key" to "dev_key"),
+            )
+            assertTrue(gwValid.isEmpty(), "Expected 0 errors for valid loopback cfdanban gateway, got: $gwValid")
+
+            // CUSTOM_SERVER rejects half-filled AppId/AppSecret pair, allows both empty (unauthenticated)
+            val halfCreds = unconfigured.validateSettings(
+                mapOf("gateway_mode" to "CUSTOM_SERVER", "custom_base_url" to "https://srv.example.com", "app_id" to "only_id"),
+                emptyMap(),
+            )
+            assertTrue(halfCreds.any { it.fieldKey == "app_secret" })
+            val unauthServer = unconfigured.validateSettings(
+                mapOf("gateway_mode" to "CUSTOM_SERVER", "custom_base_url" to "https://srv.example.com"),
+                emptyMap(),
+            )
+            assertTrue(unauthServer.isEmpty(), "Unauthenticated custom server should validate cleanly: $unauthServer")
         } finally {
             http.close()
         }

@@ -5,13 +5,10 @@ import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,13 +36,14 @@ class BangumiFailoverAndTimeoutTest {
     }
 
     @Test
-    fun `gateway timeout triggers inline official fallback and immediately opens progressive circuit so next query skips gateway`() = runBlocking<Unit> {
+    fun `cfdanban gateway timeout triggers inline official fallback without leaking Bearer token and immediately opens circuit`() = runBlocking<Unit> {
         val nowMs = AtomicLong(10_000L)
         BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
 
         val gatewayCalls = AtomicInteger(0)
         val officialCalls = AtomicInteger(0)
-        val officialSawApiKey = AtomicBoolean(false)
+        val officialSawAuth = AtomicBoolean(false)
+        var gatewayAuthHeader: String? = null
 
         val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-http").apply { isDaemon = true } }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -54,9 +52,9 @@ class BangumiFailoverAndTimeoutTest {
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
-            createContext("/gw/q") { ex ->
+            createContext("/bgm/v0/search/subjects") { ex ->
                 gatewayCalls.incrementAndGet()
-                // Simulate origin-miss read stall longer than gateway timeout
+                gatewayAuthHeader = ex.requestHeaders.getFirst("Authorization")
                 Thread.sleep(2_500)
                 val body = """{"data":[]}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
@@ -65,7 +63,9 @@ class BangumiFailoverAndTimeoutTest {
             }
             createContext("/official/v0/search/subjects") { ex ->
                 officialCalls.incrementAndGet()
-                if (ex.requestHeaders.containsKey("X-API-Key")) officialSawApiKey.set(true)
+                if (ex.requestHeaders.containsKey("Authorization") || ex.requestHeaders.containsKey("X-API-Key")) {
+                    officialSawAuth.set(true)
+                }
                 val body = """{"data":[{"id":400602,"type":2,"name":"葬送のフリーレン","name_cn":"葬送的芙莉莲","date":"2023-09-29","eps":28,"platform":"TV"}]}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, body.size.toLong())
@@ -77,30 +77,31 @@ class BangumiFailoverAndTimeoutTest {
         try {
             val base = "http://127.0.0.1:${server.address.port}"
             http.get("$base/warmup")
-            val gw = BangumiGatewayEndpoint(
+            val gw = BangumiGatewayTransport(
                 httpClient = http,
-                baseUrl = "$base/gw",
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
                 apiKey = "test-gw-key",
+                isBuiltinGateway = true,
                 requestTimeoutMs = 600L,
             )
             val catalog = BangumiCatalogApi(
                 httpClient = http,
-                baseUrl = "$base/gw",
-                gatewayEndpoint = gw,
+                baseUrl = "$base/bgm",
+                gatewayTransport = gw,
                 officialFallbackBaseUrl = "$base/official",
                 requestTimeoutMs = 2_000L,
             )
 
-            // Query 1: gateway times out at 150ms -> inline fallback to official succeeds -> immediately opens 90s circuit
             val r1 = catalog.search("芙莉莲")
             assertEquals(1, r1.size)
             assertEquals(400602L, r1.single().subjectId)
+            assertEquals("Bearer test-gw-key", gatewayAuthHeader)
             assertEquals(1, gatewayCalls.get())
             assertEquals(1, officialCalls.get())
-            assertFalse(officialSawApiKey.get(), "X-API-Key must NEVER leak to official fallback")
+            assertFalse(officialSawAuth.get(), "Bearer token must NEVER leak to official fallback")
             assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Confirmed gateway degradation must open circuit immediately")
 
-            // Query 2 within 90s cooldown: skips stalled gateway with 0 gateway calls
             val r2 = catalog.search("芙莉莲2")
             assertEquals(1, r2.size)
             assertEquals(1, gatewayCalls.get(), "Circuit-open query must not hit stalled gateway again")
@@ -127,7 +128,7 @@ class BangumiFailoverAndTimeoutTest {
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
-            createContext("/gw/q") { ex ->
+            createContext("/bgm/v0/search/subjects") { ex ->
                 gatewayCalls.incrementAndGet()
                 Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
@@ -145,21 +146,22 @@ class BangumiFailoverAndTimeoutTest {
         try {
             val base = "http://127.0.0.1:${server.address.port}"
             http.get("$base/warmup")
-            val gw = BangumiGatewayEndpoint(
+            val gw = BangumiGatewayTransport(
                 httpClient = http,
-                baseUrl = "$base/gw",
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
                 apiKey = "test-gw-key",
+                isBuiltinGateway = true,
                 requestTimeoutMs = 600L,
             )
             val catalog = BangumiCatalogApi(
                 httpClient = http,
-                baseUrl = "$base/gw",
-                gatewayEndpoint = gw,
+                baseUrl = "$base/bgm",
+                gatewayTransport = gw,
                 officialFallbackBaseUrl = "$base/official",
                 requestTimeoutMs = 600L,
             )
 
-            // Attempt 1: gateway times out, official fallback also times out -> official enters cooldown, gateway NOT locked open after 1 timeout
             assertFailsWith<BangumiRequestTimeoutException> {
                 catalog.search("test1")
             }
@@ -168,7 +170,6 @@ class BangumiFailoverAndTimeoutTest {
             assertTrue(BangumiGatewayRequestGate.isOfficialFallbackOnCooldown())
             assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Single timeout when official is also dead must not lock mainland users into official")
 
-            // Attempt 2: official is on cooldown so it is NOT retried; gateway times out 2nd time -> opens gateway circuit
             assertFailsWith<BangumiBothPathsUnavailableException> {
                 catalog.search("test2")
             }
@@ -176,14 +177,12 @@ class BangumiFailoverAndTimeoutTest {
             assertEquals(1, officialCalls.get(), "Official cooldown must block redundant blackhole attempt")
             assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
 
-            // Attempt 3 immediately (< 15s double-dead probe interval): 0 HTTP calls fail-fast!
             assertFailsWith<BangumiBothPathsUnavailableException> {
                 catalog.search("test3")
             }
             assertEquals(2, gatewayCalls.get(), "Fail-fast must make zero gateway HTTP calls within 15s double-dead window")
             assertEquals(1, officialCalls.get(), "Fail-fast must make zero official HTTP calls when official is on cooldown")
 
-            // After 15s double-dead probe interval: mainland user gets a single recovery probe to gateway instead of being locked out 5 min
             nowMs.addAndGet(BangumiGatewayRequestGate.DOUBLE_DEAD_PROBE_INTERVAL_MS + 1L)
             assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
             assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
@@ -196,15 +195,22 @@ class BangumiFailoverAndTimeoutTest {
     }
 
     @Test
-    fun `edge-cached subject hit does not wipe dynamic origin failure count and half-open allows only single probe`() = runBlocking<Unit> {
+    fun `X-Cache header classifies MISS and BYPASS as DYNAMIC_ORIGIN while HIT and missing header stay conservatively EDGE_CACHED`() = runBlocking<Unit> {
         val nowMs = AtomicLong(1_000L)
         BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        assertEquals(GatewayRouteHealth.DYNAMIC_ORIGIN, resolveGatewayRouteHealth("MISS"))
+        assertEquals(GatewayRouteHealth.DYNAMIC_ORIGIN, resolveGatewayRouteHealth("BYPASS"))
+        assertEquals(GatewayRouteHealth.DYNAMIC_ORIGIN, resolveGatewayRouteHealth(" miss "))
+        assertEquals(GatewayRouteHealth.EDGE_CACHED, resolveGatewayRouteHealth("HIT"))
+        assertEquals(GatewayRouteHealth.EDGE_CACHED, resolveGatewayRouteHealth(null))
+        assertEquals(GatewayRouteHealth.EDGE_CACHED, resolveGatewayRouteHealth(""))
 
         // 1st dynamic failure -> threshold=2 not reached yet
         assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
         assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
 
-        // Edge-cached /s/{id} success MUST NOT reset consecutiveGatewayFailures
+        // Edge-cached hit MUST NOT reset consecutiveGatewayFailures
         BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = GatewayRouteHealth.EDGE_CACHED)
 
         // 2nd dynamic failure MUST open 90s circuit (proving edge cache did not reset counter)
@@ -217,7 +223,7 @@ class BangumiFailoverAndTimeoutTest {
         assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
         assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
 
-        // Edge-cached /s/{id} Half-Open probe success MUST release probe WITHOUT closing dynamic-origin circuit
+        // Edge-cached Half-Open probe success MUST release probe WITHOUT closing dynamic-origin circuit
         BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = GatewayRouteHealth.EDGE_CACHED, wasHalfOpenProbe = true)
         assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit(), "EDGE_CACHED probe must not falsely close circuit for dynamic origin")
 
@@ -235,6 +241,153 @@ class BangumiFailoverAndTimeoutTest {
     }
 
     @Test
+    fun `cfdanban gateway routes type 6 real-action, sequel graph, 401 split, 502 upstream failover, and 429 Retry-After cleanly`() = runBlocking<Unit> {
+        val nowMs = AtomicLong(30_000L)
+        BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
+
+        val officialCalls = AtomicInteger(0)
+        var gwSearchStatus = 200
+        var gwXCacheHeader: String? = "MISS"
+        var capturedSearchBody: String? = null
+
+        val pool = Executors.newCachedThreadPool { r -> Thread(r, "test-cfdanban-bgm").apply { isDaemon = true } }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = pool
+            createContext("/warmup") { ex ->
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+            createContext("/bgm/v0/search/subjects") { ex ->
+                capturedSearchBody = ex.requestBody.readBytes().decodeToString()
+                val status = gwSearchStatus
+                ex.responseHeaders.add("Content-Type", "application/json")
+                gwXCacheHeader?.let { ex.responseHeaders.add("X-Cache", it) }
+                val body = when (status) {
+                    200 -> """{"data":[{"id":555001,"type":6,"name":"Live Drama","name_cn":"日剧样例","date":"2025-01-10","eps":10,"platform":"TV"}]}"""
+                    401 -> """{"error":{"code":"invalid_api_key","message":"Invalid gateway API key"}}"""
+                    429 -> """{"error":{"code":"gateway_rate_limited","retryAfterSeconds":5}}"""
+                    else -> """{"error":{"code":"upstream_auth_failed","message":"Upstream rejected"}}"""
+                }.toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(status, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/bgm/v0/subjects/555001/subjects") { ex ->
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.responseHeaders.add("X-Cache", "MISS")
+                val body = """[{"id":555002,"type":6,"name":"Live Drama S2","name_cn":"日剧样例 第二季","relation":"续集","date":"2026-01-10"}]""".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/bgm/p1/episodes/901/comments") { ex ->
+                ex.responseHeaders.add("Content-Type", "application/json")
+                val body = """{"error":{"code":"gateway_rate_limited","retryAfterSeconds":5}}""".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(429, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/official/v0/search/subjects") { ex ->
+                officialCalls.incrementAndGet()
+                val body = """{"data":[{"id":400602,"type":2,"name":"Frieren","name_cn":"葬送的芙莉莲"}]}""".toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val http = HttpClient(OkHttp)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            http.get("$base/warmup")
+
+            // 1. Built-in cfdanban natively supports type=6 and /v0/subjects/:id/subjects directly through gateway
+            val builtinGw = BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
+                apiKey = "builtin_key",
+                isBuiltinGateway = true,
+                requestTimeoutMs = 2_000L,
+            )
+            val builtinCatalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/bgm",
+                gatewayTransport = builtinGw,
+                officialFallbackBaseUrl = "$base/official",
+                requestTimeoutMs = 2_000L,
+            )
+            val realAction = builtinCatalog.search("日剧样例", limit = 10, types = listOf(6))
+            assertEquals(1, realAction.size)
+            assertEquals(555001L, realAction.single().subjectId)
+            assertTrue(capturedSearchBody.orEmpty().contains(""""type":[6]"""))
+            val related = builtinCatalog.getRelatedSubjects(555001L)
+            assertEquals(1, related.size)
+            assertEquals(555002L, related.single().id)
+            assertEquals(0, officialCalls.get())
+
+            // 2. Built-in gateway receiving 502 (upstream_auth_failed from cfdanban) fails over to official
+            gwSearchStatus = 502
+            val after502 = builtinCatalog.search("芙莉莲")
+            assertEquals(400602L, after502.single().subjectId)
+            assertEquals(1, officialCalls.get())
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // 3. Built-in gateway receiving 401 (revoked key) immediately opens circuit and falls back to official
+            BangumiGatewayRequestGate.resetHealthState(clearRateLimit = true)
+            gwSearchStatus = 401
+            val after401 = builtinCatalog.search("芙莉莲")
+            assertEquals(400602L, after401.single().subjectId)
+            assertEquals(2, officialCalls.get())
+            assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
+
+            // 4. Custom cfdanban gateway receiving 401 NEVER falls back to official and fails fast with 401
+            BangumiGatewayRequestGate.resetHealthState(clearRateLimit = true)
+            val customGw = BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
+                apiKey = "wrong_custom_key",
+                isBuiltinGateway = false,
+                requestTimeoutMs = 2_000L,
+            )
+            val customCatalog = BangumiCatalogApi(
+                httpClient = http,
+                baseUrl = "$base/bgm",
+                gatewayTransport = customGw,
+                officialFallbackBaseUrl = "$base/official",
+                requestTimeoutMs = 2_000L,
+            )
+            val custom401 = assertFailsWith<BangumiApiException> { customCatalog.search("芙莉莲") }
+            assertEquals(401, custom401.statusCode)
+            assertEquals(2, officialCalls.get(), "Custom gateway 401 must NEVER fall back to official")
+
+            // 5. BangumiCommentApi parses 429 retryAfterSeconds from JSON body on standard p1 route
+            val customCommentApi = BangumiCommentApi(
+                httpClient = http,
+                officialBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
+                gatewayTransport = customGw,
+                allowNextEpisodesFallback = false,
+            )
+            val comment429 = assertFailsWith<BangumiCommentApiException> {
+                customCommentApi.getEpisodeComments(901L)
+            }
+            assertEquals(429, comment429.statusCode)
+            assertEquals(5L, comment429.retryAfterSeconds)
+
+            // 6. Missing X-Cache header is conservatively treated as EDGE_CACHED (does not wipe 1st failure count)
+            BangumiGatewayRequestGate.resetHealthState(clearRateLimit = true)
+            assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
+            gwSearchStatus = 200
+            gwXCacheHeader = null
+            builtinCatalog.search("日剧样例", limit = 10, types = listOf(6))
+            assertTrue(BangumiGatewayRequestGate.recordGatewayFailure(), "Missing X-Cache must not clear dynamic failure count")
+        } finally {
+            http.close()
+            server.stop(0)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun `outer coroutine cancellation propagates cleanly without recording false gateway failure and custom mirror never falls back`() = runBlocking<Unit> {
         val nowMs = AtomicLong(50_000L)
         BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
@@ -246,7 +399,7 @@ class BangumiFailoverAndTimeoutTest {
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
-            createContext("/gw/q") { ex ->
+            createContext("/bgm/v0/search/subjects") { ex ->
                 Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
@@ -262,21 +415,26 @@ class BangumiFailoverAndTimeoutTest {
         try {
             val base = "http://127.0.0.1:${server.address.port}"
             http.get("$base/warmup")
-            val gw = BangumiGatewayEndpoint(httpClient = http, baseUrl = "$base/gw", apiKey = "k", requestTimeoutMs = 5_000L)
-            // Cancel parent coroutine before gateway 5s timeout -> CancellationException must propagate and NOT trip circuit
+            val gw = BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
+                apiKey = "k",
+                isBuiltinGateway = true,
+                requestTimeoutMs = 5_000L,
+            )
             val job = launch(Dispatchers.IO) {
-                gw.searchSubjects("test", 5)
+                gw.searchSubjects("test", 5, listOf(2))
             }
             delay(80)
             job.cancel()
             job.join()
             assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Outer cancellation must not trip gateway circuit")
 
-            // CUSTOM mirror (gatewayEndpoint = null) respects requestTimeoutMs and never falls back
             val customCatalog = BangumiCatalogApi(
                 httpClient = http,
                 baseUrl = "$base/custom",
-                gatewayEndpoint = null,
+                gatewayTransport = null,
                 requestTimeoutMs = 400L,
             )
             assertFailsWith<BangumiRequestTimeoutException> {
@@ -297,7 +455,6 @@ class BangumiFailoverAndTimeoutTest {
             override suspend fun search(keyword: String, limit: Int): List<BangumiCandidate> = search(keyword, limit, listOf(2))
             override suspend fun search(keyword: String, limit: Int, types: List<Int>): List<BangumiCandidate> {
                 searchCalls++
-                // Simulate slow failover on Query 1 (13s > 12s soft budget) returning 3 ambiguous candidates
                 nowMs.addAndGet(13_000L)
                 return listOf(
                     BangumiCandidate(subjectId = 101L, title = "飙马野郎 JOJO的奇妙冒险 第一赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
@@ -339,7 +496,6 @@ class BangumiFailoverAndTimeoutTest {
             override suspend fun search(keyword: String, limit: Int, types: List<Int>): List<BangumiCandidate> {
                 searchCalls++
                 if (searchCalls == 1) {
-                    // Query 1 returns 3 ambiguous candidates at t=11s (< 12s soft budget, so Query 2 starts)
                     nowMs.addAndGet(11_000L)
                     return listOf(
                         BangumiCandidate(subjectId = 101L, title = "飙马野郎 JOJO的奇妙冒险 第一赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
@@ -347,7 +503,6 @@ class BangumiFailoverAndTimeoutTest {
                         BangumiCandidate(subjectId = 103L, title = "飙马野郎 JOJO的奇妙冒险 第四-第六赛段", type = 2, platform = "TV", sources = setOf(BangumiCandidateSource.TITLE_SEARCH)),
                     )
                 }
-                // Query 2 hangs far longer than remaining hard budget (200ms) -> bounded() cuts it and preserves Query 1 candidates!
                 delay(5_000L)
                 return emptyList()
             }
@@ -389,7 +544,7 @@ class BangumiFailoverAndTimeoutTest {
                 ex.sendResponseHeaders(200, -1)
                 ex.close()
             }
-            createContext("/gw/e/656083") { ex ->
+            createContext("/bgm/v0/episodes") { ex ->
                 gwCalls.incrementAndGet()
                 Thread.sleep(2_500)
                 ex.sendResponseHeaders(200, -1)
@@ -414,20 +569,26 @@ class BangumiFailoverAndTimeoutTest {
         try {
             val base = "http://127.0.0.1:${server.address.port}"
             http.get("$base/warmup")
-            val gw = BangumiGatewayEndpoint(httpClient = http, baseUrl = "$base/gw", apiKey = "k", requestTimeoutMs = 500L)
+            val gw = BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = "$base/bgm",
+                nextBaseUrl = "$base/bgm/p1",
+                apiKey = "k",
+                isBuiltinGateway = true,
+                requestTimeoutMs = 500L,
+            )
             val api = BangumiCommentApi(
                 httpClient = http,
                 officialBaseUrl = "$base/v0",
                 nextBaseUrl = "$base/next",
-                gatewayEndpoint = gw,
+                gatewayTransport = gw,
                 fallbackOfficialApiUrl = "$base/v0",
                 fallbackOfficialNextUrl = "$base/next",
                 requestTimeoutMs = 500L,
                 allowNextEpisodesFallback = true,
             )
 
-            // 1st call: GW times out -> v0 times out -> next.bgm.tv/p1 succeeds & trips both GW circuit + v0 cooldown
-            val first = api.getEpisodes(656083L, 100, 0)
+            val first = api.getEpisodes(656083L, 200, 0)
             assertEquals(2, first.data.size)
             assertEquals(1743347L, first.data[0].id)
             assertEquals(656083L, first.data[0].subject_id)
@@ -438,14 +599,12 @@ class BangumiFailoverAndTimeoutTest {
             assertTrue(BangumiGatewayRequestGate.isOfficialV0OnCooldown())
             assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
 
-            // 2nd call: skips both stalled GW and stalled v0, hits next.bgm.tv/p1 directly!
-            val second = api.getEpisodes(656083L, 100, 0)
+            val second = api.getEpisodes(656083L, 200, 0)
             assertEquals(2, second.data.size)
             assertEquals(1, gwCalls.get())
             assertEquals(1, v0Calls.get())
             assertEquals(2, nextCalls.get())
 
-            // Episode mapping works without ep field for both S1 (sort=1..2) and S2 cumulative sort (sort=26..27)
             val refsS1 = first.data.map { it.toRef() }
             val mappedS1 = mapBangumiEpisode(localEpisodeNumber = 1L, remoteEpisodes = refsS1)
             assertTrue(mappedS1 is BangumiEpisodeMapping.Mapped && mappedS1.episode.id == 1743347L)
@@ -459,7 +618,6 @@ class BangumiFailoverAndTimeoutTest {
             val mappedS2Absolute = mapBangumiEpisode(localEpisodeNumber = 27L, remoteEpisodes = refsS2)
             assertTrue(mappedS2Absolute is BangumiEpisodeMapping.Mapped && mappedS2Absolute.episode.id == 709767L)
 
-            // Manual retry reset clears all cooldowns immediately
             BangumiGatewayRequestGate.resetHealthState(clearRateLimit = false)
             assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen())
             assertFalse(BangumiGatewayRequestGate.isOfficialFallbackOnCooldown())
@@ -507,7 +665,7 @@ class BangumiFailoverAndTimeoutTest {
             val catalog = BangumiCatalogApi(
                 httpClient = http,
                 baseUrl = "$base/v0",
-                gatewayEndpoint = null,
+                gatewayTransport = null,
                 requestTimeoutMs = 500L,
                 nextApiFallbackBaseUrl = "$base/next",
             )
@@ -524,7 +682,6 @@ class BangumiFailoverAndTimeoutTest {
             assertEquals(1, nextSearchCalls.get())
             assertTrue(BangumiGatewayRequestGate.isOfficialV0OnCooldown())
 
-            // 2nd search skips stalled v0 directly
             val found2 = catalog.search("雪女")
             assertEquals(1, found2.size)
             assertEquals(1, v0SearchCalls.get())
@@ -541,7 +698,6 @@ class BangumiFailoverAndTimeoutTest {
         val nowMs = AtomicLong(1_000L)
         BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
 
-        // Mild Retry-After (< 15s) sets rate-limit cooldown without opening the gateway circuit breaker
         BangumiGatewayRequestGate.recordRateLimit(retryAfterSeconds = 14L)
         assertFalse(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Mild 429 must not open gateway circuit")
         assertEquals(GatewayRoutePermit.CLOSED_ALLOW, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
@@ -549,7 +705,6 @@ class BangumiFailoverAndTimeoutTest {
             BangumiGatewayRequestGate.awaitRequestSlot()
         }
 
-        // Advance past mild window, then hit severe Retry-After (>= 15s) -> immediately opens gateway circuit
         nowMs.addAndGet(15_000L)
         BangumiGatewayRequestGate.recordRateLimit(retryAfterSeconds = 15L)
         assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen(), "Severe 429 must open gateway circuit immediately")
@@ -565,12 +720,10 @@ class BangumiFailoverAndTimeoutTest {
         val nowMs = AtomicLong(1_000L)
         BangumiGatewayRequestGate.resetForTest(newClock = { nowMs.get() }, newSleeper = { ms -> nowMs.addAndGet(ms) })
 
-        // Open the gateway circuit with two consecutive dynamic failures
         assertFalse(BangumiGatewayRequestGate.recordGatewayFailure())
         assertTrue(BangumiGatewayRequestGate.recordGatewayFailure())
         assertTrue(BangumiGatewayRequestGate.isGatewayCircuitOpen())
 
-        // Advance past the 90s cooldown so the circuit transitions to Half-Open
         nowMs.addAndGet(BangumiGatewayRequestGate.GATEWAY_BACKOFF_SCHEDULE_MS[0] + 1L)
         assertEquals(GatewayRoutePermit.HALF_OPEN_PROBE, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
         assertEquals(
@@ -579,7 +732,6 @@ class BangumiFailoverAndTimeoutTest {
             "Concurrent caller must skip while half-open probe is in flight",
         )
 
-        // Probe exits without recording success or failure (e.g. cancelled) -> releasing restores probe slot
         BangumiGatewayRequestGate.releaseHalfOpenProbe()
         assertEquals(
             GatewayRoutePermit.HALF_OPEN_PROBE,
@@ -588,7 +740,6 @@ class BangumiFailoverAndTimeoutTest {
         )
         assertEquals(GatewayRoutePermit.OPEN_SKIP, BangumiGatewayRequestGate.acquireGatewayRoutePermit())
 
-        // Recording dynamic origin success on the retry probe closes the circuit cleanly
         BangumiGatewayRequestGate.recordGatewaySuccess(
             routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
             wasHalfOpenProbe = true,
@@ -649,14 +800,14 @@ class BangumiFailoverAndTimeoutTest {
             val catalog = BangumiCatalogApi(
                 httpClient = http,
                 baseUrl = base,
-                gatewayEndpoint = null,
+                gatewayTransport = null,
                 requestTimeoutMs = 2_000L,
             )
             val commentApi = BangumiCommentApi(
                 httpClient = http,
                 officialBaseUrl = base,
                 nextBaseUrl = "$base/next",
-                gatewayEndpoint = null,
+                gatewayTransport = null,
                 requestTimeoutMs = 2_000L,
             )
             val commentProvider = BangumiCommentProvider(api = commentApi)

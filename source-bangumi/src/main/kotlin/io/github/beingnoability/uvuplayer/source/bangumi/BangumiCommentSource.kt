@@ -24,12 +24,14 @@ import io.github.beingnoability.uvuplayer.ext.identity.MatchConfidence
 import io.github.beingnoability.uvuplayer.ext.identity.StandardHintKeys
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.runtime.UVU_PLUGIN_USER_AGENT
 import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
+import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,7 +46,11 @@ import java.util.concurrent.atomic.AtomicInteger
 const val BANGUMI_SOURCE_ID: String = "bangumi"
 
 private const val KEY_PRESET = "preset"
-private const val KEY_CUSTOM_SITE_URL = "custom_site_url"
+private const val KEY_CUSTOM_GATEWAY_URL = "custom_gateway_url"
+private const val KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED = "custom_gateway_allow_self_signed_tls"
+private const val KEY_CUSTOM_GATEWAY_API_KEY = "custom_gateway_api_key"
+private const val KEY_CUSTOM_GATEWAY_PROXY_IMAGES = "custom_gateway_proxy_images"
+private const val KEY_CUSTOM_GATEWAY_IMAGE_URL = "custom_gateway_image_url"
 private const val KEY_CUSTOM_API_URL = "custom_api_url"
 private const val KEY_CUSTOM_NEXT_API_URL = "custom_next_api_url"
 private const val KEY_CUSTOM_IMAGE_URL = "custom_image_url"
@@ -59,26 +65,35 @@ class BangumiCommentSourceFactory : CommentSourceFactory {
     override fun create(context: SourceRuntimeContext): CommentSource = BangumiCommentSource(context)
 }
 
-class BangumiMediaPolicy(
+class BangumiMediaPolicy internal constructor(
     private val allowedImageHosts: Set<String>,
     private val insecureOrigins: Set<String>,
     private val proxyUrl: String?,
     override val policyVersion: Int,
+    private val gatewayImageAuth: GatewayImageAuthSpec? = null,
 ) : CommentMediaPolicy {
     override fun evaluateImageUrl(url: String): CommentImageUrlDecision =
         bangumiContentImageUrlPolicy(url, allowedImageHosts)
 
-    override fun requestHeaders(url: String): Map<String, String> =
-        bangumiImageRequestHeaders(url)
+    override fun requestHeaders(url: String): Map<String, String> = buildMap {
+        put(HttpHeaders.UserAgent, UVU_PLUGIN_USER_AGENT)
+        val auth = gatewayImageAuth
+        if (auth != null && auth.matches(url)) {
+            put(HttpHeaders.Authorization, "Bearer ${auth.apiKey}")
+        }
+    }
 
     override fun insecureImageOrigins(): Set<String> = insecureOrigins
 
     override fun proxyOverride(): String? = proxyUrl?.takeIf { it.isNotBlank() }
 }
 
-class BangumiCommentSource(
+class BangumiCommentSource internal constructor(
     private val runtime: SourceRuntimeContext,
+    private val builtinGateway: BangumiBuiltinGatewaySpec,
 ) : CommentSource {
+
+    constructor(runtime: SourceRuntimeContext) : this(runtime, defaultBangumiBuiltinGatewaySpec())
 
     override val sourceId: String = BANGUMI_SOURCE_ID
     override val displayName: LocalizedText = LocalizedText(en = "Bangumi", zh = "Bangumi 番组计划")
@@ -94,63 +109,126 @@ class BangumiCommentSource(
         externalIdNamespaces = setOf("bangumi"),
     )
 
-    override val settingsSchema: SourceSettingsSchema = SourceSettingsSchema(
-        fields = listOf(
-            SourceSettingField.SingleChoice(
-                key = KEY_PRESET,
-                label = LocalizedText("Bangumi Server Preset", "Bangumi 服务线路"),
-                description = LocalizedText(
-                    "Built-in gateway provides direct connectivity and auto-falls back to official on outage.",
-                    "内置网关支持直连并在故障时自动回落官方接口；也可切为官方直连或自建镜像。",
+    private val defaultPreset: BangumiSourcePreset =
+        if (builtinGateway.isConfigured) BangumiSourcePreset.GATEWAY else BangumiSourcePreset.OFFICIAL
+
+    override val settingsSchema: SourceSettingsSchema = buildSettingsSchema()
+
+    private fun buildSettingsSchema(): SourceSettingsSchema {
+        val presetOptions = buildList {
+            if (builtinGateway.isConfigured) {
+                add(SettingChoiceOption(BangumiSourcePreset.GATEWAY.name, LocalizedText("Built-in Gateway (Recommended)", "内置网关（推荐）")))
+            }
+            add(SettingChoiceOption(BangumiSourcePreset.OFFICIAL.name, LocalizedText("Official Bangumi", "Bangumi 官方")))
+            add(SettingChoiceOption(BangumiSourcePreset.CUSTOM_GATEWAY.name, LocalizedText("Custom cfdanban Gateway", "自建 cfdanban 网关")))
+            add(SettingChoiceOption(BangumiSourcePreset.CUSTOM.name, LocalizedText("Custom Mirror", "自定义镜像")))
+        }
+        val presetDescription = if (builtinGateway.isConfigured) {
+            LocalizedText(
+                "Built-in gateway provides direct connectivity and auto-falls back to official on outage.",
+                "内置网关支持直连并在故障时自动回落官方接口；也可切换官方直连、自建 cfdanban 网关或自定义镜像。",
+            )
+        } else {
+            LocalizedText(
+                "Connect directly to official Bangumi, a self-hosted cfdanban gateway, or a custom mirror.",
+                "默认直连 Bangumi 官方接口；也可切换自建 cfdanban 网关或自定义镜像。",
+            )
+        }
+        return SourceSettingsSchema(
+            fields = listOf(
+                SourceSettingField.SingleChoice(
+                    key = KEY_PRESET,
+                    label = LocalizedText("Bangumi Server Preset", "Bangumi 服务线路"),
+                    description = presetDescription,
+                    options = presetOptions,
+                    defaultValue = defaultPreset.name,
                 ),
-                options = listOf(
-                    SettingChoiceOption(BangumiSourcePreset.GATEWAY.name, LocalizedText("Built-in Gateway", "内置网关（推荐）")),
-                    SettingChoiceOption(BangumiSourcePreset.OFFICIAL.name, LocalizedText("Official Bangumi", "Bangumi 官方")),
-                    SettingChoiceOption(BangumiSourcePreset.CUSTOM.name, LocalizedText("Custom Mirror", "自定义镜像")),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_GATEWAY_URL,
+                    label = LocalizedText("Bangumi Gateway URL", "Bangumi 网关地址"),
+                    description = LocalizedText(
+                        "Single-domain path prefix (e.g. https://api.example.com/bgm) or subdomain (https://bgm.example.com). Derives /v0 and /p1 automatically.",
+                        "支持单域名路径前缀（如 https://api.example.com/bgm）或独立子域名（https://bgm.example.com），自动派生 /v0 与 /p1 路径。",
+                    ),
+                    defaultUrl = "",
+                    placeholder = LocalizedText("https://api.example.com/bgm", "https://api.example.com/bgm"),
+                    allowSelfSignedToggleKey = KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED,
+                    allowSelfSignedLabel = LocalizedText(
+                        "Allow self-signed HTTPS for this custom gateway",
+                        "允许此自建网关使用自签 HTTPS 证书",
+                    ),
+                    allowSelfSignedDefault = false,
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM_GATEWAY.name)),
                 ),
-                defaultValue = BangumiSourcePreset.GATEWAY.name,
-            ),
-            SourceSettingField.HttpsEndpoint(
-                key = KEY_CUSTOM_SITE_URL,
-                label = LocalizedText("Custom Site URL", "自定义站点地址"),
-                defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl,
-                placeholder = LocalizedText("https://bgm.tv", "https://bgm.tv"),
-                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
-            ),
-            SourceSettingField.HttpsEndpoint(
-                key = KEY_CUSTOM_API_URL,
-                label = LocalizedText("Custom v0 API URL", "自定义 v0 API 地址"),
-                defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
-                placeholder = LocalizedText("https://api.bgm.tv", "https://api.bgm.tv"),
-                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
-            ),
-            SourceSettingField.HttpsEndpoint(
-                key = KEY_CUSTOM_NEXT_API_URL,
-                label = LocalizedText("Custom Next API URL", "自定义 Next API 地址"),
-                defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
-                placeholder = LocalizedText("https://next.bgm.tv/p1", "https://next.bgm.tv/p1"),
-                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
-            ),
-            SourceSettingField.HttpsEndpoint(
-                key = KEY_CUSTOM_IMAGE_URL,
-                label = LocalizedText("Custom Image CDN URL", "自定义图片 CDN 地址"),
-                defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
-                placeholder = LocalizedText("https://lain.bgm.tv", "https://lain.bgm.tv"),
-                allowSelfSignedToggleKey = KEY_ALLOW_SELF_SIGNED,
-                allowSelfSignedLabel = LocalizedText(
-                    "Allow self-signed HTTPS for custom Bangumi mirror",
-                    "允许此自定义 Bangumi 镜像使用自签 HTTPS 证书",
+                SourceSettingField.Secret(
+                    key = KEY_CUSTOM_GATEWAY_API_KEY,
+                    label = LocalizedText("Gateway API Key", "网关 API Key"),
+                    description = LocalizedText(
+                        "Sent as Authorization: Bearer <key> and stored encrypted in device keystore.",
+                        "以 Authorization: Bearer 方式鉴权，并使用系统密钥库加密存储。",
+                    ),
+                    placeholder = LocalizedText("Enter cfdanban Gateway Key", "输入 cfdanban 网关密钥"),
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM_GATEWAY.name)),
                 ),
-                allowSelfSignedDefault = false,
-                visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
+                SourceSettingField.Toggle(
+                    key = KEY_CUSTOM_GATEWAY_PROXY_IMAGES,
+                    label = LocalizedText("Proxy images through gateway", "通过网关代理图片"),
+                    description = LocalizedText(
+                        "Disabled by default (loads images directly from lain.bgm.tv to save Workers quota). Enable only if ENABLE_LAIN_PROXY=true on your gateway.",
+                        "默认关闭（图片直连 lain.bgm.tv 以节省 Workers 配额）；仅在自建网关开启 ENABLE_LAIN_PROXY=true 时开启。",
+                    ),
+                    defaultValue = false,
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM_GATEWAY.name)),
+                    advanced = true,
+                ),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_GATEWAY_IMAGE_URL,
+                    label = LocalizedText("Custom Image Gateway URL (Optional)", "自定义图片网关地址（可选）"),
+                    description = LocalizedText(
+                        "Leave blank to derive <Gateway URL>/lain when image proxying is enabled, or set a dedicated LAIN_HOST subdomain.",
+                        "开启图片代理时留空默认使用 <网关地址>/lain，或填写独立图片子域名（如 https://lain.example.com）。",
+                    ),
+                    defaultUrl = "",
+                    placeholder = LocalizedText("https://lain.example.com", "https://lain.example.com"),
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM_GATEWAY.name)),
+                    advanced = true,
+                ),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_API_URL,
+                    label = LocalizedText("Custom v0 API URL", "自定义 v0 API 地址"),
+                    defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
+                    placeholder = LocalizedText("https://api.bgm.tv", "https://api.bgm.tv"),
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
+                ),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_NEXT_API_URL,
+                    label = LocalizedText("Custom Next API URL", "自定义 Next API 地址"),
+                    defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
+                    placeholder = LocalizedText("https://next.bgm.tv/p1", "https://next.bgm.tv/p1"),
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
+                ),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_IMAGE_URL,
+                    label = LocalizedText("Custom Image CDN URL", "自定义图片 CDN 地址"),
+                    defaultUrl = OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
+                    placeholder = LocalizedText("https://lain.bgm.tv", "https://lain.bgm.tv"),
+                    allowSelfSignedToggleKey = KEY_ALLOW_SELF_SIGNED,
+                    allowSelfSignedLabel = LocalizedText(
+                        "Allow self-signed HTTPS for custom Bangumi mirror",
+                        "允许此自定义 Bangumi 镜像使用自签 HTTPS 证书",
+                    ),
+                    allowSelfSignedDefault = false,
+                    visibleWhen = FieldVisibilityCondition(KEY_PRESET, setOf(BangumiSourcePreset.CUSTOM.name)),
+                ),
             ),
-        ),
-    )
+        )
+    }
 
     private data class ActiveStack(
         val endpoints: BangumiEndpointConfig,
         val allowSelfSigned: Boolean,
         val proxyUrl: String,
+        val gatewayImageAuth: GatewayImageAuthSpec?,
         val catalog: BangumiCatalogApi,
         val commentProvider: BangumiCommentProvider,
         val resolver: StandaloneBangumiAttributionResolver,
@@ -162,7 +240,7 @@ class BangumiCommentSource(
     private val policyVersion = AtomicInteger(1)
     private val mutableMediaPolicy = MutableStateFlow<CommentMediaPolicy>(
         BangumiMediaPolicy(
-            allowedImageHosts = GATEWAY_BANGUMI_ENDPOINTS.allowedAvatarHosts,
+            allowedImageHosts = OFFICIAL_BANGUMI_ENDPOINTS.allowedAvatarHosts,
             insecureOrigins = emptySet(),
             proxyUrl = null,
             policyVersion = 1,
@@ -174,6 +252,9 @@ class BangumiCommentSource(
     private var lastConfigValues: Map<String, String> = emptyMap()
 
     @Volatile
+    private var lastConfigSecrets: Map<String, String> = emptyMap()
+
+    @Volatile
     private var lastInsecureOrigins: Set<String> = emptySet()
 
     @Volatile
@@ -182,81 +263,167 @@ class BangumiCommentSource(
     private var fallbackObserverJob: Job? = null
 
     init {
+        val initialProxy = runtime.sharedProxyUrlFlow.value
         lastConfigValues = emptyMap()
-        stack = buildStack(emptyMap(), runtime.sharedProxyUrlFlow.value)
+        lastConfigSecrets = emptyMap()
+        stack = buildStack(emptyMap(), emptyMap(), initialProxy)
         attachFallbackObserver(stack)
         scope.launch {
-            var first = true
+            var observedProxy = initialProxy
             runtime.sharedProxyUrlFlow.collect { proxy ->
-                if (first) {
-                    first = false
-                    return@collect
-                }
-                rebuildStack(lastConfigValues, proxy)
+                if (proxy == observedProxy) return@collect
+                observedProxy = proxy
+                rebuildStack(lastConfigValues, lastConfigSecrets, proxy)
             }
         }
     }
 
     override suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {
         lastConfigValues = values
-        rebuildStack(values, runtime.sharedProxyUrlFlow.value)
+        lastConfigSecrets = secrets
+        rebuildStack(values, secrets, runtime.sharedProxyUrlFlow.value)
     }
 
     override fun validateSettings(
         values: Map<String, String>,
         secrets: Map<String, String>,
     ): List<SourceSettingsValidationError> {
-        val preset = values[KEY_PRESET]?.let { runCatching { BangumiSourcePreset.valueOf(it) }.getOrNull() }
-            ?: BangumiSourcePreset.GATEWAY
-        if (preset != BangumiSourcePreset.CUSTOM) return emptyList()
+        val preset = resolveEffectivePreset(values[KEY_PRESET])
         val errors = mutableListOf<SourceSettingsValidationError>()
-        listOf(
-            KEY_CUSTOM_SITE_URL to values[KEY_CUSTOM_SITE_URL].orEmpty(),
-            KEY_CUSTOM_API_URL to values[KEY_CUSTOM_API_URL].orEmpty(),
-            KEY_CUSTOM_NEXT_API_URL to values[KEY_CUSTOM_NEXT_API_URL].orEmpty(),
-            KEY_CUSTOM_IMAGE_URL to values[KEY_CUSTOM_IMAGE_URL].orEmpty(),
-        ).forEach { (key, url) ->
-            val validation = parseHttpsBaseUrl(url)
-            if (!validation.isValid) {
-                val reason = validation.errorMessage
-                errors += SourceSettingsValidationError(
-                    fieldKey = key,
-                    message = LocalizedText(
-                        en = "Invalid HTTPS URL (${reason?.en ?: "invalid"}).",
-                        zh = "HTTPS 地址无效（${reason?.zh ?: "格式错误"}）。",
-                    ),
-                )
+        when (preset) {
+            BangumiSourcePreset.CUSTOM_GATEWAY -> {
+                val gwUrl = normalizeBangumiGatewayBaseUrl(values[KEY_CUSTOM_GATEWAY_URL].orEmpty())
+                val urlValidation = parseBangumiGatewayUrl(gwUrl)
+                if (!urlValidation.isValid) {
+                    errors += SourceSettingsValidationError(
+                        fieldKey = KEY_CUSTOM_GATEWAY_URL,
+                        message = LocalizedText(
+                            en = "Invalid gateway URL (${urlValidation.errorMessage?.en ?: "invalid"}).",
+                            zh = "网关地址无效（${urlValidation.errorMessage?.zh ?: "格式错误"}）。",
+                        ),
+                    )
+                }
+                val gwKey = secrets[KEY_CUSTOM_GATEWAY_API_KEY].orEmpty().trim()
+                if (gwKey.isEmpty()) {
+                    errors += SourceSettingsValidationError(
+                        fieldKey = KEY_CUSTOM_GATEWAY_API_KEY,
+                        message = LocalizedText("Gateway API Key is required.", "必须填写网关 API Key。"),
+                    )
+                } else if (gwKey.toByteArray(Charsets.UTF_8).size > MAX_BANGUMI_GATEWAY_KEY_BYTES) {
+                    errors += SourceSettingsValidationError(
+                        fieldKey = KEY_CUSTOM_GATEWAY_API_KEY,
+                        message = LocalizedText(
+                            "Gateway API Key must not exceed $MAX_BANGUMI_GATEWAY_KEY_BYTES bytes.",
+                            "网关 API Key 长度不能超过 $MAX_BANGUMI_GATEWAY_KEY_BYTES 字节。",
+                        ),
+                    )
+                }
+                val proxyImages = values[KEY_CUSTOM_GATEWAY_PROXY_IMAGES]?.toBooleanStrictOrNull() == true
+                val customImgUrl = values[KEY_CUSTOM_GATEWAY_IMAGE_URL].orEmpty().trim()
+                if (proxyImages && customImgUrl.isNotEmpty()) {
+                    val imgValidation = parseBangumiGatewayUrl(customImgUrl)
+                    if (!imgValidation.isValid) {
+                        errors += SourceSettingsValidationError(
+                            fieldKey = KEY_CUSTOM_GATEWAY_IMAGE_URL,
+                            message = LocalizedText(
+                                en = "Invalid image gateway URL (${imgValidation.errorMessage?.en ?: "invalid"}).",
+                                zh = "图片网关地址无效（${imgValidation.errorMessage?.zh ?: "格式错误"}）。",
+                            ),
+                        )
+                    }
+                }
             }
+            BangumiSourcePreset.CUSTOM -> {
+                listOf(
+                    KEY_CUSTOM_API_URL to values[KEY_CUSTOM_API_URL].orEmpty(),
+                    KEY_CUSTOM_NEXT_API_URL to values[KEY_CUSTOM_NEXT_API_URL].orEmpty(),
+                    KEY_CUSTOM_IMAGE_URL to values[KEY_CUSTOM_IMAGE_URL].orEmpty(),
+                ).forEach { (key, url) ->
+                    val validation = parseHttpsBaseUrl(url)
+                    if (!validation.isValid) {
+                        val reason = validation.errorMessage
+                        errors += SourceSettingsValidationError(
+                            fieldKey = key,
+                            message = LocalizedText(
+                                en = "Invalid HTTPS URL (${reason?.en ?: "invalid"}).",
+                                zh = "HTTPS 地址无效（${reason?.zh ?: "格式错误"}）。",
+                            ),
+                        )
+                    }
+                }
+            }
+            BangumiSourcePreset.GATEWAY, BangumiSourcePreset.OFFICIAL -> Unit
         }
         return errors
     }
 
-    private suspend fun rebuildStack(values: Map<String, String>, proxyUrl: String) {
+    private fun resolveEffectivePreset(rawPreset: String?): BangumiSourcePreset {
+        val parsed = rawPreset?.let { runCatching { BangumiSourcePreset.valueOf(it) }.getOrNull() }
+            ?: defaultPreset
+        if (parsed == BangumiSourcePreset.GATEWAY && !builtinGateway.isConfigured) {
+            return BangumiSourcePreset.OFFICIAL
+        }
+        return parsed
+    }
+
+    private suspend fun rebuildStack(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+        proxyUrl: String,
+    ) {
         val prevInsecure = lastInsecureOrigins
         BangumiGatewayRequestGate.resetHealthState(clearRateLimit = true)
-        val next = buildStack(values, proxyUrl)
+        val next = buildStack(values, secrets, proxyUrl)
         stack = next
         attachFallbackObserver(next)
         val removed = prevInsecure - lastInsecureOrigins
         removed.forEach(runtime::evictInsecureOrigin)
     }
 
-    private fun buildStack(values: Map<String, String>, proxyUrl: String): ActiveStack {
-        val preset = values[KEY_PRESET]?.let { runCatching { BangumiSourcePreset.valueOf(it) }.getOrNull() }
-            ?: BangumiSourcePreset.GATEWAY
-        val endpoints = resolveBangumiEndpoints(
-            preset = preset,
-            customSiteBaseUrl = values[KEY_CUSTOM_SITE_URL].orEmpty(),
-            customApiBaseUrl = values[KEY_CUSTOM_API_URL].orEmpty(),
-            customNextApiBaseUrl = values[KEY_CUSTOM_NEXT_API_URL].orEmpty(),
-            customImageBaseUrl = values[KEY_CUSTOM_IMAGE_URL].orEmpty(),
-        )
-        val allowSelfSigned = preset == BangumiSourcePreset.CUSTOM &&
-            values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+    private fun buildStack(
+        values: Map<String, String>,
+        secrets: Map<String, String>,
+        proxyUrl: String,
+    ): ActiveStack {
+        val preset = resolveEffectivePreset(values[KEY_PRESET])
+        val proxyImages = preset == BangumiSourcePreset.CUSTOM_GATEWAY &&
+            values[KEY_CUSTOM_GATEWAY_PROXY_IMAGES]?.toBooleanStrictOrNull() == true
+        val customGwKey = secrets[KEY_CUSTOM_GATEWAY_API_KEY].orEmpty().trim()
+        val endpoints = when (preset) {
+            BangumiSourcePreset.GATEWAY -> resolveBangumiGatewayEndpoints(
+                preset = BangumiSourcePreset.GATEWAY,
+                gatewayBaseUrl = builtinGateway.normalizedBaseUrl,
+                proxyImages = false,
+            )
+            BangumiSourcePreset.OFFICIAL -> OFFICIAL_BANGUMI_ENDPOINTS
+            BangumiSourcePreset.CUSTOM_GATEWAY -> resolveBangumiGatewayEndpoints(
+                preset = BangumiSourcePreset.CUSTOM_GATEWAY,
+                gatewayBaseUrl = values[KEY_CUSTOM_GATEWAY_URL].orEmpty(),
+                proxyImages = proxyImages,
+                customImageBaseUrl = values[KEY_CUSTOM_GATEWAY_IMAGE_URL].orEmpty(),
+            )
+            BangumiSourcePreset.CUSTOM -> resolveBangumiMirrorEndpoints(
+                customApiBaseUrl = values[KEY_CUSTOM_API_URL].orEmpty(),
+                customNextApiBaseUrl = values[KEY_CUSTOM_NEXT_API_URL].orEmpty(),
+                customImageBaseUrl = values[KEY_CUSTOM_IMAGE_URL].orEmpty(),
+            )
+        }
+        val allowSelfSigned = when (preset) {
+            BangumiSourcePreset.CUSTOM_GATEWAY ->
+                values[KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+            BangumiSourcePreset.CUSTOM ->
+                values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+            else -> false
+        }
         val insecureOrigins = if (allowSelfSigned) {
-            setOf(endpoints.siteBaseUrl, endpoints.apiBaseUrl, endpoints.nextApiBaseUrl, endpoints.imageBaseUrl)
-                .filter { it.isNotBlank() }
-                .toSet()
+            buildSet {
+                listOf(endpoints.apiBaseUrl, endpoints.nextApiBaseUrl).forEach { url ->
+                    if (url.isNotBlank() && !isOfficialLainUrl(url)) add(url)
+                }
+                if (endpoints.imageBaseUrl.isNotBlank() && !isOfficialLainUrl(endpoints.imageBaseUrl)) {
+                    add(endpoints.imageBaseUrl)
+                }
+            }
         } else {
             emptySet()
         }
@@ -266,24 +433,42 @@ class BangumiCommentSource(
             followRedirects = false,
             proxyOverride = proxyUrl.takeIf { it.isNotBlank() },
         )
-        val gwEndpoint = if (preset == BangumiSourcePreset.GATEWAY) {
-            BangumiGatewayEndpoint(httpClient = http)
+        val gwTransport = when (preset) {
+            BangumiSourcePreset.GATEWAY -> BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = endpoints.apiBaseUrl,
+                nextBaseUrl = endpoints.nextApiBaseUrl,
+                apiKey = builtinGateway.apiKey,
+                isBuiltinGateway = true,
+            )
+            BangumiSourcePreset.CUSTOM_GATEWAY -> BangumiGatewayTransport(
+                httpClient = http,
+                apiBaseUrl = endpoints.apiBaseUrl,
+                nextBaseUrl = endpoints.nextApiBaseUrl,
+                apiKey = customGwKey,
+                isBuiltinGateway = false,
+            )
+            BangumiSourcePreset.OFFICIAL, BangumiSourcePreset.CUSTOM -> null
+        }
+        val gatewayImageAuth = if (preset == BangumiSourcePreset.CUSTOM_GATEWAY && proxyImages) {
+            GatewayImageAuthSpec.fromBaseUrl(endpoints.imageBaseUrl, customGwKey)
         } else {
             null
         }
-        val allowNextFallback = preset != BangumiSourcePreset.CUSTOM
+        // 严禁 CUSTOM_GATEWAY 与 CUSTOM 镜像将请求静默回落至官方 next.bgm.tv/p1
+        val allowOfficialNextFallback = preset == BangumiSourcePreset.GATEWAY || preset == BangumiSourcePreset.OFFICIAL
         val catalog = BangumiCatalogApi(
             httpClient = http,
             baseUrl = endpoints.apiBaseUrl,
-            gatewayEndpoint = gwEndpoint,
-            nextApiFallbackBaseUrl = if (allowNextFallback) OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl else null,
+            gatewayTransport = gwTransport,
+            nextApiFallbackBaseUrl = if (allowOfficialNextFallback) OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl else null,
         )
         val commentApi = BangumiCommentApi(
             httpClient = http,
             officialBaseUrl = endpoints.apiBaseUrl,
             nextBaseUrl = endpoints.nextApiBaseUrl,
-            gatewayEndpoint = gwEndpoint,
-            allowNextEpisodesFallback = allowNextFallback,
+            gatewayTransport = gwTransport,
+            allowNextEpisodesFallback = allowOfficialNextFallback,
         )
         val commentProvider = BangumiCommentProvider(
             api = commentApi,
@@ -299,6 +484,7 @@ class BangumiCommentSource(
             endpoints = endpoints,
             allowSelfSigned = allowSelfSigned,
             proxyUrl = proxyUrl,
+            gatewayImageAuth = gatewayImageAuth,
             catalog = catalog,
             commentProvider = commentProvider,
             resolver = resolver,
@@ -324,12 +510,21 @@ class BangumiCommentSource(
         } else {
             active.endpoints.allowedAvatarHosts
         }
-        val insecure = if (active.allowSelfSigned) setOf(active.endpoints.imageBaseUrl) else emptySet()
+        val insecure = if (
+            active.allowSelfSigned &&
+            active.endpoints.imageBaseUrl.isNotBlank() &&
+            !isOfficialLainUrl(active.endpoints.imageBaseUrl)
+        ) {
+            setOf(active.endpoints.imageBaseUrl)
+        } else {
+            emptySet()
+        }
         mutableMediaPolicy.value = BangumiMediaPolicy(
             allowedImageHosts = allowedHosts,
             insecureOrigins = insecure,
             proxyUrl = active.proxyUrl,
             policyVersion = policyVersion.incrementAndGet(),
+            gatewayImageAuth = active.gatewayImageAuth,
         )
     }
 

@@ -12,6 +12,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -19,42 +21,69 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import kotlin.time.TimeSource
 
-/**
- * 获授权内置 Bangumi 网关（UnU-Gateway，源自提交 `dcb9329`，XOR-0x37 混淆配置）与中性短路由客户端。
- */
-object BangumiGatewayConfig {
-    private const val OBFUSCATED_API_BASE_URL_HEX =
-        "5f434347440d18184259425056435240564e1907000506070705194f4e4d1855505a"
-    private const val OBFUSCATED_IMAGE_BASE_URL_HEX =
-        "5f434347440d18184259425056435240564e1907000506070705194f4e4d1855505a185e"
+internal data class BangumiBuiltinGatewaySpec(
+    val baseUrl: String,
+    val apiKey: String,
+) {
+    val normalizedBaseUrl: String = normalizeBangumiGatewayBaseUrl(baseUrl)
+    val isConfigured: Boolean
+        get() = normalizedBaseUrl.isNotEmpty() &&
+            apiKey.isNotBlank() &&
+            apiKey.toByteArray(Charsets.UTF_8).size <= MAX_BANGUMI_GATEWAY_KEY_BYTES
+}
 
-    private const val OBFUSCATED_GATEWAY_API_KEY_HEX =
-        "455359564d405400420f01547550706f744343706604567b720462070755766f7a5973040558070e75726204727e7b59"
-    private const val OBFUSCATED_GATEWAY_USER_AGENT_HEX =
-        "6259621a675b564e5245180719051904171f505e435f42551954585a1840525e4e5859504d5259465e186259621a675b564e52451e"
-    private val mask: Int get() = (0x3 shl 4) or 0x7
+internal fun defaultBangumiBuiltinGatewaySpec(): BangumiBuiltinGatewaySpec =
+    BangumiBuiltinGatewaySpec(
+        baseUrl = BuiltinBangumiGatewayConfig.baseUrl,
+        apiKey = BuiltinBangumiGatewayConfig.apiKey,
+    )
 
-    fun apiBaseUrl(): String = decodeXorHex(OBFUSCATED_API_BASE_URL_HEX, mask)
-    fun imageBaseUrl(): String = decodeXorHex(OBFUSCATED_IMAGE_BASE_URL_HEX, mask)
-    fun apiKey(): String = decodeXorHex(OBFUSCATED_GATEWAY_API_KEY_HEX, mask)
-    fun userAgent(): String = decodeXorHex(OBFUSCATED_GATEWAY_USER_AGENT_HEX, mask)
+/** 网关图片代理精确作用域（仅在启用网关图床时对精确同源+路径前缀附加 Bearer 凭据）。 */
+internal data class GatewayImageAuthSpec(
+    val scheme: String,
+    val host: String,
+    val port: Int,
+    val normalizedPathPrefix: String,
+    val apiKey: String,
+) {
+    fun matches(url: String): Boolean {
+        if ('\\' in url || '#' in url) return false
+        val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+        if (parsed.user != null || parsed.password != null) return false
+        if (parsed.protocol.name.lowercase() != scheme) return false
+        if (parsed.host.lowercase() != host) return false
+        if (parsed.port != port) return false
+        val rawPath = parsed.encodedPath
+        val lowerPath = rawPath.lowercase()
+        if ("%2e" in lowerPath || "%2f" in lowerPath || "%5c" in lowerPath) return false
+        if (rawPath.split('/').any { it == "." || it == ".." }) return false
+        if (normalizedPathPrefix == "/") return true
+        return rawPath == normalizedPathPrefix || rawPath.startsWith("$normalizedPathPrefix/")
+    }
 
-    private fun decodeXorHex(hex: String, mask: Int): String {
-        val bytes = ByteArray(hex.length / 2)
-        var i = 0
-        while (i < hex.length) {
-            val hi = Character.digit(hex[i], 16)
-            val lo = Character.digit(hex[i + 1], 16)
-            bytes[i / 2] = (((hi shl 4) or lo) xor mask).toByte()
-            i += 2
+    companion object {
+        fun fromBaseUrl(imageBaseUrl: String, apiKey: String): GatewayImageAuthSpec? {
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.isEmpty()) return null
+            val parsed = runCatching { Url(imageBaseUrl.trim()) }.getOrNull() ?: return null
+            val scheme = parsed.protocol.name.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            val host = parsed.host.lowercase()
+            if (host.isBlank() || host == OFFICIAL_LAIN_HOST) return null
+            val rawPath = parsed.encodedPath.trimEnd('/')
+            val prefix = if (rawPath.isEmpty()) "/" else rawPath
+            return GatewayImageAuthSpec(
+                scheme = scheme,
+                host = host,
+                port = parsed.port,
+                normalizedPathPrefix = prefix,
+                apiKey = trimmedKey,
+            )
         }
-        return bytes.decodeToString()
     }
 }
 
@@ -62,7 +91,8 @@ object BangumiGatewayConfig {
 class BangumiGatewayHttpException(
     override val statusCode: Int,
     val retryAfterSeconds: Long? = null,
-) : BangumiApiException("Bangumi gateway HTTP $statusCode", statusCode)
+    message: String = "Bangumi gateway HTTP $statusCode",
+) : BangumiApiException(message, statusCode)
 
 /** 网关单次请求协程级超时（继承 IOException 而非 CancellationException，避免误杀外层协程并触发故障转移）。 */
 class BangumiGatewayTimeoutException(
@@ -79,7 +109,7 @@ class BangumiBothPathsUnavailableException(
     message: String = "Bangumi gateway and official fallback are temporarily unavailable",
 ) : IOException(message)
 
-/** 区分边缘强缓存路由（如 `/s/{id}`）与动态回源路由（`/q`、`/e`、`/ec`），避免缓存命中冲毁回源失败计数。 */
+/** 区分边缘缓存命中（`X-Cache: HIT` 或头缺失）与真实回源（`X-Cache: MISS/BYPASS`），避免缓存命中冲毁回源失败计数。 */
 enum class GatewayRouteHealth {
     EDGE_CACHED,
     DYNAMIC_ORIGIN,
@@ -92,13 +122,19 @@ enum class GatewayRoutePermit {
     OPEN_SKIP,
 }
 
+internal fun resolveGatewayRouteHealth(xCacheHeader: String?): GatewayRouteHealth =
+    when (xCacheHeader?.trim()?.uppercase()) {
+        "MISS", "BYPASS" -> GatewayRouteHealth.DYNAMIC_ORIGIN
+        else -> GatewayRouteHealth.EDGE_CACHED
+    }
+
 /**
- * 网关 JSON 请求进程级节流门与条件熔断状态机：
+ * 内置 cfdanban 网关 JSON 请求进程级节流门与条件熔断状态机：
  * 1) 严格区分 `pacingDeadline`（275ms 正常节流）与 `rateLimitDeadline`（HTTP 429 立即快速失败）；
  * 2) 渐进式网关熔断（`90s → 180s → 300s`）+ **Half-Open 单探针**（防惊群 & 断网恢复自愈）；
- * 3) 条件即刻熔断：网关超时后若内联官方回落成功，证实网关异常且官方可达，立即打开短熔断；若官方也失败则记官方冷却，绝不把大陆直连用户锁死在官方黑洞；
- * 4) 边缘缓存路由（`/s/{id}`）命中不清零动态回源失败计数；
- * 5) `officialBridgeCooldownUntil`（5 分钟）与 `officialFallbackCooldownUntil`（90 秒）双向防双死连环卡顿。
+ * 3) 条件即刻熔断：网关超时/5xx/401 后若内联官方回落成功，证实网关异常且官方可达，立即打开短熔断；
+ * 4) 依据 `X-Cache` 区分 `EDGE_CACHED` 与 `DYNAMIC_ORIGIN`，边缘缓存命中（及缺头反代）不清零回源失败计数；
+ * 5) `officialFallbackCooldownUntil`（90 秒）与 `officialV0CooldownUntil`（120 秒）防双死连环卡顿。
  */
 object BangumiGatewayRequestGate {
     private val mutex = Mutex()
@@ -110,8 +146,6 @@ object BangumiGatewayRequestGate {
     private var doubleDeadProbeNotBefore = 0L
     @Volatile
     private var gatewayCircuitOpenUntil = 0L
-    @Volatile
-    private var officialBridgeCooldownUntil = 0L
     @Volatile
     private var officialFallbackCooldownUntil = 0L
     @Volatile
@@ -148,7 +182,7 @@ object BangumiGatewayRequestGate {
      * 申请网关放行许可：
      * - 冷却期内返回 [GatewayRoutePermit.OPEN_SKIP]；
      * - 当官方回落也在冷却（大陆双死窗口）且距离上次双死探测已过 [DOUBLE_DEAD_PROBE_INTERVAL_MS]（15s）时，
-     *   允许单飞 [GatewayRoutePermit.HALF_OPEN_PROBE] 探测网关是否已恢复，避免大陆用户被锁死长达 5 分钟；
+     *   允许单飞 [GatewayRoutePermit.HALF_OPEN_PROBE] 探测网关是否已恢复；
      * - 冷却到期仅放行单个 [GatewayRoutePermit.HALF_OPEN_PROBE]。
      */
     suspend fun acquireGatewayRoutePermit(
@@ -201,8 +235,8 @@ object BangumiGatewayRequestGate {
             if (wasHalfOpenProbe) {
                 halfOpenProbeInFlight = false
             }
-            // 仅动态回源路由（/q、/e、/ec）成功才关闭熔断并清零计数；
-            // EDGE_CACHED（/s/{id}）边缓命中仅释放探针占用，严禁误关回源熔断器
+            // 仅真实回源成功（X-Cache: MISS/BYPASS）才关闭熔断并清零计数；
+            // EDGE_CACHED（X-Cache: HIT 或头缺失）仅释放探针占用，严禁误关回源熔断器
             if (routeHealth == GatewayRouteHealth.DYNAMIC_ORIGIN) {
                 consecutiveGatewayFailures = 0
                 gatewayCircuitStrikes = 0
@@ -228,9 +262,19 @@ object BangumiGatewayRequestGate {
         }
     }
 
+    /** 内置网关收到 401（旧版内置 Key 轮换吊销）时立即打开熔断并切换官方回落。 */
+    suspend fun recordGatewayAuthRevoked(wasHalfOpenProbe: Boolean = false) {
+        mutex.withLock {
+            if (wasHalfOpenProbe) {
+                halfOpenProbeInFlight = false
+            }
+            openGatewayCircuitLocked(clock())
+        }
+    }
+
     /**
      * 网关单次超时/失败后若内联官方回落成功，证实网关退化且官方可达，立即打开当前档位短熔断（90s→180s→300s），
-     * 避免同一次归因的后续关键词或 `/e`、`/ec` 再次撞墙（若本次失败已开路则幂等不重复升档）。
+     * 避免同一次归因的后续请求再次撞墙（若本次失败已开路则幂等不重复升档）。
      */
     suspend fun recordGatewayConfirmedDegradedByOfficialSuccess() {
         mutex.withLock {
@@ -250,15 +294,6 @@ object BangumiGatewayRequestGate {
     }
 
     fun isGatewayCircuitOpen(): Boolean = clock() < gatewayCircuitOpenUntil
-
-    suspend fun recordOfficialBridgeFailure() {
-        mutex.withLock {
-            val now = clock()
-            officialBridgeCooldownUntil = maxOf(officialBridgeCooldownUntil, now + CIRCUIT_OPEN_MS)
-        }
-    }
-
-    fun isOfficialBridgeOnCooldown(): Boolean = clock() < officialBridgeCooldownUntil
 
     suspend fun recordOfficialFallbackFailure() {
         mutex.withLock {
@@ -299,7 +334,6 @@ object BangumiGatewayRequestGate {
             halfOpenProbeInFlight = false
             doubleDeadProbeNotBefore = 0L
             gatewayCircuitOpenUntil = 0L
-            officialBridgeCooldownUntil = 0L
             officialFallbackCooldownUntil = 0L
             officialV0CooldownUntil = 0L
         }
@@ -318,7 +352,6 @@ object BangumiGatewayRequestGate {
         halfOpenProbeInFlight = false
         doubleDeadProbeNotBefore = 0L
         gatewayCircuitOpenUntil = 0L
-        officialBridgeCooldownUntil = 0L
         officialFallbackCooldownUntil = 0L
         officialV0CooldownUntil = 0L
     }
@@ -332,140 +365,220 @@ object BangumiGatewayRequestGate {
     const val OFFICIAL_FALLBACK_COOLDOWN_MS = 90_000L
     const val OFFICIAL_V0_COOLDOWN_MS = 120_000L
     const val DOUBLE_DEAD_PROBE_INTERVAL_MS = 15_000L
-    const val CIRCUIT_OPEN_MS = 5L * 60L * 1_000L
 }
 
-/** GATEWAY 预设传输端点：中性短路由 + X-API-Key 鉴权头 + 共享节流门 + 独立 8s 协程超时。 */
-class BangumiGatewayEndpoint(
+internal data class BangumiGatewayRequest(
+    val baseUrl: String,
+    val path: String,
+    val method: HttpMethod = HttpMethod.Get,
+    val parameters: Map<String, String> = emptyMap(),
+    val requestBody: String? = null,
+    val maxBytes: Int = DEFAULT_GATEWAY_JSON_LIMIT_BYTES,
+    val allowNotFound: Boolean = false,
+)
+
+/**
+ * 统一 cfdanban 网关感知标准 `v0`/`p1` HTTP 传输层：
+ * - 1:1 直连标准 `/v0/...` 与 `/p1/...` 路径，附 `Authorization: Bearer` 与诚实 `UVU_PLUGIN_USER_AGENT`；
+ * - 内置网关模式（`isBuiltinGateway = true`）接入 [BangumiGatewayRequestGate]、`X-Cache` 判定与 `401` 吊销开路；
+ * - 自建网关模式（`isBuiltinGateway = false`）不接入内置熔断也不静默回落官方，但同样享有 12s 超时、`429 Retry-After` 解析与错误体脱敏。
+ */
+class BangumiGatewayTransport(
     private val httpClient: HttpClient,
-    baseUrl: String = BangumiGatewayConfig.apiBaseUrl(),
-    private val apiKey: String = BangumiGatewayConfig.apiKey(),
+    val apiBaseUrl: String,
+    val nextBaseUrl: String,
+    private val apiKey: String,
+    val isBuiltinGateway: Boolean,
     private val requestTimeoutMs: Long = DEFAULT_GATEWAY_TIMEOUT_MS,
 ) {
-    private val base = baseUrl.trimEnd('/')
+    private val normalizedApiBase = apiBaseUrl.trimEnd('/')
+    private val normalizedNextBase = nextBaseUrl.trimEnd('/')
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
         explicitNulls = false
-        encodeDefaults = true
     }
 
-    /** POST /q：服务端固定注入 type=2（仅动画）。 */
     suspend fun searchSubjects(
         keyword: String,
         limit: Int,
-        offset: Int = 0,
+        types: List<Int>,
         wasHalfOpenProbe: Boolean = false,
-    ): String = execute(
-        path = "/q",
-        method = HttpMethod.Post,
-        body = json.encodeToString(
-            GatewaySearchRequest(
-                k = keyword,
-                limit = limit.coerceIn(1, MAX_SEARCH_LIMIT),
-                offset = offset.coerceAtLeast(0),
+    ): String? = execute(
+        BangumiGatewayRequest(
+            baseUrl = normalizedApiBase,
+            path = "/v0/search/subjects",
+            method = HttpMethod.Post,
+            parameters = mapOf("limit" to limit.toString(), "offset" to "0"),
+            requestBody = json.encodeToString(
+                BangumiSearchRequest.serializer(),
+                BangumiSearchRequest(
+                    keyword = keyword,
+                    sort = "match",
+                    filter = BangumiSearchFilter(type = types),
+                ),
             ),
         ),
-        routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
         wasHalfOpenProbe = wasHalfOpenProbe,
     )
 
     suspend fun subject(
         subjectId: Long,
-        allowNotFound: Boolean = false,
+        allowNotFound: Boolean = true,
         wasHalfOpenProbe: Boolean = false,
-    ): String? = try {
-        execute(
-            path = "/s/$subjectId",
-            routeHealth = GatewayRouteHealth.EDGE_CACHED,
-            wasHalfOpenProbe = wasHalfOpenProbe,
-        )
-    } catch (error: BangumiGatewayHttpException) {
-        if (allowNotFound && error.statusCode == 404) null else throw error
-    }
+    ): String? = execute(
+        BangumiGatewayRequest(
+            baseUrl = normalizedApiBase,
+            path = "/v0/subjects/$subjectId",
+            allowNotFound = allowNotFound,
+        ),
+        wasHalfOpenProbe = wasHalfOpenProbe,
+    )
 
-    /** GET /e/{id}：type=0 正片，-1 全量（含 SP/OP/ED）；网关单页上限 100。 */
+    suspend fun relatedSubjects(
+        subjectId: Long,
+        allowNotFound: Boolean = true,
+        wasHalfOpenProbe: Boolean = false,
+    ): String? = execute(
+        BangumiGatewayRequest(
+            baseUrl = normalizedApiBase,
+            path = "/v0/subjects/$subjectId/subjects",
+            allowNotFound = allowNotFound,
+        ),
+        wasHalfOpenProbe = wasHalfOpenProbe,
+    )
+
     suspend fun episodes(
         subjectId: Long,
         limit: Int,
         offset: Int,
-        maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES,
-        type: Int = 0,
+        maxBytes: Int = DEFAULT_GATEWAY_JSON_LIMIT_BYTES,
         wasHalfOpenProbe: Boolean = false,
     ): String = execute(
-        path = "/e/$subjectId",
-        parameters = mapOf("type" to type.toString()) + pageParameters(limit, offset),
-        maxBytes = maxBytes,
-        routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
+        BangumiGatewayRequest(
+            baseUrl = normalizedApiBase,
+            path = "/v0/episodes",
+            parameters = mapOf(
+                "subject_id" to subjectId.toString(),
+                "limit" to limit.toString(),
+                "offset" to offset.coerceAtLeast(0).toString(),
+            ),
+            maxBytes = maxBytes,
+        ),
         wasHalfOpenProbe = wasHalfOpenProbe,
-    )
+    ).orEmpty()
 
     suspend fun episodeComments(
         episodeId: Long,
-        maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES,
+        maxBytes: Int = DEFAULT_GATEWAY_JSON_LIMIT_BYTES,
         wasHalfOpenProbe: Boolean = false,
     ): String = execute(
-        path = "/ec/$episodeId",
-        maxBytes = maxBytes,
-        routeHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
+        BangumiGatewayRequest(
+            baseUrl = normalizedNextBase,
+            path = "/episodes/$episodeId/comments",
+            maxBytes = maxBytes,
+        ),
         wasHalfOpenProbe = wasHalfOpenProbe,
-    )
+    ).orEmpty()
 
-    private fun pageParameters(limit: Int, offset: Int): Map<String, String> = mapOf(
-        "limit" to limit.coerceIn(1, MAX_PAGE_LIMIT).toString(),
-        "offset" to offset.coerceAtLeast(0).toString(),
-    )
-
-    private suspend fun execute(
-        path: String,
-        method: HttpMethod = HttpMethod.Get,
-        parameters: Map<String, String> = emptyMap(),
-        body: String? = null,
-        maxBytes: Int = DEFAULT_JSON_LIMIT_BYTES,
-        routeHealth: GatewayRouteHealth = GatewayRouteHealth.DYNAMIC_ORIGIN,
+    internal suspend fun execute(
+        request: BangumiGatewayRequest,
         wasHalfOpenProbe: Boolean = false,
-    ): String {
+    ): String? {
+        if (request.baseUrl.isBlank() || apiKey.isBlank()) {
+            throw BangumiApiException("Bangumi gateway is not configured", statusCode = 401)
+        }
         var probeSettled = !wasHalfOpenProbe
         try {
-            BangumiGatewayRequestGate.awaitRequestSlot()
-            val payload = withTimeoutOrNull(requestTimeoutMs) {
-                httpClient.prepareRequest(base + path) {
-                    this.method = method
+            if (isBuiltinGateway) {
+                BangumiGatewayRequestGate.awaitRequestSlot()
+            }
+            val result = withTimeoutOrNull(requestTimeoutMs) {
+                httpClient.prepareRequest(request.baseUrl.trimEnd('/') + request.path) {
+                    this.method = request.method
                     header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    header(HttpHeaders.UserAgent, USER_AGENT)
-                    header("X-API-Key", apiKey)
-                    parameters.forEach { (name, value) -> parameter(name, value) }
-                    body?.let {
+                    header(HttpHeaders.UserAgent, UVU_PLUGIN_USER_AGENT)
+                    header(HttpHeaders.Authorization, "Bearer $apiKey")
+                    request.parameters.forEach { (name, value) -> parameter(name, value) }
+                    request.requestBody?.let {
                         header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                         setBody(it)
                     }
                 }.execute { response ->
-                    if (!response.status.isSuccess()) {
-                        val status = response.status.value
-                        val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                    val status = response.status.value
+                    if (request.allowNotFound && status == 404) {
+                        val health = resolveGatewayRouteHealth(response.headers[X_CACHE_HEADER])
                         response.bodyAsChannel().cancel(null)
-                        if (status == HTTP_TOO_MANY_REQUESTS) {
-                            BangumiGatewayRequestGate.recordRateLimit(retryAfter)
-                            throw BangumiGatewayHttpException(status, retryAfter)
+                        return@execute GatewayFetchResult(body = null, routeHealth = health)
+                    }
+                    if (!response.status.isSuccess()) {
+                        val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                        val errorBody = readLimitedBangumiErrorText(response.bodyAsChannel())
+                        val retryAfter = headerSec ?: extractRetryAfterFromJson(errorBody)
+                        val safeSnippet = redactBangumiErrorBody(errorBody).take(300)
+                        val msg = if (status == HTTP_TOO_MANY_REQUESTS && retryAfter != null) {
+                            "Bangumi HTTP 429 (${retryAfter}s)"
+                        } else if (safeSnippet.isNotBlank()) {
+                            "Bangumi gateway HTTP $status: $safeSnippet"
+                        } else {
+                            "Bangumi gateway HTTP $status"
                         }
-                        if (status >= 500) {
+                        if (isBuiltinGateway) {
+                            when {
+                                status == HTTP_TOO_MANY_REQUESTS ->
+                                    BangumiGatewayRequestGate.recordRateLimit(retryAfter)
+                                status == 401 -> {
+                                    BangumiGatewayRequestGate.recordGatewayAuthRevoked(wasHalfOpenProbe = wasHalfOpenProbe)
+                                    probeSettled = true
+                                }
+                                status >= 500 -> {
+                                    BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
+                                    probeSettled = true
+                                }
+                            }
+                            throw BangumiGatewayHttpException(status, retryAfter, msg)
+                        }
+                        if (status == HTTP_TOO_MANY_REQUESTS) {
+                            throw BangumiRateLimitException(retryAfter)
+                        }
+                        throw BangumiApiException(msg, statusCode = status)
+                    }
+                    val contentType = response.headers[HttpHeaders.ContentType].orEmpty().lowercase()
+                    if (contentType.isNotBlank() && !contentType.startsWith(ContentType.Application.Json.toString())) {
+                        response.bodyAsChannel().cancel(null)
+                        if (isBuiltinGateway) {
                             BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
                             probeSettled = true
+                            throw BangumiGatewayHttpException(502, null, "Bangumi gateway returned non-JSON content")
                         }
-                        throw BangumiGatewayHttpException(status, retryAfter)
+                        throw BangumiApiException("Bangumi gateway returned non-JSON content", statusCode = status)
                     }
-                    readLimitedJson(response.bodyAsChannel(), maxBytes)
+                    val health = resolveGatewayRouteHealth(response.headers[X_CACHE_HEADER])
+                    val body = readLimitedJson(response.bodyAsChannel(), request.maxBytes)
+                    GatewayFetchResult(body = body, routeHealth = health)
                 }
-            } ?: throw BangumiGatewayTimeoutException(requestTimeoutMs)
-            BangumiGatewayRequestGate.recordGatewaySuccess(routeHealth = routeHealth, wasHalfOpenProbe = wasHalfOpenProbe)
-            probeSettled = true
-            return payload
+            } ?: throw if (isBuiltinGateway) {
+                BangumiGatewayTimeoutException(requestTimeoutMs)
+            } else {
+                BangumiRequestTimeoutException(requestTimeoutMs)
+            }
+            if (isBuiltinGateway) {
+                BangumiGatewayRequestGate.recordGatewaySuccess(
+                    routeHealth = result.routeHealth,
+                    wasHalfOpenProbe = wasHalfOpenProbe,
+                )
+                probeSettled = true
+            }
+            return result.body
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (timeoutErr: BangumiGatewayTimeoutException) {
-            BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
-            probeSettled = true
+            if (isBuiltinGateway) {
+                BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
+                probeSettled = true
+            }
             throw timeoutErr
         } catch (httpErr: BangumiGatewayHttpException) {
             throw httpErr
@@ -476,11 +589,13 @@ class BangumiGatewayEndpoint(
         } catch (serErr: kotlinx.serialization.SerializationException) {
             throw serErr
         } catch (ioErr: Throwable) {
-            BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
-            probeSettled = true
+            if (isBuiltinGateway) {
+                BangumiGatewayRequestGate.recordGatewayFailure(wasHalfOpenProbe = wasHalfOpenProbe)
+                probeSettled = true
+            }
             throw ioErr
         } finally {
-            if (!probeSettled) {
+            if (isBuiltinGateway && !probeSettled) {
                 withContext(NonCancellable) {
                     BangumiGatewayRequestGate.releaseHalfOpenProbe()
                 }
@@ -488,50 +603,44 @@ class BangumiGatewayEndpoint(
         }
     }
 
-    private companion object {
-        val USER_AGENT: String get() = BangumiGatewayConfig.userAgent()
-        const val MAX_SEARCH_LIMIT = 20
-        const val MAX_PAGE_LIMIT = 100
-        const val DEFAULT_JSON_LIMIT_BYTES = 1024 * 1024
-        const val HTTP_TOO_MANY_REQUESTS = 429
-        const val DEFAULT_GATEWAY_TIMEOUT_MS = 8_000L
+    private data class GatewayFetchResult(
+        val body: String?,
+        val routeHealth: GatewayRouteHealth,
+    )
+
+    companion object {
+        const val DEFAULT_GATEWAY_TIMEOUT_MS = 12_000L
+        private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val X_CACHE_HEADER = "X-Cache"
     }
 }
 
-@Serializable
-private data class GatewaySearchRequest(
-    val k: String,
-    val limit: Int,
-    val offset: Int,
-    val sort: String = "match",
-)
-
-/** 图片等静态资源请求的网关鉴权头：同源 Gateway `/bgm/i` 同时要求应用 UA 与 X-API-Key。 */
-fun gatewayImageAuthHeaders(url: String): Map<String, String> {
-    val origin = httpOrigin(url) ?: return emptyMap()
-    val gatewayOrigins = listOfNotNull(
-        httpOrigin(BangumiGatewayConfig.apiBaseUrl()),
-        httpOrigin(BangumiGatewayConfig.imageBaseUrl()),
-    )
-    return if (origin in gatewayOrigins) {
-        mapOf(
-            HttpHeaders.UserAgent to BangumiGatewayConfig.userAgent(),
-            "X-API-Key" to BangumiGatewayConfig.apiKey(),
-        )
-    } else emptyMap()
+internal suspend fun readLimitedBangumiErrorText(
+    channel: ByteReadChannel,
+    limit: Int = ERROR_BODY_LIMIT_BYTES,
+): String = try {
+    val buf = ByteArray(limit)
+    var total = 0
+    while (total < limit) {
+        val read = channel.readAvailable(buf, total, limit - total)
+        if (read <= 0) break
+        total += read
+    }
+    buf.decodeToString(startIndex = 0, endIndex = total)
+} finally {
+    channel.cancel(null)
 }
 
-/** 所有 Bangumi 图片下载使用的请求头（官方源与网关源均带应用 UA，同源网关自动附加 X-API-Key）。 */
-fun bangumiImageRequestHeaders(url: String): Map<String, String> = buildMap {
-    put(HttpHeaders.UserAgent, UVU_PLUGIN_USER_AGENT)
-    putAll(gatewayImageAuthHeaders(url))
-}
+internal fun extractRetryAfterFromJson(errorBody: String): Long? =
+    RETRY_AFTER_JSON_REGEX.find(errorBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
 
-private data class HttpOrigin(val scheme: String, val host: String, val port: Int)
+internal fun redactBangumiErrorBody(raw: String): String = raw
+    .replace(Regex("(?i)(authorization\\s*[:=]\\s*(?:basic|bearer|digest)\\s+)[^\\r\\n]+"), "$1<redacted>")
+    .replace(Regex("(?i)((?:\\\"?(?:x-api-key|api[_-]?key|appsecret|access[_-]?token|token|password)\\\"?)\\s*[:=]\\s*\\\"?)[^\\s,;&#\\\"']+"), "$1<redacted>")
+    .replace(Regex("\\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\\b"), "<redacted-key>")
 
-private fun httpOrigin(url: String): HttpOrigin? {
-    val parsed = runCatching { Url(url) }.getOrNull() ?: return null
-    val scheme = parsed.protocol.name.lowercase()
-    if (scheme != "http" && scheme != "https") return null
-    return HttpOrigin(scheme, parsed.host.lowercase(), parsed.port)
-}
+internal const val DEFAULT_GATEWAY_JSON_LIMIT_BYTES = 1024 * 1024
+internal const val MAX_BANGUMI_GATEWAY_KEY_BYTES = 512
+internal const val OFFICIAL_LAIN_HOST = "lain.bgm.tv"
+private const val ERROR_BODY_LIMIT_BYTES = 16 * 1024
+private val RETRY_AFTER_JSON_REGEX = Regex(""""retryAfterSeconds"\s*:\s*(\d+)""")

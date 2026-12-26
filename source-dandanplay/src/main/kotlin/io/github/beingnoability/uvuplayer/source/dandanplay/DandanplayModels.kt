@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class DandanplayMatchRequest(
-    val fileName: String,
+    val fileName: String? = null,
     val fileHash: String,
     val fileSize: Long,
     val matchMode: String,

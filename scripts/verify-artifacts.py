@@ -41,6 +41,9 @@ PLAY_FORBIDDEN_DEX_MARKERS = [
     b"CommentPlayerExtension",
     b"DandanplayDanmakuSource",
     b"BangumiCommentSource",
+    b"BuiltinDandanGatewayConfig",
+    b"BuiltinBangumiGatewayConfig",
+    b"cfdanban",
     b"ko-fi.com",
     b"afdian.com",
 ]

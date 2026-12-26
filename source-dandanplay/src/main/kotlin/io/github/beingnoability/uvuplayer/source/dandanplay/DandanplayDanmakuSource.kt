@@ -26,7 +26,6 @@ import io.github.beingnoability.uvuplayer.ext.settings.FieldVisibilityCondition
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.github.beingnoability.uvuplayer.ext.settings.SettingChoiceOption
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
-import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsPersistence
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsSchema
 import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingsValidationError
 import io.ktor.http.Url
@@ -35,6 +34,9 @@ const val DANDANPLAY_SOURCE_ID: String = "dandanplay"
 const val DANDANPLAY_DEFAULT_TMDB_PATTERN: String = """tmdb(?:id)?[=-](\d+)"""
 
 private const val KEY_GATEWAY_MODE = "gateway_mode"
+private const val KEY_CUSTOM_GATEWAY_URL = "custom_gateway_url"
+private const val KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED = "custom_gateway_allow_self_signed_tls"
+private const val KEY_GATEWAY_API_KEY = "gateway_api_key"
 private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
 private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed_tls"
 private const val KEY_APP_ID = "app_id"
@@ -43,6 +45,7 @@ private const val KEY_MATCH_ORDER = "match_order"
 private const val KEY_TMDB_PATTERN = "tmdb_id_pattern"
 
 private const val MODE_BUILTIN_PROXY = "BUILTIN_PROXY"
+private const val MODE_CUSTOM_GATEWAY = "CUSTOM_GATEWAY"
 private const val MODE_OFFICIAL_DIRECT = "OFFICIAL_DIRECT"
 private const val MODE_CUSTOM_SERVER = "CUSTOM_SERVER"
 
@@ -62,9 +65,12 @@ class DandanplayDanmakuSourceFactory : DanmakuSourceFactory {
     override fun create(context: SourceRuntimeContext): DanmakuSource = DandanplayDanmakuSource(context)
 }
 
-class DandanplayDanmakuSource(
+class DandanplayDanmakuSource internal constructor(
     private val runtime: SourceRuntimeContext,
+    private val builtinGateway: DandanBuiltinGatewaySpec,
 ) : DanmakuSource {
+
+    constructor(runtime: SourceRuntimeContext) : this(runtime, defaultDandanBuiltinGatewaySpec())
 
     override val sourceId: String = DANDANPLAY_SOURCE_ID
     override val displayName: LocalizedText = LocalizedText(en = "Dandanplay", zh = "弹弹play")
@@ -79,83 +85,132 @@ class DandanplayDanmakuSource(
         supportsOfficialShift = true,
     )
 
-    override val settingsSchema: SourceSettingsSchema = SourceSettingsSchema(
-        fields = listOf(
-            SourceSettingField.SingleChoice(
-                key = KEY_GATEWAY_MODE,
-                label = LocalizedText("Server Mode", "服务器模式"),
-                description = LocalizedText(
-                    "Built-in gateway works out of the box without an AppId.",
-                    "内置代理无需填写 AppId 即可开箱使用；也可切换官方直连或自建服务器。",
+    private val defaultMode: String =
+        if (builtinGateway.isConfigured) MODE_BUILTIN_PROXY else MODE_CUSTOM_GATEWAY
+
+    override val settingsSchema: SourceSettingsSchema = buildSettingsSchema()
+
+    private fun buildSettingsSchema(): SourceSettingsSchema {
+        val modeOptions = buildList {
+            if (builtinGateway.isConfigured) {
+                add(SettingChoiceOption(MODE_BUILTIN_PROXY, LocalizedText("Built-in Gateway (Recommended)", "内置网关（推荐）")))
+            }
+            add(SettingChoiceOption(MODE_CUSTOM_GATEWAY, LocalizedText("Custom cfdanban Gateway", "自建 cfdanban 网关")))
+            add(SettingChoiceOption(MODE_OFFICIAL_DIRECT, LocalizedText("Official Direct (AppId)", "官方直连（自备 AppId）")))
+            add(SettingChoiceOption(MODE_CUSTOM_SERVER, LocalizedText("Custom Server", "自定义弹弹play服务器")))
+        }
+        val modeDescription = if (builtinGateway.isConfigured) {
+            LocalizedText(
+                "Built-in gateway works out of the box without an AppId; switch anytime to self-hosted cfdanban or official direct.",
+                "内置网关无需填写 AppId 即可开箱使用；也可切换为自建 cfdanban 网关、官方直连或自定义服务器。",
+            )
+        } else {
+            LocalizedText(
+                "Configure a self-hosted cfdanban gateway, official DanDanPlay AppId, or custom server.",
+                "请配置自建 cfdanban 网关地址与密钥，或切换官方直连（自备 AppId）/ 自定义服务器。",
+            )
+        }
+        return SourceSettingsSchema(
+            fields = listOf(
+                SourceSettingField.SingleChoice(
+                    key = KEY_GATEWAY_MODE,
+                    label = LocalizedText("Server Mode", "服务器模式"),
+                    description = modeDescription,
+                    options = modeOptions,
+                    defaultValue = defaultMode,
                 ),
-                options = listOf(
-                    SettingChoiceOption(MODE_BUILTIN_PROXY, LocalizedText("Built-in Gateway", "内置代理（推荐）")),
-                    SettingChoiceOption(MODE_OFFICIAL_DIRECT, LocalizedText("Official Direct (AppId)", "官方直连（自备 AppId）")),
-                    SettingChoiceOption(MODE_CUSTOM_SERVER, LocalizedText("Custom Server", "自定义服务器")),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_GATEWAY_URL,
+                    label = LocalizedText("Gateway URL", "网关地址"),
+                    description = LocalizedText(
+                        "Single-domain path prefix (e.g. https://api.example.com/dandan) or dedicated subdomain (https://dandan.example.com).",
+                        "支持单域名路径前缀（如 https://api.example.com/dandan）或独立子域名（https://dandan.example.com）。",
+                    ),
+                    defaultUrl = "",
+                    placeholder = LocalizedText("https://api.example.com/dandan", "https://api.example.com/dandan"),
+                    allowSelfSignedToggleKey = KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED,
+                    allowSelfSignedLabel = LocalizedText(
+                        "Allow self-signed HTTPS certificate for this gateway",
+                        "允许此自建网关使用自签 HTTPS 证书",
+                    ),
+                    allowSelfSignedDefault = false,
+                    visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_CUSTOM_GATEWAY)),
                 ),
-                defaultValue = MODE_BUILTIN_PROXY,
+                SourceSettingField.Secret(
+                    key = KEY_GATEWAY_API_KEY,
+                    label = LocalizedText("Gateway API Key", "网关 API Key"),
+                    description = LocalizedText(
+                        "Sent as Authorization: Bearer <key> and stored encrypted in device keystore.",
+                        "以 Authorization: Bearer 方式鉴权，并使用系统密钥库加密存储。",
+                    ),
+                    placeholder = LocalizedText("Enter cfdanban Gateway Key", "输入 cfdanban 网关密钥"),
+                    visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_CUSTOM_GATEWAY)),
+                ),
+                SourceSettingField.HttpsEndpoint(
+                    key = KEY_CUSTOM_BASE_URL,
+                    label = LocalizedText("Custom Server URL", "自定义服务器地址"),
+                    description = LocalizedText(
+                        "Used only in Custom Server mode (https:// required except loopback).",
+                        "仅在「自定义弹弹play服务器」模式下生效（除本机回环外强制 https://）。",
+                    ),
+                    defaultUrl = "",
+                    placeholder = LocalizedText("https://danmaku.example.com", "https://danmaku.example.com"),
+                    allowSelfSignedToggleKey = KEY_ALLOW_SELF_SIGNED,
+                    allowSelfSignedLabel = LocalizedText(
+                        "Allow self-signed HTTPS certificate for this server",
+                        "允许此自定义服务器使用自签 HTTPS 证书",
+                    ),
+                    allowSelfSignedDefault = false,
+                    visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_CUSTOM_SERVER)),
+                ),
+                SourceSettingField.Text(
+                    key = KEY_APP_ID,
+                    label = LocalizedText("AppId", "AppId"),
+                    description = LocalizedText(
+                        "Required for Official Direct; optional for Custom Server (leave both blank for unauthenticated servers).",
+                        "官方直连必填；自定义服务器可选（AppId 与 AppSecret 均留空则免签直发）。",
+                    ),
+                    placeholder = LocalizedText("Enter AppId", "输入 AppId"),
+                    visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
+                ),
+                SourceSettingField.Secret(
+                    key = KEY_APP_SECRET,
+                    label = LocalizedText("AppSecret", "AppSecret"),
+                    description = LocalizedText(
+                        "Stored encrypted in device keystore.",
+                        "使用系统密钥库加密存储。",
+                    ),
+                    placeholder = LocalizedText("Enter AppSecret", "输入 AppSecret"),
+                    visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
+                ),
+                SourceSettingField.ReorderableSet(
+                    key = KEY_MATCH_ORDER,
+                    label = LocalizedText("Match Priority Order", "自动匹配优先级"),
+                    options = listOf(
+                        SettingChoiceOption(DandanplayMatchMethod.HASH.name, LocalizedText("File 16 MiB MD5 Fingerprint", "文件前 16 MiB 哈希指纹")),
+                        SettingChoiceOption(DandanplayMatchMethod.TMDB_DATABASE.name, LocalizedText("External TMDB ID", "外部 TMDB ID")),
+                        SettingChoiceOption(DandanplayMatchMethod.BANGUMI_DATABASE.name, LocalizedText("External Bangumi ID", "外部 Bangumi ID")),
+                        SettingChoiceOption(DandanplayMatchMethod.TMDB_PATH.name, LocalizedText("Path TMDB Regex", "路径正则提取 TMDB ID")),
+                    ),
+                    defaultOrder = DEFAULT_MATCH_ORDER,
+                    advanced = true,
+                ),
+                SourceSettingField.Text(
+                    key = KEY_TMDB_PATTERN,
+                    label = LocalizedText("Path TMDB Regex", "路径 TMDB ID 提取正则"),
+                    defaultValue = DANDANPLAY_DEFAULT_TMDB_PATTERN,
+                    placeholder = LocalizedText(DANDANPLAY_DEFAULT_TMDB_PATTERN, DANDANPLAY_DEFAULT_TMDB_PATTERN),
+                    advanced = true,
+                ),
             ),
-            SourceSettingField.HttpsEndpoint(
-                key = KEY_CUSTOM_BASE_URL,
-                label = LocalizedText("Custom Server URL", "自定义服务器地址"),
-                description = LocalizedText(
-                    "Used only in Custom Server mode (https:// required except loopback).",
-                    "仅在「自定义服务器」模式下生效（除本机回环外强制 https://）。",
-                ),
-                defaultUrl = "",
-                placeholder = LocalizedText("https://danmaku.example.com", "https://danmaku.example.com"),
-                allowSelfSignedToggleKey = KEY_ALLOW_SELF_SIGNED,
-                allowSelfSignedLabel = LocalizedText(
-                    "Allow self-signed HTTPS certificate for this server",
-                    "允许此自定义服务器使用自签 HTTPS 证书",
-                ),
-                allowSelfSignedDefault = false,
-                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_CUSTOM_SERVER)),
-            ),
-            SourceSettingField.Text(
-                key = KEY_APP_ID,
-                label = LocalizedText("AppId", "AppId"),
-                description = LocalizedText(
-                    "Required for Official Direct or authenticated custom servers.",
-                    "官方直连或需要签名的自定义服务器填写。",
-                ),
-                placeholder = LocalizedText("Enter AppId", "输入 AppId"),
-                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
-            ),
-            SourceSettingField.Secret(
-                key = KEY_APP_SECRET,
-                label = LocalizedText("AppSecret", "AppSecret"),
-                description = LocalizedText(
-                    "Stored encrypted in device keystore.",
-                    "使用系统密钥库加密存储。",
-                ),
-                placeholder = LocalizedText("Enter AppSecret", "输入 AppSecret"),
-                visibleWhen = FieldVisibilityCondition(KEY_GATEWAY_MODE, setOf(MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER)),
-            ),
-            SourceSettingField.ReorderableSet(
-                key = KEY_MATCH_ORDER,
-                label = LocalizedText("Match Priority Order", "自动匹配优先级"),
-                options = listOf(
-                    SettingChoiceOption(DandanplayMatchMethod.HASH.name, LocalizedText("File 16 MiB MD5 Fingerprint", "文件前 16 MiB 哈希指纹")),
-                    SettingChoiceOption(DandanplayMatchMethod.TMDB_DATABASE.name, LocalizedText("External TMDB ID", "外部 TMDB ID")),
-                    SettingChoiceOption(DandanplayMatchMethod.BANGUMI_DATABASE.name, LocalizedText("External Bangumi ID", "外部 Bangumi ID")),
-                    SettingChoiceOption(DandanplayMatchMethod.TMDB_PATH.name, LocalizedText("Path TMDB Regex", "路径正则提取 TMDB ID")),
-                ),
-                defaultOrder = DEFAULT_MATCH_ORDER,
-                advanced = true,
-            ),
-            SourceSettingField.Text(
-                key = KEY_TMDB_PATTERN,
-                label = LocalizedText("Path TMDB Regex", "路径 TMDB ID 提取正则"),
-                defaultValue = DANDANPLAY_DEFAULT_TMDB_PATTERN,
-                placeholder = LocalizedText(DANDANPLAY_DEFAULT_TMDB_PATTERN, DANDANPLAY_DEFAULT_TMDB_PATTERN),
-                advanced = true,
-            ),
-        ),
-    )
+        )
+    }
 
     private data class EffectiveConfig(
         val mode: String,
+        val customGatewayUrl: String,
+        val customGatewayAllowSelfSigned: Boolean,
+        val customGatewayApiKey: String,
         val customBaseUrl: String,
         val allowSelfSigned: Boolean,
         val appId: String,
@@ -166,7 +221,10 @@ class DandanplayDanmakuSource(
 
     @Volatile
     private var config: EffectiveConfig = EffectiveConfig(
-        mode = MODE_BUILTIN_PROXY,
+        mode = defaultMode,
+        customGatewayUrl = "",
+        customGatewayAllowSelfSigned = false,
+        customGatewayApiKey = "",
         customBaseUrl = "",
         allowSelfSigned = false,
         appId = "",
@@ -183,10 +241,13 @@ class DandanplayDanmakuSource(
 
     override val isConfigured: Boolean
         get() = when (config.mode) {
-            MODE_BUILTIN_PROXY -> true
+            MODE_BUILTIN_PROXY -> builtinGateway.isConfigured
+            MODE_CUSTOM_GATEWAY -> validateEndpointUrl(config.customGatewayUrl) == null &&
+                validateGatewayApiKey(config.customGatewayApiKey) == null
             MODE_OFFICIAL_DIRECT -> config.appId.isNotBlank() && config.appSecret.isNotBlank()
-            MODE_CUSTOM_SERVER -> validateEndpointUrl(config.customBaseUrl) == null
-            else -> true
+            MODE_CUSTOM_SERVER -> validateEndpointUrl(config.customBaseUrl) == null &&
+                (config.appId.isBlank() == config.appSecret.isBlank())
+            else -> false
         }
 
     override suspend fun onSettingsChanged(values: Map<String, String>, secrets: Map<String, String>) {
@@ -207,16 +268,36 @@ class DandanplayDanmakuSource(
         secrets: Map<String, String>,
     ): List<SourceSettingsValidationError> {
         val errors = mutableListOf<SourceSettingsValidationError>()
-        val mode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { MODE_BUILTIN_PROXY }
-        if (mode == MODE_CUSTOM_SERVER) {
-            val url = values[KEY_CUSTOM_BASE_URL].orEmpty().trim()
-            val err = validateEndpointUrl(url)
-            if (err != null) {
-                errors += SourceSettingsValidationError(KEY_CUSTOM_BASE_URL, err)
+        val rawMode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { defaultMode }
+        val appId = values[KEY_APP_ID].orEmpty().trim()
+        val appSecret = secrets[KEY_APP_SECRET].orEmpty().trim()
+        val mode = resolveEffectiveMode(rawMode, appId, appSecret)
+        when (mode) {
+            MODE_CUSTOM_GATEWAY -> {
+                val gwUrl = normalizeDandanBaseUrl(values[KEY_CUSTOM_GATEWAY_URL].orEmpty())
+                validateEndpointUrl(gwUrl)?.let { err ->
+                    errors += SourceSettingsValidationError(KEY_CUSTOM_GATEWAY_URL, err)
+                }
+                val gwKey = secrets[KEY_GATEWAY_API_KEY].orEmpty().trim()
+                validateGatewayApiKey(gwKey)?.let { err ->
+                    errors += SourceSettingsValidationError(KEY_GATEWAY_API_KEY, err)
+                }
+            }
+            MODE_CUSTOM_SERVER -> {
+                val url = normalizeDandanBaseUrl(values[KEY_CUSTOM_BASE_URL].orEmpty())
+                validateEndpointUrl(url)?.let { err ->
+                    errors += SourceSettingsValidationError(KEY_CUSTOM_BASE_URL, err)
+                }
+                validateCredentialPair(appId, appSecret, errors)
+            }
+            MODE_OFFICIAL_DIRECT -> {
+                validateCredentialPair(appId, appSecret, errors)
             }
         }
         val tmdbPattern = values[KEY_TMDB_PATTERN].orEmpty().ifBlank { DANDANPLAY_DEFAULT_TMDB_PATTERN }
-        if (tmdbPattern.length > DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH || validateSafeRegexPattern(tmdbPattern, DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH) != null) {
+        if (tmdbPattern.length > DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH ||
+            validateSafeRegexPattern(tmdbPattern, DandanplayMatcher.TMDB_PATTERN_MAX_LENGTH) != null
+        ) {
             errors += SourceSettingsValidationError(
                 KEY_TMDB_PATTERN,
                 LocalizedText(
@@ -228,9 +309,44 @@ class DandanplayDanmakuSource(
         return errors
     }
 
+    private fun validateCredentialPair(
+        appId: String,
+        appSecret: String,
+        errors: MutableList<SourceSettingsValidationError>,
+    ) {
+        if (appId.isNotBlank() && appSecret.isBlank()) {
+            errors += SourceSettingsValidationError(
+                KEY_APP_SECRET,
+                LocalizedText("AppSecret is required when AppId is set.", "填写 AppId 时必须同时填写 AppSecret。"),
+            )
+        } else if (appId.isBlank() && appSecret.isNotBlank()) {
+            errors += SourceSettingsValidationError(
+                KEY_APP_ID,
+                LocalizedText("AppId is required when AppSecret is set.", "填写 AppSecret 时必须同时填写 AppId。"),
+            )
+        }
+    }
+
+    private fun resolveEffectiveMode(rawMode: String, appId: String, appSecret: String): String {
+        val candidate = when (rawMode) {
+            MODE_BUILTIN_PROXY, MODE_CUSTOM_GATEWAY, MODE_OFFICIAL_DIRECT, MODE_CUSTOM_SERVER -> rawMode
+            else -> defaultMode
+        }
+        if (candidate == MODE_BUILTIN_PROXY && !builtinGateway.isConfigured) {
+            return if (appId.isNotBlank() && appSecret.isNotBlank()) MODE_OFFICIAL_DIRECT else MODE_CUSTOM_GATEWAY
+        }
+        return candidate
+    }
+
     private fun applyConfig(values: Map<String, String>, secrets: Map<String, String>) {
-        val mode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { MODE_BUILTIN_PROXY }
-        val customUrl = values[KEY_CUSTOM_BASE_URL].orEmpty().trim().trimEnd('/')
+        val appId = values[KEY_APP_ID].orEmpty().trim()
+        val appSecret = secrets[KEY_APP_SECRET].orEmpty().trim()
+        val rawMode = values[KEY_GATEWAY_MODE].orEmpty().ifBlank { defaultMode }
+        val mode = resolveEffectiveMode(rawMode, appId, appSecret)
+        val customGatewayUrl = normalizeDandanBaseUrl(values[KEY_CUSTOM_GATEWAY_URL].orEmpty())
+        val customGatewayAllowSelfSigned = values[KEY_CUSTOM_GATEWAY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
+        val customGatewayApiKey = secrets[KEY_GATEWAY_API_KEY].orEmpty().trim()
+        val customUrl = normalizeDandanBaseUrl(values[KEY_CUSTOM_BASE_URL].orEmpty())
         val allowSelfSigned = values[KEY_ALLOW_SELF_SIGNED]?.toBooleanStrictOrNull() == true
         val rawOrder = values[KEY_MATCH_ORDER].orEmpty()
             .split(',')
@@ -243,14 +359,21 @@ class DandanplayDanmakuSource(
             ?: DANDANPLAY_DEFAULT_TMDB_PATTERN
         config = EffectiveConfig(
             mode = mode,
+            customGatewayUrl = customGatewayUrl,
+            customGatewayAllowSelfSigned = customGatewayAllowSelfSigned,
+            customGatewayApiKey = customGatewayApiKey,
             customBaseUrl = customUrl,
             allowSelfSigned = allowSelfSigned,
-            appId = values[KEY_APP_ID].orEmpty().trim(),
-            appSecret = secrets[KEY_APP_SECRET].orEmpty().trim(),
+            appId = appId,
+            appSecret = appSecret,
             matchOrder = order,
             tmdbPattern = pattern,
         )
-        lastInsecureOrigin = if (mode == MODE_CUSTOM_SERVER && allowSelfSigned && customUrl.isNotBlank()) customUrl else null
+        lastInsecureOrigin = when {
+            mode == MODE_CUSTOM_GATEWAY && customGatewayAllowSelfSigned && customGatewayUrl.isNotBlank() -> customGatewayUrl
+            mode == MODE_CUSTOM_SERVER && allowSelfSigned && customUrl.isNotBlank() -> customUrl
+            else -> null
+        }
     }
 
     private suspend fun syncProxyChangeHealthReset() {
@@ -266,8 +389,9 @@ class DandanplayDanmakuSource(
 
     private fun isGatewayFailoverError(err: Throwable?): Boolean = when (err) {
         null -> false
+        is DandanplayResponseTooLargeException -> false
         is DandanplayTimeoutException, is DandanplayCircuitOpenException -> true
-        is DandanplayHttpException -> err.statusCode >= 500 || err.statusCode == 429
+        is DandanplayHttpException -> err.statusCode >= 500 || err.statusCode == 429 || err.statusCode == 401
         is kotlinx.serialization.SerializationException -> false
         else -> true
     }
@@ -283,14 +407,27 @@ class DandanplayDanmakuSource(
                 proxyApiKey = null
                 insecureOrigins = emptySet()
             }
+            cfg.mode == MODE_CUSTOM_GATEWAY -> {
+                baseUrl = cfg.customGatewayUrl
+                proxyApiKey = cfg.customGatewayApiKey
+                insecureOrigins = if (cfg.customGatewayAllowSelfSigned && cfg.customGatewayUrl.isNotBlank()) {
+                    setOf(cfg.customGatewayUrl)
+                } else {
+                    emptySet()
+                }
+            }
             cfg.mode == MODE_CUSTOM_SERVER -> {
                 baseUrl = cfg.customBaseUrl.ifBlank { DandanplayApi.OFFICIAL_BASE_URL }
                 proxyApiKey = null
-                insecureOrigins = if (cfg.allowSelfSigned && cfg.customBaseUrl.isNotBlank()) setOf(cfg.customBaseUrl) else emptySet()
+                insecureOrigins = if (cfg.allowSelfSigned && cfg.customBaseUrl.isNotBlank()) {
+                    setOf(cfg.customBaseUrl)
+                } else {
+                    emptySet()
+                }
             }
             else -> {
-                baseUrl = DandanplayProxyConfig.proxyUrl()
-                proxyApiKey = DandanplayProxyConfig.apiKey()
+                baseUrl = builtinGateway.normalizedBaseUrl
+                proxyApiKey = builtinGateway.apiKey
                 insecureOrigins = emptySet()
             }
         }
@@ -317,7 +454,14 @@ class DandanplayDanmakuSource(
         val cfg = config
         val (primaryApi, primaryMatcher) = createApiAndMatcher(forceOfficialDirect = false)
         val primaryAttempt = runSourceCatching { block(primaryApi, primaryMatcher) }
-        if (primaryAttempt.isSuccess || !canFallbackToOfficial(cfg) || !isGatewayFailoverError(primaryAttempt.exceptionOrNull())) {
+        val primaryErr = primaryAttempt.exceptionOrNull()
+        if (cfg.mode == MODE_BUILTIN_PROXY &&
+            primaryErr is DandanplayHttpException &&
+            primaryErr.statusCode == 401
+        ) {
+            DandanplaySourceCircuitGate.openCircuitForAuthRevoked(builtinGateway.normalizedBaseUrl)
+        }
+        if (primaryAttempt.isSuccess || !canFallbackToOfficial(cfg) || !isGatewayFailoverError(primaryErr)) {
             return primaryAttempt
         }
         val (officialApi, officialMatcher) = createApiAndMatcher(forceOfficialDirect = true)
@@ -476,12 +620,14 @@ class DandanplayDanmakuSource(
     }
 
     override suspend fun fetchDanmaku(itemId: String): Result<List<DanmakuItem>> {
+        if (!isConfigured) return Result.success(emptyList())
         val numericId = itemId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
         return runWithOptionalOfficialFallback { api, _ -> DandanplayCommentFetcher(api).fetchOrThrow(numericId) }
     }
 
-    override suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> =
-        runWithOptionalOfficialFallback { api, _ ->
+    override suspend fun searchSeries(keyword: String): Result<List<DanmakuSeriesCandidate>> {
+        if (!isConfigured) return Result.success(emptyList())
+        return runWithOptionalOfficialFallback { api, _ ->
             api.searchAnime(keyword).animes.map { anime ->
                 DanmakuSeriesCandidate(
                     seriesId = anime.animeId.toString(),
@@ -490,8 +636,10 @@ class DandanplayDanmakuSource(
                 )
             }
         }
+    }
 
     override suspend fun listSeriesItems(seriesId: String): Result<List<DanmakuItemCandidate>> {
+        if (!isConfigured) return Result.success(emptyList())
         val numericId = seriesId.toLongOrNull()?.takeIf { it > 0L } ?: return Result.success(emptyList())
         return runWithOptionalOfficialFallback { api, _ ->
             val bgm = api.bangumi(numericId).bangumi
@@ -509,6 +657,7 @@ class DandanplayDanmakuSource(
     }
 
     override suspend fun resolveAdditionalHints(hit: DanmakuMatchHit): Map<String, String> {
+        if (!isConfigured) return emptyMap()
         val numericId = hit.seriesId?.toLongOrNull()?.takeIf { it > 0L } ?: return emptyMap()
         val bgm = runWithOptionalOfficialFallback { api, _ -> api.bangumi(numericId).bangumi }.getOrNull() ?: return emptyMap()
         return buildPublishedHints(bgm.animeTitle, bgm.bangumiUrl)
@@ -524,6 +673,7 @@ class DandanplayDanmakuSource(
             }
             is DandanplayTimeoutException -> DanmakuSourceError.Network("Request timed out")
             is DandanplayCircuitOpenException -> DanmakuSourceError.Network("Service temporarily unavailable")
+            is DandanplayResponseTooLargeException -> DanmakuSourceError.Network("Response too large")
             else -> DanmakuSourceError.Network(t.message ?: "Network error")
         }
     }
@@ -572,6 +722,20 @@ class DandanplayDanmakuSource(
             if (parsed.host.isBlank()) return LocalizedText("Missing host.", "缺少主机名。")
             if (parsed.user != null || parsed.password != null) {
                 return LocalizedText("Credentials in URL are not allowed.", "地址中不能包含 user:password@。")
+            }
+            return null
+        }
+
+        internal fun validateGatewayApiKey(raw: String): LocalizedText? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                return LocalizedText("Gateway API Key is required.", "必须填写网关 API Key。")
+            }
+            if (trimmed.toByteArray(Charsets.UTF_8).size > MAX_GATEWAY_API_KEY_BYTES) {
+                return LocalizedText(
+                    "Gateway API Key must not exceed $MAX_GATEWAY_API_KEY_BYTES bytes.",
+                    "网关 API Key 长度不能超过 $MAX_GATEWAY_API_KEY_BYTES 字节。",
+                )
             }
             return null
         }

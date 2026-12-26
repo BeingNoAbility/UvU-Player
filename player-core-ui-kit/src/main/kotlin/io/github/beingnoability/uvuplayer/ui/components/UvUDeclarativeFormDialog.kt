@@ -178,6 +178,14 @@ public fun UvUDeclarativeFormDialog(
         val (v, s) = loadInitial()
         values.clear()
         values.putAll(v)
+        fields.forEach { field ->
+            if (field is UvUFormField.SingleChoice && field.options.isNotEmpty()) {
+                val cur = values[field.key]
+                if (cur == null || field.options.none { it.value == cur }) {
+                    values[field.key] = field.defaultValue
+                }
+            }
+        }
         secrets.clear()
         secrets.putAll(s)
         loaded = true

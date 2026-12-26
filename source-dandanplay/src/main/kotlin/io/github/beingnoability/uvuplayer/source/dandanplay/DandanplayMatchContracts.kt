@@ -121,7 +121,11 @@ class DandanplayCommentFetcher(private val api: DandanplayApi) {
     }.getOrNull()
 
     suspend fun fetchOrThrow(episodeId: Long): List<DanmakuItem> {
-        val resp = api.comment(episodeId, withRelated = true)
+        val resp = try {
+            api.comment(episodeId, withRelated = true)
+        } catch (_: DandanplayResponseTooLargeException) {
+            api.comment(episodeId, withRelated = false)
+        }
         return resp.comments.mapNotNull { parseComment(it) }.sortedBy { it.timeSec }
     }
 

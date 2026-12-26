@@ -9,8 +9,13 @@ import io.github.beingnoability.uvuplayer.ext.identity.MediaIdentityParser
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceKeyValueStore
 import io.github.beingnoability.uvuplayer.ext.runtime.InMemorySourceSecretStore
 import io.github.beingnoability.uvuplayer.ext.runtime.SourceRuntimeContext
+import io.github.beingnoability.uvuplayer.ext.settings.SourceSettingField
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -27,6 +32,7 @@ import java.io.File
 import java.util.ServiceLoader
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -174,28 +180,134 @@ class BangumiGoldenAndSourceTest {
     }
 
     @Test
-    fun `ServiceLoader discovers BangumiCommentSourceFactory and exposes CommentMediaPolicy`() {
+    fun `ServiceLoader discovers BangumiCommentSourceFactory and enforces cfdanban media policy, Bearer scoping, TLS isolation, and secret retention across proxy changes`() = runBlocking<Unit> {
         val factories = ServiceLoader.load(CommentSourceFactory::class.java).toList()
         val factory = factories.firstOrNull { it.sourceId == BANGUMI_SOURCE_ID }
         assertNotNull(factory)
         val http = HttpClient(OkHttp)
+        val proxyFlow = MutableStateFlow("")
+        val recordedInsecureCalls = mutableListOf<Set<String>>()
         try {
-            val source = factory.create(
-                object : SourceRuntimeContext {
-                    override val sourceId: String = BANGUMI_SOURCE_ID
-                    override val kvStore = InMemorySourceKeyValueStore()
-                    override val secretStore = InMemorySourceSecretStore()
-                    override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
-                    override fun httpClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyOverride: String?): HttpClient = http
-                },
+            val runtime = object : SourceRuntimeContext {
+                override val sourceId: String = BANGUMI_SOURCE_ID
+                override val kvStore = InMemorySourceKeyValueStore()
+                override val secretStore = InMemorySourceSecretStore()
+                override val cacheDir: File = File(System.getProperty("java.io.tmpdir"))
+                override val sharedProxyUrlFlow: StateFlow<String> = proxyFlow
+                override fun httpClient(insecureOriginUrls: Set<String>, followRedirects: Boolean, proxyOverride: String?): HttpClient {
+                    recordedInsecureCalls += insecureOriginUrls
+                    return http
+                }
+            }
+            val discovered = factory.create(runtime)
+            assertEquals(CommentImageUrlDecision.AUTO_LOAD, discovered.mediaPolicyFlow.value.evaluateImageUrl("https://lain.bgm.tv/pic/photo/l/test.jpg"))
+            assertFalse("Authorization" in discovered.mediaPolicyFlow.value.requestHeaders("https://lain.bgm.tv/pic/photo/l/test.jpg"))
+            assertFalse("X-API-Key" in discovered.mediaPolicyFlow.value.requestHeaders("https://lain.bgm.tv/pic/photo/l/test.jpg"))
+            discovered.close()
+
+            // Open-source unconfigured build hides GATEWAY and defaults to OFFICIAL
+            val openSource = BangumiCommentSource(runtime, BangumiBuiltinGatewaySpec("", ""))
+            val openPresets = (openSource.settingsSchema.fields.first() as SourceSettingField.SingleChoice).options.map { it.value }
+            assertFalse("GATEWAY" in openPresets)
+            assertTrue("CUSTOM_GATEWAY" in openPresets)
+
+            // CUSTOM_GATEWAY with allowSelfSigned=true & proxyImages=false MUST NEVER put lain.bgm.tv in insecureOrigins
+            recordedInsecureCalls.clear()
+            openSource.onSettingsChanged(
+                values = mapOf(
+                    "preset" to "CUSTOM_GATEWAY",
+                    "custom_gateway_url" to "https://api.example.com/bgm/v0/",
+                    "custom_gateway_allow_self_signed_tls" to "true",
+                    "custom_gateway_proxy_images" to "false",
+                ),
+                secrets = mapOf("custom_gateway_api_key" to "gw_secret_token"),
             )
-            val policy = source.mediaPolicyFlow.value
-            val gwImage = BangumiGatewayConfig.imageBaseUrl().trimEnd('/') + "/pic/photo/l/test.jpg"
-            assertEquals(CommentImageUrlDecision.AUTO_LOAD, policy.evaluateImageUrl(gwImage))
-            assertTrue("X-API-Key" in policy.requestHeaders(gwImage))
-            assertEquals(CommentImageUrlDecision.CLICK_TO_LOAD, policy.evaluateImageUrl("https://cdn.other.invalid/pic.jpg"))
-            assertTrue("X-API-Key" !in policy.requestHeaders("https://cdn.other.invalid/pic.jpg"))
-            source.close()
+            assertTrue(recordedInsecureCalls.last().none { it.contains("lain.bgm.tv") })
+            assertTrue(openSource.mediaPolicyFlow.value.insecureImageOrigins().isEmpty())
+            assertFalse("Authorization" in openSource.mediaPolicyFlow.value.requestHeaders("https://api.example.com/bgm/lain/img/smiles/tv/01.gif"))
+
+            // Enabling gateway image proxy scopes Bearer ONLY to exact (scheme, host, port) + path prefix
+            openSource.onSettingsChanged(
+                values = mapOf(
+                    "preset" to "CUSTOM_GATEWAY",
+                    "custom_gateway_url" to "https://api.example.com/bgm",
+                    "custom_gateway_allow_self_signed_tls" to "true",
+                    "custom_gateway_proxy_images" to "true",
+                ),
+                secrets = mapOf("custom_gateway_api_key" to "gw_secret_token"),
+            )
+            val proxiedPolicy = openSource.mediaPolicyFlow.value
+            assertEquals(CommentImageUrlDecision.AUTO_LOAD, proxiedPolicy.evaluateImageUrl("https://lain.bgm.tv/img/smiles/tv/01.gif"))
+            assertEquals(CommentImageUrlDecision.AUTO_LOAD, proxiedPolicy.evaluateImageUrl("https://api.example.com/bgm/lain/img/smiles/tv/01.gif"))
+            assertEquals("Bearer gw_secret_token", proxiedPolicy.requestHeaders("https://api.example.com/bgm/lain/img/smiles/tv/01.gif")["Authorization"])
+            assertFalse("Authorization" in proxiedPolicy.requestHeaders("https://api.example.com/bgm/lain-evil/pic.jpg"))
+            assertFalse("Authorization" in proxiedPolicy.requestHeaders("https://api.example.com/other/pic.jpg"))
+            assertFalse("Authorization" in proxiedPolicy.requestHeaders("https://lain.bgm.tv/img/smiles/tv/01.gif"))
+            // Path traversal, encoded dots/slashes, backslashes, userinfo, and fragments must NEVER receive Bearer token
+            val traversalUrls = listOf(
+                "https://api.example.com/bgm/lain/../../other-app/probe.png",
+                "https://api.example.com/bgm/lain/./img.png",
+                "https://api.example.com/bgm/lain/%2e%2e/other-app/probe.png",
+                "https://api.example.com/bgm/lain/%2E%2E/other-app/probe.png",
+                "https://api.example.com/bgm/lain/img%2f..%2fother.png",
+                "https://api.example.com/bgm/lain\\..\\other.png",
+                "https://api.example.com/bgm/lain/%5cother.png",
+                "https://user:pass@api.example.com/bgm/lain/img/smiles/tv/01.gif",
+                "https://api.example.com/bgm/lain/img/smiles/tv/01.gif#frag",
+            )
+            for (badUrl in traversalUrls) {
+                assertFalse("Authorization" in proxiedPolicy.requestHeaders(badUrl), "Must block Bearer for $badUrl")
+            }
+            assertEquals(setOf("https://api.example.com/bgm/lain"), proxiedPolicy.insecureImageOrigins())
+
+            // Changing sharedProxyUrlFlow preserves lastConfigSecrets (Bearer key NOT wiped across rebuildStack!)
+            proxyFlow.value = "http://127.0.0.1:7890"
+            var waited = 0
+            while (openSource.mediaPolicyFlow.value.proxyOverride() != "http://127.0.0.1:7890" && waited < 100) {
+                delay(20)
+                waited++
+            }
+            val afterProxyPolicy = openSource.mediaPolicyFlow.value
+            assertEquals("http://127.0.0.1:7890", afterProxyPolicy.proxyOverride())
+            assertEquals("Bearer gw_secret_token", afterProxyPolicy.requestHeaders("https://api.example.com/bgm/lain/img/smiles/tv/01.gif")["Authorization"])
+
+            // Validation checks: missing key rejected; custom image URL ignored when proxyImages=false, validated when true
+            val missingKeyErrs = openSource.validateSettings(
+                mapOf("preset" to "CUSTOM_GATEWAY", "custom_gateway_url" to "https://api.example.com/bgm"),
+                emptyMap(),
+            )
+            assertTrue(missingKeyErrs.any { it.fieldKey == "custom_gateway_api_key" })
+            val disabledImgErrs = openSource.validateSettings(
+                mapOf(
+                    "preset" to "CUSTOM_GATEWAY",
+                    "custom_gateway_url" to "https://api.example.com/bgm",
+                    "custom_gateway_proxy_images" to "false",
+                    "custom_gateway_image_url" to "http://bad.remote.invalid",
+                ),
+                mapOf("custom_gateway_api_key" to "valid_key"),
+            )
+            assertTrue(disabledImgErrs.isEmpty(), "Stale image URL must not block save when proxyImages=false: $disabledImgErrs")
+            val enabledBadImgErrs = openSource.validateSettings(
+                mapOf(
+                    "preset" to "CUSTOM_GATEWAY",
+                    "custom_gateway_url" to "https://api.example.com/bgm",
+                    "custom_gateway_proxy_images" to "true",
+                    "custom_gateway_image_url" to "http://bad.remote.invalid",
+                ),
+                mapOf("custom_gateway_api_key" to "valid_key"),
+            )
+            assertTrue(enabledBadImgErrs.any { it.fieldKey == "custom_gateway_image_url" })
+            openSource.close()
+
+            // Configured built-in gateway exposes GATEWAY option and normalizes URLs cleanly
+            val builtinSource = BangumiCommentSource(runtime, BangumiBuiltinGatewaySpec("https://api.example.com/bgm/p1/", "builtin_key"))
+            val builtinPresets = (builtinSource.settingsSchema.fields.first() as SourceSettingField.SingleChoice).options.map { it.value }
+            assertTrue("GATEWAY" in builtinPresets)
+            assertEquals("https://api.example.com/bgm", normalizeBangumiGatewayBaseUrl("https://api.example.com/bgm/v0/"))
+            assertEquals("https://bgm.example.com", normalizeBangumiGatewayBaseUrl("https://bgm.example.com/"))
+            assertEquals("https://api.example.com/bgm/lain", deriveDefaultGatewayImageBaseUrl("https://api.example.com/bgm"))
+            assertEquals("https://bgm.example.com/bgm/lain", deriveDefaultGatewayImageBaseUrl("https://bgm.example.com"))
+            builtinSource.close()
         } finally {
             http.close()
         }

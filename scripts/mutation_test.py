@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sandboxed 100%-Kill Curated Mutation Testing Suite for UnU-Player.
+"""Sandboxed 100%-Kill Curated Mutation Testing Suite for UvU-Player.
 
 Covers all 8 high-stakes security & state-machine domains (64 non-equivalent
 semantic mutants) inside an isolated temporary `git worktree` sandbox so the
@@ -1647,7 +1647,7 @@ def print_summary(results: list[MutantResult], total_elapsed: float) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sandboxed 100%-Kill curated mutation testing suite for UnU-Player (8 domains, 64 mutants)."
+        description="Sandboxed 100%-Kill curated mutation testing suite for UvU-Player (8 domains, 64 mutants)."
     )
     parser.add_argument(
         "--target",

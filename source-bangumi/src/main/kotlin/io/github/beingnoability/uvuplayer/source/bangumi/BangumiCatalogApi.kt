@@ -20,7 +20,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 interface BangumiCatalog {
-    /** 网关中性短路由不暴露 `/v0/subjects/{id}/subjects`；官方、完整镜像与未冷却的官方桥接支持续集关系图游走。 */
+    /** cfdanban 网关、官方及完整镜像均原生暴露 `/v0/subjects/{id}/subjects` 支持续集关系图游走。 */
     val supportsRelatedSubjects: Boolean get() = true
 
     suspend fun search(keyword: String, limit: Int = 20): List<BangumiCandidate>
@@ -39,18 +39,12 @@ interface BangumiCatalog {
 class BangumiCatalogApi(
     private val httpClient: HttpClient,
     private val baseUrl: String = "https://api.bgm.tv",
-    private val gatewayEndpoint: BangumiGatewayEndpoint? = null,
+    private val gatewayTransport: BangumiGatewayTransport? = null,
     private val officialFallbackBaseUrl: String = OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
-    private val officialBridgeTimeoutMs: Long = DEFAULT_OFFICIAL_BRIDGE_TIMEOUT_MS,
     private val requestTimeoutMs: Long = DEFAULT_JSON_API_TIMEOUT_MS,
     private val nextApiFallbackBaseUrl: String? = null,
 ) : BangumiCatalog {
-    /** 仅当 `gatewayEndpoint != null`（即 `preset == GATEWAY`）时启用官方回落与短超时官方桥接；`CUSTOM` 镜像绝不触发。 */
-    private val allowGatewayFallback: Boolean
-        get() = gatewayEndpoint != null
-
-    override val supportsRelatedSubjects: Boolean
-        get() = gatewayEndpoint == null || !BangumiGatewayRequestGate.isOfficialBridgeOnCooldown()
+    override val supportsRelatedSubjects: Boolean = true
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -74,34 +68,30 @@ class BangumiCatalogApi(
         val allowedTypes = types.filter { it in SUPPORTED_SUBJECT_TYPES }.distinct().ifEmpty { listOf(BANGUMI_ANIME_TYPE) }
         val clampedLimit = limit.coerceIn(1, MAX_SEARCH_LIMIT)
 
-        val gw = gatewayEndpoint
-        return if (gw != null) {
-            if (BANGUMI_ANIME_TYPE !in allowedTypes) {
-                // 网关 POST /q 仅支持 type=2；对纯 type=6 真人剧按需走短超时官方桥接（失败冷却 5 分钟）
-                executeOfficialBridgeSearch(normalized, clampedLimit, allowedTypes)
-            } else {
-                executeWithGatewayFailover(
-                    gatewayCall = { wasHalfOpen ->
-                        decodeV0SearchCandidates(
-                            gw.searchSubjects(normalized, clampedLimit, wasHalfOpenProbe = wasHalfOpen),
-                            allowedTypes,
-                        )
-                    },
-                    officialFallbackCall = {
-                        executeSearchOfficialWithNextFallback(officialFallbackBaseUrl, normalized, clampedLimit, allowedTypes)
-                    },
-                )
-            }
-        } else {
-            executeSearchOfficialWithNextFallback(baseUrl, normalized, clampedLimit, allowedTypes)
+        val gw = gatewayTransport
+        return when {
+            gw != null && gw.isBuiltinGateway -> executeWithGatewayFailover(
+                gatewayCall = { wasHalfOpen ->
+                    gw.searchSubjects(normalized, clampedLimit, allowedTypes, wasHalfOpenProbe = wasHalfOpen)
+                        ?.let { decodeV0SearchCandidates(it, allowedTypes) }
+                        .orEmpty()
+                },
+                officialFallbackCall = {
+                    executeSearchOfficialWithNextFallback(officialFallbackBaseUrl, normalized, clampedLimit, allowedTypes)
+                },
+            )
+            gw != null -> gw.searchSubjects(normalized, clampedLimit, allowedTypes)
+                ?.let { decodeV0SearchCandidates(it, allowedTypes) }
+                .orEmpty()
+            else -> executeSearchOfficialWithNextFallback(baseUrl, normalized, clampedLimit, allowedTypes)
         }
     }
 
     override suspend fun getSubject(subjectId: Long): BangumiCandidate? {
         if (subjectId <= 0) return null
-        val gw = gatewayEndpoint
-        return if (gw != null) {
-            executeWithGatewayFailover(
+        val gw = gatewayTransport
+        return when {
+            gw != null && gw.isBuiltinGateway -> executeWithGatewayFailover(
                 gatewayCall = { wasHalfOpen ->
                     gw.subject(subjectId, allowNotFound = true, wasHalfOpenProbe = wasHalfOpen)
                         ?.let(::decodeV0SubjectCandidate)
@@ -110,8 +100,8 @@ class BangumiCatalogApi(
                     executeSubjectOfficialWithNextFallback(officialFallbackBaseUrl, subjectId)
                 },
             )
-        } else {
-            executeSubjectOfficialWithNextFallback(baseUrl, subjectId)
+            gw != null -> gw.subject(subjectId, allowNotFound = true)?.let(::decodeV0SubjectCandidate)
+            else -> executeSubjectOfficialWithNextFallback(baseUrl, subjectId)
         }
     }
 
@@ -120,33 +110,22 @@ class BangumiCatalogApi(
         synchronized(relatedCacheLock) {
             relatedCache[subjectId]?.let { return it }
         }
-        val body = if (allowGatewayFallback) {
-            if (BangumiGatewayRequestGate.isOfficialBridgeOnCooldown() || BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()) {
-                return emptyList()
-            }
-            try {
-                val res = withTimeoutOrNull(officialBridgeTimeoutMs) {
-                    JsonResponse(
-                        executeJson(
-                            targetBaseUrl = officialFallbackBaseUrl,
-                            path = "/v0/subjects/$subjectId/subjects",
-                            allowNotFound = true,
-                        ),
+        val gw = gatewayTransport
+        val body = when {
+            gw != null && gw.isBuiltinGateway -> executeWithGatewayFailover(
+                gatewayCall = { wasHalfOpen ->
+                    gw.relatedSubjects(subjectId, allowNotFound = true, wasHalfOpenProbe = wasHalfOpen)
+                },
+                officialFallbackCall = {
+                    executeJson(
+                        targetBaseUrl = officialFallbackBaseUrl,
+                        path = "/v0/subjects/$subjectId/subjects",
+                        allowNotFound = true,
                     )
-                }
-                if (res == null) {
-                    BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-                    return emptyList()
-                }
-                res.body
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-                return emptyList()
-            }
-        } else {
-            executeJson(targetBaseUrl = baseUrl, path = "/v0/subjects/$subjectId/subjects", allowNotFound = true)
+                },
+            )
+            gw != null -> gw.relatedSubjects(subjectId, allowNotFound = true)
+            else -> executeJson(targetBaseUrl = baseUrl, path = "/v0/subjects/$subjectId/subjects", allowNotFound = true)
         } ?: return emptyList()
         val items = json.decodeFromString(ListSerializer(BangumiRelatedSubjectDto.serializer()), body)
             .filter { it.id > 0L && it.type in SUPPORTED_SUBJECT_TYPES }
@@ -164,32 +143,6 @@ class BangumiCatalogApi(
             relatedCache[subjectId] = items
         }
         return items
-    }
-
-    private suspend fun executeOfficialBridgeSearch(
-        keyword: String,
-        limit: Int,
-        allowedTypes: List<Int>,
-    ): List<BangumiCandidate> {
-        if (BangumiGatewayRequestGate.isOfficialBridgeOnCooldown() || BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()) {
-            return emptyList()
-        }
-        return try {
-            val res = withTimeoutOrNull(officialBridgeTimeoutMs) {
-                executeSearchOfficialWithNextFallback(officialFallbackBaseUrl, keyword, limit, allowedTypes)
-            }
-            if (res == null) {
-                BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-                emptyList()
-            } else {
-                res
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            BangumiGatewayRequestGate.recordOfficialBridgeFailure()
-            emptyList()
-        }
     }
 
     private suspend fun <T> executeWithGatewayFailover(
@@ -410,7 +363,7 @@ class BangumiCatalogApi(
                 this.method = method
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 header(HttpHeaders.UserAgent, USER_AGENT)
-                // 严禁向 OFFICIAL/CUSTOM 发送 X-API-Key
+                // 严禁向 OFFICIAL / CUSTOM 无鉴权镜像发送任何网关凭据头
                 parameters.forEach { (name, value) -> parameter(name, value) }
                 requestBody?.let {
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
@@ -423,12 +376,15 @@ class BangumiCatalogApi(
                 }
                 if (!response.status.isSuccess()) {
                     val status = response.status.value
-                    val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                    response.bodyAsChannel().cancel(null)
+                    val headerSec = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+                    val errBody = readLimitedBangumiErrorText(response.bodyAsChannel())
+                    val retryAfter = headerSec ?: extractRetryAfterFromJson(errBody)
                     if (status == 429) {
                         throw BangumiRateLimitException(retryAfter)
                     }
-                    throw BangumiApiException("Bangumi HTTP $status", statusCode = status)
+                    val safeSnippet = redactBangumiErrorBody(errBody).take(300)
+                    val msg = if (safeSnippet.isNotBlank()) "Bangumi HTTP $status: $safeSnippet" else "Bangumi HTTP $status"
+                    throw BangumiApiException(msg, statusCode = status)
                 }
                 JsonResponse(readLimitedJson(response.bodyAsChannel()))
             }
@@ -441,16 +397,14 @@ class BangumiCatalogApi(
         val triggerable = when (err) {
             is BangumiGatewayTimeoutException -> true
             is BangumiRateLimitException -> circuitOpen
-            is BangumiGatewayHttpException -> err.statusCode >= 500 || (err.statusCode == 429 && circuitOpen)
+            is BangumiGatewayHttpException ->
+                err.statusCode >= 500 || err.statusCode == 401 || (err.statusCode == 429 && circuitOpen)
             is BangumiApiException -> false
             is kotlinx.serialization.SerializationException -> false
             else -> true
         }
         if (!triggerable) return false
-        if (BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()) return false
-        // 官方桥接已确认处于大陆不可达冷却窗且网关尚未熔断时，避免首错内联回退白等完整超时
-        if (!circuitOpen && BangumiGatewayRequestGate.isOfficialBridgeOnCooldown()) return false
-        return true
+        return !BangumiGatewayRequestGate.isOfficialFallbackOnCooldown()
     }
 
     private fun BangumiSubjectDto.toCandidate(source: BangumiCandidateSource): BangumiCandidate =
@@ -490,7 +444,6 @@ class BangumiCatalogApi(
         const val MAX_SEARCH_LIMIT = 20
         const val MAX_KEYWORD_LENGTH = 120
         const val MAX_RELATED_CACHE_ENTRIES = 64
-        const val DEFAULT_OFFICIAL_BRIDGE_TIMEOUT_MS = 3_000L
         const val DEFAULT_JSON_API_TIMEOUT_MS = 12_000L
         const val OFFICIAL_V0_PRIMARY_TIMEOUT_MS = 5_000L
         const val BANGUMI_ANIME_TYPE = 2
@@ -529,12 +482,12 @@ class BangumiRateLimitException(val retryAfterSeconds: Long? = null) :
     )
 
 @Serializable
-private data class BangumiSearchFilter(
+internal data class BangumiSearchFilter(
     val type: List<Int>,
 )
 
 @Serializable
-private data class BangumiSearchRequest(
+internal data class BangumiSearchRequest(
     val keyword: String,
     val sort: String,
     val filter: BangumiSearchFilter,

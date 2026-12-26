@@ -3,6 +3,7 @@ package io.github.beingnoability.uvuplayer.source.bangumi
 import io.github.beingnoability.uvuplayer.ext.comment.CommentImageUrlDecision
 import io.github.beingnoability.uvuplayer.ext.comment.CommentRichText
 import io.github.beingnoability.uvuplayer.ext.identity.MediaCategoryHint
+import io.github.beingnoability.uvuplayer.ext.runtime.isLoopbackHostLiteral
 import io.github.beingnoability.uvuplayer.ext.settings.LocalizedText
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
@@ -50,21 +51,28 @@ data class BangumiRelatedSubject(
 enum class BangumiSourcePreset {
     GATEWAY,
     OFFICIAL,
+    CUSTOM_GATEWAY,
     CUSTOM,
 }
 
 data class BangumiEndpointConfig(
     val preset: BangumiSourcePreset,
-    val siteBaseUrl: String,
     val apiBaseUrl: String,
     val nextApiBaseUrl: String,
     val imageBaseUrl: String,
 ) {
     val identity: String
-        get() = listOf(preset.name, siteBaseUrl, apiBaseUrl, nextApiBaseUrl, imageBaseUrl).joinToString("|")
+        get() = listOf(preset.name, apiBaseUrl, nextApiBaseUrl, imageBaseUrl).joinToString("|")
 
+    /** 始终保留官方 `lain.bgm.tv` 以免开启网关图床但未开启响应重写时丢失头像；开启自建图床时同步放行图床主机。 */
     val allowedAvatarHosts: Set<String>
-        get() = setOfNotNull(parseHttpsBaseUrl(imageBaseUrl).normalizedUrl?.let { Url(it).host.lowercase() })
+        get() = buildSet {
+            add(OFFICIAL_LAIN_HOST)
+            parseGatewayOrHttpsBaseUrl(imageBaseUrl, allowLoopbackHttp = true).normalizedUrl
+                ?.let { Url(it).host.lowercase() }
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::add)
+        }
 }
 
 data class BangumiBaseUrlValidation(
@@ -74,25 +82,69 @@ data class BangumiBaseUrlValidation(
     val isValid: Boolean get() = normalizedUrl != null
 }
 
-fun resolveBangumiEndpoints(
+/**
+ * 规范化 Bangumi cfdanban 网关地址：
+ * 仅剥离尾随 `/` 及误粘 `/v0`、`/p1` 后缀，绝不盲拼 `/bgm`，
+ * 同时兼容单域名路径前缀（`https://api.example.com/bgm`）与独立子域名（`https://bgm.example.com`）。
+ */
+internal fun normalizeBangumiGatewayBaseUrl(raw: String): String {
+    var s = raw.trim().trimEnd('/')
+    val lower = s.lowercase()
+    when {
+        lower.endsWith("/v0") -> s = s.dropLast("/v0".length).trimEnd('/')
+        lower.endsWith("/p1") -> s = s.dropLast("/p1".length).trimEnd('/')
+    }
+    return s
+}
+
+internal fun deriveDefaultGatewayImageBaseUrl(normalizedGatewayBase: String): String {
+    if (normalizedGatewayBase.isEmpty()) return OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl
+    val path = runCatching { Url(normalizedGatewayBase).encodedPath.trimEnd('/') }.getOrDefault("")
+    return if (path.isEmpty()) "$normalizedGatewayBase/bgm/lain" else "$normalizedGatewayBase/lain"
+}
+
+internal fun resolveBangumiGatewayEndpoints(
     preset: BangumiSourcePreset,
-    customSiteBaseUrl: String,
-    customApiBaseUrl: String,
-    customNextApiBaseUrl: String,
-    customImageBaseUrl: String,
-): BangumiEndpointConfig = when (preset) {
-    BangumiSourcePreset.GATEWAY -> GATEWAY_BANGUMI_ENDPOINTS
-    BangumiSourcePreset.OFFICIAL -> OFFICIAL_BANGUMI_ENDPOINTS
-    BangumiSourcePreset.CUSTOM -> BangumiEndpointConfig(
+    gatewayBaseUrl: String,
+    proxyImages: Boolean = false,
+    customImageBaseUrl: String = "",
+): BangumiEndpointConfig {
+    val base = normalizeBangumiGatewayBaseUrl(gatewayBaseUrl)
+    val effectiveImageUrl = if (proxyImages) {
+        parseBangumiGatewayUrl(customImageBaseUrl).normalizedUrl
+            ?: deriveDefaultGatewayImageBaseUrl(base)
+    } else {
+        OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl
+    }
+    return BangumiEndpointConfig(
         preset = preset,
-        siteBaseUrl = parseHttpsBaseUrl(customSiteBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.siteBaseUrl,
-        apiBaseUrl = parseHttpsBaseUrl(customApiBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
-        nextApiBaseUrl = parseHttpsBaseUrl(customNextApiBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
-        imageBaseUrl = parseHttpsBaseUrl(customImageBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
+        apiBaseUrl = base,
+        nextApiBaseUrl = if (base.isNotEmpty()) "$base/p1" else "",
+        imageBaseUrl = effectiveImageUrl,
     )
 }
 
-fun parseHttpsBaseUrl(value: String): BangumiBaseUrlValidation {
+fun resolveBangumiMirrorEndpoints(
+    customApiBaseUrl: String,
+    customNextApiBaseUrl: String,
+    customImageBaseUrl: String,
+): BangumiEndpointConfig = BangumiEndpointConfig(
+    preset = BangumiSourcePreset.CUSTOM,
+    apiBaseUrl = parseHttpsBaseUrl(customApiBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.apiBaseUrl,
+    nextApiBaseUrl = parseHttpsBaseUrl(customNextApiBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.nextApiBaseUrl,
+    imageBaseUrl = parseHttpsBaseUrl(customImageBaseUrl).normalizedUrl ?: OFFICIAL_BANGUMI_ENDPOINTS.imageBaseUrl,
+)
+
+fun parseHttpsBaseUrl(value: String): BangumiBaseUrlValidation =
+    parseGatewayOrHttpsBaseUrl(value, allowLoopbackHttp = false)
+
+fun parseBangumiGatewayUrl(value: String): BangumiBaseUrlValidation =
+    parseGatewayOrHttpsBaseUrl(value, allowLoopbackHttp = true)
+
+private fun parseGatewayOrHttpsBaseUrl(
+    value: String,
+    allowLoopbackHttp: Boolean,
+): BangumiBaseUrlValidation {
     val trimmed = value.trim()
     if (trimmed.isEmpty()) {
         return BangumiBaseUrlValidation(
@@ -111,9 +163,16 @@ fun parseHttpsBaseUrl(value: String): BangumiBaseUrlValidation {
         ?: return BangumiBaseUrlValidation(
             errorMessage = LocalizedText(en = "invalid format", zh = "格式无效"),
         )
-    if (parsed.protocolOrNull != URLProtocol.HTTPS) {
+    val proto = parsed.protocolOrNull
+    val isAllowedScheme = proto == URLProtocol.HTTPS ||
+        (allowLoopbackHttp && proto == URLProtocol.HTTP && isLoopbackHostLiteral(parsed.host))
+    if (!isAllowedScheme) {
         return BangumiBaseUrlValidation(
-            errorMessage = LocalizedText(en = "must use https://", zh = "必须使用 https://"),
+            errorMessage = if (allowLoopbackHttp) {
+                LocalizedText(en = "must use https:// (http:// allowed only for loopback)", zh = "必须使用 https://（仅本机回环允许 http://）")
+            } else {
+                LocalizedText(en = "must use https://", zh = "必须使用 https://")
+            },
         )
     }
     if (parsed.host.isBlank()) {
@@ -134,10 +193,18 @@ fun parseHttpsBaseUrl(value: String): BangumiBaseUrlValidation {
     return BangumiBaseUrlValidation(normalizedUrl = trimmed.trimEnd('/'))
 }
 
+internal fun isOfficialLainUrl(url: String): Boolean {
+    val parsed = runCatching { Url(url.trim()) }.getOrNull() ?: return false
+    return parsed.host.equals(OFFICIAL_LAIN_HOST, ignoreCase = true)
+}
+
 fun isAllowedBangumiAvatarUrl(value: String?, allowedHosts: Set<String>): Boolean {
     if (value.isNullOrBlank() || value.length > MAX_BANGUMI_AVATAR_URL_LENGTH || allowedHosts.isEmpty()) return false
     val parsed = runCatching { Url(value) }.getOrNull() ?: return false
-    return parsed.protocolOrNull == URLProtocol.HTTPS &&
+    val proto = parsed.protocolOrNull
+    val schemeOk = proto == URLProtocol.HTTPS ||
+        (proto == URLProtocol.HTTP && isLoopbackHostLiteral(parsed.host))
+    return schemeOk &&
         parsed.host.lowercase() in allowedHosts &&
         parsed.user == null &&
         parsed.password == null &&
@@ -151,24 +218,15 @@ fun bangumiContentImageUrlPolicy(value: String?, allowedHosts: Set<String>): Com
     if (protocol != URLProtocol.HTTP && protocol != URLProtocol.HTTPS) return CommentImageUrlDecision.REJECT
     if (parsed.user != null || parsed.password != null) return CommentImageUrlDecision.REJECT
     if ('#' in value) return CommentImageUrlDecision.REJECT
+    val trustedLoopback = protocol == URLProtocol.HTTP && isLoopbackHostLiteral(parsed.host)
     return when {
-        parsed.host.lowercase() in allowedHosts && protocol == URLProtocol.HTTPS -> CommentImageUrlDecision.AUTO_LOAD
+        parsed.host.lowercase() in allowedHosts && (protocol == URLProtocol.HTTPS || trustedLoopback) -> CommentImageUrlDecision.AUTO_LOAD
         else -> CommentImageUrlDecision.CLICK_TO_LOAD
     }
 }
 
-val GATEWAY_BANGUMI_ENDPOINTS: BangumiEndpointConfig
-    get() = BangumiEndpointConfig(
-        preset = BangumiSourcePreset.GATEWAY,
-        siteBaseUrl = "https://bgm.tv",
-        apiBaseUrl = BangumiGatewayConfig.apiBaseUrl(),
-        nextApiBaseUrl = BangumiGatewayConfig.apiBaseUrl(),
-        imageBaseUrl = BangumiGatewayConfig.imageBaseUrl(),
-    )
-
 val OFFICIAL_BANGUMI_ENDPOINTS = BangumiEndpointConfig(
     preset = BangumiSourcePreset.OFFICIAL,
-    siteBaseUrl = "https://bgm.tv",
     apiBaseUrl = "https://api.bgm.tv",
     nextApiBaseUrl = "https://next.bgm.tv/p1",
     imageBaseUrl = "https://lain.bgm.tv",

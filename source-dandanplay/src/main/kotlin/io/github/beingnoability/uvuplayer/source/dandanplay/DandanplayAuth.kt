@@ -9,30 +9,34 @@ fun dandanplaySignature(
     appSecret: String,
 ): String = SourceCrypto.sha256Base64(appId + timestamp + path + appSecret)
 
-/** 获授权内置弹弹play 代理配置（源自授权原仓库基线提交 `dcb9329`，XOR-0x37 混淆存储）。 */
-object DandanplayProxyConfig {
-    private const val OBFUSCATED_URL_HEX =
-        "5f434347440d18184259425056435240564e1907000506070705194f4e4d18535659535659"
-    private const val OBFUSCATED_GATEWAY_API_KEY_HEX =
-        "455359564d405400420f01547550706f744343706604567b720462070755766f7a5973040558070e75726204727e7b59"
-    private const val OBFUSCATED_GATEWAY_USER_AGENT_HEX =
-        "6259621a675b564e5245180719051904171f505e435f42551954585a1840525e4e5859504d5259465e186259621a675b564e52451e"
-
-    private val mask: Int get() = (0x3 shl 4) or 0x7
-
-    fun proxyUrl(): String = decodeXorHex(OBFUSCATED_URL_HEX, mask)
-    fun apiKey(): String = decodeXorHex(OBFUSCATED_GATEWAY_API_KEY_HEX, mask)
-    fun userAgent(): String = decodeXorHex(OBFUSCATED_GATEWAY_USER_AGENT_HEX, mask)
-
-    private fun decodeXorHex(hex: String, mask: Int): String {
-        val bytes = ByteArray(hex.length / 2)
-        var i = 0
-        while (i < hex.length) {
-            val hi = Character.digit(hex[i], 16)
-            val lo = Character.digit(hex[i + 1], 16)
-            bytes[i / 2] = (((hi shl 4) or lo) xor mask).toByte()
-            i += 2
-        }
-        return bytes.decodeToString()
-    }
+internal data class DandanBuiltinGatewaySpec(
+    val baseUrl: String,
+    val apiKey: String,
+) {
+    val normalizedBaseUrl: String = normalizeDandanBaseUrl(baseUrl)
+    val isConfigured: Boolean
+        get() = normalizedBaseUrl.isNotEmpty() &&
+            apiKey.isNotBlank() &&
+            apiKey.toByteArray(Charsets.UTF_8).size <= MAX_GATEWAY_API_KEY_BYTES
 }
+
+internal fun defaultDandanBuiltinGatewaySpec(): DandanBuiltinGatewaySpec =
+    DandanBuiltinGatewaySpec(
+        baseUrl = BuiltinDandanGatewayConfig.baseUrl,
+        apiKey = BuiltinDandanGatewayConfig.apiKey,
+    )
+
+/**
+ * 规范化弹弹play / cfdanban 服务地址：
+ * 仅去除首尾空白、尾随 `/` 与误粘尾部 `/api/v2`，绝不自动盲拼 `/dandan`，
+ * 以同时兼容单域名路径前缀（`https://api.example.com/dandan`）与独立子域名（`https://dandan.example.com`）。
+ */
+internal fun normalizeDandanBaseUrl(raw: String): String {
+    var s = raw.trim().trimEnd('/')
+    if (s.lowercase().endsWith("/api/v2")) {
+        s = s.dropLast("/api/v2".length).trimEnd('/')
+    }
+    return s
+}
+
+internal const val MAX_GATEWAY_API_KEY_BYTES: Int = 512

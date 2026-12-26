@@ -68,13 +68,26 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          UVU_RELEASE_GATEWAY_BASE_URL: ${{ secrets.UVU_GATEWAY_BASE_URL }}
+          UVU_RELEASE_GATEWAY_API_KEY: ${{ secrets.UVU_GATEWAY_API_KEY }}
+          UVU_RELEASE_GATEWAY_DANDAN_URL: ${{ secrets.UVU_GATEWAY_DANDAN_URL }}
+          UVU_RELEASE_GATEWAY_BANGUMI_URL: ${{ secrets.UVU_GATEWAY_BANGUMI_URL }}
         run: |
           if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
             KEYSTORE_PATH="$(mktemp /tmp/uvu-release-XXXXXX.jks)"
             trap 'rm -f "$KEYSTORE_PATH"' EXIT
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            UVU_GATEWAY_BASE_URL="$UVU_RELEASE_GATEWAY_BASE_URL" \
+            UVU_GATEWAY_API_KEY="$UVU_RELEASE_GATEWAY_API_KEY" \
+            UVU_GATEWAY_DANDAN_URL="$UVU_RELEASE_GATEWAY_DANDAN_URL" \
+            UVU_GATEWAY_BANGUMI_URL="$UVU_RELEASE_GATEWAY_BANGUMI_URL" \
+              ./gradlew --no-daemon \
+                :androidApp:assembleFullRelease \
+                -Puvu.storeFile="$KEYSTORE_PATH" \
+                -Puvu.storePassword="$ANDROID_KEYSTORE_PASSWORD" \
+                -Puvu.keyAlias="$ANDROID_KEY_ALIAS" \
+                -Puvu.keyPassword="$ANDROID_KEY_PASSWORD"
             ./gradlew --no-daemon \
-              :androidApp:assembleFullRelease \
               :androidApp:assemblePureRelease \
               -Puvu.storeFile="$KEYSTORE_PATH" \
               -Puvu.storePassword="$ANDROID_KEYSTORE_PASSWORD" \
@@ -84,8 +97,14 @@ jobs:
             echo "VERIFY_MODE=release" >> "$GITHUB_ENV"
           elif [[ "$RELEASE_TAG" == *-* ]]; then
             echo "No formal release keystore secrets configured; building pre-release '$RELEASE_TAG' with CI preview signing."
+            UVU_GATEWAY_BASE_URL="$UVU_RELEASE_GATEWAY_BASE_URL" \
+            UVU_GATEWAY_API_KEY="$UVU_RELEASE_GATEWAY_API_KEY" \
+            UVU_GATEWAY_DANDAN_URL="$UVU_RELEASE_GATEWAY_DANDAN_URL" \
+            UVU_GATEWAY_BANGUMI_URL="$UVU_RELEASE_GATEWAY_BANGUMI_URL" \
+              ./gradlew --no-daemon \
+                :androidApp:assembleFullRelease \
+                -Puvu.allowDebugReleaseSigning=true
             ./gradlew --no-daemon \
-              :androidApp:assembleFullRelease \
               :androidApp:assemblePureRelease \
               -Puvu.allowDebugReleaseSigning=true
             echo "signing_mode=preview" >> "$GITHUB_OUTPUT"
