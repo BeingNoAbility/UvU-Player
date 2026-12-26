@@ -39,13 +39,13 @@ UvU Player is free and open-source software licensed under GNU GPLv3.
 Source code: https://github.com/BeingNoAbility/UvU-Player
 ```
 
-### Release Notes (v1.2.0, ≤ 500 chars)
+### Release Notes (v1.3.0, ≤ 500 chars)
 ```text
-Initial Google Play release (v1.2.0 Pure Edition):
-• Asymmetric Media3 + libmpv dual-engine playback for 4K HDR/Dolby Vision and legacy formats
-• Dedicated ASS/SSA, Blu-ray PGS (.sup), VobSub & SRT/VTT subtitle engine
-• Direct SMB2/3, WebDAV, local SAF folder & external player Intent support (HLS/DASH, external audio/subs)
-• Full Android phone, tablet & 10-foot Android TV D-pad support
+UvU Player v1.3.0 (Pure Edition):
+• Per-folder playback memory (speed, audio, subs, intro/outro skip), A-B loop & one-tap MKV/MP4 skip
+• 5.1/7.1 smart stereo downmix & dialogue boost, plus automatic PCM fallback when HDMI passthrough fails
+• Isolated WebDAV encrypted backup sync (media sources stay strictly read-only)
+• Better third-party file manager sibling subtitle discovery, unsupported track fallback & Android TV long-press fix
 ```
 
 ---
@@ -85,11 +85,11 @@ UvU Player 基于 GNU GPLv3 许可证开源发布。
 开源地址：https://github.com/BeingNoAbility/UvU-Player
 ```
 
-### 版本更新说明（v1.2.0，≤ 500 字符）
+### 版本更新说明（v1.3.0，≤ 500 字符）
 ```text
-Google Play 首个正式测试版（v1.2.0 纯净版）：
-• Media3 + libmpv 非对称双核播放，支持 4K HDR / 杜比视界与各类特殊封装格式
-• 独立字幕引擎，完整支持 ASS/SSA 特效字幕、蓝光 PGS（.sup）、VobSub 与 SRT/VTT
-• 支持 SMB2/3、WebDAV、本地 SAF 目录浏览及外部播放器调起（含 HLS/DASH、外挂音轨与字幕）
-• 原生适配 Android 手机、平板与 Android TV 遥控器交互
+UvU Player v1.3.0（纯净版）：
+• 追番增强：按文件夹记住倍速/音轨/字幕与片头片尾跳过、A-B 复读与 MKV/MP4 一键跳过片头片尾
+• 5.1/7.1 智能立体声下混与人声增强，HDMI 直通初始化失败自动原地切回解码输出
+• 新增独立 WebDAV 加密备份云同步（媒体源严格只读）
+• 增强第三方文件管理器外挂字幕发现、罕见音视频轨自动兜底，并修复 TV 长按松手误触弹窗首项
 ```
