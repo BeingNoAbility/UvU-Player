@@ -96,6 +96,7 @@ data class BackupSettingsV1(
     val cacheSize: Int = 64,
     val perfMonitorOverlay: Boolean = false,
     val longPressSpeed: Float = 2f,
+    val doubleTapSeekSeconds: Int = SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS,
     val subtitleFont: String = "",
     val subtitleScale: Float = 1.0f,
     val subtitleColor: String = "#FFFFFFFF",
@@ -485,6 +486,7 @@ class UvuBackupManager(
                     cacheSize = p.cacheSize,
                     perfMonitorOverlay = l.perfMonitorOverlay,
                     longPressSpeed = p.longPressSpeed,
+                    doubleTapSeekSeconds = p.doubleTapSeekSeconds,
                     subtitleFont = sub.font,
                     subtitleScale = sub.scale,
                     subtitleColor = sub.color,
@@ -591,6 +593,10 @@ class UvuBackupManager(
                         SettingBounds.LONG_PRESS_SPEED_MIN,
                         SettingBounds.LONG_PRESS_SPEED_MAX,
                         curP.longPressSpeed,
+                    ),
+                    doubleTapSeekSeconds = SettingBounds.sanitizeDoubleTapSeekSeconds(
+                        bs.doubleTapSeekSeconds,
+                        curP.doubleTapSeekSeconds,
                     ),
                     defaultAudioTrackPattern = SettingBounds.sanitizeTrackPattern(
                         bs.defaultAudioTrackPattern,

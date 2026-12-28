@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import io.github.beingnoability.uvuplayer.core.R
@@ -13,12 +14,15 @@ import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.MpvLaunchProfile
 import io.github.beingnoability.uvuplayer.core.player.PlaybackEngineKind
 import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.local.LocalDirectoryRepositoryProvider
 import io.github.beingnoability.uvuplayer.platform.AppLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
@@ -35,6 +39,7 @@ internal interface QueueAndTimerHost {
     fun onQueueSelectionCommitted(index: Int, updatedQueue: PlaybackQueue)
     fun launchQueueIndex(request: PlayerLaunchRequest)
     fun onTerminalPlaybackCompleted()
+    fun refreshSiblingSubtitlesForEpisode(requestId: Long, prepared: PreparedEpisodeInfo)
 }
 
 internal enum class PostPauseEofAction {
@@ -51,12 +56,12 @@ internal fun resolvePostPauseEofAction(
 ): PostPauseEofAction = when {
     sleepTimerMode == SleepTimerMode.END_OF_EPISODE -> PostPauseEofAction.SLEEP_TIMER_END_OF_EPISODE
     endBehavior == PlaybackEndBehavior.REPEAT_ONE -> PostPauseEofAction.REPEAT_ONE
-    endBehavior == PlaybackEndBehavior.AUTO_NEXT && hasNextEpisode -> PostPauseEofAction.AUTO_NEXT
+    endBehavior.autoAdvancesQueue && hasNextEpisode -> PostPauseEofAction.AUTO_NEXT
     else -> PostPauseEofAction.TERMINAL_PAUSE
 }
 
 /**
- * 剧集防抖切换、同目录队列异步补建、睡眠定时与 EOF 自动连播倒计时调度器；
+ * 剧集防抖切换、同目录队列异步补建、SAF 目录授权回流、睡眠定时与 EOF 自动连播倒计时调度器；
  * 通过 [QueueAndTimerHost] 与主 ViewModel 通信，保持 `_uiState` / `activeLoadRequestId` 单点写入所有权。
  */
 internal class PlayerSessionQueueAndTimer(
@@ -65,19 +70,57 @@ internal class PlayerSessionQueueAndTimer(
     private val subtitleTrackCoordinator: SubtitleAndTrackCoordinator,
     private val host: QueueAndTimerHost,
 ) {
+    private val navigator = PlaybackQueueNavigator()
     private var episodeSwitchDebounceJob: Job? = null
     private var autoNextCountdownJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var siblingQueueBuildJob: Job? = null
+    private var folderAuthorizeJob: Job? = null
     @Volatile private var pendingDebouncedQueueIndex: Int? = null
+    @Volatile private var activeSiblingNamesFlow: MutableStateFlow<List<String>>? = null
 
-    fun selectQueueIndex(index: Int) {
+    fun hasNextEpisode(): Boolean =
+        navigator.hasNext(host.currentUiState.queue, host.latestSettings.playback.playbackEndBehavior)
+
+    fun peekNextAutoIndex(): Int? =
+        navigator.peekNextAutoIndex(host.currentUiState.queue, host.latestSettings.playback.playbackEndBehavior)
+
+    fun syncQueueNavigationState(
+        queue: PlaybackQueue?,
+        mode: PlaybackEndBehavior = host.latestSettings.playback.playbackEndBehavior,
+    ) {
+        navigator.syncQueue(queue, mode)
+        val hasPrev = navigator.hasPrevious(queue, mode)
+        val hasNext = navigator.hasNext(queue, mode)
+        host.updateUiState { state ->
+            if (state.hasPreviousEpisode == hasPrev && state.hasNextEpisode == hasNext) {
+                state
+            } else {
+                state.copy(hasPreviousEpisode = hasPrev, hasNextEpisode = hasNext)
+            }
+        }
+    }
+
+    fun onPlaybackEndBehaviorChanged(newMode: PlaybackEndBehavior) {
+        cancelAutoNextCountdown()
+        cancelPendingEpisodeSwitchAndRollback()
+        syncQueueNavigationState(host.currentUiState.queue, newMode)
+        host.syncMediaSessionState(true)
+    }
+
+    fun selectQueueIndex(index: Int, isAutoAdvance: Boolean = false) {
         cancelAutoNextCountdown()
         episodeSwitchDebounceJob?.cancel()
         episodeSwitchDebounceJob = null
         pendingDebouncedQueueIndex = null
         val currentQueue = host.currentUiState.queue ?: return
         if (index !in currentQueue.items.indices) return
+        val mode = host.latestSettings.playback.playbackEndBehavior
+        if (isAutoAdvance) {
+            navigator.commitAutoAdvance(currentQueue, mode, index)
+        } else {
+            navigator.onManualSelect(currentQueue, mode, index)
+        }
         val updatedQueue = currentQueue.copy(currentIndex = index)
         host.onQueueSelectionCommitted(index, updatedQueue)
         val curReq = host.currentUiState.currentRequest
@@ -95,21 +138,31 @@ internal class PlayerSessionQueueAndTimer(
         cancelAutoNextCountdown()
         val currentQueue = host.currentUiState.queue ?: return
         if (currentQueue.items.size <= 1) return
-        val baseIndex = pendingDebouncedQueueIndex ?: currentQueue.currentIndex
-        val targetIndex = baseIndex + delta
-        if (targetIndex < 0) {
-            host.showToast(appContext.localizedStringOrFallback(R.string.player_toast_first_episode, "Already at the first episode"))
-            return
-        }
-        if (targetIndex > currentQueue.items.lastIndex) {
-            host.showToast(appContext.localizedStringOrFallback(R.string.player_toast_last_episode, "Already at the last episode"))
-            return
+        val mode = host.latestSettings.playback.playbackEndBehavior
+        val targetIndex = when (val preview = navigator.previewStep(currentQueue, mode, delta)) {
+            QueueStepPreview.SingleOrEmpty -> return
+            QueueStepPreview.AtFirst -> {
+                host.showToast(appContext.localizedStringOrFallback(R.string.player_toast_first_episode, "Already at the first episode"))
+                return
+            }
+            QueueStepPreview.AtLast -> {
+                host.showToast(appContext.localizedStringOrFallback(R.string.player_toast_last_episode, "Already at the last episode"))
+                return
+            }
+            is QueueStepPreview.Target -> preview.index
         }
         pendingDebouncedQueueIndex = targetIndex
         val optimisticQueue = currentQueue.copy(currentIndex = targetIndex)
         val targetItem = optimisticQueue.items[targetIndex]
+        val hasPrev = navigator.hasPrevious(optimisticQueue, mode)
+        val hasNext = navigator.hasNext(optimisticQueue, mode)
         host.updateUiState { state ->
-            state.copy(queue = optimisticQueue, prepared = state.prepared?.copy(playTitle = targetItem.title))
+            state.copy(
+                queue = optimisticQueue,
+                prepared = state.prepared?.copy(playTitle = targetItem.title),
+                hasPreviousEpisode = hasPrev,
+                hasNextEpisode = hasNext,
+            )
         }
         host.showToast(
             appContext.localizedStringOrFallback(
@@ -122,18 +175,29 @@ internal class PlayerSessionQueueAndTimer(
         episodeSwitchDebounceJob?.cancel()
         episodeSwitchDebounceJob = scope.launch {
             delay(PlayerSessionViewModel.EPISODE_SWITCH_DEBOUNCE_MS)
-            val committedIndex = pendingDebouncedQueueIndex ?: return@launch
+            val latestQueue = host.currentUiState.queue ?: return@launch
+            val latestMode = host.latestSettings.playback.playbackEndBehavior
+            val committedIndex = navigator.commitPreview(latestQueue, latestMode)
+                ?: pendingDebouncedQueueIndex
+                ?: return@launch
             pendingDebouncedQueueIndex = null
             episodeSwitchDebounceJob = null
-            val latestQueue = host.currentUiState.queue ?: return@launch
             if (committedIndex !in latestQueue.items.indices) return@launch
             val committedQueue = latestQueue.copy(currentIndex = committedIndex)
             val activeIndex = host.currentUiState.currentRequest?.queue?.currentIndex
             if (activeIndex != null && committedIndex == activeIndex) {
                 val activeTitle = host.currentUiState.currentRequest?.title ?: committedQueue.items[committedIndex].title
+                val syncedPrev = navigator.hasPrevious(committedQueue, latestMode)
+                val syncedNext = navigator.hasNext(committedQueue, latestMode)
                 host.updateUiState { state ->
-                    state.copy(queue = committedQueue, prepared = state.prepared?.copy(playTitle = activeTitle))
+                    state.copy(
+                        queue = committedQueue,
+                        prepared = state.prepared?.copy(playTitle = activeTitle),
+                        hasPreviousEpisode = syncedPrev,
+                        hasNextEpisode = syncedNext,
+                    )
                 }
+                host.syncMediaSessionState(true)
                 return@launch
             }
             host.onQueueSelectionCommitted(committedIndex, committedQueue)
@@ -154,16 +218,23 @@ internal class PlayerSessionQueueAndTimer(
         episodeSwitchDebounceJob?.cancel()
         episodeSwitchDebounceJob = null
         pendingDebouncedQueueIndex = null
+        navigator.rollbackPreview()
         if (!hadPending) return
         val req = host.currentUiState.currentRequest ?: return
         val restoredQueue = req.queue ?: host.currentUiState.queue
         val restoredTitle = req.title.ifBlank { restoredQueue?.items?.getOrNull(restoredQueue.currentIndex)?.title.orEmpty() }
+        val mode = host.latestSettings.playback.playbackEndBehavior
+        val hasPrev = navigator.hasPrevious(restoredQueue, mode)
+        val hasNext = navigator.hasNext(restoredQueue, mode)
         host.updateUiState { state ->
             state.copy(
                 queue = restoredQueue,
                 prepared = if (restoredTitle.isNotBlank()) state.prepared?.copy(playTitle = restoredTitle) else state.prepared,
+                hasPreviousEpisode = hasPrev,
+                hasNextEpisode = hasNext,
             )
         }
+        host.syncMediaSessionState(true)
     }
 
     fun launchSiblingQueueRebuildIfNeeded(
@@ -171,48 +242,121 @@ internal class PlayerSessionQueueAndTimer(
         prepared: PreparedEpisodeInfo,
         episodeSiblingNamesFlow: MutableStateFlow<List<String>>,
     ) {
+        activeSiblingNamesFlow = episodeSiblingNamesFlow
         if (host.currentUiState.queue != null) return
         siblingQueueBuildJob?.cancel()
         siblingQueueBuildJob = scope.launch {
-            val provider = MediaSourceRegistry.find(prepared.providerId) ?: return@launch
-            val siblingCtx = subtitleTrackCoordinator.buildSiblingMediaContext(prepared)
-            val fallbackMedia = PlayableMedia(
-                url = prepared.recordUrl.ifBlank { prepared.playUrl },
-                headers = prepared.headers,
-                title = prepared.playTitle.ifBlank { prepared.recordTitle },
-                sourceKind = prepared.sourceKind,
-                providerId = prepared.providerId,
-                contentUri = prepared.contentUri,
-                mediaKey = prepared.mediaKey ?: prepared.recordKey,
-                fileSizeBytes = prepared.fileSizeBytes,
-                metadataBag = prepared.metadataBag,
-            )
-            val rebuilt = withTimeoutOrNull(PlayerSessionViewModel.SIBLING_QUEUE_BUILD_TIMEOUT_MS) {
-                runSuspendCatching {
-                    provider.buildSiblingQueue(context = appContext, media = siblingCtx, fallbackMedia = fallbackMedia)
-                }.getOrNull()
-            }
+            val rebuilt = rebuildSiblingQueueForPrepared(prepared)
             if (rebuilt != null && rebuilt.items.size > 1 &&
                 host.activeLoadRequestId == requestId &&
                 host.currentUiState.queue == null
             ) {
-                host.updateUiState { state ->
-                    state.copy(queue = rebuilt, currentRequest = state.currentRequest?.copy(queue = rebuilt))
-                }
-                host.syncMediaSessionState(true)
-                episodeSiblingNamesFlow.value = EpisodeLoader.extractExtensionSiblingNames(rebuilt)
-                host.onQueueSelectionCommitted(rebuilt.currentIndex, rebuilt)
+                applyRebuiltSiblingQueue(rebuilt, episodeSiblingNamesFlow)
             }
         }
     }
 
+    fun authorizeExternalLocalFolder(treeUri: Uri) {
+        val expectedLoadId = host.activeLoadRequestId
+        val prepared = host.currentUiState.prepared ?: return
+        folderAuthorizeJob?.cancel()
+        folderAuthorizeJob = scope.launch {
+            val added = withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    LocalDirectoryRepositoryProvider.get(appContext).add(treeUri.toString())
+                }
+            }
+            if (added.isFailure) {
+                host.showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_folder_auth_failed,
+                        "Failed to grant folder access",
+                    ),
+                )
+                return@launch
+            }
+            if (host.activeLoadRequestId != expectedLoadId) return@launch
+
+            val rebuilt = rebuildSiblingQueueForPrepared(prepared)
+            if (host.activeLoadRequestId != expectedLoadId) return@launch
+
+            var loadedEpisodes = 0
+            if (rebuilt != null && rebuilt.items.size > 1 && host.currentUiState.queue == null) {
+                loadedEpisodes = rebuilt.items.size
+                applyRebuiltSiblingQueue(rebuilt, activeSiblingNamesFlow)
+            }
+            if (!host.currentUiState.userPickedSubtitle) {
+                host.refreshSiblingSubtitlesForEpisode(expectedLoadId, prepared)
+            }
+            if (loadedEpisodes > 1) {
+                host.showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_folder_auth_loaded_episodes,
+                        "Folder granted; loaded $loadedEpisodes episodes",
+                        loadedEpisodes,
+                    ),
+                )
+            } else {
+                host.showToast(
+                    appContext.localizedStringOrFallback(
+                        R.string.player_toast_folder_auth_saved_no_queue,
+                        "Folder granted & saved; checked for subtitles (no sibling episodes found)",
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun rebuildSiblingQueueForPrepared(prepared: PreparedEpisodeInfo): PlaybackQueue? {
+        val provider = MediaSourceRegistry.find(prepared.providerId) ?: return null
+        val siblingCtx = subtitleTrackCoordinator.buildSiblingMediaContext(prepared)
+        val fallbackMedia = PlayableMedia(
+            url = prepared.recordUrl.ifBlank { prepared.playUrl },
+            headers = prepared.headers,
+            title = prepared.playTitle.ifBlank { prepared.recordTitle },
+            sourceKind = prepared.sourceKind,
+            providerId = prepared.providerId,
+            contentUri = prepared.contentUri,
+            mediaKey = prepared.mediaKey ?: prepared.recordKey,
+            fileSizeBytes = prepared.fileSizeBytes,
+            metadataBag = prepared.metadataBag,
+        )
+        return withTimeoutOrNull(PlayerSessionViewModel.SIBLING_QUEUE_BUILD_TIMEOUT_MS) {
+            runSuspendCatching {
+                provider.buildSiblingQueue(context = appContext, media = siblingCtx, fallbackMedia = fallbackMedia)
+            }.getOrNull()
+        }
+    }
+
+    private fun applyRebuiltSiblingQueue(
+        rebuilt: PlaybackQueue,
+        siblingNamesFlow: MutableStateFlow<List<String>>?,
+    ) {
+        val mode = host.latestSettings.playback.playbackEndBehavior
+        navigator.syncQueue(rebuilt, mode)
+        val hasPrev = navigator.hasPrevious(rebuilt, mode)
+        val hasNext = navigator.hasNext(rebuilt, mode)
+        host.updateUiState { state ->
+            state.copy(
+                queue = rebuilt,
+                currentRequest = state.currentRequest?.copy(queue = rebuilt),
+                hasPreviousEpisode = hasPrev,
+                hasNextEpisode = hasNext,
+            )
+        }
+        host.syncMediaSessionState(true)
+        siblingNamesFlow?.value = EpisodeLoader.extractExtensionSiblingNames(rebuilt)
+        host.onQueueSelectionCommitted(rebuilt.currentIndex, rebuilt)
+    }
+
     fun handlePostPauseEofTransition(currentLoadId: Long) {
         val queue = host.currentUiState.queue
-        val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
+        val endBehavior = host.latestSettings.playback.playbackEndBehavior
+        val nextIndex = navigator.peekNextAutoIndex(queue, endBehavior)
         when (
             resolvePostPauseEofAction(
                 sleepTimerMode = host.currentUiState.sleepTimerMode,
-                endBehavior = host.latestSettings.playback.playbackEndBehavior,
+                endBehavior = endBehavior,
                 hasNextEpisode = nextIndex != null,
             )
         ) {
@@ -308,7 +452,7 @@ internal class PlayerSessionQueueAndTimer(
     fun triggerAutoNextNow() {
         val targetIndex = host.currentUiState.autoNextTargetIndex
         cancelAutoNextCountdown()
-        if (targetIndex != null) selectQueueIndex(targetIndex) else stepEpisode(1)
+        if (targetIndex != null) selectQueueIndex(targetIndex, isAutoAdvance = true) else stepEpisode(1)
     }
 
     private fun startAutoNextCountdown(loadId: Long, nextIndex: Int, nextTitle: String) {
@@ -316,7 +460,7 @@ internal class PlayerSessionQueueAndTimer(
         autoNextCountdownJob = scope.launch {
             for (sec in PlayerSessionViewModel.AUTO_NEXT_COUNTDOWN_SECONDS downTo 1) {
                 if (host.activeLoadRequestId != loadId ||
-                    host.latestSettings.playback.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT
+                    !host.latestSettings.playback.playbackEndBehavior.autoAdvancesQueue
                 ) {
                     return@launch
                 }
@@ -326,13 +470,13 @@ internal class PlayerSessionQueueAndTimer(
                 delay(1_000L)
             }
             if (host.activeLoadRequestId == loadId &&
-                host.latestSettings.playback.playbackEndBehavior == PlaybackEndBehavior.AUTO_NEXT
+                host.latestSettings.playback.playbackEndBehavior.autoAdvancesQueue
             ) {
                 autoNextCountdownJob = null
                 host.updateUiState {
                     it.copy(autoNextCountdownSec = null, autoNextTargetTitle = null, autoNextTargetIndex = null)
                 }
-                selectQueueIndex(nextIndex)
+                selectQueueIndex(nextIndex, isAutoAdvance = true)
             }
         }
     }
@@ -342,8 +486,12 @@ internal class PlayerSessionQueueAndTimer(
         episodeSwitchDebounceJob?.cancel()
         episodeSwitchDebounceJob = null
         pendingDebouncedQueueIndex = null
+        navigator.rollbackPreview()
         siblingQueueBuildJob?.cancel()
         siblingQueueBuildJob = null
+        folderAuthorizeJob?.cancel()
+        folderAuthorizeJob = null
+        activeSiblingNamesFlow = null
     }
 }
 

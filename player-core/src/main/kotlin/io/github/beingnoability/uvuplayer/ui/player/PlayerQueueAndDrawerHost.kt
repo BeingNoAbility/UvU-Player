@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
 import android.content.res.Configuration
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -28,7 +30,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PauseCircleOutline
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +57,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -197,9 +205,8 @@ internal fun PlaybackQueueSheet(
     val queueBody: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(modifier = contentModifier) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     stringResource(R.string.player_queue_title),
@@ -209,6 +216,16 @@ internal fun PlaybackQueueSheet(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                PlaybackEndBehaviorCycleChip(
+                    endBehavior = endBehavior,
+                    onCycle = { onEndBehaviorChange(endBehavior.nextMode()) },
+                )
                 Text(
                     stringResource(R.string.player_queue_progress, queue.currentIndex + 1, queue.items.size),
                     style = MaterialTheme.typography.bodySmall,
@@ -216,10 +233,6 @@ internal fun PlaybackQueueSheet(
                     maxLines = 1,
                 )
             }
-            PlaybackEndBehaviorChipRow(
-                endBehavior = endBehavior,
-                onEndBehaviorChange = onEndBehaviorChange,
-            )
             HorizontalDivider()
             LazyColumn(
                 state = listState,
@@ -294,50 +307,47 @@ internal fun PlaybackQueueSheet(
     }
 }
 
+private fun PlaybackEndBehavior.icon(): ImageVector = when (this) {
+    PlaybackEndBehavior.AUTO_NEXT -> Icons.AutoMirrored.Filled.PlaylistPlay
+    PlaybackEndBehavior.LOOP_LIST -> Icons.Filled.Repeat
+    PlaybackEndBehavior.REPEAT_ONE -> Icons.Filled.RepeatOne
+    PlaybackEndBehavior.SHUFFLE -> Icons.Filled.Shuffle
+    PlaybackEndBehavior.PAUSE -> Icons.Filled.PauseCircleOutline
+}
+
 @Composable
-private fun PlaybackEndBehaviorChipRow(
+private fun PlaybackEndBehaviorCycleChip(
     endBehavior: PlaybackEndBehavior,
-    onEndBehaviorChange: (PlaybackEndBehavior) -> Unit,
+    onCycle: () -> Unit,
 ) {
-    Row(
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .tvFocusHighlight(shape = shape)
+            .clip(shape)
+            .clickable(onClick = onCycle),
+        shape = shape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
     ) {
-        PlaybackEndBehavior.entries.forEach { behavior ->
-            val selected = endBehavior == behavior
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .tvFocusHighlight()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onEndBehaviorChange(behavior) },
-                shape = RoundedCornerShape(8.dp),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        stringResource(behavior.labelRes),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-            }
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = endBehavior.icon(),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(endBehavior.labelRes),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+            )
         }
     }
 }

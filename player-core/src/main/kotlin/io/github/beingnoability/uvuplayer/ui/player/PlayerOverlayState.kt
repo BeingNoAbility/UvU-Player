@@ -1,6 +1,7 @@
 package io.github.beingnoability.uvuplayer.ui.player
 
 import androidx.compose.runtime.Immutable
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.MediaInfo
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
@@ -133,10 +134,21 @@ internal data class PlayerControlsUiModel(
     val canPersistFolderPrefs: Boolean = false,
     val autoSkipIntro: Boolean = false,
     val autoSkipOutro: Boolean = false,
+    val canAuthorizeExternalLocalFolder: Boolean = false,
 ) {
     val hasEpisodeQueue: Boolean
         get() = queueSize > 1
 }
+
+internal fun shouldShowAuthorizeExternalLocalFolder(
+    hasQueue: Boolean,
+    sourceKind: MediaSourceKind?,
+    contentUri: String?,
+    hasOpenDocumentTreeHandler: Boolean,
+): Boolean = !hasQueue &&
+    sourceKind == MediaSourceKind.EXTERNAL &&
+    contentUri?.startsWith("content://", ignoreCase = true) == true &&
+    hasOpenDocumentTreeHandler
 
 @Immutable
 internal data class PlayerControlCallbacks(
@@ -167,6 +179,7 @@ internal data class PlayerControlCallbacks(
     val onSetAbLoopPointA: () -> Unit = {},
     val onSetAbLoopPointB: () -> Unit = {},
     val onClearAbLoop: () -> Unit = {},
+    val onAuthorizeExternalLocalFolder: () -> Unit = {},
     val onTriggerExtensionAction: (ControlBarActionSlotItem) -> Unit,
     val onRenewControlsDeadline: (Boolean) -> Unit,
     val onExtensionMenuExpandedChange: (Boolean) -> Unit,

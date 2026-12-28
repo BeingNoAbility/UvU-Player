@@ -17,6 +17,7 @@ import io.github.beingnoability.uvuplayer.core.platform.StorageSnapshot
 import io.github.beingnoability.uvuplayer.core.security.CredentialCipher
 import io.github.beingnoability.uvuplayer.core.security.PROTECTED_CREDENTIAL_PREFIX
 import io.github.beingnoability.uvuplayer.core.security.redactForPublicDiagnostics
+import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryImpl
 import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.ThemeMode
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -50,6 +52,8 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class BackupArchiveAndTvQrBridgeTest {
+
+    private val testJson = Json { ignoreUnknownKeys = true }
 
     private class InMemoryStorage : Storage {
         private val map = LinkedHashMap<String, Any>()
@@ -768,6 +772,117 @@ class BackupArchiveAndTvQrBridgeTest {
             mgr4.importArchive(archive, "passphrase-1234", restoreSecrets = false)
             assertEquals("MissingCustomFont.ttf", settings4.state.value.subtitle.font)
             assertEquals("/data/app/subtitle_fonts", settings4.state.value.subtitle.fontDir)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `UvuBackupManager round-trips LOOP_LIST SHUFFLE doubleTapSeekSeconds and sanitizes legacy or invalid values`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cipher = PassthroughCipher()
+            // 1. Round-trip LOOP_LIST + 5s and SHUFFLE + 30s
+            for ((mode, seekSec) in listOf(
+                PlaybackEndBehavior.LOOP_LIST to 5,
+                PlaybackEndBehavior.SHUFFLE to 30,
+                PlaybackEndBehavior.AUTO_NEXT to 15,
+            )) {
+                val dbSrc = openInMemoryDb()
+                val settingsSrc = SettingsRepositoryImpl(InMemoryStorage(), scope)
+                settingsSrc.awaitLoaded()
+                settingsSrc.update {
+                    it.copy(
+                        playback = it.playback.copy(
+                            playbackEndBehavior = mode,
+                            doubleTapSeekSeconds = seekSec,
+                        ),
+                    )
+                }
+                val mgrSrc = UvuBackupManager(
+                    settingsRepository = settingsSrc,
+                    webDavRepository = WebDavConnectionRepository(dbSrc, cipher),
+                    smbRepository = SmbConnectionRepository(dbSrc, cipher),
+                    pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbSrc)),
+                    playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbSrc)),
+                    progressWriter = null,
+                )
+                val archive = mgrSrc.exportArchive("passphrase-1234", includeSecrets = false)
+
+                val dbDst = openInMemoryDb()
+                val settingsDst = SettingsRepositoryImpl(InMemoryStorage(), scope)
+                val mgrDst = UvuBackupManager(
+                    settingsRepository = settingsDst,
+                    webDavRepository = WebDavConnectionRepository(dbDst, cipher),
+                    smbRepository = SmbConnectionRepository(dbDst, cipher),
+                    pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbDst)),
+                    playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbDst)),
+                    progressWriter = null,
+                )
+                mgrDst.importArchive(archive, "passphrase-1234", restoreSecrets = false)
+                assertEquals(mode, settingsDst.state.value.playback.playbackEndBehavior)
+                assertEquals(seekSec, settingsDst.state.value.playback.doubleTapSeekSeconds)
+            }
+
+            // 2. Legacy JSON omitting doubleTapSeekSeconds defaults cleanly to 10 (no schemaVersion bump)
+            val legacyDecoded = testJson.decodeFromString(
+                BackupSettingsV1.serializer(),
+                """{"playbackEndBehavior":"LOOP_LIST"}""",
+            )
+            assertEquals("LOOP_LIST", legacyDecoded.playbackEndBehavior)
+            assertEquals(10, legacyDecoded.doubleTapSeekSeconds)
+            assertEquals(1, UVU_BACKUP_SCHEMA_VERSION)
+
+            // 3. Unknown enum & invalid seek sanitize safely without wiping existing valid settings
+            val corruptedPayload = UvuBackupPayloadV1(
+                includeSecrets = false,
+                settings = BackupSettingsV1(
+                    playbackEndBehavior = "UNKNOWN_FUTURE_MODE",
+                    doubleTapSeekSeconds = 999,
+                ),
+            )
+            val archiveInvalid = UvuBackupCodec.encrypt(corruptedPayload, "passphrase-1234".toCharArray(), iterations = 10_000)
+            val dbSanitize = openInMemoryDb()
+            val settingsSanitize = SettingsRepositoryImpl(InMemoryStorage(), scope)
+            settingsSanitize.awaitLoaded()
+            settingsSanitize.update {
+                it.copy(
+                    playback = it.playback.copy(
+                        playbackEndBehavior = PlaybackEndBehavior.REPEAT_ONE,
+                        doubleTapSeekSeconds = 15,
+                    ),
+                )
+            }
+            val mgrSanitize = UvuBackupManager(
+                settingsRepository = settingsSanitize,
+                webDavRepository = WebDavConnectionRepository(dbSanitize, cipher),
+                smbRepository = SmbConnectionRepository(dbSanitize, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbSanitize)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbSanitize)),
+                progressWriter = null,
+            )
+            mgrSanitize.importArchive(archiveInvalid, "passphrase-1234", restoreSecrets = false)
+            assertEquals(PlaybackEndBehavior.REPEAT_ONE, settingsSanitize.state.value.playback.playbackEndBehavior)
+            assertEquals(15, settingsSanitize.state.value.playback.doubleTapSeekSeconds)
+
+            // Invalid 0 also sanitizes to default 10 on a fresh repository
+            val zeroArchive = UvuBackupCodec.encrypt(
+                UvuBackupPayloadV1(includeSecrets = false, settings = BackupSettingsV1(doubleTapSeekSeconds = 0)),
+                "passphrase-1234".toCharArray(),
+                iterations = 10_000,
+            )
+            val dbFresh = openInMemoryDb()
+            val settingsFresh = SettingsRepositoryImpl(InMemoryStorage(), scope)
+            val mgrFresh = UvuBackupManager(
+                settingsRepository = settingsFresh,
+                webDavRepository = WebDavConnectionRepository(dbFresh, cipher),
+                smbRepository = SmbConnectionRepository(dbFresh, cipher),
+                pinnedFolderRepository = PinnedFolderRepositoryImpl(DatabaseAccessor.fixed(dbFresh)),
+                playbackRecordRepository = PlaybackRecordRepositoryImpl(DatabaseAccessor.fixed(dbFresh)),
+                progressWriter = null,
+            )
+            mgrFresh.importArchive(zeroArchive, "passphrase-1234", restoreSecrets = false)
+            assertEquals(10, settingsFresh.state.value.playback.doubleTapSeekSeconds)
         } finally {
             scope.cancel()
         }

@@ -154,6 +154,7 @@ class SettingsRepositoryImpl(
                 SettingBounds.LONG_PRESS_SPEED_MAX,
                 2f,
             ),
+            doubleTapSeekSeconds = SettingBounds.sanitizeDoubleTapSeekSeconds(s.playback.doubleTapSeekSeconds),
             defaultAudioTrackPattern = SettingBounds.sanitizeTrackPattern(
                 s.playback.defaultAudioTrackPattern,
                 DEFAULT_AUDIO_TRACK_PATTERN,
@@ -261,6 +262,7 @@ class SettingsRepositoryImpl(
                 autoSkipOutro = readBoolean("autoSkipOutro", false),
                 autoLandscapeForWideVideo = readBoolean("autoLandscapeForWideVideo", true),
                 longPressSpeed = readString("longPressSpeed", "2")?.toFloatOrNull() ?: 2f,
+                doubleTapSeekSeconds = readInt("doubleTapSeekSeconds", SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS),
                 defaultAudioTrackPattern = readString("defaultAudioTrackPattern", DEFAULT_AUDIO_TRACK_PATTERN)
                     ?: DEFAULT_AUDIO_TRACK_PATTERN,
             ),
@@ -324,6 +326,7 @@ class SettingsRepositoryImpl(
         putBoolean("autoSkipOutro", p.autoSkipOutro)
         putBoolean("autoLandscapeForWideVideo", p.autoLandscapeForWideVideo)
         putString("longPressSpeed", p.longPressSpeed.toString())
+        putInt("doubleTapSeekSeconds", p.doubleTapSeekSeconds)
         putString("defaultAudioTrackPattern", p.defaultAudioTrackPattern)
 
         val sub = s.subtitle

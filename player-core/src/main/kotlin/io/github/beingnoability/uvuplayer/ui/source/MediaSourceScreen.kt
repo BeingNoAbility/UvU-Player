@@ -42,7 +42,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -65,6 +64,7 @@ import io.github.beingnoability.uvuplayer.local.LocalMediaSourceProvider
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.playback.PinnedFolder
 import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
+import io.github.beingnoability.uvuplayer.ui.LocalTvHomeContentFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUErrorPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvULoadingPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvUMediaSourceRow
@@ -134,13 +134,30 @@ fun MediaSourceScreen(
         else -> 1
     }
 
+    val homeContentFocusRequester = if (isTv) LocalTvHomeContentFocusRequester.current else null
+    val hasVisiblePins = uiState.pinnedFolders.isNotEmpty() && uiState.items.isNotEmpty()
     val itemFocusRequesters = remember(uiState.items.map { "${it.providerId}:${it.id}" }) {
         List(uiState.items.size) { FocusRequester() }
     }
-    val pinFocusRequesters = remember(uiState.pinnedFolders.map { "${it.providerId}:${it.sourceId}:${it.folderPath}" }) {
-        List(uiState.pinnedFolders.size) { FocusRequester() }
+    val pinFocusRequesters = remember(
+        uiState.pinnedFolders.map { "${it.providerId}:${it.sourceId}:${it.folderPath}" },
+        hasVisiblePins,
+        homeContentFocusRequester,
+    ) {
+        List(uiState.pinnedFolders.size) { index ->
+            if (index == 0 && hasVisiblePins && homeContentFocusRequester != null) {
+                homeContentFocusRequester
+            } else {
+                FocusRequester()
+            }
+        }
     }
     val addCardFocusRequester = remember { FocusRequester() }
+    val emptyFirstFocusRequester = if (isTv && homeContentFocusRequester != null) {
+        homeContentFocusRequester
+    } else {
+        addCardFocusRequester
+    }
     val dialogState = remember { MediaSourceDialogState() }
 
     LaunchedEffect(managedProviders) {
@@ -153,7 +170,7 @@ fun MediaSourceScreen(
         pinsCount = uiState.pinnedFolders.size,
         itemFocusRequesters = itemFocusRequesters,
         pinFocusRequesters = pinFocusRequesters,
-        addCardFocusRequester = addCardFocusRequester,
+        emptyFirstFocusRequester = emptyFirstFocusRequester,
         dialogState = dialogState,
     )
 
@@ -260,10 +277,9 @@ private fun MediaSourceTvFocusEffect(
     pinsCount: Int,
     itemFocusRequesters: List<FocusRequester>,
     pinFocusRequesters: List<FocusRequester>,
-    addCardFocusRequester: FocusRequester,
+    emptyFirstFocusRequester: FocusRequester,
     dialogState: MediaSourceDialogState,
 ) {
-    var initialAutoFocused by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(isTv, itemsCount, pinsCount) {
         if (!isTv) return@LaunchedEffect
         if (dialogState.pendingPinRefocusIndex >= 0) {
@@ -273,7 +289,7 @@ private fun MediaSourceTvFocusEffect(
             when {
                 pinsCount > 0 -> runCatching { pinFocusRequesters.getOrNull(idx.coerceIn(0, pinsCount - 1))?.requestFocus() }
                 itemsCount > 0 -> runCatching { itemFocusRequesters.firstOrNull()?.requestFocus() }
-                else -> runCatching { addCardFocusRequester.requestFocus() }
+                else -> runCatching { emptyFirstFocusRequester.requestFocus() }
             }
         } else if (dialogState.pendingRefocusIndex >= 0) {
             val idx = dialogState.pendingRefocusIndex
@@ -282,12 +298,8 @@ private fun MediaSourceTvFocusEffect(
             if (itemsCount > 0) {
                 runCatching { itemFocusRequesters.getOrNull(idx.coerceIn(0, itemsCount - 1))?.requestFocus() }
             } else {
-                runCatching { addCardFocusRequester.requestFocus() }
+                runCatching { emptyFirstFocusRequester.requestFocus() }
             }
-        } else if (!initialAutoFocused && itemsCount > 0) {
-            initialAutoFocused = true
-            withFrameNanos { }
-            runCatching { itemFocusRequesters.firstOrNull()?.requestFocus() }
         }
     }
 }
@@ -327,10 +339,13 @@ private fun MediaSourceBodyContent(
     onRetry: () -> Unit,
     onOpenBrowser: (providerId: String, itemId: String, initialPath: String?) -> Unit,
 ) {
+    val homeContentFocusRequester = if (isTv) LocalTvHomeContentFocusRequester.current else null
+    val hasVisiblePins = uiState.pinnedFolders.isNotEmpty() && uiState.items.isNotEmpty()
     when {
         uiState.loading && uiState.items.isEmpty() -> UvULoadingPlaceholder()
         resolvedLoadError != null && uiState.items.isEmpty() -> UvUErrorPlaceholder(
             message = resolvedLoadError,
+            retryButtonModifier = homeContentFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier,
             onRetry = onRetry,
         )
         uiState.items.isEmpty() -> {
@@ -338,7 +353,7 @@ private fun MediaSourceBodyContent(
                 TvEmptyQuickConnectGrid(
                     choices = emptyQuickChoices,
                     enabled = !uiState.mutationInProgress,
-                    firstFocusRequester = addCardFocusRequester,
+                    firstFocusRequester = homeContentFocusRequester ?: addCardFocusRequester,
                     onOpenQrBridge = { dialogState.showTvQrBridge = true },
                     onSelect = { choice ->
                         dialogState.activeAddChoice = ActiveAddChoice(choice.provider, choice.choiceId)
@@ -359,6 +374,7 @@ private fun MediaSourceBodyContent(
             mutationInProgress = uiState.mutationInProgress,
             itemFocusRequesters = itemFocusRequesters,
             addCardFocusRequester = addCardFocusRequester,
+            firstSourceHomeFocusRequester = if (!hasVisiblePins) homeContentFocusRequester else null,
             onOpenBrowser = onOpenBrowser,
             onOpenMenu = { item, index ->
                 dialogState.tvActionItem = item
@@ -384,6 +400,7 @@ private fun TvMediaSourceGrid(
     mutationInProgress: Boolean,
     itemFocusRequesters: List<FocusRequester>,
     addCardFocusRequester: FocusRequester,
+    firstSourceHomeFocusRequester: FocusRequester?,
     onOpenBrowser: (providerId: String, itemId: String, initialPath: String?) -> Unit,
     onOpenMenu: (MediaSourceEntryItem, Int) -> Unit,
     onOpenAddDialog: () -> Unit,
@@ -422,8 +439,14 @@ private fun TvMediaSourceGrid(
                 enabled = !mutationInProgress,
                 onClick = { onOpenBrowser(item.providerId, item.id, null) },
                 onOpenMenu = { onOpenMenu(item, index) },
-                modifier = itemFocusRequesters.getOrNull(index)
-                    ?.let { Modifier.focusRequester(it) } ?: Modifier,
+                modifier = (itemFocusRequesters.getOrNull(index)?.let { Modifier.focusRequester(it) } ?: Modifier)
+                    .then(
+                        if (index == 0 && firstSourceHomeFocusRequester != null) {
+                            Modifier.focusRequester(firstSourceHomeFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
         }
         item(key = "__tv_add_source_card__") {

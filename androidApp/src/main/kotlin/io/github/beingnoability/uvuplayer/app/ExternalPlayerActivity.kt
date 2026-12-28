@@ -34,10 +34,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import io.github.beingnoability.uvuplayer.core.coroutines.runSuspendCatching
 import io.github.beingnoability.uvuplayer.core.media.ExternalLaunchSessionRegistry
 import io.github.beingnoability.uvuplayer.core.media.ExternalUriSecurityPolicy
 import io.github.beingnoability.uvuplayer.core.media.PlayableMedia
 import io.github.beingnoability.uvuplayer.core.media.PlaybackQueue
+import io.github.beingnoability.uvuplayer.domain.SettingsRepositoryProvider
+import io.github.beingnoability.uvuplayer.platform.AndroidAppLogger
 import io.github.beingnoability.uvuplayer.ui.theme.tvFocusHighlight
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -86,7 +89,21 @@ class ExternalPlayerActivity : PlayerActivity() {
         parseJob?.cancel()
         parseJob = lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                ExternalPlaybackIntentParser.parse(applicationContext, targetIntent)
+                val enableLogs = runSuspendCatching {
+                    val repo = SettingsRepositoryProvider.get(applicationContext)
+                    repo.awaitLoaded()
+                    repo.state.value.logging.enableLogs
+                }.getOrDefault(false)
+                val logger = if (enableLogs) {
+                    runCatching { AndroidAppLogger.get(applicationContext) }.getOrNull()
+                } else {
+                    null
+                }
+                ExternalPlaybackIntentParser.parse(
+                    context = applicationContext,
+                    intent = targetIntent,
+                    logger = logger,
+                )
             }
             if (isFinishing || isDestroyed) return@launch
             when (outcome) {

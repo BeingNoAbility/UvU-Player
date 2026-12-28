@@ -26,7 +26,6 @@ import io.github.beingnoability.uvuplayer.core.player.SkipSegment
 import io.github.beingnoability.uvuplayer.core.player.SwitchablePlaybackEngine
 import io.github.beingnoability.uvuplayer.core.player.TrackList
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
-import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
 import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
 import io.github.beingnoability.uvuplayer.extension.PlaybackStatusSnapshot
@@ -156,10 +155,8 @@ class PlayerSessionViewModel(
         override val currentUiState: PlayerSessionUiState get() = _uiState.value
         override val activeLoadRequestId: Long get() = this@PlayerSessionViewModel.activeLoadRequestId
         override fun effectivePersistHistory(): Boolean = this@PlayerSessionViewModel.effectivePersistHistoryFor()
-        override fun hasNextEpisode(): Boolean {
-            val q = _uiState.value.queue ?: return false
-            return q.currentIndex + 1 in q.items.indices
-        }
+        override fun hasNextEpisode(): Boolean = queueAndTimer.hasNextEpisode()
+        override fun resolveNextEpisodeIndex(): Int? = queueAndTimer.peekNextAutoIndex()
         override fun applyRuntimeSetting(
             settingsTransform: (PlayerSessionSettings) -> PlayerSessionSettings,
             uiTransform: (PlayerSessionUiState) -> PlayerSessionUiState,
@@ -182,7 +179,7 @@ class PlayerSessionViewModel(
         override fun requestPause() = this@PlayerSessionViewModel.requestPause()
         override fun performSeekTo(targetMs: Long, exact: Boolean) = this@PlayerSessionViewModel.performSeekTo(targetMs, exact)
         override fun performInternalSeekTo(targetMs: Long) = this@PlayerSessionViewModel.performInternalSeekTo(targetMs)
-        override fun selectQueueIndexImmediate(index: Int) = queueAndTimer.selectQueueIndex(index)
+        override fun selectQueueIndexImmediate(index: Int) = queueAndTimer.selectQueueIndex(index, isAutoAdvance = true)
         override fun onFolderAspectModeChanged(mode: VideoAspectMode) { bingeAndLoop.persistFolderAspectMode(mode) }
         override fun onFolderSubDelayChanged(delayMs: Int) { bingeAndLoop.persistFolderSubDelayMs(delayMs) }
         override fun syncMediaSessionState(force: Boolean) = this@PlayerSessionViewModel.syncMediaSessionState(force)
@@ -195,6 +192,8 @@ class PlayerSessionViewModel(
         override fun onTerminalPlaybackCompleted() {
             this@PlayerSessionViewModel.onTerminalPlaybackCompleted?.invoke()
         }
+        override fun refreshSiblingSubtitlesForEpisode(requestId: Long, prepared: PreparedEpisodeInfo) =
+            settingActions.launchAutoSubtitlesForEpisode(requestId, prepared)
     }
 
     private val settingActions: PlayerSessionSettingActions = PlayerSessionSettingActions(
@@ -319,12 +318,11 @@ class PlayerSessionViewModel(
         val s = engine.state.value
         val title = ui.prepared?.playTitle?.takeIf { it.isNotBlank() } ?: ui.currentRequest?.title.orEmpty()
         if (title.isNotBlank() || s.durationMs > 0L) mediaSessionController.updateMetadata(title, s.durationMs)
-        val queue = ui.queue
         mediaSessionController.updatePlaybackState(
             state = s,
             positionMs = engine.position.value,
-            hasPrevious = queue != null && queue.currentIndex > 0,
-            hasNext = queue != null && queue.currentIndex < queue.items.lastIndex,
+            hasPrevious = ui.hasPreviousEpisode,
+            hasNext = ui.hasNextEpisode,
             force = force,
         )
     }
@@ -346,8 +344,8 @@ class PlayerSessionViewModel(
         appLogger = logger
         _uiState.update { it.syncFromSettings(previous, effective) }
         settingActions.applyGlobalSettingsDiff(previous, effective)
-        if (effective.playback.playbackEndBehavior != PlaybackEndBehavior.AUTO_NEXT) {
-            queueAndTimer.cancelAutoNextCountdown()
+        if (previous.playback.playbackEndBehavior != effective.playback.playbackEndBehavior) {
+            queueAndTimer.onPlaybackEndBehaviorChanged(effective.playback.playbackEndBehavior)
         }
         applyDefaultTrackSelectionIfNeeded(engine.tracks.value)
     }
@@ -482,6 +480,7 @@ class PlayerSessionViewModel(
                 base
             }
         }
+        queueAndTimer.syncQueueNavigationState(request.queue)
         syncMediaSessionState(force = true)
         return hadNonZeroZoom
     }
@@ -543,6 +542,7 @@ class PlayerSessionViewModel(
     fun selectQueueIndex(index: Int) = queueAndTimer.selectQueueIndex(index)
     fun selectPreviousEpisode() = queueAndTimer.stepEpisode(-1)
     fun selectNextEpisode() = queueAndTimer.stepEpisode(1)
+    fun authorizeExternalLocalFolder(treeUri: Uri) = queueAndTimer.authorizeExternalLocalFolder(treeUri)
 
     fun retryCurrentPlayback() {
         queueAndTimer.cancelAutoNextCountdown()

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
 import io.github.beingnoability.uvuplayer.core.player.PlayerState
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.ui.theme.UvUDesignTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,7 @@ internal data class PlayerGestureConfig(
     val isPortraitOrientation: Boolean,
     val presentation: PlayerPresentation,
     val longPressSpeed: Float,
+    val doubleTapSeekSeconds: Int = SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS,
     val playbackState: PlayerState,
     val chapters: List<ChapterInfo> = emptyList(),
     val isScreenLocked: Boolean = false,
@@ -145,8 +147,6 @@ internal fun resolveDoubleTapZone(tapX: Float, width: Float): DoubleTapZone {
         else -> DoubleTapZone.CENTER_PLAY_PAUSE
     }
 }
-
-private const val DOUBLE_TAP_SEEK_DELTA_MS = 10_000L
 
 private class TapGestureTracker {
     var lastTapTimeMs: Long = 0L
@@ -515,13 +515,14 @@ private fun handleSurfaceTap(
             DoubleTapZone.LEFT_REWIND,
             DoubleTapZone.RIGHT_FORWARD,
             -> {
+                val stepDeltaMs = SettingBounds.sanitizeDoubleTapSeekSeconds(cfg.doubleTapSeekSeconds) * 1_000L
                 val nextSeek = advanceDoubleTapSeek(
                     current = tapTracker.doubleTapSeekState,
                     zone = zone,
                     nowMs = now,
                     currentPositionMs = host.viewModel.engine.position.value,
                     durationMs = cfg.playbackState.durationMs,
-                    stepDeltaMs = DOUBLE_TAP_SEEK_DELTA_MS,
+                    stepDeltaMs = stepDeltaMs,
                 )
                 tapTracker.doubleTapSeekState = nextSeek
                 host.viewModel.performSeekTo(nextSeek.targetMs)

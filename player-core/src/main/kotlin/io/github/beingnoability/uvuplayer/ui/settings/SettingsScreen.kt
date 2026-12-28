@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +83,7 @@ import io.github.beingnoability.uvuplayer.platform.AppLogger
 import io.github.beingnoability.uvuplayer.platform.rememberIsTvDevice
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.AppBuildInfo
+import io.github.beingnoability.uvuplayer.ui.LocalTvHomeContentFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.LocalTvSettingsFirstFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUCollapsibleCard
 import io.github.beingnoability.uvuplayer.ui.components.UvUSettingCard
@@ -487,11 +489,18 @@ private fun TvSettingsCategorySidebar(
     onSelectCategory: (ApplianceSettingsCategory) -> Unit,
 ) {
     val context = LocalContext.current
-    // 左分类栏：200dp + 显式向右桥接至右栏首控件
+    val homeContentFocusRequester = LocalTvHomeContentFocusRequester.current
+    val latestSelectedCategoryState = rememberUpdatedState(selectedCategory)
+    // 左分类栏：200dp + 进入回落当前选中分类 + 显式向右桥接至右栏首控件
     Column(
         modifier = Modifier
             .width(200.dp)
             .fillMaxHeight()
+            .focusProperties {
+                onEnter = {
+                    runCatching { categoryRequesters[latestSelectedCategoryState.value]?.requestFocus() }
+                }
+            }
             .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -511,6 +520,13 @@ private fun TvSettingsCategorySidebar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(categoryRequesters.getValue(category))
+                    .then(
+                        if (isSelected && homeContentFocusRequester != null) {
+                            Modifier.focusRequester(homeContentFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .focusProperties { right = rightPaneFirstRequester }
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused && selectedCategory != category) {

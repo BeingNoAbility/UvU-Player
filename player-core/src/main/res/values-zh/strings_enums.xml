@@ -3,9 +3,16 @@
     <string name="enum_startup_home_media_source">媒体源</string>
     <string name="enum_startup_home_recent">继续观看</string>
 
-    <string name="enum_end_behavior_auto_next">自动下一集</string>
+    <string name="enum_end_behavior_auto_next">顺序连播</string>
+    <string name="enum_end_behavior_auto_next_desc">按顺序自动播放下一集，播至最后一集后暂停</string>
+    <string name="enum_end_behavior_loop_list">列表循环</string>
+    <string name="enum_end_behavior_loop_list_desc">按顺序播放，最后一集播完后回到第一集循环</string>
     <string name="enum_end_behavior_repeat_one">单集循环</string>
+    <string name="enum_end_behavior_repeat_one_desc">循环重复播放当前这一集</string>
+    <string name="enum_end_behavior_shuffle">随机播放</string>
+    <string name="enum_end_behavior_shuffle_desc">洗牌顺序不重复随机连播，播完一轮自动开启下一轮</string>
     <string name="enum_end_behavior_pause">播完暂停</string>
+    <string name="enum_end_behavior_pause_desc">当前剧集播放完毕后自动暂停</string>
 
     <string name="enum_stereo_downmix_off">关闭</string>
     <string name="enum_stereo_downmix_standard">标准 2.0</string>

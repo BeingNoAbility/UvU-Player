@@ -3,9 +3,16 @@
     <string name="enum_startup_home_media_source">Media Sources</string>
     <string name="enum_startup_home_recent">Continue Watching</string>
 
-    <string name="enum_end_behavior_auto_next">Auto-play next</string>
-    <string name="enum_end_behavior_repeat_one">Repeat episode</string>
-    <string name="enum_end_behavior_pause">Pause on finish</string>
+    <string name="enum_end_behavior_auto_next">Play next</string>
+    <string name="enum_end_behavior_auto_next_desc">Play episodes in order and pause after the last one</string>
+    <string name="enum_end_behavior_loop_list">Loop playlist</string>
+    <string name="enum_end_behavior_loop_list_desc">Play in order and wrap back to the first episode at the end</string>
+    <string name="enum_end_behavior_repeat_one">Repeat one</string>
+    <string name="enum_end_behavior_repeat_one_desc">Loop the current episode continuously</string>
+    <string name="enum_end_behavior_shuffle">Shuffle</string>
+    <string name="enum_end_behavior_shuffle_desc">Play all episodes in random order without repeats per round</string>
+    <string name="enum_end_behavior_pause">Pause at end</string>
+    <string name="enum_end_behavior_pause_desc">Pause when the current episode finishes</string>
 
     <string name="enum_stereo_downmix_off">Off</string>
     <string name="enum_stereo_downmix_standard">Standard 2.0</string>

@@ -197,7 +197,8 @@ fun PlayerScreen(
     val controlsUiModel = buildPlayerControlsUiModel(
         PlayerControlsUiModelInput(
             sessionState, state, mediaInfo, chapters, ui, overlayState, visibleExtActions,
-            extUi.timelineDensityCurve, isTv, isPortraitCompanion, orientationController.fullscreenRequested, longPressSpeed,
+            extUi.timelineDensityCurve, isTv, isPortraitCompanion, orientationController.fullscreenRequested,
+            longPressSpeed, filePickers.onAuthorizeExternalLocalFolder != null,
         ),
     )
     val controlCallbacks = buildPlayerControlCallbacks(
@@ -205,6 +206,7 @@ fun PlayerScreen(
             context, scope, viewModel, ui, orientationController, state, mediaInfo, effectiveShowInfoPanel,
             controlsUiModel.hasEpisodeQueue, sessionState.queue != null, isTv, isInPipMode, isVerticalVideo,
             isPortraitOrientation, backAndKey.handleBack, backAndKey.closeAllOtherDrawers,
+            filePickers.onAuthorizeExternalLocalFolder ?: {},
         ) { userManuallyToggledOrientation = true },
     )
 
@@ -314,6 +316,7 @@ private fun PlayerVideoStage(
             isPortraitOrientation = stageState.isPortraitOrientation,
             presentation = stageState.presentation,
             longPressSpeed = stageState.longPressSpeed,
+            doubleTapSeekSeconds = stageState.sessionState.doubleTapSeekSeconds,
             playbackState = stageState.state,
             chapters = stageState.chapters,
             isScreenLocked = ui.isScreenLocked,
@@ -472,6 +475,7 @@ private fun BoxScope.PlayerLandscapeAndTvLayout(
     bundle: PlayerOverlayHostBundle,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val canSwitchEngineFromError = bundle.sessionState.credentialError == null &&
         isSwitchEngineEligibleError(bundle.effectiveError)
     PortraitLayoutTransitionCurtain(
@@ -529,7 +533,17 @@ private fun BoxScope.PlayerLandscapeAndTvLayout(
             isTv = bundle.isTv,
         ),
         callbacks = ModalHostCallbacks(
-            onPlaybackEndBehaviorChange = bundle.onPlaybackEndBehaviorChange,
+            onPlaybackEndBehaviorChange = { nextMode ->
+                bundle.onPlaybackEndBehaviorChange(nextMode)
+                val modeLabel = context.localizedStringOrFallback(nextMode.labelRes, nextMode.name)
+                viewModel.showToast(
+                    context.localizedStringOrFallback(
+                        R.string.player_toast_playback_mode,
+                        "Playback mode: $modeLabel",
+                        modeLabel,
+                    ),
+                )
+            },
             onDismissSettingsSheet = { ui.showSettingsSheet = false },
             onDismissMoreActionsDrawer = { ui.showMoreActionsDrawer = false },
             controlCallbacks = bundle.controlCallbacks,

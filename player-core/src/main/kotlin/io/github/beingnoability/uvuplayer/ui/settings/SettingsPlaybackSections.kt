@@ -69,6 +69,7 @@ import kotlin.math.roundToInt
 private val LONG_PRESS_SPEED_CHOICES = listOf(1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
 
 private class PlaybackPickerDialogState {
+    var showEndBehavior by mutableStateOf(false)
     var showAudioPreset by mutableStateOf(false)
     var showHwdec by mutableStateOf(false)
     var showAudioOut by mutableStateOf(false)
@@ -87,7 +88,6 @@ internal fun PlaybackAudioContent(
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     val dialogState = remember { PlaybackPickerDialogState() }
 
-    val endOptions = PlaybackEndBehavior.entries.map { UvUSegmentedOption(it, stringResource(it.labelRes)) }
     val passthroughOptions = listOf(
         UvUSegmentedOption(AudioPassthroughMode.AUTO, stringResource(R.string.ui_settings_passthrough_auto_short)),
         UvUSegmentedOption(AudioPassthroughMode.FORCE, stringResource(R.string.ui_settings_passthrough_force_short)),
@@ -100,15 +100,11 @@ internal fun PlaybackAudioContent(
         ),
         showTopDivider = false,
     )
-    UvUSegmentedRow(
+    UvUPickerRow(
         title = stringResource(R.string.ui_settings_end_behavior),
-        options = endOptions,
-        selectedValue = playback.playbackEndBehavior,
-        onSelect = { behavior ->
-            scope.launch { repository.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) } }
-        },
-        isTv = isTv,
-        firstOptionFocusRequester = firstFocusRequester,
+        valueLabel = stringResource(playback.playbackEndBehavior.labelRes),
+        onClick = { dialogState.showEndBehavior = true },
+        modifier = if (firstFocusRequester != null) Modifier.focusRequester(firstFocusRequester) else Modifier,
     )
     UvUSettingDivider()
     UvUSwitchRow(
@@ -144,6 +140,13 @@ internal fun PlaybackAudioContent(
             currentSpeed = playback.longPressSpeed,
             onSelectSpeed = { speed ->
                 scope.launch { repository.update { it.copy(playback = it.playback.copy(longPressSpeed = speed)) } }
+            },
+        )
+        UvUSettingDivider()
+        PlaybackDoubleTapSeekRow(
+            currentSeconds = playback.doubleTapSeekSeconds,
+            onSelectSeconds = { seconds ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(doubleTapSeekSeconds = seconds)) } }
             },
         )
     }
@@ -197,6 +200,35 @@ private fun PlaybackLongPressSpeedRow(
                     selected = abs(currentSpeed - speed) < 0.05f,
                     onClick = { onSelectSpeed(speed) },
                     label = { Text(label) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackDoubleTapSeekRow(
+    currentSeconds: Int,
+    onSelectSeconds: (Int) -> Unit,
+) {
+    val selectedSeconds = SettingBounds.sanitizeDoubleTapSeekSeconds(currentSeconds)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Text(text = stringResource(R.string.ui_settings_double_tap_seek), style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SettingBounds.ALLOWED_DOUBLE_TAP_SEEK_SECONDS.forEach { seconds ->
+                FilterChip(
+                    selected = selectedSeconds == seconds,
+                    onClick = { onSelectSeconds(seconds) },
+                    label = { Text("${seconds}s") },
                 )
             }
         }
@@ -395,6 +427,24 @@ private fun PlaybackAudioPickerDialogs(
     dialogState: PlaybackPickerDialogState,
 ) {
     val scope = rememberCoroutineScope()
+    if (dialogState.showEndBehavior) {
+        UvUOptionPickerSheetOrDialog(
+            title = stringResource(R.string.ui_settings_end_behavior),
+            options = PlaybackEndBehavior.entries.map {
+                UvUPickerOption(
+                    value = it,
+                    label = stringResource(it.labelRes),
+                    subtitle = stringResource(it.descriptionRes),
+                )
+            },
+            selectedValue = playback.playbackEndBehavior,
+            onSelect = { behavior ->
+                scope.launch { repository.update { it.copy(playback = it.playback.copy(playbackEndBehavior = behavior)) } }
+            },
+            onDismiss = { dialogState.showEndBehavior = false },
+            isTv = isTv,
+        )
+    }
     if (dialogState.showAudioPreset) {
         val currentPresetId = AUDIO_TRACK_PRESETS.firstOrNull { it.pattern == playback.defaultAudioTrackPattern }?.id ?: ""
         UvUOptionPickerSheetOrDialog(

@@ -2,10 +2,12 @@ package io.github.beingnoability.uvuplayer.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.Process
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import io.github.beingnoability.uvuplayer.core.media.DirectNetworkUriParser
@@ -36,12 +38,34 @@ private const val MAX_EXTERNAL_SUB_ITEMS = 16
 private const val MAX_EXTERNAL_AUDIO_ITEMS = 8
 private const val MAX_EXTERNAL_DANMAKU_ITEMS = 3
 private const val MAX_CLIPDATA_SCAN_ITEMS = 500
+private const val MAX_DIAG_EXTRA_KEYS = 24
 
 internal data class ClipResourceBuckets(
     val subtitles: List<Uri> = emptyList(),
     val audios: List<Uri> = emptyList(),
     val danmaku: List<Uri> = emptyList(),
     val videos: List<Uri> = emptyList(),
+    val totalItemCount: Int = 0,
+)
+
+internal data class ExternalIntentDiagSnapshot(
+    val action: String?,
+    val scheme: String?,
+    val extraKeys: Collection<String>,
+    val videoListCount: Int,
+    val playlistCount: Int,
+    val clipVideoCount: Int,
+    val clipTotalCount: Int,
+    val resolvedQueueSize: Int,
+)
+
+internal enum class ExternalQueueSource { VIDEO_LIST, PLAYLIST, ANDROID_PLAYLIST, CLIP_DATA }
+
+internal data class ResolvedQueueCandidate(
+    val media: PlayableMedia,
+    val isMain: Boolean,
+    val displayName: String?,
+    val fileName: String?,
 )
 
 internal data class ParsedAuxiliaryResources(
@@ -134,6 +158,7 @@ internal object ExternalIntentAuxiliaryParser {
             audios = audios,
             danmaku = danmaku,
             videos = videos,
+            totalItemCount = raw.size,
         )
     }
 
@@ -163,46 +188,178 @@ internal object ExternalIntentAuxiliaryParser {
         return displayName to ext
     }
 
-    fun parseVideoListQueue(queueCtx: ExternalVideoQueueContext): PlaybackQueue? {
+    fun defaultCanReadContentUri(context: Context, uri: Uri): Boolean = runCatching {
+        context.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    /** 纯 JVM 可测：将原始外部队列条目字符串按裸 POSIX 绝对路径（保真 `#`/`?`）或标准 URI 工厂解析。 */
+    fun <U> parseRawQueueUriStringWith(raw: String, fromFile: (File) -> U?, fromUriString: (String) -> U?): U? {
+        val trimmed = raw.trim().ifEmpty { return null }
+        return if (trimmed.startsWith('/')) {
+            runCatching { fromFile(File(trimmed)) }.getOrNull()
+        } else {
+            runCatching { fromUriString(trimmed) }.getOrNull()
+        }
+    }
+
+    /** 将队列/外挂条目字符串转为 `Uri`：裸 `/` 绝对路径改走 `Uri.fromFile` 避免 `#`/`?` 被截断。 */
+    fun parseRawQueueUriString(raw: String): Uri? =
+        parseRawQueueUriStringWith(raw, fromFile = { Uri.fromFile(it) }, fromUriString = { it.toUri() })
+
+    /** 纯 JVM 可测：规范化比对外部媒体 URI/本地路径（统一 `%XX` 十六进制大小写与主存储别名，严格保留 `?query`）。 */
+    fun isSameExternalMediaUri(
+        candUrl: String,
+        candContentUri: String?,
+        mainUrl: String,
+        mainContentUri: String?,
+    ): Boolean {
+        if (mainContentUri != null && candContentUri != null &&
+            (candContentUri == mainContentUri || normalizeExternalMediaUri(candContentUri) == normalizeExternalMediaUri(mainContentUri))
+        ) {
+            return true
+        }
+        return candUrl == mainUrl || normalizeExternalMediaUri(candUrl) == normalizeExternalMediaUri(mainUrl)
+    }
+
+    /** 纯 JVM 可测：零 I/O 判定队列 `content://` 条目是否允许入列（主 URI 恒放行；ClipData 豁免；extras 须已授权）。 */
+    fun <U> shouldAllowQueueContentUri(
+        rawUriString: String,
+        uri: U,
+        fromExtras: Boolean,
+        mainUrl: String,
+        mainContentUri: String?,
+        isSelfOwned: (U) -> Boolean,
+        canRead: (U) -> Boolean,
+    ): Boolean {
+        if (isSelfOwned(uri)) return false
+        if (isSameExternalMediaUri(rawUriString, rawUriString, mainUrl, mainContentUri)) return true
+        return !fromExtras || canRead(uri)
+    }
+
+    /** 纯 JVM 可测：生成脱敏诊断摘要，仅含 action、scheme、白名单字符净化后的排序 extra 键名与整型计数。 */
+    fun formatExternalIntentDiagSummary(snapshot: ExternalIntentDiagSnapshot): String {
+        val safeAction = sanitizeDiagToken(snapshot.action, maxLen = 64) ?: "none"
+        val safeScheme = sanitizeDiagToken(snapshot.scheme?.lowercase(), maxLen = 24) ?: "none"
+        val sortedKeys = snapshot.extraKeys.mapNotNull { sanitizeDiagToken(it, maxLen = 48) }.distinct().sorted()
+        val keysText = if (sortedKeys.size > MAX_DIAG_EXTRA_KEYS) {
+            sortedKeys.take(MAX_DIAG_EXTRA_KEYS).joinToString(",") + ",+${sortedKeys.size - MAX_DIAG_EXTRA_KEYS}more"
+        } else {
+            sortedKeys.joinToString(",")
+        }
+        return "action=$safeAction scheme=$safeScheme extras=[$keysText] " +
+            "counts(video_list=${snapshot.videoListCount}, playlist=${snapshot.playlistCount}, " +
+            "clip_video=${snapshot.clipVideoCount}, clip_total=${snapshot.clipTotalCount}, " +
+            "resolved_queue=${snapshot.resolvedQueueSize})"
+    }
+
+    fun countExternalQueueExtras(extras: Bundle?): Pair<Int, Int> {
+        if (extras == null) return 0 to 0
+        val videoListCount = readUriList(extras, "video_list").size
+        val playlistCount = readUriList(extras, "playlist").size + readUriList(extras, "android.intent.extra.PLAYLIST").size
+        return videoListCount to playlistCount
+    }
+
+    fun parseVideoListQueue(
+        queueCtx: ExternalVideoQueueContext,
+        canReadContentUri: (Context, Uri) -> Boolean = ::defaultCanReadContentUri,
+    ): PlaybackQueue? {
         val parseCtx = queueCtx.parseCtx
         val extras = parseCtx.extras
         val main = queueCtx.mainTarget
-        val extraVideoList = if (extras != null) readUriList(extras, "video_list") else emptyList()
-        val rawUris = if (extraVideoList.size > 1) extraVideoList else parseCtx.clipBuckets.videos
-        if (rawUris.size <= 1) return null
+        val videoList = if (extras != null) readUriList(extras, "video_list") else emptyList()
+        val playlist = if (extras != null) readUriList(extras, "playlist") else emptyList()
+        val androidPlaylist = if (extras != null) readUriList(extras, "android.intent.extra.PLAYLIST") else emptyList()
+        val sources = listOf(
+            ExternalQueueSource.VIDEO_LIST to videoList,
+            ExternalQueueSource.PLAYLIST to playlist,
+            ExternalQueueSource.ANDROID_PLAYLIST to androidPlaylist,
+            ExternalQueueSource.CLIP_DATA to parseCtx.clipBuckets.videos,
+        )
+        if (sources.all { it.second.size <= 1 }) return null
 
-        val names = if (extras != null && extraVideoList.size > 1) readStringArray(extras, "video_list.name") else emptyList()
-        val fileNames = if (extras != null && extraVideoList.size > 1) readStringArray(extras, "video_list.filename") else emptyList()
-
-        val items = ArrayList<PlayableMedia>(minOf(rawUris.size, MAX_EXTERNAL_VIDEO_LIST_ITEMS))
-        var matchedIndex = -1
-
-        for ((idx, uri) in rawUris.withIndex()) {
-            if (items.size >= MAX_EXTERNAL_VIDEO_LIST_ITEMS) break
-            val labelOverride = names.getOrNull(idx)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: fileNames.getOrNull(idx)?.trim()?.takeIf { it.isNotEmpty() }
-            val resolved = resolveQueueItem(queueCtx, uri, idx, labelOverride, matchedIndex < 0) ?: continue
-            if (resolved.second) matchedIndex = items.size
-            items += resolved.first
+        val names = if (extras != null && videoList.size > 1) readStringArray(extras, "video_list.name") else emptyList()
+        val fileNames = if (extras != null && videoList.size > 1) readStringArray(extras, "video_list.filename") else emptyList()
+        val videoListIndex = if (extras != null && videoList.size > 1) readIntExtra(extras, "video_list.index") else null
+        val mainMedia = PlayableMedia(
+            url = main.playUrl,
+            title = main.title,
+            sourceKind = MediaSourceKind.EXTERNAL,
+            providerId = ExternalMediaSourceProvider.PROVIDER_ID,
+            contentUri = main.contentUri,
+            mediaKey = queueCtx.mainKey,
+            metadataBag = parseCtx.metadataBag,
+        )
+        return buildValidatedExternalQueue(sources, mainMedia, main.sanitizedOriginUrl, videoListIndex) { source, uri, rawIdx, allowMatch ->
+            val labelOverride = if (source == ExternalQueueSource.VIDEO_LIST) {
+                names.getOrNull(rawIdx)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: fileNames.getOrNull(rawIdx)?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            resolveQueueItem(queueCtx, uri, rawIdx, labelOverride, allowMatch, source != ExternalQueueSource.CLIP_DATA, canReadContentUri)
         }
-        if (items.size <= 1) return null
-        if (matchedIndex < 0) {
-            items.add(
-                0,
-                PlayableMedia(
-                    url = main.playUrl,
-                    title = main.title,
-                    sourceKind = MediaSourceKind.EXTERNAL,
-                    providerId = ExternalMediaSourceProvider.PROVIDER_ID,
-                    contentUri = main.contentUri,
-                    mediaKey = queueCtx.mainKey,
-                    metadataBag = parseCtx.metadataBag,
-                ),
-            )
-            matchedIndex = 0
+    }
+
+    /** 纯 JVM 可测：按优先级筛选外部队列源、保留过滤索引映射并以安全文件名校验兜底 `video_list.index`。 */
+    fun <T> buildValidatedExternalQueue(
+        sources: List<Pair<ExternalQueueSource, List<T>>>,
+        mainMedia: PlayableMedia,
+        mainOriginUrl: String,
+        videoListIndex: Int?,
+        resolveCandidate: (ExternalQueueSource, T, Int, Boolean) -> ResolvedQueueCandidate?,
+    ): PlaybackQueue? {
+        for ((source, rawItems) in sources) {
+            if (rawItems.size <= 1) continue
+            val cap = minOf(rawItems.size, MAX_EXTERNAL_VIDEO_LIST_ITEMS)
+            val items = ArrayList<PlayableMedia>(cap)
+            val resolvedMeta = ArrayList<ResolvedQueueCandidate>(cap)
+            val rawToFiltered = HashMap<Int, Int>(cap)
+            var matchedIndex = -1
+
+            for ((rawIdx, rawItem) in rawItems.withIndex()) {
+                if (items.size >= MAX_EXTERNAL_VIDEO_LIST_ITEMS) break
+                val resolved = resolveCandidate(source, rawItem, rawIdx, matchedIndex < 0) ?: continue
+                val filteredIdx = items.size
+                rawToFiltered[rawIdx] = filteredIdx
+                if (resolved.isMain) matchedIndex = filteredIdx
+                items += resolved.media
+                resolvedMeta += resolved
+            }
+            if (items.size <= 1) continue
+
+            if (matchedIndex < 0 && source == ExternalQueueSource.VIDEO_LIST && videoListIndex != null) {
+                val mappedIdx = rawToFiltered[videoListIndex]
+                if (mappedIdx != null) {
+                    val meta = resolvedMeta[mappedIdx]
+                    if (matchesMainFileName(mainMedia.title, mainOriginUrl, meta.displayName, meta.fileName)) {
+                        matchedIndex = mappedIdx
+                        items[mappedIdx] = mainMedia.copy(title = mainMedia.title.ifBlank { items[mappedIdx].title })
+                    }
+                }
+            }
+            if (matchedIndex < 0) {
+                items.add(0, mainMedia)
+                matchedIndex = 0
+            }
+            return items[matchedIndex].withPlaybackQueue(items, matchedIndex, maxItems = MAX_EXTERNAL_VIDEO_LIST_ITEMS).playbackQueue
         }
-        val anchor = items[matchedIndex]
-        return anchor.withPlaybackQueue(items, matchedIndex, maxItems = MAX_EXTERNAL_VIDEO_LIST_ITEMS).playbackQueue
+        return null
+    }
+
+    fun matchesMainFileName(mainTitle: String, mainOriginUrl: String, itemDisplayName: String?, itemFileName: String?): Boolean {
+        val mainNames = buildSet {
+            mainTitle.trim().takeIf { it.isNotEmpty() && !it.equals("Video", ignoreCase = true) }?.let { add(it.lowercase()) }
+            if (!mainOriginUrl.startsWith("content://", ignoreCase = true)) {
+                extractComparableFileName(mainOriginUrl).takeIf { it.isNotEmpty() }?.let { add(it.lowercase()) }
+            }
+        }
+        if (mainNames.isEmpty()) return false
+        val candNames = buildSet {
+            itemDisplayName?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it.lowercase()) }
+            itemFileName?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it.lowercase()) }
+        }
+        return candNames.any { it in mainNames }
     }
 
     fun buildExternalHttpOrLocalMediaKey(
@@ -469,7 +626,9 @@ internal object ExternalIntentAuxiliaryParser {
         index: Int,
         labelOverride: String?,
         allowMatchMain: Boolean,
-    ): Pair<PlayableMedia, Boolean>? {
+        fromExtras: Boolean,
+        canReadContentUri: (Context, Uri) -> Boolean,
+    ): ResolvedQueueCandidate? {
         val main = queueCtx.mainTarget
         val parseCtx = queueCtx.parseCtx
         // 仅当主会话本身为 Ephemeral SMB/WebDAV 时，放行严格同源同共享/同目录且无冲突凭据的队列项
@@ -481,7 +640,7 @@ internal object ExternalIntentAuxiliaryParser {
         if (ephemeralItem != null) {
             val (itemPlayUrl, itemKey, fallbackName) = ephemeralItem
             val itemTitle = labelOverride ?: fallbackName.ifBlank { "Episode ${index + 1}" }
-            val isMain = allowMatchMain && itemPlayUrl == main.playUrl
+            val isMain = allowMatchMain && isSameExternalMediaUri(itemPlayUrl, null, main.playUrl, main.contentUri)
             val media = PlayableMedia(
                 url = itemPlayUrl,
                 title = if (isMain && main.title.isNotBlank()) main.title else itemTitle,
@@ -491,35 +650,36 @@ internal object ExternalIntentAuxiliaryParser {
                 mediaKey = if (isMain) queueCtx.mainKey else itemKey,
                 metadataBag = if (isMain) parseCtx.metadataBag else null,
             )
-            return media to isMain
+            return ResolvedQueueCandidate(media, isMain, labelOverride, fallbackName.takeIf { it.isNotBlank() })
+        }
+
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val allowed = shouldAllowQueueContentUri(
+                rawUriString = uri.toString(),
+                uri = uri,
+                fromExtras = fromExtras,
+                mainUrl = main.playUrl,
+                mainContentUri = main.contentUri,
+                isSelfOwned = { ExternalUriSecurityPolicy.isSelfOwnedContentUri(parseCtx.context, it) },
+                canRead = { canReadContentUri(parseCtx.context, it) },
+            )
+            if (!allowed) return null
         }
 
         val validated = validateAuxiliaryUri(parseCtx, uri) ?: return null
         val itemTitle = labelOverride ?: validated.fallbackName.ifBlank { "Episode ${index + 1}" }
-        val cleanItemUrl = if (validated.isRemoteHttp) {
-            ExternalUriSecurityPolicy.stripUrlSecrets(validated.playUriOrPath)
-        } else {
-            validated.playUriOrPath
-        }
-        // 严格精确比对完整 URL / contentUri（且仅首个命中标为主集），防止 `?id=101` 与 `?id=102` 全部误标为主集
-        val isMain = allowMatchMain && (
-            (main.contentUri != null && validated.contentUri == main.contentUri) ||
-                validated.playUriOrPath == main.playUrl
-            )
+        val cleanItemUrl = if (validated.isRemoteHttp) ExternalUriSecurityPolicy.stripUrlSecrets(validated.playUriOrPath) else validated.playUriOrPath
+        val isMain = allowMatchMain && isSameExternalMediaUri(validated.playUriOrPath, validated.contentUri, main.playUrl, main.contentUri)
         val media = PlayableMedia(
             url = validated.playUriOrPath,
             title = if (isMain && main.title.isNotBlank()) main.title else itemTitle,
             sourceKind = MediaSourceKind.EXTERNAL,
             providerId = ExternalMediaSourceProvider.PROVIDER_ID,
             contentUri = validated.contentUri,
-            mediaKey = if (isMain) queueCtx.mainKey else buildExternalHttpOrLocalMediaKey(
-                validated.playUriOrPath,
-                cleanItemUrl,
-                validated.contentUri,
-            ),
+            mediaKey = if (isMain) queueCtx.mainKey else buildExternalHttpOrLocalMediaKey(validated.playUriOrPath, cleanItemUrl, validated.contentUri),
             metadataBag = if (isMain) parseCtx.metadataBag else null,
         )
-        return media to isMain
+        return ResolvedQueueCandidate(media, isMain, labelOverride, validated.fallbackName.takeIf { it.isNotBlank() })
     }
 
     private fun validateSameOriginEphemeralQueueUri(
@@ -573,28 +733,13 @@ internal object ExternalIntentAuxiliaryParser {
                 ValidatedAuxiliaryUri(playUriOrPath = raw, contentUri = raw, fallbackName = name, isRemoteHttp = false)
             }
             "file" -> {
-                val canonical = ExternalUriSecurityPolicy.validateLocalFilePath(
-                    uri.path,
-                    parseCtx.packageName,
-                    parseCtx.privatePrefixes,
-                ) ?: return null
-                ValidatedAuxiliaryUri(
-                    playUriOrPath = canonical.path,
-                    contentUri = null,
-                    fallbackName = canonical.name,
-                    isRemoteHttp = false,
-                )
+                val canonical = ExternalUriSecurityPolicy.validateLocalFilePath(uri.path, parseCtx.packageName, parseCtx.privatePrefixes) ?: return null
+                ValidatedAuxiliaryUri(canonical.path, null, canonical.name, isRemoteHttp = false)
             }
             "http", "https" -> {
                 // 统一走 DirectNetworkUriParser 定向编码器（兼容未编码 `[` `]` / 空格 / Unicode，仍严拒内嵌 userInfo 与路径穿越）
-                val (sanitizedUrl, fileName) = DirectNetworkUriParser.sanitizeAuxiliaryHttpUrl(uri.toString())
-                    ?: return null
-                ValidatedAuxiliaryUri(
-                    playUriOrPath = sanitizedUrl,
-                    contentUri = null,
-                    fallbackName = fileName,
-                    isRemoteHttp = true,
-                )
+                val (sanitizedUrl, fileName) = DirectNetworkUriParser.sanitizeAuxiliaryHttpUrl(uri.toString()) ?: return null
+                ValidatedAuxiliaryUri(sanitizedUrl, null, fileName, isRemoteHttp = true)
             }
             else -> null
         }
@@ -655,7 +800,7 @@ internal object ExternalIntentAuxiliaryParser {
         @Suppress("DEPRECATION")
         return when (val v = runCatching { extras.get(key) }.getOrNull()) {
             is Uri -> v
-            is String -> v.trim().takeIf { it.isNotEmpty() }?.let { runCatching { it.toUri() }.getOrNull() }
+            is String -> parseRawQueueUriString(v)
             else -> null
         }
     }
@@ -669,32 +814,55 @@ internal object ExternalIntentAuxiliaryParser {
             is Array<*> -> appendParsedUris(raw.asIterable(), result)
             is List<*> -> appendParsedUris(raw, result)
             is Uri -> result += raw
-            is String -> raw.trim().takeIf { it.isNotEmpty() }?.let { s ->
-                runCatching { s.toUri() }.getOrNull()?.let { result += it }
-            }
+            is String -> parseRawQueueUriString(raw)?.let { result += it }
         }
         return result
     }
 
     private fun appendParsedUris(items: Iterable<*>, out: MutableList<Uri>) {
-        for (item in items) {
+        items.forEach { item ->
             when (item) {
                 is Uri -> out += item
-                is String -> item.trim().takeIf { it.isNotEmpty() }?.let { s ->
-                    runCatching { s.toUri() }.getOrNull()?.let { out += it }
-                }
+                is String -> parseRawQueueUriString(item)?.let(out::add)
             }
         }
     }
 
+    private fun normalizeExternalMediaUri(raw: String): String {
+        val trimmed = raw.trim()
+        val schemeIdx = trimmed.indexOf("://")
+        if (schemeIdx <= 0) {
+            return LEGACY_SDCARD_PREFIX_REGEX.replaceFirst(trimmed, "/storage/emulated/0/")
+        }
+        val scheme = trimmed.substring(0, schemeIdx).lowercase()
+        val qIdx = trimmed.indexOf('?', startIndex = schemeIdx + 3)
+        val beforeQuery = if (qIdx >= 0) trimmed.substring(schemeIdx + 3, qIdx) else trimmed.substring(schemeIdx + 3)
+        val queryAndFrag = if (qIdx >= 0) trimmed.substring(qIdx) else ""
+        val normalizedBody = if ('%' in beforeQuery) PERCENT_HEX_REGEX.replace(beforeQuery) { it.value.uppercase() } else beforeQuery
+        val rebuilt = "$scheme://$normalizedBody$queryAndFrag"
+        return if (scheme == "file") LEGACY_FILE_SDCARD_PREFIX_REGEX.replaceFirst(rebuilt, "file:///storage/emulated/0/") else rebuilt
+    }
+
+    private fun extractComparableFileName(rawUrlOrPath: String): String =
+        decodeUrlComponentPreservingPlus(rawUrlOrPath.substringBefore('?').substringBefore('#'))
+            .substringAfterLast('/')
+            .substringAfterLast(':')
+            .trim()
+
+    private fun sanitizeDiagToken(raw: String?, maxLen: Int): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return if (SAFE_DIAG_TOKEN_REGEX.matches(trimmed)) trimmed.take(maxLen) else "<redacted_key>"
+    }
+
+    private val PERCENT_HEX_REGEX = Regex("%[0-9a-fA-F]{2}")
+    private val SAFE_DIAG_TOKEN_REGEX = Regex("^[A-Za-z0-9._-]+$")
+    private val LEGACY_SDCARD_PREFIX_REGEX = Regex("^/sdcard/")
+    private val LEGACY_FILE_SDCARD_PREFIX_REGEX = Regex("^file:///sdcard/", RegexOption.IGNORE_CASE)
     private val EXTERNAL_AUDIO_EXTENSIONS = setOf(
         "mka", "aac", "ac3", "eac3", "flac", "mp3", "opus", "ogg", "oga", "wav", "m4a", "dts", "thd", "wma",
     )
     private val SUBTITLE_MIME_TYPES = setOf(
-        "application/x-subrip",
-        "text/vtt",
-        "text/x-ssa",
-        "text/x-ass",
-        "application/x-ass",
+        "application/x-subrip", "text/vtt", "text/x-ssa", "text/x-ass", "application/x-ass",
     )
 }

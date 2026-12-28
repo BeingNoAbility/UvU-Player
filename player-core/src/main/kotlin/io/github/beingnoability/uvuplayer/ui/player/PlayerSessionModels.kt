@@ -16,6 +16,7 @@ import io.github.beingnoability.uvuplayer.core.player.TvRefreshRateMode
 import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.domain.LoggingPrefs
 import io.github.beingnoability.uvuplayer.domain.PlaybackPrefs
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.domain.StereoDownmixMode
 import io.github.beingnoability.uvuplayer.domain.SubtitlePrefs
 import io.github.beingnoability.uvuplayer.extension.ExtensionMediaInfo
@@ -189,6 +190,9 @@ data class PlayerSessionUiState(
     val currentRequest: PlayerLaunchRequest? = null,
     val prepared: PreparedEpisodeInfo? = null,
     val queue: PlaybackQueue? = null,
+    val hasPreviousEpisode: Boolean = false,
+    val hasNextEpisode: Boolean = false,
+    val doubleTapSeekSeconds: Int = SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS,
     val credentialError: String? = null,
     val isPreparing: Boolean = false,
     val resumeReady: Boolean = false,
@@ -303,6 +307,7 @@ data class PlayerSessionUiState(
             } else {
                 autoSkipOutro
             },
+            doubleTapSeekSeconds = SettingBounds.sanitizeDoubleTapSeekSeconds(effP.doubleTapSeekSeconds),
         )
     }
 
@@ -319,6 +324,7 @@ data class PlayerSessionUiState(
         ): PlayerSessionUiState = PlayerSessionUiState(
             currentRequest = request,
             queue = request.queue,
+            doubleTapSeekSeconds = SettingBounds.sanitizeDoubleTapSeekSeconds(settings.playback.doubleTapSeekSeconds),
             isPreparing = true,
             preservedPortraitCollapsedByExtId = preservedPortraitCollapsedByExtId,
             currentHwdec = settings.playback.hwdec,

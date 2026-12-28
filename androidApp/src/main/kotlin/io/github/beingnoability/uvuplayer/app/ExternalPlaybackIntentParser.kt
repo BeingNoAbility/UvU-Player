@@ -20,6 +20,8 @@ import io.github.beingnoability.uvuplayer.domain.SmbConnection
 import io.github.beingnoability.uvuplayer.domain.WebDavConnection
 import io.github.beingnoability.uvuplayer.extension.ExternalIdKeys
 import io.github.beingnoability.uvuplayer.extension.PlaybackMetadataBag
+import io.github.beingnoability.uvuplayer.platform.AppLogger
+import io.github.beingnoability.uvuplayer.platform.LogLevel
 import io.github.beingnoability.uvuplayer.smb.SmbConnectionRepositoryProvider
 import io.github.beingnoability.uvuplayer.smb.SmbPlaybackLocator
 import io.github.beingnoability.uvuplayer.ui.player.PlayerLaunchRequest
@@ -67,12 +69,13 @@ internal object ExternalPlaybackIntentParser {
         intent: Intent?,
         savedSmbConnections: List<SmbConnection>? = null,
         savedWebDavConnections: List<WebDavConnection>? = null,
+        logger: AppLogger? = null,
     ): ExternalIntentParseOutcome {
         if (intent == null) {
             return ExternalIntentParseOutcome.Rejected(R.string.ext_err_invalid_uri, "Unsupported or invalid playback link")
         }
         return runSuspendCatching {
-            parseUnsafe(context, intent, savedSmbConnections, savedWebDavConnections)
+            parseUnsafe(context, intent, savedSmbConnections, savedWebDavConnections, logger)
         }.getOrElse {
             ExternalIntentParseOutcome.Rejected(R.string.ext_err_invalid_uri, "Unsupported or invalid playback link")
         }
@@ -83,6 +86,7 @@ internal object ExternalPlaybackIntentParser {
         intent: Intent,
         savedSmbConnections: List<SmbConnection>?,
         savedWebDavConnections: List<WebDavConnection>?,
+        logger: AppLogger?,
     ): ExternalIntentParseOutcome {
         val rawUri = extractMainUri(context, intent)
             ?: return ExternalIntentParseOutcome.Rejected(R.string.ext_err_invalid_uri, "Unsupported or invalid playback link")
@@ -103,7 +107,7 @@ internal object ExternalPlaybackIntentParser {
             metadataBag = parseExternalMetadataBag(extras),
         )
 
-        return when (scheme) {
+        val outcome = when (scheme) {
             "content" -> parseContentUriOutcome(parseCtx, rawUri)
             "file" -> parseLocalFileOutcome(parseCtx, rawUri)
             "smb" -> parseSmbOutcome(parseCtx, rawUri, savedSmbConnections)
@@ -111,6 +115,35 @@ internal object ExternalPlaybackIntentParser {
                 parseWebDavOrHttpOutcome(parseCtx, rawUri, sanitizedHeaders, savedWebDavConnections)
             else -> ExternalIntentParseOutcome.Rejected(R.string.ext_err_invalid_uri, "Unsupported playback protocol")
         }
+        if (logger != null) {
+            emitExternalIntentDiagLog(logger, intent, scheme, parseCtx, outcome)
+        }
+        return outcome
+    }
+
+    private fun emitExternalIntentDiagLog(
+        logger: AppLogger,
+        intent: Intent,
+        scheme: String,
+        parseCtx: ExternalParseContext,
+        outcome: ExternalIntentParseOutcome,
+    ) {
+        val extraKeys = runCatching { parseCtx.extras?.keySet().orEmpty() }.getOrDefault(emptySet())
+        val (videoListCount, playlistCount) = ExternalIntentAuxiliaryParser.countExternalQueueExtras(parseCtx.extras)
+        val resolvedQueueSize = (outcome as? ExternalIntentParseOutcome.Ready)?.launch?.request?.queue?.items?.size ?: 0
+        val summary = ExternalIntentAuxiliaryParser.formatExternalIntentDiagSummary(
+            ExternalIntentDiagSnapshot(
+                action = intent.action,
+                scheme = scheme,
+                extraKeys = extraKeys,
+                videoListCount = videoListCount,
+                playlistCount = playlistCount,
+                clipVideoCount = parseCtx.clipBuckets.videos.size,
+                clipTotalCount = parseCtx.clipBuckets.totalItemCount,
+                resolvedQueueSize = resolvedQueueSize,
+            ),
+        )
+        logger.appEvent("ExternalIntent", summary, LogLevel.INFO)
     }
 
     private fun parseContentUriOutcome(

@@ -178,7 +178,7 @@ internal fun shouldOutroSkipJumpNextEpisode(
     endBehavior: PlaybackEndBehavior,
     sleepTimerMode: SleepTimerMode,
     hasNextEpisode: Boolean,
-): Boolean = endBehavior == PlaybackEndBehavior.AUTO_NEXT &&
+): Boolean = endBehavior.autoAdvancesQueue &&
     sleepTimerMode != SleepTimerMode.END_OF_EPISODE &&
     hasNextEpisode
 
@@ -188,6 +188,7 @@ internal interface BingeAndLoopHost {
     val activeLoadRequestId: Long
     fun effectivePersistHistory(): Boolean
     fun hasNextEpisode(): Boolean
+    fun resolveNextEpisodeIndex(): Int?
     fun updateUiState(transform: (PlayerSessionUiState) -> PlayerSessionUiState)
     fun updateRuntimeSettings(transform: (PlayerSessionSettings) -> PlayerSessionSettings)
     fun performInternalSeekTo(targetMs: Long)
@@ -419,8 +420,7 @@ internal class PlayerBingeAndLoopCoordinator(
 
     private fun executeSkipSegment(segment: SkipSegment, isAuto: Boolean) {
         val sleepEndOfEpisode = host.currentUiState.sleepTimerMode == SleepTimerMode.END_OF_EPISODE
-        val queue = host.currentUiState.queue
-        val nextIndex = queue?.let { it.currentIndex + 1 }?.takeIf { it in queue.items.indices }
+        val nextIndex = host.resolveNextEpisodeIndex()
         val shouldJumpNext = segment.kind == SkipSegmentKind.OUTRO &&
             nextIndex != null &&
             shouldOutroSkipJumpNextEpisode(

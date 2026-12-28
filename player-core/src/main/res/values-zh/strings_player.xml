@@ -92,6 +92,7 @@
     <string name="player_more_screenshot_busy">正在截取视频画面…</string>
     <string name="player_more_show_info">技术信息</string>
     <string name="player_more_hide_info">隐藏技术信息</string>
+    <string name="player_more_authorize_folder">授权所在目录（选集与字幕）</string>
     <string name="player_more_chapters">章节列表 (%1$d)</string>
 
     <!-- Subtitle appearance & settings sheet -->
@@ -180,6 +181,11 @@
     <!-- Toasts, screen lock, screenshot & session errors -->
     <string name="player_toast_no_file_picker_import">当前设备无系统文件选择器，无法导入外部文件</string>
     <string name="player_toast_no_file_picker_sub">当前设备无系统文件选择器，无法浏览字幕文件</string>
+    <string name="player_toast_no_folder_picker">当前设备无系统目录选择器</string>
+    <string name="player_toast_folder_auth_loaded_episodes">已授权目录并加载 %1$d 集</string>
+    <string name="player_toast_folder_auth_saved_no_queue">目录已授权并保存，已刷新字幕检查（未发现同目录多集）</string>
+    <string name="player_toast_folder_auth_failed">目录授权失败，请重试</string>
+    <string name="player_toast_playback_mode">播放模式：%1$s</string>
     <string name="player_toast_screen_locked_hint">屏幕已锁定，请点击左侧解锁按钮</string>
     <string name="player_toast_screen_locked">屏幕已锁定</string>
     <string name="player_toast_screen_unlocked">屏幕已解锁</string>

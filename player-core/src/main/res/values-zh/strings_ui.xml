@@ -253,6 +253,7 @@
     <string name="ui_settings_auto_landscape_title">横屏视频自动横屏</string>
     <string name="ui_settings_auto_landscape_subtitle">纯净版或关闭评论功能时，播放横屏视频自动切入横屏</string>
     <string name="ui_settings_long_press_speed">长按画面临时倍速</string>
+    <string name="ui_settings_double_tap_seek">双击画面快进/快退</string>
     <string name="ui_settings_engine">播放引擎</string>
     <string name="ui_settings_engine_auto_short">自动推荐</string>
     <string name="ui_settings_engine_mpv_short">兼容内核</string>

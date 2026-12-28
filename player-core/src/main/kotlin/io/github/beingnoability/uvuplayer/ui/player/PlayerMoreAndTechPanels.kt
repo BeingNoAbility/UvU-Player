@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
@@ -378,6 +379,18 @@ private fun PlayerMoreDrawerBody(
                         callbacks.onToggleInfo()
                     },
                 )
+            }
+            if (uiModel.canAuthorizeExternalLocalFolder) {
+                item(key = "more-authorize-external-folder") {
+                    MoreDrawerActionRow(
+                        icon = Icons.Filled.FolderOpen,
+                        label = stringResource(R.string.player_more_authorize_folder),
+                        onClick = {
+                            onDismiss()
+                            callbacks.onAuthorizeExternalLocalFolder()
+                        },
+                    )
+                }
             }
             if (uiModel.chapters.isNotEmpty()) {
                 item(key = "more-chapters-header") {

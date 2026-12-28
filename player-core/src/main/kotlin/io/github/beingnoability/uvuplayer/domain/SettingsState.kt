@@ -27,10 +27,35 @@ enum class StartupHome(@param:StringRes val labelRes: Int) {
     }
 }
 
-enum class PlaybackEndBehavior(@param:StringRes val labelRes: Int) {
-    AUTO_NEXT(R.string.enum_end_behavior_auto_next),
-    REPEAT_ONE(R.string.enum_end_behavior_repeat_one),
-    PAUSE(R.string.enum_end_behavior_pause),
+enum class PlaybackEndBehavior(
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val descriptionRes: Int,
+) {
+    AUTO_NEXT(
+        labelRes = R.string.enum_end_behavior_auto_next,
+        descriptionRes = R.string.enum_end_behavior_auto_next_desc,
+    ),
+    LOOP_LIST(
+        labelRes = R.string.enum_end_behavior_loop_list,
+        descriptionRes = R.string.enum_end_behavior_loop_list_desc,
+    ),
+    REPEAT_ONE(
+        labelRes = R.string.enum_end_behavior_repeat_one,
+        descriptionRes = R.string.enum_end_behavior_repeat_one_desc,
+    ),
+    SHUFFLE(
+        labelRes = R.string.enum_end_behavior_shuffle,
+        descriptionRes = R.string.enum_end_behavior_shuffle_desc,
+    ),
+    PAUSE(
+        labelRes = R.string.enum_end_behavior_pause,
+        descriptionRes = R.string.enum_end_behavior_pause_desc,
+    );
+
+    val autoAdvancesQueue: Boolean
+        get() = this == AUTO_NEXT || this == LOOP_LIST || this == SHUFFLE
+
+    fun nextMode(): PlaybackEndBehavior = entries[(ordinal + 1) % entries.size]
 }
 
 /** 5.1/7.1 多声道智能立体声下混模式（Media3 C11 DSP 与 MPV `pan=` 1:1 语义对齐）。 */
@@ -56,6 +81,7 @@ data class PlaybackPrefs(
     val autoSkipOutro: Boolean = false,
     val autoLandscapeForWideVideo: Boolean = true,
     val longPressSpeed: Float = 2f,
+    val doubleTapSeekSeconds: Int = SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS,
     val defaultAudioTrackPattern: String = DEFAULT_AUDIO_TRACK_PATTERN,
 )
 

@@ -253,6 +253,7 @@
     <string name="ui_settings_auto_landscape_title">Auto-landscape for wide videos</string>
     <string name="ui_settings_auto_landscape_subtitle">Automatically enter landscape for wide videos in pure edition or when comments are disabled</string>
     <string name="ui_settings_long_press_speed">Long-press temporary speed</string>
+    <string name="ui_settings_double_tap_seek">Double-tap seek step</string>
     <string name="ui_settings_engine">Playback engine</string>
     <string name="ui_settings_engine_auto_short">Auto</string>
     <string name="ui_settings_engine_media3_short" translatable="false">Media3</string>

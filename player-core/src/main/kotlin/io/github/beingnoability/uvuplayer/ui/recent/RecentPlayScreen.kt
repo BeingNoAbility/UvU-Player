@@ -73,6 +73,7 @@ import io.github.beingnoability.uvuplayer.playback.PlaybackRecordRepository
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStore
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
+import io.github.beingnoability.uvuplayer.ui.LocalTvHomeContentFocusRequester
 import io.github.beingnoability.uvuplayer.ui.components.UvUEmptyPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.UvULoadingPlaceholder
 import io.github.beingnoability.uvuplayer.ui.components.cleanMediaDisplayTitle
@@ -446,7 +447,8 @@ private fun RecentPlayScaffoldBody(
                         actions.onNavigateToMediaSource != null -> stringResource(R.string.ui_recent_go_to_sources)
                         else -> null
                     },
-                    actionButtonModifier = Modifier.focusRequester(focusState.emptyAction),
+                    actionButtonModifier = Modifier.focusRequester(focusState.emptyAction)
+                        .then(if (isTv) LocalTvHomeContentFocusRequester.current?.let { Modifier.focusRequester(it) } ?: Modifier else Modifier),
                     onAction = if (searchState.active && searchState.query.isNotBlank()) {
                         { searchState.onQueryChange("") }
                     } else {
@@ -563,8 +565,6 @@ private fun RecentPlayLifecycleAndFocusEffects(
     focusState: RecentFocusState,
     cardFocusRequesters: List<FocusRequester>,
 ) {
-    var initialAutoFocused by rememberSaveable { mutableStateOf(false) }
-
     LaunchedEffect(isTv, searchActive) {
         if (isTv && searchActive) {
             withFrameNanos { }
@@ -595,10 +595,6 @@ private fun RecentPlayLifecycleAndFocusEffects(
             focusState.pendingRefocusIndex = -1
             withFrameNanos { }
             runCatching { cardFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
-        } else if (!initialAutoFocused) {
-            initialAutoFocused = true
-            withFrameNanos { }
-            runCatching { cardFocusRequesters.firstOrNull()?.requestFocus() }
         }
     }
 }
@@ -736,6 +732,7 @@ private fun TvRecentPlayContent(
     onPlay: (PlaybackRecord) -> Unit,
     onOpenMenu: (PlaybackRecord, Int) -> Unit,
 ) {
+    val homeContentFocusRequester = LocalTvHomeContentFocusRequester.current
     // TV 10-Foot 3 列 16:9 媒体大卡片网格（10dp 缓冲边距防 1.04f 缩放裁切）
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
@@ -751,8 +748,8 @@ private fun TvRecentPlayContent(
                 thumbVersion = thumbVersion,
                 onPlay = { onPlay(record) },
                 onOpenMenu = { onOpenMenu(record, index) },
-                modifier = cardFocusRequesters.getOrNull(index)
-                    ?.let { Modifier.focusRequester(it) } ?: Modifier,
+                modifier = (cardFocusRequesters.getOrNull(index)?.let { Modifier.focusRequester(it) } ?: Modifier)
+                    .then(if (index == 0 && homeContentFocusRequester != null) Modifier.focusRequester(homeContentFocusRequester) else Modifier),
             )
         }
     }

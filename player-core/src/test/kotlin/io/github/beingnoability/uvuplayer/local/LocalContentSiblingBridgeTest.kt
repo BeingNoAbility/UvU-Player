@@ -1,10 +1,12 @@
 package io.github.beingnoability.uvuplayer.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 
@@ -170,6 +172,193 @@ class LocalContentSiblingBridgeTest {
                 rawUriPath = "/external_files/Movies%2F..%2Fsecret/ep01.mkv",
                 displayName = "ep01.mkv",
             ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `extractCandidatesFromGenericUriPath handles short emulated-0 paths and bounded 1-2 segment prefix stripping`() {
+        val fromShortEmulated = LocalContentSiblingBridge.extractCandidatesFromGenericUriPath(
+            authority = "org.any.app.provider",
+            rawUriPath = "/external/emulated/0/Download/Anime/ep01.mkv",
+            displayName = "ep01.mkv",
+        )
+        assertTrue(
+            fromShortEmulated.any {
+                it.volumeId == "primary" &&
+                    it.relativePath == "Download/Anime/ep01.mkv" &&
+                    it.absolutePath == "/storage/emulated/0/Download/Anime/ep01.mkv"
+            },
+        )
+
+        val fromTwoSegmentAlias = LocalContentSiblingBridge.extractCandidatesFromGenericUriPath(
+            authority = "org.any.filemanager.fileprovider",
+            rawUriPath = "/provider_root/external_files/Movies/Anime/ep01.mkv",
+            displayName = "ep01.mkv",
+        )
+        assertTrue(fromTwoSegmentAlias.size <= 3)
+        assertTrue(fromTwoSegmentAlias.any { it.relativePath == "external_files/Movies/Anime/ep01.mkv" })
+        assertTrue(fromTwoSegmentAlias.any { it.relativePath == "Movies/Anime/ep01.mkv" })
+        assertFalse(fromTwoSegmentAlias.any { it.relativePath == "Anime/ep01.mkv" })
+
+        val fromRootMapped = LocalContentSiblingBridge.extractCandidatesFromGenericUriPath(
+            authority = "org.any.filemanager.fileprovider",
+            rawUriPath = "/Movies/ep01.mkv",
+            displayName = "ep01.mkv",
+        )
+        assertTrue(fromRootMapped.size <= 3)
+        assertTrue(fromRootMapped.any { it.relativePath == "Movies/ep01.mkv" })
+
+        assertTrue(
+            LocalContentSiblingBridge.extractCandidatesFromGenericUriPath(
+                authority = "org.any.app.provider",
+                rawUriPath = "/emulated/0/Movies/../secret/ep01.mkv",
+                displayName = "ep01.mkv",
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `isSafeMediaStoreRelativeDir allows shared media directories and rejects root, private, and traversal paths`() {
+        assertTrue(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Download/Anime/"))
+        assertTrue(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Download/"))
+        assertTrue(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Movies/"))
+        assertTrue(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Movies/Season 1/"))
+
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir(null))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir(""))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("   "))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("/"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("///"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Android/data"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Android/data/foo"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("android/DATA/com.example/files"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Android/obb"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Android/obb/bar"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Android/media/com.example"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("../secret"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Movies/../secret"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Movies%2F..%2Fsecret"))
+        assertFalse(LocalContentSiblingBridge.isSafeMediaStoreRelativeDir("Movies\\sub"))
+        assertFalse(
+            LocalContentSiblingBridge.isSafeMediaStoreRelativeDir(
+                rawRelativeDir = "PrivateVault/",
+                privateDirPrefixes = listOf("/storage/emulated/0/PrivateVault"),
+            ),
+        )
+        assertFalse(
+            LocalContentSiblingBridge.isSafeMediaStoreRelativeDir(
+                rawRelativeDir = "Movies/",
+                volumeName = "../etc",
+            ),
+        )
+    }
+
+    @Test
+    fun `findVerifiedMediaStoreCandidate enforces 5-candidate cap, relative path safety, and 4 KiB byte fingerprint`() {
+        val realBytes = ByteArray(8192) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+        val forgedBytes = realBytes.copyOf().apply { this[42] = (this[42].toInt() xor 0xFF).toByte() }
+        val callerFingerprint = realBytes.copyOf(LocalContentSiblingBridge.FINGERPRINT_BYTES)
+
+        fun cand(id: Long, rel: String?, bucket: String? = "b1") = LocalContentSiblingBridge.MediaStoreVideoCandidate(
+            rowId = id,
+            contentUri = "content://media/external/video/media/$id",
+            displayName = "ep01.mkv",
+            size = realBytes.size.toLong(),
+            volumeName = "external_primary",
+            relativePath = rel,
+            bucketId = bucket,
+        )
+
+        // 1. Cap strictly stops at 5 candidates even when candidate #6 has matching bytes
+        val sevenCandidates = (1L..7L).map { id -> cand(id, "Movies/Show/") }
+        val openedForCap = mutableListOf<Long>()
+        val cappedResult = LocalContentSiblingBridge.findVerifiedMediaStoreCandidate(
+            candidates = sevenCandidates.asSequence(),
+            expectedName = "ep01.mkv",
+            expectedSize = realBytes.size.toLong(),
+            callerFingerprint = callerFingerprint,
+        ) { candidate ->
+            openedForCap += candidate.rowId
+            ByteArrayInputStream(if (candidate.rowId == 6L) realBytes else forgedBytes)
+        }
+        assertNull(cappedResult)
+        assertEquals(LocalContentSiblingBridge.MAX_MEDIASTORE_FINGERPRINT_CANDIDATES, openedForCap.size)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), openedForCap)
+
+        // 2. Unsafe Android/data and root candidates are skipped before opening streams; safe Download/Anime matches
+        val mixedCandidates = listOf(
+            cand(10L, "Android/data/foo/"),
+            cand(11L, "/"),
+            cand(12L, "Download/Anime/"),
+        )
+        val openedForMixed = mutableListOf<Long>()
+        val matched = LocalContentSiblingBridge.findVerifiedMediaStoreCandidate(
+            candidates = mixedCandidates.asSequence(),
+            expectedName = "ep01.mkv",
+            expectedSize = realBytes.size.toLong(),
+            callerFingerprint = callerFingerprint,
+        ) { candidate ->
+            openedForMixed += candidate.rowId
+            ByteArrayInputStream(realBytes)
+        }
+        assertNotNull(matched)
+        assertEquals(12L, requireNotNull(matched).rowId)
+        assertEquals(listOf(12L), openedForMixed)
+
+        // 3. Candidate with null relativePath is unconditionally rejected before opening any stream
+        val nullRelCand = cand(20L, null, bucket = "bucket_42")
+        val openedForNullRel = mutableListOf<Long>()
+        val nullRelResult = LocalContentSiblingBridge.findVerifiedMediaStoreCandidate(
+            candidates = sequenceOf(nullRelCand),
+            expectedName = "ep01.mkv",
+            expectedSize = realBytes.size.toLong(),
+            callerFingerprint = callerFingerprint,
+        ) { candidate ->
+            openedForNullRel += candidate.rowId
+            ByteArrayInputStream(realBytes)
+        }
+        assertNull(nullRelResult)
+        assertTrue(openedForNullRel.isEmpty())
+    }
+
+    @Test
+    fun `deriveRelativeDirFromLegacyPath validates storage paths and rejects root, private, and Android data dirs`() {
+        assertEquals(
+            "external_primary" to "Movies/",
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/emulated/0/Movies/ep01.mkv"),
+        )
+        assertEquals(
+            "external_primary" to "Download/Anime/",
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/emulated/0/Download/Anime/ep01.mkv"),
+        )
+        assertEquals(
+            "ABCD-1234" to "Anime/",
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/ABCD-1234/Anime/ep01.mkv"),
+        )
+        assertEquals(
+            null to null,
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/emulated/0/ep01.mkv"),
+        )
+        assertEquals(
+            null to null,
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/ABCD-1234/ep01.mkv"),
+        )
+        assertEquals(
+            null to null,
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/data/user/0/com.example/files/ep01.mkv"),
+        )
+        assertEquals(
+            null to null,
+            LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath("/storage/emulated/0/Movies/../secret/ep01.mkv"),
+        )
+        val (vol, androidDataDir) = LocalContentSiblingBridge.deriveRelativeDirFromLegacyPath(
+            "/storage/emulated/0/Android/data/com.example/files/ep01.mkv",
+        )
+        assertFalse(
+            LocalContentSiblingBridge.isSafeMediaStoreRelativeDir(
+                rawRelativeDir = androidDataDir,
+                volumeName = vol,
+            ),
         )
     }
 }

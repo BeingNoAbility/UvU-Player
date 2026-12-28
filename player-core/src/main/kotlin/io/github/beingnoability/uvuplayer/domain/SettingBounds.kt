@@ -21,6 +21,9 @@ object SettingBounds {
     const val LONG_PRESS_SPEED_MIN: Float = 1.25f
     const val LONG_PRESS_SPEED_MAX: Float = 4.0f
 
+    const val DOUBLE_TAP_SEEK_DEFAULT_SECONDS: Int = 10
+    val ALLOWED_DOUBLE_TAP_SEEK_SECONDS: List<Int> = listOf(5, 10, 15, 30)
+
     const val SUBTITLE_SCALE_MIN: Float = 0.5f
     const val SUBTITLE_SCALE_MAX: Float = 2.5f
 
@@ -60,6 +63,14 @@ object SettingBounds {
 
     fun sanitizeFiniteFloat(value: Float?, min: Float, max: Float, fallback: Float): Float =
         if (value != null && value.isFinite()) value.coerceIn(min, max) else fallback
+
+    fun sanitizeDoubleTapSeekSeconds(
+        value: Int?,
+        fallback: Int = DOUBLE_TAP_SEEK_DEFAULT_SECONDS,
+    ): Int {
+        if (value != null && value in ALLOWED_DOUBLE_TAP_SEEK_SECONDS) return value
+        return fallback.takeIf { it in ALLOWED_DOUBLE_TAP_SEEK_SECONDS } ?: DOUBLE_TAP_SEEK_DEFAULT_SECONDS
+    }
 
     fun sanitizeTrackPattern(raw: String?, fallback: String): String {
         val trimmed = raw?.trim() ?: return fallback

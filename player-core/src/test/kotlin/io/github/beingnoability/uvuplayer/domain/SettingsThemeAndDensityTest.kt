@@ -76,23 +76,41 @@ class SettingsThemeAndDensityTest {
         val storage = FakeStorage()
         storage.putString("hwdec", "auto-copy")
         storage.putInt("cacheSize", 999)
+        storage.putInt("doubleTapSeekSeconds", 7)
+        storage.putString("playbackEndBehavior", "LOOP_LIST")
         storage.putString("pluginNetworkProxyUrl", "http://127.0.0.1:7890/")
         try {
             val repo = SettingsRepositoryImpl(storage, scope)
             repo.awaitLoaded()
             assertEquals("mediacodec", repo.state.value.playback.hwdec)
             assertEquals(SettingBounds.CACHE_SIZE_MAX_MIB, repo.state.value.playback.cacheSize)
+            assertEquals(SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS, repo.state.value.playback.doubleTapSeekSeconds)
+            assertEquals(PlaybackEndBehavior.LOOP_LIST, repo.state.value.playback.playbackEndBehavior)
             assertEquals("http://127.0.0.1:7890", repo.state.value.appearance.pluginNetworkProxyUrl)
 
             repo.update {
                 it.copy(
-                    playback = it.playback.copy(cacheSize = 4, audioVolumeBoostPercent = 999),
+                    playback = it.playback.copy(
+                        cacheSize = 4,
+                        audioVolumeBoostPercent = 999,
+                        doubleTapSeekSeconds = 15,
+                        playbackEndBehavior = PlaybackEndBehavior.SHUFFLE,
+                    ),
                     appearance = it.appearance.copy(pluginNetworkProxyUrl = "not-a-valid-proxy"),
                 )
             }
             assertEquals(SettingBounds.CACHE_SIZE_MIN_MIB, repo.state.value.playback.cacheSize)
             assertEquals(SettingBounds.VOLUME_BOOST_MAX_PERCENT, repo.state.value.playback.audioVolumeBoostPercent)
+            assertEquals(15, repo.state.value.playback.doubleTapSeekSeconds)
+            assertEquals(15, storage.getInt("doubleTapSeekSeconds", -1))
+            assertEquals(PlaybackEndBehavior.SHUFFLE, repo.state.value.playback.playbackEndBehavior)
+            assertEquals("SHUFFLE", storage.getString("playbackEndBehavior"))
             assertEquals("", repo.state.value.appearance.pluginNetworkProxyUrl)
+
+            // Invalid doubleTapSeekSeconds sanitizes back to 10
+            repo.update { it.copy(playback = it.playback.copy(doubleTapSeekSeconds = 999)) }
+            assertEquals(SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS, repo.state.value.playback.doubleTapSeekSeconds)
+            assertEquals(SettingBounds.DOUBLE_TAP_SEEK_DEFAULT_SECONDS, storage.getInt("doubleTapSeekSeconds", -1))
         } finally {
             scope.cancel()
         }

@@ -470,6 +470,7 @@ class BingeLoopAndRecentNavTest {
         initialUi: PlayerSessionUiState,
         initialSettings: PlayerSessionSettings = PlayerSessionSettings(),
         override var activeLoadRequestId: Long = 1L,
+        private val navigator: PlaybackQueueNavigator = PlaybackQueueNavigator(kotlin.random.Random(42)),
     ) : BingeAndLoopHost {
         override var currentUiState: PlayerSessionUiState = initialUi
         override var latestSettings: PlayerSessionSettings = initialSettings
@@ -478,10 +479,10 @@ class BingeLoopAndRecentNavTest {
         val toasts = mutableListOf<String>()
 
         override fun effectivePersistHistory(): Boolean = true
-        override fun hasNextEpisode(): Boolean {
-            val q = currentUiState.queue ?: return false
-            return q.currentIndex + 1 in q.items.indices
-        }
+        override fun hasNextEpisode(): Boolean =
+            navigator.hasNext(currentUiState.queue, latestSettings.playback.playbackEndBehavior)
+        override fun resolveNextEpisodeIndex(): Int? =
+            navigator.peekNextAutoIndex(currentUiState.queue, latestSettings.playback.playbackEndBehavior)
         override fun updateUiState(transform: (PlayerSessionUiState) -> PlayerSessionUiState) {
             currentUiState = transform(currentUiState)
         }
@@ -496,12 +497,19 @@ class BingeLoopAndRecentNavTest {
     @Test
     fun `OUTRO skip jumps immediately via selectQueueIndexImmediate and honors END_OF_EPISODE sleep timer`() = runBlocking {
         assertTrue(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.AUTO_NEXT, SleepTimerMode.OFF, hasNextEpisode = true))
+        assertTrue(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.LOOP_LIST, SleepTimerMode.OFF, hasNextEpisode = true))
+        assertTrue(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.SHUFFLE, SleepTimerMode.OFF, hasNextEpisode = true))
         assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.AUTO_NEXT, SleepTimerMode.END_OF_EPISODE, hasNextEpisode = true))
+        assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.LOOP_LIST, SleepTimerMode.END_OF_EPISODE, hasNextEpisode = true))
+        assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.SHUFFLE, SleepTimerMode.END_OF_EPISODE, hasNextEpisode = true))
+        assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.LOOP_LIST, SleepTimerMode.OFF, hasNextEpisode = false))
+        assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.SHUFFLE, SleepTimerMode.OFF, hasNextEpisode = false))
         assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.PAUSE, SleepTimerMode.OFF, hasNextEpisode = true))
         assertFalse(shouldOutroSkipJumpNextEpisode(PlaybackEndBehavior.REPEAT_ONE, SleepTimerMode.OFF, hasNextEpisode = true))
 
         val ep1 = PlayableMedia(url = "u1", title = "Ep01", sourceKind = MediaSourceKind.WEBDAV)
         val ep2 = PlayableMedia(url = "u2", title = "Ep02", sourceKind = MediaSourceKind.WEBDAV)
+        val ep3 = PlayableMedia(url = "u3", title = "Ep03", sourceKind = MediaSourceKind.WEBDAV)
         val queue = PlaybackQueue(items = listOf(ep1, ep2), currentIndex = 0)
         val fakeEngine = FakeStubEngine()
         val switchable = SwitchablePlaybackEngine({ fakeEngine }, { fakeEngine }, PlaybackEngineKind.MEDIA3, Dispatchers.Unconfined)
@@ -521,11 +529,30 @@ class BingeLoopAndRecentNavTest {
             assertTrue(host.internalSeeks.isEmpty())
             assertEquals(listOf("Skipped outro · Playing next episode"), host.toasts)
 
+            // LOOP_LIST on last episode wraps to index 0
+            host.jumpedQueueIndices.clear()
+            host.internalSeeks.clear()
+            host.updateUiState { it.copy(queue = queue.copy(currentIndex = 1)) }
+            host.updateRuntimeSettings { it.copy(playback = it.playback.copy(playbackEndBehavior = PlaybackEndBehavior.LOOP_LIST)) }
+            coordinator.triggerSkipSegment(outro)
+            assertEquals(listOf(0), host.jumpedQueueIndices)
+
+            // SHUFFLE jumps to navigator-resolved next index rather than linear currentIndex + 1
+            val shuffleQueue = PlaybackQueue(items = listOf(ep1, ep2, ep3), currentIndex = 0)
+            val expectedShuffleNext = PlaybackQueueNavigator(kotlin.random.Random(42))
+                .peekNextAutoIndex(shuffleQueue, PlaybackEndBehavior.SHUFFLE)
+            host.jumpedQueueIndices.clear()
+            host.updateUiState { it.copy(queue = shuffleQueue) }
+            host.updateRuntimeSettings { it.copy(playback = it.playback.copy(playbackEndBehavior = PlaybackEndBehavior.SHUFFLE)) }
+            coordinator.triggerSkipSegment(outro)
+            assertEquals(listOf(expectedShuffleNext), host.jumpedQueueIndices)
+
             // END_OF_EPISODE sleep timer active -> must NOT jump next, seeks to durationMs - 500ms for EOF sleep pause
             host.jumpedQueueIndices.clear()
             host.internalSeeks.clear()
             host.toasts.clear()
-            host.updateUiState { it.copy(sleepTimerMode = SleepTimerMode.END_OF_EPISODE) }
+            host.updateUiState { it.copy(queue = queue, sleepTimerMode = SleepTimerMode.END_OF_EPISODE) }
+            host.updateRuntimeSettings { it.copy(playback = it.playback.copy(playbackEndBehavior = PlaybackEndBehavior.AUTO_NEXT)) }
             coordinator.triggerSkipSegment(outro)
             assertTrue(host.jumpedQueueIndices.isEmpty())
             assertEquals(listOf(149_500L), host.internalSeeks)

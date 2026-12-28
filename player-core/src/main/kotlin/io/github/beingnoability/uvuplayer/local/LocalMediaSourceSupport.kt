@@ -240,7 +240,9 @@ internal object LocalMediaSourceSupport {
             is LocalContentSiblingBridge.BridgedSiblingResult.DirectFiles ->
                 SiblingSubtitleMatcher.automaticCandidates(bridged.entries, effectiveTitle, preference)
                     .map { entry -> directFileCandidate(entry, bridged.entries) }
-            null -> emptyList()
+            is LocalContentSiblingBridge.BridgedSiblingResult.MediaStoreVideos,
+            null,
+            -> emptyList()
         }
     }
 
@@ -277,7 +279,9 @@ internal object LocalMediaSourceSupport {
             is LocalContentSiblingBridge.BridgedSiblingResult.DirectFiles ->
                 SiblingSubtitleMatcher.allSubtitles(bridged.entries)
                     .map { entry -> directFileCandidate(entry, bridged.entries) }
-            null -> emptyList()
+            is LocalContentSiblingBridge.BridgedSiblingResult.MediaStoreVideos,
+            null,
+            -> emptyList()
         }
     }
 
@@ -316,6 +320,10 @@ internal object LocalMediaSourceSupport {
             is LocalContentSiblingBridge.BridgedSiblingResult.DirectFiles -> {
                 val vids = bridged.entries.filter { !it.isDirectory && isVideoFile(it.name) }
                 if (vids.size > 1) Triple(vids, true, bridged.canonicalVideoPath) else null
+            }
+            is LocalContentSiblingBridge.BridgedSiblingResult.MediaStoreVideos -> {
+                val vids = bridged.entries.filter { !it.isDirectory && isVideoFile(it.name) }
+                if (vids.size > 1) Triple(vids, false, bridged.matchedVideoContentUri) else null
             }
             null -> null
         }
@@ -386,7 +394,9 @@ internal object LocalMediaSourceSupport {
             when (val bridged = LocalContentSiblingBridge.resolveVerifiedSiblings(appContext, target)) {
                 is LocalContentSiblingBridge.BridgedSiblingResult.SafTree -> bridged.entries to false
                 is LocalContentSiblingBridge.BridgedSiblingResult.DirectFiles -> bridged.entries to true
-                null -> return@withContext null
+                is LocalContentSiblingBridge.BridgedSiblingResult.MediaStoreVideos,
+                null,
+                -> return@withContext null
             }
         }
         if (siblings.isEmpty()) return@withContext null

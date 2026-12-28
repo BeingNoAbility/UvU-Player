@@ -94,6 +94,7 @@
     <string name="player_more_screenshot_busy">Capturing frame…</string>
     <string name="player_more_show_info">Media Info</string>
     <string name="player_more_hide_info">Hide Media Info</string>
+    <string name="player_more_authorize_folder">Grant folder access (episodes &amp; subtitles)</string>
     <string name="player_more_chapters">Chapters (%1$d)</string>
 
     <!-- Subtitle appearance & settings sheet -->
@@ -182,6 +183,11 @@
     <!-- Toasts, screen lock, screenshot & session errors -->
     <string name="player_toast_no_file_picker_import">No system file picker available to import external files</string>
     <string name="player_toast_no_file_picker_sub">No system file picker available to browse subtitle files</string>
+    <string name="player_toast_no_folder_picker">No system folder picker available on this device</string>
+    <string name="player_toast_folder_auth_loaded_episodes">Folder granted; loaded %1$d episodes</string>
+    <string name="player_toast_folder_auth_saved_no_queue">Folder granted &amp; saved; checked for subtitles (no sibling episodes found)</string>
+    <string name="player_toast_folder_auth_failed">Failed to grant folder access</string>
+    <string name="player_toast_playback_mode">Playback mode: %1$s</string>
     <string name="player_toast_screen_locked_hint">Screen is locked. Tap the unlock button on the left.</string>
     <string name="player_toast_screen_locked">Screen locked</string>
     <string name="player_toast_screen_unlocked">Screen unlocked</string>

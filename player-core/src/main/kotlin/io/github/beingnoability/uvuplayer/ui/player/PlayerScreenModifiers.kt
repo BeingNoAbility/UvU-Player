@@ -44,6 +44,8 @@ import io.github.beingnoability.uvuplayer.core.player.VideoAspectMode
 import io.github.beingnoability.uvuplayer.playback.PlaybackThumbnailStoreProvider
 import io.github.beingnoability.uvuplayer.ui.AppBackHandler
 import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentHandler
+import io.github.beingnoability.uvuplayer.ui.local.hasOpenDocumentTreeHandler
+import io.github.beingnoability.uvuplayer.ui.local.safeLaunchDocumentTree
 import io.github.beingnoability.uvuplayer.ui.local.safeLaunchOpenDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +89,7 @@ internal class PlayerScreenUiHolders {
 internal data class PlayerFilePickerActions(
     val onPickExternalSubtitle: (() -> Unit)?,
     val onPickSecondaryLocalSubtitle: (() -> Unit)?,
+    val onAuthorizeExternalLocalFolder: (() -> Unit)? = null,
 )
 
 @Immutable
@@ -115,6 +118,7 @@ internal data class PlayerControlsUiModelInput(
     val isPortraitCompanion: Boolean,
     val portraitFullscreenRequested: Boolean,
     val longPressSpeed: Float,
+    val hasOpenDocumentTreeHandler: Boolean = false,
 )
 
 internal data class PlayerControlCallbacksContext(
@@ -134,6 +138,7 @@ internal data class PlayerControlCallbacksContext(
     val isPortraitOrientation: Boolean,
     val handleBack: () -> Unit,
     val closeAllOtherDrawers: (Boolean) -> Unit,
+    val onAuthorizeExternalLocalFolder: () -> Unit = {},
     val onMarkManualOrientation: () -> Unit,
 )
 
@@ -147,11 +152,15 @@ internal data class PlayerBackAndKeyBinding(
 internal fun rememberPlayerExternalFilePickers(viewModel: PlayerSessionViewModel): PlayerFilePickerActions {
     val context = LocalContext.current
     val canPickLocalFile = remember(context) { hasOpenDocumentHandler(context) }
+    val canPickLocalTree = remember(context) { hasOpenDocumentTreeHandler(context) }
     val pickSubLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) viewModel.importExternalSubtitle(uri)
     }
     val pickSecondarySubLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) viewModel.importSecondaryExternalSubtitle(uri)
+    }
+    val pickLocalFolderTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) viewModel.authorizeExternalLocalFolder(uri)
     }
     var pendingExtensionFileCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     val pickExtensionFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -189,6 +198,20 @@ internal fun rememberPlayerExternalFilePickers(viewModel: PlayerSessionViewModel
         },
         onPickSecondaryLocalSubtitle = if (canPickLocalFile) {
             { safeLaunchOpenDocument(pickSecondarySubLauncher, arrayOf("*/*"), noSubPickerToast) }
+        } else {
+            null
+        },
+        onAuthorizeExternalLocalFolder = if (canPickLocalTree) {
+            {
+                safeLaunchDocumentTree(pickLocalFolderTreeLauncher) {
+                    viewModel.showToast(
+                        context.localizedStringOrFallback(
+                            R.string.player_toast_no_folder_picker,
+                            "No system folder picker available on this device",
+                        ),
+                    )
+                }
+            }
         } else {
             null
         },
@@ -625,8 +648,8 @@ internal fun buildPlayerControlsUiModel(input: PlayerControlsUiModelInput): Play
         visibleExtensionActions = input.visibleExtActions,
         queueIndex = queueIndex,
         queueSize = queueSize,
-        hasPreviousEpisode = playbackQueue != null && playbackQueue.currentIndex > 0,
-        hasNextEpisode = playbackQueue != null && playbackQueue.currentIndex < playbackQueue.items.lastIndex,
+        hasPreviousEpisode = input.sessionState.hasPreviousEpisode,
+        hasNextEpisode = input.sessionState.hasNextEpisode,
         chapters = input.chapters,
         videoAspectMode = input.sessionState.videoAspectMode,
         activeVideoZoom = input.sessionState.activeVideoZoom,
@@ -639,6 +662,12 @@ internal fun buildPlayerControlsUiModel(input: PlayerControlsUiModelInput): Play
         canPersistFolderPrefs = input.sessionState.canPersistFolderPrefs,
         autoSkipIntro = input.sessionState.autoSkipIntro,
         autoSkipOutro = input.sessionState.autoSkipOutro,
+        canAuthorizeExternalLocalFolder = shouldShowAuthorizeExternalLocalFolder(
+            hasQueue = playbackQueue != null,
+            sourceKind = input.sessionState.prepared?.sourceKind ?: input.sessionState.currentRequest?.sourceKind,
+            contentUri = input.sessionState.prepared?.contentUri ?: input.sessionState.currentRequest?.contentUri,
+            hasOpenDocumentTreeHandler = input.hasOpenDocumentTreeHandler,
+        ),
     )
 }
 
@@ -727,6 +756,7 @@ internal fun buildPlayerControlCallbacks(ctx: PlayerControlCallbacksContext): Pl
         onSetAbLoopPointA = ctx.viewModel::setAbLoopPointA,
         onSetAbLoopPointB = ctx.viewModel::setAbLoopPointB,
         onClearAbLoop = ctx.viewModel::clearAbLoop,
+        onAuthorizeExternalLocalFolder = ctx.onAuthorizeExternalLocalFolder,
         onTriggerExtensionAction = { slot ->
             if (slot.action.opensSideDrawer) {
                 ctx.closeAllOtherDrawers(false)

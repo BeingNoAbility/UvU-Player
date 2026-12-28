@@ -2,7 +2,10 @@ package io.github.beingnoability.uvuplayer.ui.player
 
 import android.view.KeyEvent
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import io.github.beingnoability.uvuplayer.core.media.MediaSourceKind
 import io.github.beingnoability.uvuplayer.core.player.ChapterInfo
+import io.github.beingnoability.uvuplayer.domain.PlaybackEndBehavior
+import io.github.beingnoability.uvuplayer.domain.SettingBounds
 import io.github.beingnoability.uvuplayer.playback.DatabaseAccessor
 import io.github.beingnoability.uvuplayer.playback.PinnedFolderRepositoryImpl
 import io.github.beingnoability.uvuplayer.playback.UvuPureDatabase
@@ -149,6 +152,206 @@ class PlayerPipGestureAndTimerPolicyTest {
         )
         assertEquals(30_000L, tap4.accumulatedDeltaMs)
         assertEquals(90_000L, tap4.targetMs)
+    }
+
+    @Test
+    fun `advanceDoubleTapSeek honors custom 5s 15s and 30s steps with bounds clamping`() {
+        // 5s step forward accumulation
+        val s5a = advanceDoubleTapSeek(
+            current = DoubleTapSeekState(),
+            zone = DoubleTapZone.RIGHT_FORWARD,
+            nowMs = 1_000L,
+            currentPositionMs = 40_000L,
+            durationMs = 100_000L,
+            stepDeltaMs = 5_000L,
+        )
+        val s5b = advanceDoubleTapSeek(
+            current = s5a,
+            zone = DoubleTapZone.RIGHT_FORWARD,
+            nowMs = 1_300L,
+            currentPositionMs = 40_000L,
+            durationMs = 100_000L,
+            stepDeltaMs = 5_000L,
+        )
+        assertEquals(10_000L, s5b.accumulatedDeltaMs)
+        assertEquals(50_000L, s5b.targetMs)
+
+        // 15s step rewind clamps cleanly at 0ms
+        val s15a = advanceDoubleTapSeek(
+            current = DoubleTapSeekState(),
+            zone = DoubleTapZone.LEFT_REWIND,
+            nowMs = 2_000L,
+            currentPositionMs = 20_000L,
+            durationMs = 100_000L,
+            stepDeltaMs = 15_000L,
+        )
+        assertEquals(-15_000L, s15a.accumulatedDeltaMs)
+        assertEquals(5_000L, s15a.targetMs)
+        val s15b = advanceDoubleTapSeek(
+            current = s15a,
+            zone = DoubleTapZone.LEFT_REWIND,
+            nowMs = 2_400L,
+            currentPositionMs = 20_000L,
+            durationMs = 100_000L,
+            stepDeltaMs = 15_000L,
+        )
+        assertEquals(-30_000L, s15b.accumulatedDeltaMs)
+        assertEquals(0L, s15b.targetMs)
+
+        // 30s step forward clamps cleanly at durationMs
+        val s30a = advanceDoubleTapSeek(
+            current = DoubleTapSeekState(),
+            zone = DoubleTapZone.RIGHT_FORWARD,
+            nowMs = 3_000L,
+            currentPositionMs = 80_000L,
+            durationMs = 100_000L,
+            stepDeltaMs = 30_000L,
+        )
+        assertEquals(30_000L, s30a.accumulatedDeltaMs)
+        assertEquals(100_000L, s30a.targetMs)
+    }
+
+    @Test
+    fun `SettingBounds sanitizeDoubleTapSeekSeconds accepts presets and rejects invalid values`() {
+        for (preset in listOf(5, 10, 15, 30)) {
+            assertEquals(preset, SettingBounds.sanitizeDoubleTapSeekSeconds(preset))
+        }
+        for (invalid in listOf(0, -1, 7, 999, null)) {
+            assertEquals(10, SettingBounds.sanitizeDoubleTapSeekSeconds(invalid))
+            assertEquals(15, SettingBounds.sanitizeDoubleTapSeekSeconds(invalid, fallback = 15))
+            assertEquals(10, SettingBounds.sanitizeDoubleTapSeekSeconds(invalid, fallback = 42))
+        }
+    }
+
+    @Test
+    fun `resolvePostPauseEofAction covers all 5 playback modes across single multi and sleep timer`() {
+        // Sleep timer END_OF_EPISODE always wins across every mode
+        for (mode in PlaybackEndBehavior.entries) {
+            assertEquals(
+                PostPauseEofAction.SLEEP_TIMER_END_OF_EPISODE,
+                resolvePostPauseEofAction(SleepTimerMode.END_OF_EPISODE, mode, hasNextEpisode = true),
+            )
+            assertEquals(
+                PostPauseEofAction.SLEEP_TIMER_END_OF_EPISODE,
+                resolvePostPauseEofAction(SleepTimerMode.END_OF_EPISODE, mode, hasNextEpisode = false),
+            )
+        }
+
+        // REPEAT_ONE always loops regardless of hasNextEpisode
+        assertEquals(
+            PostPauseEofAction.REPEAT_ONE,
+            resolvePostPauseEofAction(SleepTimerMode.OFF, PlaybackEndBehavior.REPEAT_ONE, hasNextEpisode = true),
+        )
+        assertEquals(
+            PostPauseEofAction.REPEAT_ONE,
+            resolvePostPauseEofAction(SleepTimerMode.MINUTES_15, PlaybackEndBehavior.REPEAT_ONE, hasNextEpisode = false),
+        )
+
+        // AUTO_NEXT, LOOP_LIST, SHUFFLE advance when hasNextEpisode is true, else TERMINAL_PAUSE
+        for (mode in listOf(PlaybackEndBehavior.AUTO_NEXT, PlaybackEndBehavior.LOOP_LIST, PlaybackEndBehavior.SHUFFLE)) {
+            assertEquals(
+                PostPauseEofAction.AUTO_NEXT,
+                resolvePostPauseEofAction(SleepTimerMode.OFF, mode, hasNextEpisode = true),
+            )
+            assertEquals(
+                PostPauseEofAction.TERMINAL_PAUSE,
+                resolvePostPauseEofAction(SleepTimerMode.OFF, mode, hasNextEpisode = false),
+            )
+        }
+
+        // PAUSE always ends at TERMINAL_PAUSE
+        assertEquals(
+            PostPauseEofAction.TERMINAL_PAUSE,
+            resolvePostPauseEofAction(SleepTimerMode.OFF, PlaybackEndBehavior.PAUSE, hasNextEpisode = true),
+        )
+        assertEquals(
+            PostPauseEofAction.TERMINAL_PAUSE,
+            resolvePostPauseEofAction(SleepTimerMode.OFF, PlaybackEndBehavior.PAUSE, hasNextEpisode = false),
+        )
+    }
+
+    @Test
+    fun `shouldShowAuthorizeExternalLocalFolder enforces EXTERNAL content URI no-queue and SAF handler`() {
+        assertTrue(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertTrue(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "CONTENT://com.android.externalstorage.documents/document/primary%3AMovies%2Fep1.mkv",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = true,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.LOCAL,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.WEBDAV,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = null,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "file:///storage/emulated/0/Movies/ep1.mkv",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "https://example.test/video.mp4",
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = null,
+                hasOpenDocumentTreeHandler = true,
+            ),
+        )
+        assertFalse(
+            shouldShowAuthorizeExternalLocalFolder(
+                hasQueue = false,
+                sourceKind = MediaSourceKind.EXTERNAL,
+                contentUri = "content://media/external/video/media/42",
+                hasOpenDocumentTreeHandler = false,
+            ),
+        )
     }
 
     @Test
