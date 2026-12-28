@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to build and publish (e.g. v1.3.0)"
+        description: "Release tag to build and publish (e.g. v1.3.1)"
         required: true
-        default: "v1.3.0"
+        default: "v1.3.1"
 
 permissions:
   contents: write
@@ -201,18 +201,16 @@ jobs:
           ## UvU-Player __RELEASE_TAG__
 
           ### 更新内容
-          - 追番体验升级：支持按剧集文件夹记住倍速/音轨/字幕与片头片尾跳过设置、A-B 区间复读与多种播完行为，并对 MKV/MP4 自动识别片头片尾一键跳过（[`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)）。
-          - 耳机与电视双扬声器支持 5.1/7.1 智能下混立体声与人声增强，HDMI 直通失败时自动切回本核解码输出，不再黑屏报错或无声；同时修复直通模式选择「强制/关闭」不生效的问题（[`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)、[`532311e`](https://github.com/BeingNoAbility/UvU-Player/commit/532311e)）。
-          - 新增独立的 WebDAV 加密备份云同步（含电视扫码配置），方便多设备同步设置与观看进度，同时严格保证媒体源只读不改动任何影片文件（[`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)）。
-          - 播放进度条支持弹幕高能密度曲线，新增弹幕/评论源连接测试并升级内置默认网关，同时全面增强第三方文件管理器调起播放时的同目录外挂字幕自动发现（[`489f52d`](https://github.com/BeingNoAbility/UvU-Player/commit/489f52d)、[`21786c8`](https://github.com/BeingNoAbility/UvU-Player/commit/21786c8)、[`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)）。
-          - 遇到罕见无声/黑屏音视频轨时首帧前自动切换兼容内核正常出声，兼容内核拖动网盘/WebDAV 进度条更省请求不易触发限流，点击已删除或被移动的本地视频时立即提示且不再闪退，消除手机打开横版/竖版视频时的首帧布局弹跳，并彻底修复 Android TV 遥控器长按媒体源或继续观看弹框后松手误触首项点击的问题（[`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)、[`532311e`](https://github.com/BeingNoAbility/UvU-Player/commit/532311e)、[`8c9f34a`](https://github.com/BeingNoAbility/UvU-Player/commit/8c9f34a)、[`3d57694`](https://github.com/BeingNoAbility/UvU-Player/commit/3d57694)、[`9b58ea0`](https://github.com/BeingNoAbility/UvU-Player/commit/9b58ea0)、[`f699d44`](https://github.com/BeingNoAbility/UvU-Player/commit/f699d44)）。
+          - 第三方文件管理器等应用调起播放时更易直接支持上一集/下一集选集，未授目录权限时也能在播放器「更多操作」里一键授权所在文件夹立刻拉出同目录选集与字幕（[`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)）。
+          - 新增「列表循环」与「随机播放」（随机时按上一集可准确回到刚看过的那一集），选集抽屉顶部改用单个紧凑模式按钮一键循环切换（[`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)）。
+          - 手机和平板端支持在播放设置中自定义双击画面快进/快退秒数（5 秒 / 10 秒 / 15 秒 / 30 秒，[`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)）。
+          - Android TV 首页左侧导航栏改为遥控器焦点移到即自动切换页面（无需再按确认键），且从右侧列表或设置栏按左/返回时准确回到当前标签不误切、不抢焦（[`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)）。
 
           ### What's New
-          - Upgraded binge-watching: per-folder playback preferences (speed, audio, subtitles, skip timings), A-B loop, configurable end-of-playback actions, and one-tap intro/outro skip for MKV/MP4 chapters ([`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)).
-          - Added 5.1/7.1 smart stereo downmix and dialogue boost for headphones and TV speakers, automatic in-place PCM fallback when HDMI passthrough fails, and fixed Forced/Off passthrough modes not taking effect ([`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba), [`532311e`](https://github.com/BeingNoAbility/UvU-Player/commit/532311e)).
-          - Added isolated WebDAV encrypted backup sync (with TV QR code setup) for syncing settings and history across devices while keeping media sources strictly read-only ([`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)).
-          - Added a danmaku density curve on the timeline, source connection testing, an upgraded built-in default gateway, and broader automatic sibling subtitle discovery when launched from third-party file managers ([`489f52d`](https://github.com/BeingNoAbility/UvU-Player/commit/489f52d), [`21786c8`](https://github.com/BeingNoAbility/UvU-Player/commit/21786c8), [`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba)).
-          - Added automatic pre-playback fallback for unsupported audio/video tracks to prevent silent or black-screen playback, reduced WebDAV/cloud-drive redirect requests when seeking in compatibility engine mode, fixed crashes and added instant feedback when tapping deleted or moved local files, eliminated first-frame portrait layout jumps for both landscape and vertical videos on phones, and fixed Android TV long-press release accidentally clicking the first dialog item ([`cfc3cba`](https://github.com/BeingNoAbility/UvU-Player/commit/cfc3cba), [`532311e`](https://github.com/BeingNoAbility/UvU-Player/commit/532311e), [`8c9f34a`](https://github.com/BeingNoAbility/UvU-Player/commit/8c9f34a), [`3d57694`](https://github.com/BeingNoAbility/UvU-Player/commit/3d57694), [`9b58ea0`](https://github.com/BeingNoAbility/UvU-Player/commit/9b58ea0), [`f699d44`](https://github.com/BeingNoAbility/UvU-Player/commit/f699d44)).
+          - Improved previous/next episode playlist support when launched from third-party file managers, plus a one-tap folder access option inside More Actions to unlock sibling episodes and subtitles on demand ([`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)).
+          - Added Loop Playlist and Shuffle playback modes (with accurate previous-episode history in Shuffle) and replaced the queue mode strip with a single compact mode-cycle button ([`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)).
+          - Added configurable double-tap seek step lengths (5s / 10s / 15s / 30s) in Playback settings for phones and tablets ([`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)).
+          - Switched the Android TV left navigation rail to focus-to-switch without needing an extra OK press, while preserving exact return focus and preventing focus hijacking across tabs and settings ([`85de4b1`](https://github.com/BeingNoAbility/UvU-Player/commit/85de4b1)).
 
           ### 下载说明 / Download
           - **手机 / 64 位电视（大多数设备）**：`UvU-Player-__RELEASE_TAG__-full-arm64-v8a.apk`（含弹幕与评论）或 `pure-arm64-v8a.apk`（纯净版）

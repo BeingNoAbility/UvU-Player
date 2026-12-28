@@ -42,8 +42,8 @@ android {
         applicationId = "io.github.beingnoability.uvuplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.3.0"
+        versionCode = 21
+        versionName = "1.3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (uvuPlayBundle) {
             // Google Play AAB 严格限定为已通过 16 KB 页对齐与 libdovi 配套校验的双 ARM ABI
