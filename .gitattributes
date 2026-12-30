@@ -1,0 +1,3 @@
+# Mark vendored upstream C ABI headers as third-party so GitHub Linguist
+# and code search do not misattribute them as first-party C implementation code.
+player-core/src/main/cpp/include/** linguist-vendored
