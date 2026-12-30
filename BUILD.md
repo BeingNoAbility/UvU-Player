@@ -12,14 +12,15 @@
 | **Android SDK** | `compileSdk = 37`（`platforms;android-37.0`）<br>`targetSdk = 36` / `minSdk = 26` | 满足 `dev.jdtech.mpv:libmpv:1.1.0` AAR 元数据要求并构建应用 |
 | **Android NDK** | **`29.0.14206865`**（NDK 29） | 编译 `:player-core` C11 JNI 桥（`libuvu_media3_bridge.so`） |
 | **CMake** | **`3.22.1`** | 驱动 `player-core/src/main/cpp/CMakeLists.txt` 构建 |
-| **Python 3 + `jsonschema`** | `python3-jsonschema` | 运行 `./scripts/check-contracts.sh` 校验 `spec/schemas/*.json` 与投影输出（`scripts/adb-debug.py` 仅依赖 Python 3 标准库） |
+| **Python 3 + `jsonschema`** | `python3-jsonschema` | 运行 `./scripts/check-contracts.sh` 校验 `spec/schemas/*.json` 与投影输出（`scripts/adb-debug.py`、`scripts/mutation_test.py`、`scripts/verify-artifacts.py` 仅依赖 Python 3 标准库） |
+| **宿主 C 编译器** | `clang` 或 `gcc`（含 ASan/UBSan） | 运行 `./scripts/run-c11-host-tests.sh` 执行 C11 原生核心宿主内存安全单测 |
 | **ELF / 校验工具** | `readelf`（或 NDK `llvm-readelf`）、`unzip`、`sha256sum` | 运行 `./scripts/verify-libmpv-aar.sh` 校验原生制品 |
 | **Rust 工具链**（可选） | `aarch64-linux-android`、`armv7-linux-androideabi` | 仅在需要通过 `./scripts/build-libdovi.sh` 重新交叉编译 `libdovi.so` 时需要 |
 
-Ubuntu / Debian 安装 `python3-jsonschema` 与 SDK 组件示例：
+Ubuntu / Debian 安装 `python3-jsonschema`、`clang` 与 SDK 组件示例：
 
 ```bash
-sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-jsonschema
+sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-jsonschema clang
 
 "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
   "platforms;android-37.0" \
@@ -91,11 +92,27 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
 
 ---
 
-## 4. 测试、Lint、SQLDelight 与契约校验
+## 4. 严格门禁、测试、Lint、SQLDelight 与契约校验
+
+### 一键三级门禁（与 CI `reusable-verify-gates.yml` 完全一致）
+
+```bash
+# Gate 1（<15s）：tools/arch-guard（UG-01..UG-20 架构与代码严苛度规则）+ C11 ASan/UBSan + Schema 契约
+./scripts/verify-gates.sh --gate fast
+
+# Gate 2：全 9 模块零警告单测 + 6 模块零警告 Lint + SQLDelight 迁移 + androidTest 编译 + 实时投影契约 + libmpv AAR
+./scripts/verify-gates.sh --gate full
+
+# Gate 3：74 变异体沙箱 100%-Kill 变异测试
+./scripts/verify-gates.sh --gate mutation
+
+# 串联执行全部三级门禁
+./scripts/verify-gates.sh --gate all
+```
 
 ### 全量单元测试、Android Lint 与数据库迁移校验
 
-以下命令与 `.github/workflows/ci.yml` 保持一致（`MissingTranslation` 与 `StringFormatInvalid` 均作为 Lint 错误触发失败）：
+以下命令与 `./scripts/verify-gates.sh --gate full` 及 `.github/workflows/reusable-verify-gates.yml` 保持一致（`MissingTranslation` 与 `StringFormatInvalid` 均作为 Lint 错误触发失败）：
 
 ```bash
 ./gradlew --no-daemon \
@@ -108,6 +125,7 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
   :source-bangumi:test \
   :player-core:testDebugUnitTest \
   :androidApp:testPureDebugUnitTest \
+  :androidApp:testPlayDebugUnitTest \
   :androidApp:testFullDebugUnitTest \
   :player-core-spi:lintDebug \
   :player-core-ui-kit:lintDebug \
@@ -120,7 +138,7 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
   :androidApp:assembleFullDebugAndroidTest
 ```
 
-> `:androidApp:lintDebug` 会同时执行 `lintFullDebug` 与 `lintPureDebug`。
+> `:androidApp:lintDebug` 会同时执行 `lintFullDebug`、`lintPureDebug` 与 `lintPlayDebug`。
 
 ### 架构边界、Schema 与黄金夹具契约校验
 
@@ -134,7 +152,7 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-j
 
 该脚本覆盖 4 个阶段：
 1. 9 模块编译期零耦合边界与 `:player-core-spi` `@Composable` 接口无默认参数门禁。
-2. `spec/schemas/*.json`（Draft 2020-12 合法性）与 `spec/fixtures/*.json`（全部 9 份黄金回归夹具零孤立校验）。
+2. `spec/schemas/*.json`（Draft 2020-12 合法性）与 `spec/fixtures/*.json`（全部 10 份黄金回归夹具零孤立校验）。
 3. 触发 `:player-core-spi`、`:ext-source-spi`、`:ext-danmaku`、`:ext-comment`、`:source-dandanplay`、`:source-bangumi` 回归与投影测试。
 4. 使用 `spec/schemas/{plugin-spi,ext-danmaku,ext-comment}.schema.json` 校验各自模块的实时 canonical 投影输出。
 
@@ -308,6 +326,11 @@ python3 scripts/adb-debug.py verify-cr017 tv
 | `spec/schemas/` | 插件 SPI 与扩展设置 JSON Schema（Draft 2020-12） | 追踪 |
 | `spec/fixtures/` | 弹幕/评论/身份解析与匹配黄金回归测试夹具 | 追踪 |
 | `tools/libdovi/` | 交叉编译的双 ABI MIT `libdovi.so`（16 KB 页对齐） | 追踪 |
+| `tools/arch-guard/` | 全仓静态架构与严苛度校验器（`UG-01..UG-20` 20 条规则与自测） | 追踪 |
+| `scripts/verify-gates.sh` | 一键三级门禁脚本（`fast` / `full` / `mutation` / `all`） | 追踪 |
+| `scripts/run-c11-host-tests.sh` | C11 原生核心 ASan/LSan/UBSan 宿主测试构建与运行脚本 | 追踪 |
+| `scripts/mutation_test.py` | 74 变异体沙箱 100%-Kill 变异测试脚本 | 追踪 |
+| `scripts/verify-artifacts.py` | R8 Release APK 与 Play AAB 签名/manifest/产物完整性验证脚本 | 追踪 |
 | `scripts/check-contracts.sh` | 9 模块零耦合边界、Schema、黄金夹具与实时投影门禁脚本 | 追踪 |
 | `scripts/verify-libmpv-aar.sh` | Maven Central `libmpv:1.1.0` SHA-256、符号与 16 KB 对齐门禁脚本 | 追踪 |
 | `scripts/build-libdovi.sh` | 从上游 `quietvoid/dovi_tool` 交叉编译双 ABI `libdovi.so` 的脚本 | 追踪 |
